@@ -14,7 +14,8 @@
  * - 쓰기 직전 알림: 에이전트 실행 한 번에 최대 한 번, 영어가 대부분인 `tool_result`
  *   끝에 KOREAN_NOTICE 한 줄을 붙여 리드가 답을 쓰기 전에 보게 한다(agent_start마다 초기화).
  * - 드리프트 알림: 보이는 assistant 텍스트가 영어면(message_end) 다음 `tool_result`에
- *   결과 언어와 무관하게 KOREAN_DRIFT_NOTICE를 붙인다(같은 실행에서도 drift마다 1회).
+ *   결과 언어와 무관하게 KOREAN_DRIFT_NOTICE를 붙인다(같은 실행에서도 drift마다 1회). 같은 실행의 두 번째
+ *   drift부터는 repeatedDriftNotice를 결과 맨 앞에 붙이고 직전 영어 글을 인용한다(개수는 agent_start마다 초기화).
  * - 순수 판정은 replycheck.ts에 있고, 이 파일은 배선만 한다. 핸들러는 절대 던지지 않는다.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -32,6 +33,7 @@ import {
 	decideFollowup,
 	messageText,
 	needsKoreanRewrite,
+	repeatedDriftNotice,
 	settledTurn,
 	toolResultNeedsNotice,
 	userAskedOtherLanguage,
@@ -44,9 +46,14 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 	// drift 플래그는 다음 모델 요청이 시작되면(turn_start) 낡은 것으로 보고 지운다.
 	let noticed = false;
 	let drifted = false;
+	// 이번 실행에서 감지한 영어 글 수와 마지막 영어 글. 두 번째부터 알림을 결과 맨 앞에 둔다.
+	let driftCount = 0;
+	let lastDriftText = "";
 	pi.on("agent_start", () => {
 		noticed = false;
 		drifted = false;
+		driftCount = 0;
+		lastDriftText = "";
 	});
 	pi.on("turn_start", () => {
 		drifted = false;
@@ -54,8 +61,13 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 	pi.on("message_end", (event) => {
 		try {
 			if (isOrcaWorker()) return undefined;
-			if (event?.message?.role === "assistant" && needsKoreanRewrite(messageText(event.message))) {
-				drifted = true;
+			if (event?.message?.role === "assistant") {
+				const text = messageText(event.message);
+				if (needsKoreanRewrite(text)) {
+					drifted = true;
+					driftCount += 1;
+					lastDriftText = typeof text === "string" ? text : "";
+				}
 			}
 		} catch {
 			// Notification-only: ignore.
@@ -78,6 +90,9 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			const isDrift = drifted;
 			drifted = false;
 			const content = Array.isArray(event.content) ? event.content : [];
+			if (isDrift && driftCount >= 2) {
+				return { content: [{ type: "text" as const, text: repeatedDriftNotice(driftCount, lastDriftText) }, ...content] };
+			}
 			return { content: [...content, { type: "text" as const, text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] };
 		} catch {
 			return undefined;
