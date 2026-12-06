@@ -36,6 +36,7 @@ import { createChildState, createSlots } from "../extensions/xiegent-task/child-
 import { usageLine } from "../extensions/xiegent-task/render.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { tmpDir } from "./tmp.mjs";
+import { usageJson, usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 
 const real = (p) => fs.realpathSync(p);
 const MODEL = "agy/gemini-4-hydrogen-medium";
@@ -69,6 +70,7 @@ const LOG = ${JSON.stringify(log)};
 const SLEEPER = ${JSON.stringify(sleeper)};
 const B = ${JSON.stringify(behavior)};
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+${usageStart(path.join(dir, "usage.json"))}
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => { input += d; });
@@ -108,6 +110,7 @@ process.stdin.on("end", () => {
 	if (B.kind === "error") { out({ event: "result", result: { status: "ERROR", response: "", error: "model quota gone", usage: {} } }); process.exit(1); }
 	out({ event: "result", result: { status: "SUCCESS", response: B.response ?? "summary ok", duration_seconds: 2, num_turns: 1, usage: { input_tokens: 1200, output_tokens: 300, thinking_tokens: 50, cache_read_tokens: 800, total_tokens: 1550 } } });
 });
+${USAGE_END}
 `,
 	);
 	const readLog = () => (fs.existsSync(log) ? JSON.parse(fs.readFileSync(log, "utf8")) : undefined);
@@ -562,10 +565,12 @@ test("4-1 category multimodal에 공통 양식을 다 채우면 거절 없이 ag
 	const prevBrief = process.env.XIEGENT_BRIEF_GUARD;
 	process.env.XIEGENT_BRIEF_GUARD = "on";
 	const fake = fakeAgy({ kind: "success", response: "agy summary" });
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
 	process.env.XIEGENT_AGY_BIN = fake.bin;
 	try {
 		const overlay = structuredClone(shipped);
-		overlay.categories.multimodal.model = "agy/overlay-model-x";
+		// A Gemini name, so the /usage check (balanced spec R5) knows its group; the overlay still decides the model.
+		overlay.categories.multimodal.model = "agy/gemini-overlay-model-x";
 		overlay.retries = 0;
 		const h = await taskHarness(overlay);
 		fs.writeFileSync(path.join(h.cwd, "doc.pdf"), "%PDF fake");
@@ -573,20 +578,52 @@ test("4-1 category multimodal에 공통 양식을 다 채우면 거절 없이 ag
 		const child = res.details.children[0];
 		assert.equal(child.status, "completed", child.error);
 		assert.equal(child.output, "agy summary");
-		assert.equal(child.model, "agy/overlay-model-x");
+		assert.equal(child.model, "agy/gemini-overlay-model-x");
 		const rec = fake.readLog();
-		assert.equal(rec.argv[rec.argv.indexOf("--model") + 1], "overlay-model-x", "4-2: the personal overlay's model wins over the repository config");
+		assert.equal(rec.argv[rec.argv.indexOf("--model") + 1], "gemini-overlay-model-x", "4-2: the personal overlay's model wins over the repository config");
 		assert.deepEqual(rec.files, ["doc.pdf"]);
 		assert.deepEqual(h.piRuns(), [], "no pi child for a successful agy run");
 	} finally {
-		delete process.env.XIEGENT_AGY_BIN;
+		restoreAgyBin(prevAgyBin);
 		if (prevBrief === undefined) delete process.env.XIEGENT_BRIEF_GUARD;
 		else process.env.XIEGENT_BRIEF_GUARD = prevBrief;
 	}
 });
 
+test("BM5 task 경로(balanced spec R5): Gemini 그룹이 (0.249, 0.80)·(0.80, 0.249)면 multimodal Hydrogen은 호출 0회이고 다음 후보가 돈다; (0.25, 0.25)면 Hydrogen이 돈다", async () => {
+	process.env.XIEGENT_DIFFICULTY = "off";
+	const multimodal = { categories: { multimodal: { description: "pdf", model: "agy/gemini-4-hydrogen-medium", fallback: ["p/sonnet"], tools: ["read"] } }, retries: 0 };
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
+	try {
+		for (const gemini of [[0.249, 0.8], [0.8, 0.249]]) {
+			const fake = fakeAgy({ kind: "success", response: "hydrogen ran" });
+			fs.writeFileSync(path.join(path.dirname(fake.bin), "usage.json"), usageJson(gemini, [0.9, 0.9]));
+			process.env.XIEGENT_AGY_BIN = fake.bin;
+			const h = await taskHarness(multimodal);
+			const res = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+			const child = res.details.children[0];
+			assert.equal(fake.readLog(), undefined, `${gemini}: the Hydrogen model is never started`);
+			assert.equal(child.status, "completed", child.error);
+			assert.equal(child.output, "pi fallback summary");
+			assert.deepEqual(h.piRuns().map((r) => r.model), ["p/sonnet"], `${gemini}: the next candidate runs`);
+			assert.ok(child.items.some((i) => i.type === "text" && /agy-usage-low/.test(i.text)), JSON.stringify(child.items));
+		}
+		const fake = fakeAgy({ kind: "success", response: "hydrogen ran" });
+		fs.writeFileSync(path.join(path.dirname(fake.bin), "usage.json"), usageJson([0.25, 0.25]));
+		process.env.XIEGENT_AGY_BIN = fake.bin;
+		const h = await taskHarness(multimodal);
+		const res = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		assert.equal(res.details.children[0].output, "hydrogen ran");
+		assert.equal(fake.readLog().argv[fake.readLog().argv.indexOf("--model") + 1], "gemini-4-hydrogen-medium");
+		assert.deepEqual(h.piRuns(), []);
+	} finally {
+		restoreAgyBin(prevAgyBin);
+	}
+});
+
 test("3-4 task 경로: XIEGENT_AGY_BIN이 없는 경로면 'agy를 찾지 못함'을 남기고 pi 대체 모델로 끝난다", async () => {
 	process.env.XIEGENT_DIFFICULTY = "off";
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
 	process.env.XIEGENT_AGY_BIN = path.join(tmpDir("xg-agy-none-"), "missing-agy.exe");
 	try {
 		const h = await taskHarness({ categories: { multimodal: { description: "pdf", model: "agy/gemini-4-hydrogen-medium", fallback: ["p/sonnet"], tools: ["read"] } }, retries: 0 });
@@ -597,8 +634,39 @@ test("3-4 task 경로: XIEGENT_AGY_BIN이 없는 경로면 'agy를 찾지 못함
 		assert.deepEqual(h.piRuns().map((r) => r.model), ["p/sonnet"], "exactly one fallback pi child");
 		assert.ok(child.items.some((i) => i.type === "text" && i.text === AGY_NOT_FOUND), JSON.stringify(child.items));
 	} finally {
-		delete process.env.XIEGENT_AGY_BIN;
+		restoreAgyBin(prevAgyBin);
 	}
+});
+
+/** Puts XIEGENT_AGY_BIN back to the value before a test (hermetic-env's missing path): never unset, or the real agy runs. */
+function restoreAgyBin(prev) {
+	if (prev === undefined) delete process.env.XIEGENT_AGY_BIN;
+	else process.env.XIEGENT_AGY_BIN = prev;
+}
+
+// 2026-12-07: tests that reached an agy candidate outside a fake started the real agy.exe with the temp HOME, which left
+// a `--bg-updater` and a hung `--version` running per run and broke the temp-home removal with EPERM.
+test("hermetic preload: no test finds the real agy on PATH or under LOCALAPPDATA; a spawned child keeps the test's fake", () => {
+	const dir = tmpDir("xg-agy-path-");
+	const binName = process.platform === "win32" ? "agy.exe" : "agy";
+	const realLooking = path.join(dir, binName);
+	fs.writeFileSync(realLooking, "");
+	const withAgy = { ...process.env, PATH: dir + path.delimiter + (process.env.PATH ?? ""), LOCALAPPDATA: dir };
+	assert.equal(resolveAgyBin({ env: withAgy }), undefined, "the preload's missing XIEGENT_AGY_BIN means not found, PATH is not searched");
+	const { XIEGENT_AGY_BIN: _preloaded, ...bare } = withAgy;
+	assert.equal(resolveAgyBin({ env: bare })?.bin, realLooking, "control: without the preload value the agy on PATH is found");
+
+	const hermetic = new URL("./hermetic-env.mjs", import.meta.url).href;
+	const fixture = path.join(dir, "print-agy-bin.mjs");
+	fs.writeFileSync(fixture, "process.stdout.write(process.env.XIEGENT_AGY_BIN ?? '(unset)');\n");
+	const { XIEGENT_TEST_HERMETIC_ROOT: _root, ...topEnv } = process.env;
+	const top = execFileSync(process.execPath, ["--import", hermetic, fixture], { env: { ...topEnv, XIEGENT_AGY_BIN: realLooking }, encoding: "utf8" });
+	assert.notEqual(top, realLooking, "a test file process never keeps an inherited agy path");
+	assert.equal(fs.existsSync(top), false, `the preload value is a missing file: ${top}`);
+
+	const fake = path.join(dir, "fake-agy.mjs");
+	const nested = execFileSync(process.execPath, ["--import", hermetic, fixture], { env: { ...process.env, XIEGENT_AGY_BIN: fake }, encoding: "utf8" });
+	assert.equal(nested, fake, "a child node a test spawns keeps the test's fake");
 });
 
 // ---- review-fix regressions (findings 1, 2, 5) ----

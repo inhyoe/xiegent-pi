@@ -243,9 +243,9 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 	/** One line per limit handover or stop (index.ts writes it to the route log). */
 	note?: (line: string) => void;
 	/**
-	 * `<base>/<id>` when a model is on one of several accounts of the same company (subs-account.ts accountGroupOf), else
-	 * undefined. A non-limit failure moves to the next chain entry of the same group without using a retry (account rotation,
-	 * docs/specs/2026-12-05-subs-account-rotation-design.md Requirement 4). Absent: every move uses a retry, as before.
+	 * `<base>/<id>` when a model is on one of several accounts of the same company (the account hook's accountGroupOf), else
+	 * undefined. A non-limit failure moves to the next chain entry of the same group without using a retry (account
+	 * rotation). Absent: every move uses a retry, as before.
 	 */
 	accountGroup?: (model: string) => string | undefined;
 	/** Clock for model rest comparisons (default Date.now). */

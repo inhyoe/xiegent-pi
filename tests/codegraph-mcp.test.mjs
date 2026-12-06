@@ -1278,7 +1278,8 @@ test("Scenario 9-2: planner.md and reviewer.md keep frontmatter tools unchanged 
 	const reviewer = fs.readFileSync(path.join(repoRoot, "extensions", "xiegent-task", "agents", "reviewer.md"), "utf8").replace(/\r\n/g, "\n");
 
 	assert.equal(planner.split("\n")[3], "tools: read, grep, find, ls, write, edit");
-	assert.equal(reviewer.split("\n")[3], "tools: read, grep, find, ls, bash, edit");
+	// 2026-12-07 user decision (review in one round, the reviewer fixes what it finds): reviewer gained write.
+	assert.equal(reviewer.split("\n")[3], "tools: read, grep, find, ls, bash, edit, write");
 
 	const expectedGuidance =
 		"For where code is and how calls flow (who calls a function the change touches, which tests reach it), call `codegraph_explore` first when available (load it with `tool_search` if it is not listed; if `tool_search` is unavailable or returns no match, skip it); if it errors, times out, says there is no index, or the answer looks incomplete, continue with `grep`, `find`, and `read`. Cite only lines you read or that `codegraph_explore` returned verbatim.";

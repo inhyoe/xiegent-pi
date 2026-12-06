@@ -49,6 +49,8 @@ import { createRecaller } from "./recall.ts";
 import { clearRecall, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
 import { createReflector, toConversation } from "./reflect.ts";
+import { createIngester, type Ingester } from "./ingest.ts";
+import { buildIngestPrompt, parseIngestProposals, runIngest } from "./ingest-run.ts";
 import { createTidier, type TidyConfig, type Tidier } from "./tidy.ts";
 import { parseTidyProposals, runTidyModel } from "./tidy-run.ts";
 import {
@@ -70,13 +72,18 @@ import { type CsearchRunner, runCsearchSessionIndex, searchSessionsHybrid } from
 import {
 	appendWorklog,
 	applyBatch,
+	applyWikiBatch,
 	applyWrite,
+	commitRawFailed,
 	PROTECTED_RULES_LINE,
 	WORKLOG_TARGET_ERROR,
 	createNoteBodyCache,
 	fileHashes,
 	headCommit,
 	listNotes,
+	listPendingRaw,
+	listWikiIndexLines,
+	listWikiPages,
 	memoryForRole,
 	memoryHome,
 	mergeLegacyProjectByName,
@@ -88,12 +95,16 @@ import {
 	projectIdentityAsync,
 	type ProjectIdentity,
 	readNote,
+	readRawFile,
 	readRules,
+	readWikiFile,
+	readWikiLog,
 	readWorklog,
 	recentCommits,
 	relPath,
 	scopeDir,
 	searchNotes,
+	searchWikiAndRaw,
 	statNotes,
 	unmergedLegacyNotice,
 	waitForMemoryWrites,
@@ -106,6 +117,12 @@ import {
 	type WriteRequest,
 	type WriteResult,
 } from "./store.ts";
+import {
+	buildUnseenRawFailedNotice,
+	recordWikiNoticeSeen,
+	WIKI_NOTICE_SEEN_FILE,
+	wrapWikiText,
+} from "./wiki.ts";
 
 export { memoryForRole } from "./store.ts";
 
@@ -191,6 +208,7 @@ const RECALL_LOG = "recall-log.jsonl"; // next to the memory repo, never inside 
 const RECALL_LOG_MAX_BYTES = 1_000_000;
 const TIDY_LOG = "tidy-log.jsonl"; // same directory as the recall log, never inside the repo (the repo must stay clean)
 const REFLECTION_LOG = "reflection-log.jsonl"; // same directory as the tidy log, never inside the repo
+const WIKI_LOG = "wiki-log.jsonl"; // same directory as reflection-log.jsonl, never inside the repo
 /** Reflection and tidy model when xiegent-memory.json names none: the cheap tier (C3) of the role mapping, as config/xiegent-memory.json ships. */
 const DEFAULT_REFLECTION_MODEL = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 const LAST_TIDY_FILE = "xiegent-memory.last-tidy"; // inside <home>/.git, next to the lock file
@@ -319,6 +337,16 @@ export interface XiegentMemoryOptions {
 	env?: Record<string, string | undefined>;
 	/** How long session_shutdown waits for memory writes still running (default store.ts SHUTDOWN_WRITE_WAIT_MS). */
 	shutdownWriteWaitMs?: number;
+	/** Test seam: replaces the Reflection child runner. */
+	reflectionRunner?: (prompt: string, signal: AbortSignal) => Promise<string>;
+	/** Test seam: replaces the wiki ingest child runner. */
+	wikiRunner?: (prompt: string, signal: AbortSignal) => Promise<string>;
+	/** Test seam: fake clock (epoch ms) for wiki ingest timestamps and unsaved session ids. */
+	wikiNow?: () => number;
+	/** Test seam: overrides wiki ingest minConversationBytes (default 4096). */
+	wikiMinConversationBytes?: number;
+	/** Test seam: overrides wiki ingest everyToolCalls. */
+	wikiEveryToolCalls?: number;
 }
 
 export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptions = {}): void {
@@ -505,7 +533,9 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		{
 			buildPrompt: buildReflectionPrompt,
 			run: (prompt, signal) =>
-				runReflection(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
+				opts.reflectionRunner
+					? opts.reflectionRunner(prompt, signal)
+					: runReflection(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
 			parse: parseProposals,
 			mask: maskMemory,
 			readRules: (scope) => readRules(home, scope, cwdNow()),
@@ -618,6 +648,98 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			{ config: tidyConfig },
 		);
 	}
+	// ---- Wiki ingest (ai-docs): independent trigger, waits for Reflection and tidy, writes wiki pages (R3–R6, R9–R11)
+	const wikiCfg = (config.wiki ?? {}) as { enabled?: boolean; model?: string; thinking?: string; everyToolCalls?: number };
+	const wikiLogFile = path.join(path.dirname(home), WIKI_LOG);
+	const wikiNoticeSeenFile = path.join(path.dirname(home), WIKI_NOTICE_SEEN_FILE);
+	const wikiNow = opts.wikiNow ?? Date.now;
+	const wikiEnabled = wikiCfg.enabled !== false && !isOff("XIEGENT_WIKI", env);
+	const pad2 = (n: number): string => String(n).padStart(2, "0");
+	const sessionIdOf = (ctx: unknown, nowMs: number): string => {
+		try {
+			const sm = (ctx as { sessionManager?: { getSessionFile?: () => unknown } } | null | undefined)?.sessionManager;
+			const file = sm?.getSessionFile?.();
+			if (typeof file === "string" && file.trim() !== "") return path.basename(file.trim());
+		} catch {
+			/* fall back to unsaved session id */
+		}
+		const d = new Date(nowMs);
+		return `unsaved-${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+	};
+	let ingester: Ingester | undefined;
+	if (wikiEnabled) {
+		ingester = createIngester(
+			{
+				buildPrompt: buildIngestPrompt,
+				run: (prompt, signal) =>
+					opts.wikiRunner
+						? opts.wikiRunner(prompt, signal)
+						: runIngest(prompt, {
+								model: wikiCfg.model ?? reflCfg.model ?? DEFAULT_REFLECTION_MODEL,
+								thinking: wikiCfg.thinking ?? reflCfg.thinking ?? "medium",
+								signal,
+								cwd: cwdNow(),
+							}),
+				parse: parseIngestProposals,
+				mask: maskMemory,
+				listPages: () => {
+					const cwd = cwdNow();
+					return (["global", "project"] as Scope[]).flatMap((scope) => listWikiPages(home, scope, cwd));
+				},
+				listIndexLines: () => listWikiIndexLines(home, cwdNow()),
+				listPendingRaw: () => listPendingRaw(home, cwdNow()),
+				applyWikiBatch: (batchOpts) =>
+					applyWikiBatch(home, {
+						cwd: cwdNow(),
+						trigger: batchOpts.trigger,
+						proposals: batchOpts.proposals,
+						expect: batchOpts.expect,
+						raw: batchOpts.raw,
+						now: batchOpts.now,
+						lockWaitMs: 30_000,
+					}),
+				commitRawFailed: (failOpts) =>
+					commitRawFailed(home, {
+						scope: failOpts.scope,
+						cwd: cwdNow(),
+						rawStem: failOpts.rawStem,
+						reason: failOpts.reason,
+						now: failOpts.now,
+						lockWaitMs: 30_000,
+					}),
+				waitBeforeRun: async () => {
+					for (;;) {
+						if (reflector.running) {
+							await reflector.whenIdle();
+							await Promise.resolve();
+							continue;
+						}
+						if (tidier?.running) {
+							await tidier.whenIdle();
+							await Promise.resolve();
+							continue;
+						}
+						break;
+					}
+				},
+				notify: (line) => notifyLine?.(line),
+				appendLog: (line) => appendLogLine(wikiLogFile, line),
+				readLog: () => {
+					try {
+						return fs.readFileSync(wikiLogFile, "utf8");
+					} catch {
+						return "";
+					}
+				},
+				now: wikiNow,
+				home,
+			},
+			{
+				everyToolCalls: opts.wikiEveryToolCalls ?? wikiCfg.everyToolCalls ?? reflCfg.everyToolCalls ?? 25,
+				minConversationBytes: opts.wikiMinConversationBytes,
+			},
+		);
+	}
 	// ---- Recall: BM25 picks notes with no model, one Jev yes/no per note per session, the useful ones are announced (plans/memory.md, phase 3)
 	const recallCfg = (config.recall ?? {}) as { enabled?: boolean; threshold?: number };
 	let registry: any; // ctx.modelRegistry; Recall judges nothing without it
@@ -630,7 +752,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					{
 						listNotes: () => {
 							const cwd = cwdNow();
-							return (["global", "project"] as Scope[]).flatMap((scope) => {
+							const noteItems = (["global", "project"] as Scope[]).flatMap((scope) => {
 								const dir = notesDir(home, scope, cwd);
 								return listNotes(home, scope, cwd).map((n) => {
 									let body = "";
@@ -639,19 +761,45 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 									} catch {
 										/* unreadable note: rank by its description only */
 									}
-									return { scope, name: n.name, description: n.description, body };
+									return { scope, name: n.name, description: n.description, body, kind: "note" as const };
 								});
 							});
+							const wikiItems = (["global", "project"] as Scope[]).flatMap((scope) =>
+								listWikiPages(home, scope, cwd).map((p) => ({
+									scope,
+									name: `${p.folder}/${p.slug}.md`,
+									description: p.title,
+									summary: p.summary,
+									body: p.body,
+									kind: "wiki" as const,
+									external: p.trust === "external",
+								})),
+							);
+							return [...noteItems, ...wikiItems];
 						},
 						rank,
 						judge: async (note, context, signal) => {
 							if (!registry) return undefined;
 							const started = Date.now();
-							// Mask whole, then cut. The 3 s limit covers the whole provider chain.
+							const memBody =
+								note.kind === "wiki"
+									? `${note.description}\n${note.summary ?? ""}\n${note.body}`
+									: `${note.description}\n${note.body}`;
+							// Mask whole, then cut. Wiki pages also go through wrapWikiText so
+							// classifier models see the evidence label and XML-escaped boundary (R8).
+							const maskedMem = maskMemory(memBody).slice(0, RECALL_NOTE_CHARS);
+							const memoryField =
+								note.kind === "wiki"
+									? wrapWikiText(maskedMem, {
+											path: `${note.scope}/wiki/${note.name}`,
+											external: Boolean(note.external),
+										})
+									: maskedMem;
+							// The 3 s limit covers the whole provider chain.
 							const res = await classifyJev(
 								registry,
 								{
-									state: `${maskMemory(context).slice(0, RECALL_CONTEXT_CHARS)}\n\nmemory:\n${maskMemory(`${note.description}\n${note.body}`).slice(0, RECALL_NOTE_CHARS)}`,
+									state: `${maskMemory(context).slice(0, RECALL_CONTEXT_CHARS)}\n\nmemory:\n${memoryField}`,
 									questions: { useful: { type: "bool", instructions: RECALL_QUESTION } },
 								},
 								{ maxRetries: 0, timeoutMs: RECALL_TIMEOUT_MS, signal: AbortSignal.any([signal, AbortSignal.timeout(RECALL_TIMEOUT_MS)]) },
@@ -659,7 +807,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 							const p = res?.stopReason === "error" || res?.stopReason === "aborted" ? undefined : res?.answers?.useful?.probability;
 							logJudgment(path.join(path.dirname(home), RECALL_LOG), {
 								t: new Date().toISOString(),
-								note: `${note.scope}/notes/${note.name}`,
+								note: note.kind === "wiki" ? `${note.scope}/wiki/${note.name}` : `${note.scope}/notes/${note.name}`,
 								p: typeof p === "number" ? Math.round(p * 1000) / 1000 : null,
 								ms: Date.now() - started,
 								provider: res?.provider ?? null,
@@ -695,18 +843,21 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	});
 
 	pi.on("tool_execution_end", () => {
-		if (!isOrcaWorker(env)) reflector.onToolCall();
+		if (isOrcaWorker(env)) return;
+		reflector.onToolCall();
+		ingester?.onToolCall();
 	});
 	pi.on("agent_settled", (_event, ctx) => {
-		// Same lock, other direction: skip the automatic trigger while tidy is
-		// anywhere in its execute span. Nothing is lost: onSettled was never
-		// entered, so the tool-call count and the consumed marker stay as
-		// they are and the next settled retries.
-		if (isOrcaWorker(env) || tidier?.running) return;
-		reflector.onSettled(toConversation(ctx.sessionManager.getBranch()));
+		// Same lock, other direction: skip the automatic Reflection trigger while tidy is
+		// anywhere in its execute span. Ingest receives the event directly and waits for
+		// both Reflection and tidy before running (R3).
+		if (isOrcaWorker(env)) return;
+		const messages = toConversation(ctx.sessionManager.getBranch());
+		if (!tidier?.running) reflector.onSettled(messages);
+		ingester?.onSettled(messages, sessionIdOf(ctx, wikiNow()));
 	});
 	registerWorklogHook(pi, { home, env });
-	pi.on("session_before_compact", (event) => {
+	pi.on("session_before_compact", (event, ctx) => {
 		if (isOrcaWorker(env)) return;
 		// Capture the branch now, before compaction replaces it, then queue
 		// behind a tidy run instead of skipping: this is the last chance to
@@ -718,6 +869,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			while (tidier?.running) await tidier.whenIdle();
 			reflector.onBeforeCompact(messages);
 		})();
+		ingester?.onBeforeCompact(messages, sessionIdOf(ctx, wikiNow()));
 	});
 	pi.on("session_shutdown", async () => {
 		shutdowned = true;
@@ -727,6 +879,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		sessionIndexAbort?.abort();
 		sessionIndexAbort = undefined;
 		reflector.shutdown();
+		ingester?.shutdown();
 		tidier?.shutdown();
 		recaller?.shutdown();
 		notifyLine = undefined;
@@ -746,6 +899,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			const messages = toConversation(ctx.sessionManager.getBranch());
 			while (tidier?.running) await tidier.whenIdle();
 			await reflector.reflectNow(messages);
+			if (ingester) await ingester.ingestNow(messages, sessionIdOf(ctx, wikiNow()));
 		},
 	});
 
@@ -788,6 +942,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			[
 				{ label: "reflection", file: reflectionLogFile },
 				{ label: "tidy", file: tidyLogFile },
+				{ label: "wiki ingest", file: wikiLogFile },
 			],
 			failureNoticeSeenFile,
 		);
@@ -868,12 +1023,28 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					[
 						{ label: "reflection", file: reflectionLogFile },
 						{ label: "tidy", file: tidyLogFile },
+						{ label: "wiki ingest", file: wikiLogFile },
 					],
 					failureNoticeSeenFile,
 				);
 				failureNotice = unseenFailures.length > 0 ? unseenFailures.map((e) => e.line).join("\n") : undefined;
 			}
 			if (failureNotice) notices.push(failureNotice);
+			try {
+				const rawFailed = buildUnseenRawFailedNotice(
+					[
+						{ scope: "global", scopeKey: "global", logText: readWikiLog(home, "global", ctx.cwd) },
+						{ scope: "project", scopeKey: `projects/${projectId(ctx.cwd)}`, logText: readWikiLog(home, "project", ctx.cwd) },
+					],
+					wikiNoticeSeenFile,
+				);
+				if (rawFailed) {
+					notices.push(rawFailed.text);
+					recordWikiNoticeSeen(wikiNoticeSeenFile, rawFailed.keys);
+				}
+			} catch {
+				/* notice is best-effort */
+			}
 			try {
 				const propRead = readColabProposals(proposalsFile);
 				if (!propRead.corrupt) {
@@ -947,6 +1118,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			"For notes add, text is a description line followed by the body. Writes are secret-screened and rejected when they look like credentials.",
 			"target worklog (project scope): add appends one entry of finished work under a local-time heading in worklog/<YYYY-MM>.md; read and replace take worklog/<YYYY-MM>.md.",
 			'A worklog entry is four bullet lines in this order: "- 요청: …", "- 한 일: …", "- 결과: …", "- 남은 일: …".',
+			"사용자가 위키에 넣으라고 준 자료는 텍스트로 바꿔 raw/<이름>.md로 추가하고, 32 KB를 넘으면 <이름>-1.md, <이름>-2.md로 나눈다.",
 		].join("\n"),
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("add"), Type.Literal("replace"), Type.Literal("remove"), Type.Literal("read"), Type.Literal("search")]),
@@ -965,14 +1137,23 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			const text = params.text ?? "";
 			const old = params.old ?? "";
 			if (action === "search") {
-				const hits = searchNotes(home, text, ctx.cwd, scope ? [scope] : undefined);
+				const scopes = scope ? [scope] : undefined;
+				const noteHits = searchNotes(home, text, ctx.cwd, scopes);
+				const wikiHits = searchWikiAndRaw(home, text, ctx.cwd, scopes);
+				const parts: string[] = [
+					...noteHits.map((h) => `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`),
+					...wikiHits.map((h) =>
+						wrapWikiText(`- ${h.relPath} — ${h.title}\n  ${h.excerpt}`, {
+							path: h.relPath,
+							external: h.external,
+						}),
+					),
+				];
 				return {
 					content: [
 						{
 							type: "text",
-							text: hits.length
-								? hits.map((h) => `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`).join("\n")
-								: "No matching notes.",
+							text: parts.length > 0 ? parts.join("\n") : "No matching notes.",
 						},
 					],
 				};
@@ -1001,10 +1182,29 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					const items = parseRules(readRules(home, scope, ctx.cwd))[parsed.section];
 					return { content: [{ type: "text", text: items.length ? items.map(bullet).join("\n") : "(empty)" }] };
 				}
+				if (parsed.kind === "wiki" || parsed.kind === "wiki-index") {
+					const w = readWikiFile(home, scope, ctx.cwd, target);
+					return { content: [{ type: "text", text: wrapWikiText(maskMemory(w.text), { path: w.relPath, external: w.external }) }] };
+				}
+				if (parsed.kind === "raw") {
+					const r = readRawFile(home, scope, ctx.cwd, target);
+					return { content: [{ type: "text", text: wrapWikiText(maskMemory(r.text), { path: r.relPath, external: true }) }] };
+				}
 				return { content: [{ type: "text", text: readNote(home, scope, ctx.cwd, parsed.name) }] };
 			}
+			if (parsed.kind === "wiki" || parsed.kind === "wiki-index") {
+				throw new Error("xiegent-memory: wiki targets can only be written by wiki ingest");
+			}
 			if (!scope) throw new Error("xiegent-memory: a scope is required");
-			const writeReq: WriteRequest = { scope, target, action: action as Action, text, old, cwd: ctx.cwd };
+			const writeReq: WriteRequest = {
+				scope,
+				target,
+				action: action as Action,
+				text,
+				old,
+				cwd: ctx.cwd,
+				...(parsed.kind === "raw" ? { now: new Date(wikiNow()) } : {}),
+			};
 			let res: WriteResult;
 			let capNote: string | undefined;
 			let downgraded = 0;

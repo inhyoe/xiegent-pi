@@ -449,7 +449,8 @@ test("Scenario 2-2: unknown start or end fingerprint -> tier 2 (reviewer runs)",
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
+			// 2026-12-07 user decision: one review round, so the denominator is 1 (every "round 1/1" below).
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
 			assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 		} finally {
 			await sc.shutdown();
@@ -463,7 +464,7 @@ test("Scenario 2-2: unknown start or end fingerprint -> tier 2 (reviewer runs)",
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
 			assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 			assert.equal(sc.state.classifierCalls.length, 0, "unknown fingerprint is not a tier-1 candidate");
 		} finally {
@@ -513,7 +514,7 @@ test("Scenario 2-4: changed file is a guard/gate path -> tier 2 (reviewer runs)"
 		const res = await sc.run(backendTask());
 		const note = sc.noteFor(res.details.background[0]);
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(note.content.includes("CHECKS-ONLY"), false);
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 		assert.equal(sc.state.classifierCalls.length, 0, "a sensitive path is not a tier-1 candidate, so Jev is never asked");
@@ -529,7 +530,7 @@ test("Scenario 2-5: Jev returns null -> tier 2 (reviewer runs)", async () => {
 		const res = await sc.run(backendTask());
 		const note = sc.noteFor(res.details.background[0]);
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 		assert.equal(sc.state.classifierCalls.length, 1, "the candidate was classified once");
 	} finally {
@@ -545,7 +546,7 @@ test("Scenario 2-6: 41 changed lines or 3 changed files -> tier 2 (reviewer runs
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 			assert.equal(sc.reviewerSpawns().length, 1, "41 lines: reviewer ran");
 			assert.equal(sc.state.classifierCalls.length, 0, "over the line limit is not a candidate");
 		} finally {
@@ -558,7 +559,7 @@ test("Scenario 2-6: 41 changed lines or 3 changed files -> tier 2 (reviewer runs
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 			assert.equal(sc.reviewerSpawns().length, 1, "3 files: reviewer ran");
 		} finally {
 			await sc.shutdown();
@@ -601,7 +602,7 @@ test("Scenario 2-8: checks fail in tier 1 -> sent back to implementer, no re-dec
 		assert.ok(note);
 		assert.equal(sc.state.implPrompts.length, 2, "the failure was sent back to the implementer");
 		assert.ok(sc.state.implPrompts[1].includes("checks-failure"), "second implementer prompt carries the checks failure");
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/, "same round number, but now through the reviewer");
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "same round number, but now through the reviewer");
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran on the next run");
 		assert.equal(sc.state.classifierCalls.length, 1, "no second tier decision classified again");
 		assert.equal(sc.state.diffCalls.length, 1, "no second tier decision diffed again");
@@ -621,7 +622,7 @@ test("Scenario 2-9: checks rewrite a tracked fixture (post-checks fingerprint di
 		const res = await sc.run(backendTask());
 		const note = sc.noteFor(res.details.background[0]);
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(note.content.includes("CHECKS-ONLY"), false, "checks changed the tree, so no checks-only finish");
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 	} finally {
@@ -646,7 +647,7 @@ test("Scenario 2-10: same-cwd batch member that would fit tier 1 -> no tier 1, t
 		for (const id of [t1, t2]) {
 			const note = sc.noteFor(id);
 			assert.ok(note, `notification for ${id}`);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 			assert.equal(note.content.includes("CHECKS-ONLY"), false, "batch members never finish checks-only");
 		}
 		assert.equal(sc.reviewerSpawns().length, 2, "both loops ran their reviewer");
@@ -664,7 +665,7 @@ test("Scenario 2-11: diffTreeNames unavailable or numstat fails -> tier 2 (revie
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 			assert.equal(sc.reviewerSpawns().length, 1, "name diff failed: reviewer ran");
 			assert.equal(sc.state.classifierCalls.length, 0);
 		} finally {
@@ -677,7 +678,7 @@ test("Scenario 2-11: diffTreeNames unavailable or numstat fails -> tier 2 (revie
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 			assert.equal(sc.reviewerSpawns().length, 1, "numstat failed: reviewer ran");
 			assert.equal(sc.state.classifierCalls.length, 0);
 		} finally {
@@ -693,7 +694,7 @@ test("Scenario 2-12: changed file is binary (numstat -) -> tier 2 (reviewer runs
 		const res = await sc.run(backendTask());
 		const note = sc.noteFor(res.details.background[0]);
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 		assert.equal(sc.state.classifierCalls.length, 0, "a binary change is not a tier-1 candidate");
 	} finally {
@@ -829,7 +830,7 @@ test("fingerprint H1: one unknown at the post-relook compare is recomputed once 
 		const id = res.details.background[0];
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${id}"`));
 		assert.ok(note, "notification sent");
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(note.content.includes("ESCALATED"), false, "one transient unknown must not escalate as a tree change");
 		assert.equal(revPrompts, 2, "first PASS relooked on the FP_B compare, the relook PASS was then accepted");
 		assert.deepEqual(fingerprintCalls.slice(0, script.length), script);

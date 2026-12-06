@@ -29,7 +29,10 @@ const ASTRA = "gpt-6.2-astra";
 const SOL = "gpt-6.2-sol";
 const TERRA = "gpt-6.1-terra";
 const DEEPSEEK = "deepseek-v4.1-flash-fast";
-const KNOWN_MODEL_IDS = [OPUS, SONNET, FABLE, NEON, HYDROGEN, ASTRA, SOL, TERRA, DEEPSEEK];
+// Balanced spec 2026-12-06, Requirement 1: the agy paths of Opus and Sonnet are their own keys (one key, one pi.ref).
+const AGY_OPUS = "agy-claude-opus-5-5";
+const AGY_SONNET = "agy-claude-sonnet-5-5";
+const KNOWN_MODEL_IDS = [OPUS, SONNET, FABLE, NEON, HYDROGEN, ASTRA, SOL, TERRA, DEEPSEEK, AGY_OPUS, AGY_SONNET];
 
 const CLIS = ["claude", "codex", "agy", "pi"];
 const COMPANIES = ["anthropic", "openai", "google", "deepseek"];
@@ -41,13 +44,13 @@ const JEV = { rule: "jev" };
 const xhigh = { rule: "fixed", value: "xhigh" };
 const SPEC_1_1 = {
 	planner: { cli: ["claude", "codex"], hard: [OPUS, ASTRA], other: [SONNET, OPUS], effort: xhigh },
-	backend: { cli: ["claude", "codex"], hard: [OPUS, ASTRA], other: [SONNET, SOL], effort: JEV },
-	debugger: { cli: ["claude", "codex"], hard: [OPUS, ASTRA], other: [SONNET, SOL], effort: JEV },
-	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, FABLE, ASTRA, NEON, DEEPSEEK], other: [OPUS, FABLE, ASTRA, NEON, DEEPSEEK], effort: JEV },
+	backend: { cli: ["agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
+	debugger: { cli: ["agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
+	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK], other: [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK], effort: JEV },
 	verifier: { cli: "by-model", selection: "company-pair", hard: [OPUS, NEON, ASTRA, SOL], other: [OPUS, NEON, ASTRA, SOL], effort: JEV },
 	"security-reviewer": { cli: ["claude"], hard: [FABLE, OPUS], other: [FABLE, OPUS], effort: xhigh },
-	frontend: { cli: ["claude"], hard: [SONNET], other: [SONNET], effort: JEV },
-	designer: { cli: ["claude"], hard: [SONNET], other: [SONNET], effort: JEV },
+	frontend: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
+	designer: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
 	explore: { cli: ["pi", "claude"], hard: [DEEPSEEK, SONNET], other: [DEEPSEEK, SONNET], effort: JEV },
 	librarian: { cli: ["pi", "claude"], hard: [DEEPSEEK, SONNET], other: [DEEPSEEK, SONNET], effort: JEV },
 	devops: { cli: ["codex", "claude", "pi"], hard: [TERRA, SONNET, DEEPSEEK], other: [TERRA, SONNET, DEEPSEEK], effort: JEV },
@@ -143,12 +146,29 @@ test("R1.1 the table file exists and holds every role of spec 1-1 with CLI, hard
 	assert.deepEqual(rows, SPEC_1_1);
 });
 
-test("R1.2 the orders are exact: backend and debugger, hard and other (Opus > Astra; Sonnet > Sol)", () => {
+test("R1.2 the orders are exact: backend and debugger, hard and other (Astra > Max Opus > agy Opus; agy Neon > Max Sonnet > Sol)", () => {
 	const table = readTable();
-	assert.deepEqual(lookup(table, "backend", "hard").order, [OPUS, ASTRA]);
-	assert.deepEqual(lookup(table, "backend", "other").order, [SONNET, SOL]);
-	assert.deepEqual(lookup(table, "debugger", "hard").order, [OPUS, ASTRA]);
-	assert.deepEqual(lookup(table, "debugger", "other").order, [SONNET, SOL]);
+	assert.deepEqual(lookup(table, "backend", "hard").order, [ASTRA, OPUS, AGY_OPUS]);
+	assert.deepEqual(lookup(table, "backend", "other").order, [NEON, SONNET, SOL]);
+	assert.deepEqual(lookup(table, "debugger", "hard").order, [ASTRA, OPUS, AGY_OPUS]);
+	assert.deepEqual(lookup(table, "debugger", "other").order, [NEON, SONNET, SOL]);
+	// agy Sonnet is not in the usual order: it is inserted only after a Max Sonnet 429 (role-routing.test.mjs).
+	assert.ok(!lookup(table, "backend", "other").order.includes(AGY_SONNET));
+});
+
+test("R1.2b balanced spec R1 model contract: canonicalModel and pi.effortByUse (write, review, default) of agy Opus, agy Sonnet and Neon", () => {
+	const { models } = readTable();
+	assert.deepEqual(
+		[AGY_OPUS, AGY_SONNET, NEON].map((id) => [id, models[id].label, models[id].cli, models[id].company, models[id].canonicalModel, models[id].pi.ref, models[id].pi.canEdit, models[id].pi.effortByUse]),
+		[
+			[AGY_OPUS, "Opus 5.5 (agy)", "agy", "anthropic", OPUS, "agy/claude-opus-5-5", true, { write: "high", review: "high", default: "high" }],
+			[AGY_SONNET, "Sonnet 5.5 (agy)", "agy", "anthropic", SONNET, "agy/claude-sonnet-5-5", true, { write: "high", review: "high", default: "high" }],
+			[NEON, "Neon", "agy", "google", NEON, "agy/gemini-4-neon", true, { write: "medium", review: "xhigh", default: "xhigh" }],
+		],
+	);
+	// The Max entries keep their refs: the agy paths are added, not swapped in.
+	assert.equal(models[OPUS].pi.ref, "anthropic/claude-opus-5-5");
+	assert.equal(models[SONNET].pi.ref, "anthropic/claude-sonnet-5-5");
 });
 
 test("R1.3 spec 1-3: ten task types, each with the spec's first candidate and an avoid note", () => {
@@ -159,8 +179,9 @@ test("R1.3 spec 1-3: ten task types, each with the spec's first candidate and an
 		assert.ok(typeof type.avoid === "string" && type.avoid.length > 0, `${type.key} has an avoid note`);
 	}
 	assert.equal(new Set(table.taskTypes.map((t) => t.key)).size, table.taskTypes.length, "task type keys are unique");
-	// 1-3 says the 1-2 order is only the default when no task type fits: the debugger "other" row starts where 1-2 starts.
-	assert.equal(lookup(table, "debugger", "other").first, table.taskTypes.find((t) => t.key === "ordinary-cause-finding").first);
+	// Balanced spec R1: an ordinary debugger starts on Neon; the taskTypes record (not used for routing) keeps its spec 1-3 first.
+	assert.equal(lookup(table, "debugger", "other").first, NEON);
+	assert.equal(table.taskTypes.find((t) => t.key === "ordinary-cause-finding").first, SONNET);
 });
 
 test("R1.4 spec 1-3 handoff rules: next in order on a company limit, account problem or error before edit; no company switch after a commit", () => {
@@ -174,18 +195,18 @@ test("R1.4 spec 1-3 handoff rules: next in order on a company limit, account pro
 
 // --- Requirement 2: the scenarios of spec Requirement 1-A come out of a table lookup ---
 
-test("R2.1 backend hard: first candidate is Opus (claude)", () => {
+test("R2.1 backend hard: first candidate is Astra (codex)", () => {
 	const table = readTable();
 	const got = lookup(table, "backend", "hard");
-	assert.equal(got.first, OPUS);
-	assert.equal(table.models[got.first].cli, "claude");
+	assert.equal(got.first, ASTRA);
+	assert.equal(table.models[got.first].cli, "codex");
 });
 
-test("R2.2 backend not hard: first candidate is Sonnet (claude)", () => {
+test("R2.2 backend not hard: first candidate is Neon (agy)", () => {
 	const table = readTable();
 	const got = lookup(table, "backend", "other");
-	assert.equal(got.first, SONNET);
-	assert.equal(table.models[got.first].cli, "claude");
+	assert.equal(got.first, NEON);
+	assert.equal(table.models[got.first].cli, "agy");
 });
 
 test("R2.3 planner: Opus > Astra when hard, Sonnet > Opus otherwise, effort fixed at xhigh in both stages", () => {
@@ -224,24 +245,30 @@ test("R2.5 security-reviewer: Fable 5.2 first, Opus as the replacement, effort x
 
 test("R2.6 reviewer (upper models and DeepSeek, quality-first Requirement 4) and verifier (spec section 2) are company pairs, so no single first candidate is named", () => {
 	const table = readTable();
-	for (const [role, want] of [["reviewer", [OPUS, FABLE, ASTRA, NEON, DEEPSEEK]], ["verifier", [OPUS, NEON, ASTRA, SOL]]]) {
+	for (const [role, want] of [["reviewer", [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK]], ["verifier", [OPUS, NEON, ASTRA, SOL]]]) {
 		const got = lookup(table, role, "hard");
 		assert.equal(got.first, undefined, `${role} has no fixed first candidate`);
 		assert.deepEqual([...got.order].sort(), [...want].sort());
 	}
 });
 
-test("R2.7 spec 4-A: agy is read-only in pi and no longer in backend's order, so backend resolves to Opus (hard) and Sonnet (other) either way", () => {
+test("R2.7 balanced spec R1-R2: Neon can write when isolation allows it (canEdit is a capability); a read-only agy model stays out of a writing child", () => {
 	const table = readTable();
-	assert.equal(lookup(table, "backend", "hard").first, OPUS, "the Orca worker starts with Opus too");
+	assert.equal(lookup(table, "backend", "hard").first, ASTRA, "the Orca worker starts with Astra too");
+	// The shipped table names no pi model for OpenAI (#194): there a pi child starts on Max Opus. An owner's table that adds
+	// the OpenAI refs (~/.pi/agent/role-model-table.json) starts it on Astra, as the Orca worker does.
 	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: true }), OPUS);
 	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: false }), OPUS);
-	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), SONNET);
+	const owner = clone(table);
+	for (const [id, m] of Object.entries(owner.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
+	assert.equal(firstForPiChild(owner, "backend", "hard", { needsEdit: true }), ASTRA);
+	assert.equal(firstForPiChild(owner, "backend", "hard", { needsEdit: false }), ASTRA);
+	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), NEON);
 	// A test table with a read-only (agy) model first: a writing child must pass over it, a reading one may take it.
 	const readOnlyFirst = clone(table);
-	readOnlyFirst.roles.backend.hard = [NEON, OPUS];
+	readOnlyFirst.roles.backend.hard = [HYDROGEN, OPUS];
 	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: true }), OPUS);
-	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: false }), NEON);
+	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: false }), HYDROGEN);
 });
 
 // --- Requirement 3: real ids, checked against a second source where the repository has one ---
@@ -268,9 +295,13 @@ test("R3.2 pi refs of Anthropic and DeepSeek models are ids config/xiegent-task.
 		if (model.company === "openai") continue; // no pi model in the shipped table (R3.3)
 		const ref = model.pi.ref;
 		if (ref.startsWith("anthropic/") || ref.startsWith("commandcode/")) assert.ok(configured.has(ref), `${id}: ${ref} is not a model id in config/xiegent-task.json`);
-		if (ref.startsWith("agy/")) {
+		if (ref.startsWith("agy/") && model.canonicalModel !== undefined && model.canonicalModel !== id) {
+			// agy Claude: not in the shipped categories (writing is a personal overlay only); its ref is agy/<canonical model>.
+			assert.equal(ref, `agy/${model.canonicalModel}`, `${id}: agy Claude ref`);
+			assert.equal(model.pi.canEdit, true, `${id}: an R2 write path`);
+		} else if (ref.startsWith("agy/")) {
 			assert.ok(agyConfigured.some((m) => m.startsWith(`${ref}-`)), `${id}: no agy/ category in config/xiegent-task.json starts with ${ref}-`);
-			assert.equal(model.pi.canEdit, false, `${id}: agy runs headless and read-only in pi`);
+			assert.equal(model.pi.canEdit, id === NEON, `${id}: only Neon of the shipped agy models is an R2 write path`);
 		} else assert.equal(model.pi.canEdit, true, `${id}: a pi child on this model can edit`);
 	}
 	// The shipped table gives the OpenAI ids no pi model (an owner's ~/.pi/agent/role-model-table.json can): pi skips them as not-in-table.
@@ -290,6 +321,8 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config
 		[SOL]: "codex",
 		[TERRA]: "codex",
 		[DEEPSEEK]: "pi",
+		[AGY_OPUS]: "agy",
+		[AGY_SONNET]: "agy",
 	});
 	// Exact pi.ref per model (Anthropic/DeepSeek/agy from config/xiegent-task.json, OpenAI from spec 1-2): pin all nine so swapping two valid ids fails.
 	const piRefs = Object.fromEntries(Object.entries(table.models).map(([id, m]) => [id, m.pi?.ref]));
@@ -303,6 +336,8 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config
 		[SOL]: undefined,
 		[TERRA]: undefined,
 		[DEEPSEEK]: "commandcode/deepseek/deepseek-v4.1-flash-fast",
+		[AGY_OPUS]: "agy/claude-opus-5-5",
+		[AGY_SONNET]: "agy/claude-sonnet-5-5",
 	});
 });
 
@@ -382,7 +417,7 @@ test("B5 other broken tables: a dropped role, an extra role, a model on the wron
 
 	// The company of each model is what spec section 2 pairs on: pin it.
 	const companies = Object.fromEntries(Object.entries(readTable().models).map(([id, m]) => [id, m.company]));
-	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek" });
+	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek", [AGY_OPUS]: "anthropic", [AGY_SONNET]: "anthropic" });
 });
 
 // --- Requirement 4: the 11-19 "no GPT" decision text is gone (spec 4: the table, not a ban, decides) ---

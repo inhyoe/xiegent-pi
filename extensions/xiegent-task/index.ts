@@ -45,12 +45,13 @@ import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { companyOfRef, HARD_TURN_ROLES, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
+import { companyOfRef, HARD_TURN_ROLES, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
 import { createRetrier, gitHasNewCommits, gitHeadOf, modelKnown, unknownConfiguredModels } from "./retry.ts";
-import { agyModelName, isAgyModel, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead } from "./agy-child.ts";
+import { AGY_SETTINGS_JSON, agyModelName, isAgyModel, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
 import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
@@ -402,9 +403,10 @@ export function parseAgentFile(file: string): AgentDef | undefined {
 	}
 	if (!fm.name || !fm.description) return undefined;
 	let tools = (fm.tools ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-	// `edit-limit: small` grants small edits; any other value (an empty one too) takes edit and write away. No key: unchanged.
+	// `edit-limit: small` (name kept) marks a role whose edit and write exist only while RO mode is off (the reviewer, which
+	// fixes what it finds in any file since 2026-12-07); any other value (an empty one too) takes edit and write away. No key: unchanged.
 	const editLimit = fm["edit-limit"] === "small" ? "small" : undefined;
-	if ("edit-limit" in fm) tools = editLimit ? tools.filter((t) => t !== "write") : tools.filter((t) => t !== "edit" && t !== "write");
+	if ("edit-limit" in fm && !editLimit) tools = tools.filter((t) => t !== "edit" && t !== "write");
 	// `rules: implement|report` picks the shared rule blocks; any other string (and no key) means TEAM only.
 	const rules = fm.rules === "implement" ? "implement" : fm.rules === "report" ? "report" : undefined;
 	return { name: fm.name, description: fm.description, tools, prompt: m[2].trim().replaceAll("{{XIEGENT_SKILLS}}", xiegentSkillsDir()), gitWrite: fm.git === "write", finalFormat: fm["final-format"] || undefined, finalHint: fm["final-format-hint"] || undefined, editLimit, rules };
@@ -1412,27 +1414,102 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		startResumedRun(implTask, resumedSpec);
 		return "ok";
 	};
+	/** True for a ref that runs the same maker model as `impl` on any path or account (Max Opus and agy Opus are one model). */
+	const sameMakerAs = (impl: string | undefined): ((ref: string) => boolean) => {
+		const t = loadTable();
+		const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+		return (ref) => impl !== undefined && t.ok && sameModel(t.table, ref, impl, accounts);
+	};
+	/**
+	 * Requirement 5 for the auto review: the /usage skip reason of each agy candidate the pick lists before its first model that
+	 * is not agy (the ones that would run first). No agy executable, or a spec without candidates: nothing is skipped here.
+	 */
+	const leadingAgySkips = async (spec: ChildSpec): Promise<Map<string, string>> => {
+		const skips = new Map<string, string>();
+		const inv = resolveAgyBin({ env: baseEnv });
+		if (!inv) return skips;
+		const leading: string[] = [];
+		for (const c of spec.limitRoute?.candidates ?? []) {
+			if (!isAgyModel(c.model)) break;
+			leading.push(c.model);
+		}
+		const answers = await Promise.all(
+			leading.map(async (model) => {
+				const modelName = agyModelName(model);
+				return modelName ? probeAgyUsage({ command: inv.command, prefix: inv.prefix, bin: inv.bin, modelName, settingsJson: AGY_SETTINGS_JSON, env: baseEnv, depth: taskDepth(baseEnv) }) : undefined;
+			}),
+		);
+		for (const [i, why] of answers.entries()) {
+			if (why) skips.set(leading[i], why);
+		}
+		return skips;
+	};
 	/** The auto reviewer's spec; undefined when no upper model can review the implementation (never the configured Sonnet). */
-	const buildReviewerSpec = (loop: AutoReviewLoopRecord, prompt: string): ChildSpec | undefined => {
+	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string): Promise<ChildSpec | undefined> => {
 		const implTask = tasks.get(loop.implId);
 		const label = `auto-review: ${implTask?.state.label ?? loop.implId}`;
 		let spec: ChildSpec;
 		if (agents.has("reviewer")) {
 			// impl_model: in pi alone the paired reviewer runs on another company than the implementer (spec 2-1); elsewhere ignored.
-			// Auto-review prompts require reading the repository directly (only git diff --stat is relayed), so blind empty-folder agy models are excluded here.
-			try {
-				spec = buildSpecs(
-					{ description: label, prompt, subagent_type: "reviewer", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}) },
-					callCtx ?? { cwd: loop.cwd },
-					loop.cwd,
-					{ allowAgyReview: false },
-				)[0];
-			} catch (e) {
+			// Auto-review prompts require reading the repository directly (only git diff --stat is relayed): an agy reviewer runs
+			// read-only in the repository folder (balanced spec 2026-12-06, Requirement 4; agy-child.ts runAgyChild).
+			// The second reviewer's re-check (loop.recheckOf) asks for a verifier: a third company, different from the first reviewer
+			// too; when the table has none it falls back to a plain reviewer in a fresh session.
+			const ctx = callCtx ?? { cwd: loop.cwd };
+			const build = async (verifierOf?: string): Promise<ChildSpec> => {
+				const item: Item = { description: label, prompt, subagent_type: "reviewer", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}), ...(verifierOf && implTask?.state.model ? { reviewer_model: verifierOf } : {}) };
+				// Requirement 5: the agy candidates the pick would try first check their /usage now (a silent first pick finds them), so
+				// the logged route, the first model and the end reason name what really runs; each agy candidate still checks again at run time.
+				const agySkip = await leadingAgySkips(buildSpecs(item, ctx, loop.cwd, { dry: true, lastResort: true })[0]);
+				return buildSpecs(item, ctx, loop.cwd, { agySkip, lastResort: true })[0];
+			};
+			const noReviewer = (e: unknown): string | undefined => {
 				const message = e instanceof Error ? e.message : String(e);
 				if (!message.startsWith(NO_REVIEWER)) throw e;
-				logRoute(`auto-review: ${message}`);
-				return undefined;
+				return message;
+			};
+			try {
+				spec = await build(loop.recheckOf || undefined);
+			} catch (e) {
+				const message = noReviewer(e);
+				if (!loop.recheckOf) {
+					logRoute(`auto-review: ${message}`);
+					return undefined;
+				}
+				logRoute(`auto-review: no verifier for the re-check (${message}); a fresh reviewer session re-checks instead`);
+				try {
+					spec = await build();
+				} catch (e2) {
+					logRoute(`auto-review: ${noReviewer(e2)}`);
+					return undefined;
+				}
 			}
+			if (loop.recheckOf && spec.model) {
+				// 2026-12-07: the first reviewer fixed these files, so another model re-checks them whenever one can run: the fixer
+				// leaves the verifier's chain, and when nothing else is left a fresh reviewer is tried without it. Only when no
+				// other model can run at all (one configured reviewer model) does a fresh, read-only session of it re-check (독립성 낮음).
+				const fixer = loop.recheckOf;
+				const key = (id: string): string => id.slice(id.lastIndexOf("/") + 1).toLowerCase();
+				const fixerMaker = sameMakerAs(fixer);
+				const withoutFixer = (s: ChildSpec): string[] =>
+					excludeImplementerModel([s.model, ...(s.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== ""), implTask?.state.model, sameMakerAs(implTask?.state.model)).filter(
+						(m) => key(m) !== key(fixer) && !fixerMaker(m),
+					);
+				let chain = withoutFixer(spec);
+				if (chain.length === 0) {
+					let fresh: ChildSpec | undefined;
+					try {
+						fresh = await build();
+					} catch (e) {
+						noReviewer(e);
+					}
+					chain = fresh ? withoutFixer(fresh) : [];
+					if (fresh && chain.length > 0) spec = fresh;
+				}
+				if (chain.length === 0) logRoute(`auto-review: re-check on ${fixer} in a fresh read-only session; 독립성 낮음: no other reviewer model can run`);
+				else spec = { ...spec, model: chain[0], fallback: chain.slice(1) };
+			}
+
 		} else {
 			spec = {
 				label,
@@ -1448,19 +1525,30 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			};
 		}
 		if (spec.model) {
-			const chain = excludeImplementerModel([spec.model, ...(spec.fallback ?? [])].filter(Boolean), implTask?.state.model);
+			const chain = excludeImplementerModel([spec.model, ...(spec.fallback ?? [])].filter(Boolean), implTask?.state.model, sameMakerAs(implTask?.state.model));
 			spec = { ...spec, model: chain[0], fallback: chain.slice(1) };
 		}
+		// The first reviewer keeps the edit and write buildSpecs gave it (none while RO mode is on) and fixes what it finds
+		// (2026-12-07). The second reviewer's re-check is read-only: a second round of edits would go unreviewed.
+		const recheck = loop.recheckOf !== undefined;
 		return {
 			...spec,
-			editLimit: undefined,
-			tools: spec.tools.filter((t) => t !== "edit" && t !== "write"),
+			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : {}),
 			files: undefined,
 		};
 	};
 	/** Reviewer task id -> the implementation model it was chosen for (a later round re-picks once that model changes). */
 	const reviewerChosenFor = new Map<string, string>();
 	/** True when a reviewer on `reviewer` would review `impl`: the same model on any account, or the same company. */
+	/** True when the implementation moved to a model of another company than the one its reviewer was chosen for. */
+	const implCompanyMoved = (from: string | undefined, to: string): boolean => {
+		const t = loadTable();
+		if (!t.ok) return false;
+		const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+		const a = companyOfRef(t.table, from, accounts);
+		const b = companyOfRef(t.table, to, accounts);
+		return a !== undefined && b !== undefined && a !== b;
+	};
 	const reviewSideClash = (reviewer: string | undefined, impl: string | undefined): boolean => {
 		if (!reviewer || !impl) return false;
 		const idOf = (r: string) => r.slice(r.lastIndexOf("/") + 1).toLowerCase();
@@ -1479,7 +1567,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	): Promise<boolean> => {
 		const o = owner();
 		if (!loop.revId) {
-			const baseSpec = buildReviewerSpec(loop, prompt);
+			const baseSpec = await buildReviewerSpec(loop, prompt);
+			// The /usage answers took time: a loop cancelled meanwhile registers no reviewer.
+			if (isStaleLoop(loop, g)) return false;
 			if (!baseSpec) {
 				// No reviewer can run: end the loop now with the reason, so the result is delivered instead of waiting 45 minutes.
 				await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
@@ -1517,7 +1607,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// for the model the implementation now runs on, reviews this round in a fresh session (Requirement 4).
 		const implNow = tasks.get(loop.implId)?.state.model;
 		const chosenFor = reviewerChosenFor.get(loop.revId);
-		const replaceReviewer = routesByTable() && implNow !== undefined && implNow !== chosenFor && reviewSideClash(revTask.state.model, implNow);
+		// Balanced spec R1: the next round's pair is decided again by the implementation's company, so a move to another
+		// company (Astra -> Max Opus) also picks a new reviewer, even when the old one does not clash with it.
+		const replaceReviewer = routesByTable() && implNow !== undefined && implNow !== chosenFor && (reviewSideClash(revTask.state.model, implNow) || implCompanyMoved(chosenFor, implNow));
 		if (replaceReviewer) {
 			logRoute(`auto-review: the implementation now runs on ${maskModel(implNow)}; reviewer ${maskModel(revTask.state.model)} is replaced for this round`);
 			loop.revSpec = undefined;
@@ -1538,7 +1630,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const key = loop.revResumeKey ?? revTask.state.resumeKey;
 		const rec = !replaceReviewer && key && sessionStore ? sessionStore.get(key) : undefined;
 		const file = rec && sessionStore ? sessionStore.fileFor(rec.sessionId) : undefined;
-		const base = loop.revSpec ?? buildReviewerSpec(loop, prompt);
+		const base = loop.revSpec ?? (await buildReviewerSpec(loop, prompt));
+		if (isStaleLoop(loop, g)) return false;
 		if (!base) {
 			await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 			return false;
@@ -1614,10 +1707,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 */
 	const withoutImplModel = (spec: ChildSpec, impl: string | undefined): ChildSpec => {
 		if (!impl) return spec;
-		const chain = excludeImplementerModel([spec.model, ...(spec.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== ""), impl);
+		// The same maker model on another path counts too (balanced spec R1: Max Opus and agy Opus are one model).
+		const t = loadTable();
+		const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+		const exclude = (list: string[]): string[] => {
+			const byKey = excludeImplementerModel(list, impl);
+			const byModel = t.ok ? byKey.filter((m) => !sameModel(t.table, m, impl, accounts)) : byKey;
+			return byModel.length > 0 ? byModel : byKey;
+		};
+		const chain = exclude([spec.model, ...(spec.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== ""));
 		const lr = spec.limitRoute;
 		const keep = (list: Array<{ model: string; company?: string; low?: boolean }>) => {
-			const kept = excludeImplementerModel(list.map((c) => c.model), impl);
+			const kept = exclude(list.map((c) => c.model));
 			return list.filter((c) => kept.includes(c.model));
 		};
 		return {
@@ -1633,6 +1734,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		now: nowFn,
 		sendToImplementer,
 		sendToReviewer,
+		note: (line) => logRoute(line),
 		git: {
 			computeTreeFingerprintRetry: computeTreeFingerprintRetryFn,
 			runGitSummary: runGitSummaryFn,
@@ -2175,18 +2277,28 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const { __route: _dropped, ...clean } = spec as any;
 		return clean as ChildSpec;
 	};
-	/** True for `<account>/<id>` a child may run on as a subscription: pi knows it, it has a login, and that login is OAuth (not an API key). */
-	const subscriptionUsable = (ref: string): boolean => {
-		if (!registry || typeof registry.find !== "function" || typeof registry.hasConfiguredAuth !== "function" || typeof registry.isUsingOAuth !== "function") return false;
+	/**
+	 * Why `<account>/<id>` cannot run as a subscription, undefined when it can: pi knows it (else `unknown-model`), it has
+	 * a login (`no-login`), and that login is OAuth, not an API key (`no-subscription`). A throwing registry gives
+	 * `error <name>` (the name only: a message may quote a path or a key).
+	 */
+	const subscriptionBlock = (ref: string): string | undefined => {
+		if (!registry || typeof registry.find !== "function" || typeof registry.hasConfiguredAuth !== "function" || typeof registry.isUsingOAuth !== "function") return "no-registry";
 		const i = ref.indexOf("/");
-		if (i <= 0 || i === ref.length - 1) return false;
+		if (i <= 0 || i === ref.length - 1) return "unknown-model";
 		try {
 			const m = registry.find(ref.slice(0, i), ref.slice(i + 1));
-			return !!m && registry.hasConfiguredAuth(m) === true && registry.isUsingOAuth(m) === true;
-		} catch {
-			return false;
+			if (!m) return "unknown-model";
+			if (registry.hasConfiguredAuth(m) !== true) return "no-login";
+			if (registry.isUsingOAuth(m) !== true) return "no-subscription";
+			return undefined;
+		} catch (e) {
+			const name = e instanceof Error && /^[A-Za-z]{1,40}$/.test(e.name) ? e.name : "unknown";
+			return `error ${name}`;
 		}
 	};
+	/** True for `<account>/<id>` a child may run on as a subscription (subscriptionBlock finds nothing against it). */
+	const subscriptionUsable = (ref: string): boolean => subscriptionBlock(ref) === undefined;
 	/** The session file a spec runs: the resumed file, or the new session's file; undefined without a session store. */
 	const sessionFileOf = (spec: ChildSpec): string | undefined => {
 		const s = spec.session;
@@ -2276,14 +2388,42 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		try {
 			// An `agy/` head of the chain runs headless agy first and moves to the next model once per failed attempt;
 			// a chain without one goes to the retrier exactly as before.
-			return await runAgyChain(
+			// agyNote: an agy candidate skipped by its /usage check says why in the route log (Requirement 5), never on stderr.
+			// The route shown and the route log follow what really runs: when the retry names the model after a skipped agy candidate
+			// (it queues the child on it), that model, its company and 독립성 낮음 are recorded with the skip reason; none left says so.
+			let skipped: string | undefined;
+			const record = (text: string): void => {
+				const shown = redactText(text);
+				logRoute(`role-model ${routed.limitRoute?.role ?? "child"}: ${shown}`);
+				state.route = state.route ? `${state.route} · ${shown}` : shown;
+			};
+			const notify = (): void => {
+				if (skipped !== undefined && state.status === "queued") {
+					const cand = routed.limitRoute?.candidates.find((c) => maskModel(c.model) === state.model);
+					const text = `${skipped}; running ${state.model}${cand?.company ? ` (${cand.company})` : ""}${cand?.low ? " (독립성 낮음)" : ""}`;
+					skipped = undefined;
+					record(text);
+				}
+				onChange();
+			};
+			const childOpts: AgyRunOpts = {
+				modelRules,
+				...opts,
+				agyNote: (line) => {
+					logRoute(line);
+					skipped = line;
+				},
+			};
+			const result = await runAgyChain(
 				routed,
 				state,
 				signal,
-				onChange,
-				(s) => runAgyChild(s, state, maxConcurrent, signal, onChange, { modelRules, ...opts }),
-				(s) => retrier.runWithRetry(s, state, maxConcurrent, retries, signal, onChange, { modelRules, ...opts }),
+				notify,
+				(s) => runAgyChild(s, state, maxConcurrent, signal, notify, childOpts),
+				(s) => retrier.runWithRetry(s, state, maxConcurrent, retries, signal, notify, childOpts),
 			);
+			if (skipped !== undefined) record(`${skipped}; no other model could run`);
+			return result;
 		} finally {
 			pinAccount(routed, state);
 		}
@@ -2357,18 +2497,26 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const baseSlash = ref.indexOf("/");
 		if (baseSlash <= 0 || baseSlash >= ref.length - 1) return "unknown-model";
 		const baseProvider = ref.slice(0, baseSlash);
+		// A company with accounts: each account's own reason goes after the skip reason, so the route log says which check
+		// failed (2026-12-07: Astra skipped as plain `unknown-model` 20 minutes after it ran on an account). The assignment
+		// itself does not change.
+		let detail = "";
 		if (!isOff(FOLLOW_SUBS_ENV, baseEnv)) {
 			const id = ref.slice(baseSlash + 1);
 			const list = accountsOf(baseProvider, accounts);
-			if (list.length > 1 && list.some((a) => subscriptionUsable(`${a}/${id}`))) return undefined;
+			if (list.length > 1) {
+				const blocks = list.map((a) => [a, subscriptionBlock(`${a}/${id}`)] as const);
+				if (blocks.some(([, b]) => b === undefined)) return undefined;
+				detail = ` (no usable account: ${blocks.map(([a, b]) => `${a} ${b}`).join(", ")})`;
+			}
 		}
 		const effective = resolveSubsRef(ref, accounts);
 		const i = effective.indexOf("/");
 		const m = i > 0 && i < effective.length - 1 ? registry.find(effective.slice(0, i), effective.slice(i + 1)) : undefined;
-		if (!m) return "unknown-model";
-		if (!registry.hasConfiguredAuth(m)) return "no-login";
+		if (!m) return `unknown-model${detail}`;
+		if (!registry.hasConfiguredAuth(m)) return `no-login${detail}`;
 		if (oauthOnly(baseProvider) && (typeof registry.isUsingOAuth !== "function" || !registry.isUsingOAuth(m))) {
-			return "no-subscription";
+			return `no-subscription${detail}`;
 		}
 		return undefined;
 	};
@@ -2411,7 +2559,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
 	/** null: a reviewer the table routes found no usable model (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
-	const routeReview = (item: Item, opts?: { allowAgy?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
+	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
 		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
 		if (stage === "verifier" && (typeof item.impl_model !== "string" || !item.impl_model.trim())) return undefined;
@@ -2427,18 +2575,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			logRoute("role-model reviewer: your xiegent-task.json sets this role's model; using it (overlay wins over the table)");
 			return undefined;
 		}
-		const allowAgy = opts?.allowAgy !== false;
 		// Read whenever following accounts is on: the implementation model can be on another account after rotation.
 		const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 		const login = makeLoginCheck(accounts);
 		const check = (ref: string): string | undefined => {
-			if (isAgyModel(ref) && !allowAgy) return "agy-no-repo-access";
 			const spawned = isAgyModel(ref) ? ref : resolveSubsRef(ref, accounts);
 			if ((rests.get(spawned) ?? 0) > nowFn() && (isAgyModel(ref) || !openOnAnotherAccount(ref))) return "limit-rest";
-			return isAgyModel(ref) ? undefined : login(ref);
+			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
 		};
-		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check });
-		logRoute(r.line);
+		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		if (!opts?.dry || !r.ok) logRoute(r.line);
 		if (!r.ok) return stage === "reviewer" ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
 		return { route: r, implCompany: companyOfRef(t.table, item.impl_model, accounts), reviewerCompany, companyOf: (ref) => companyOfRef(t.table, ref, accounts) };
@@ -2486,7 +2632,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return undefined;
 	};
 	/** One spec per child: a panel role yields one spec per panel model. */
-	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { allowAgyReview?: boolean }): ChildSpec[] => {
+	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): ChildSpec[] => {
 		if (!item.prompt?.trim()) throw new Error("prompt is required");
 		if (Boolean(item.subagent_type) === Boolean(item.category)) throw new Error("Give exactly one of subagent_type or category.");
 		const inherited = { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: ctx.thinkingLevel };
@@ -2503,11 +2649,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const a = agents.get(item.subagent_type);
 			if (!a) throw new Error(`Unknown subagent_type "${item.subagent_type}". Available: ${[...agents.keys()].join(", ") || "none"}`);
 			const rc = roleConfig(config, a.name);
-			// A `edit-limit: small` definition may edit only while RO mode is off; the marker on the spec is what
+			// A `edit-limit: small` definition may edit and write only while RO mode is off; the marker on the spec is what
 			// task_send re-checks later (R4). Every spec-building path (immediate, scheduled firing, resume) comes here.
-			const limited = a.editLimit === "small" && a.tools.includes("edit");
+			const limited = a.editLimit === "small" && (a.tools.includes("edit") || a.tools.includes("write"));
 			const grantEdit = limited && readOnlyIsOff();
-			const tools = limited && !grantEdit ? a.tools.filter((t) => t !== "edit") : a.tools;
+			const tools = limited && !grantEdit ? a.tools.filter((t) => t !== "edit" && t !== "write") : a.tools;
 			const role = {
 				...base,
 				target: `agent:${a.name}`,
@@ -2524,7 +2670,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (panel?.length) {
 				return panel.map((m) => withTimeout(applyThinkingOverride({ ...role, label: `${role.label} [${redactText(m.model!).split("/").pop()}]`, retries: 0, ...pick(m), fallback: undefined }, item.thinking), rc?.timeoutMinutes));
 			}
-			const review = a.name === "reviewer" ? routeReview(item, { allowAgy: opts?.allowAgyReview }) : undefined;
+			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume);
 			if (routed?.thinking !== undefined) fixedEffortItems.add(item);
@@ -2575,7 +2721,23 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			),
 			"category",
 		);
-		return [withTimeout(applyThinkingOverride({ ...base, target: `category:${item.category}`, systemPrompt, memVersion: memVersionOf("category"), tools: catTools, bashAllow: allowOf(c.bashAllow), ...pick(c), ...routeOf(c) }, item.thinking), c.timeoutMinutes)];
+		// Balanced spec R1/R2: an agy model of a category that edits files (personal `writing`: Max Sonnet -> agy Sonnet) is a
+		// write child. None runs before the host write pass-list exists (R2): it is dropped and the route log says so.
+		let picked = pick(c);
+		let route = routeOf(c);
+		if (catTools.includes("edit") || catTools.includes("write")) {
+			const chain = [picked.model, ...(("fallback" in picked ? picked.fallback : undefined) ?? [])].filter((m): m is string => typeof m === "string" && m !== "");
+			const dropped = [...chain, ...(route.routeSimple ?? [])].filter((m) => isAgyModel(m));
+			if (dropped.length > 0) {
+				const rest = chain.filter((m) => !isAgyModel(m));
+				const line = `category:${item.category}: skipped ${dropped.map((m) => `${maskModel(m)}: agy-write-not-enabled`).join(", ")}`;
+				logRoute(line);
+				if (rest.length === 0) throw new Error(`${line}; no other model is configured for this category`);
+				picked = { ...picked, model: rest[0], fallback: rest.slice(1) };
+				if (route.routeSimple) route = { ...route, routeSimple: route.routeSimple.filter((m) => !isAgyModel(m)) };
+			}
+		}
+		return [withTimeout(applyThinkingOverride({ ...base, target: `category:${item.category}`, systemPrompt, memVersion: memVersionOf("category"), tools: catTools, bashAllow: allowOf(c.bashAllow), ...picked, ...route }, item.thinking), c.timeoutMinutes)];
 	};
 
 	/** Native realpath where the path exists, else the path itself (checks extra roots at registration). */

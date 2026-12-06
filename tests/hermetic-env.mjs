@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xg-hermetic-")));
+// A child node a test spawns re-runs this preload with the test's environment (XIEGENT_TEST_HERMETIC_ROOT set).
+const nested = process.env.XIEGENT_TEST_HERMETIC_ROOT !== undefined;
 
 // Keep the real home reachable for assertions (e.g. "the real retro log did not grow").
 // A test that spawns a child node re-runs this preload there; the inherited value must
@@ -59,6 +61,14 @@ delete process.env.ORCA_TERMINAL_HANDLE;
 // An inherited absolute route-log path would make xiegent-task append to the real home's file (#184 review); without it
 // the log goes under the temp home above.
 delete process.env.XIEGENT_ROUTE_LOG_FILE;
+
+// No test may start the real agy. Without XIEGENT_AGY_BIN, xiegent-task finds agy.exe on PATH or under %LOCALAPPDATA%
+// (agy-child.ts resolveAgyBin); started with the temp HOME it leaves a `--bg-updater` and a hung `--version` running
+// (about 220 MB each, 2026-12-07: 45 pairs since 12-04) that hold the temp home, so its removal fails with EPERM. A
+// missing file here is "agy not found" and PATH is not searched, as on Linux CI where agy is not installed. A test that
+// wants agy sets its fake and puts this value back; a child node it spawns keeps the test's fake.
+const NO_AGY = path.join(root, "no-agy", process.platform === "win32" ? "agy.exe" : "agy");
+if (!nested || !process.env.XIEGENT_AGY_BIN) process.env.XIEGENT_AGY_BIN = NO_AGY;
 
 // Inherited git state must not leak in: a stray GIT_DIR or GIT_CONFIG_KEY_* alias from
 // the parent shell would redirect every git call a test makes.

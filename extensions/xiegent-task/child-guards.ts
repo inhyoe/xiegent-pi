@@ -268,231 +268,70 @@ export function toolPath(cwd: string, p: unknown): string {
 	return path.resolve(cwd, s);
 }
 
-/** Languages a limited-edit child may touch, by lowercase file extension (R6.4). */
-type LimitedLang = "js" | "py" | "dart";
+/** Path segments (case-folded) a reviewer may never edit or write, even inside its repository. */
+const REVIEWER_DENIED_SEGMENTS = new Set([".git", ".xiegent", ".pi"]);
 
-function limitedLangOf(fileNameLower: string): LimitedLang | undefined {
-	const ext = fileNameLower.slice(fileNameLower.lastIndexOf("."));
-	if ([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"].includes(ext)) return "js";
-	if (ext === ".py") return "py";
-	if (ext === ".dart") return "dart";
-	return undefined;
-}
-
-/** Path segments (lowercase) that are never editable by a limited-edit child (R6.4). */
-const LIMITED_EXCLUDED_SEGMENTS = new Set([".git", "node_modules", "fixtures", "__fixtures__", "snapshots", "__snapshots__", "golden", "goldens"]);
-
-function isLimitedTestFile(segmentsLower: string[], fileNameLower: string): boolean {
-	if (segmentsLower.slice(0, -1).some((s) => s === "test" || s === "tests" || s === "__tests__")) return true;
-	return /\.(test|spec)\.[^.]+$/.test(fileNameLower) || /_test\.[^.]+$/.test(fileNameLower) || /^test_[^/]*\.py$/.test(fileNameLower);
-}
-
-/** Identifier-shaped literal values the fixed lexer discards (R6.5 rule 6). */
-const LIMITED_VALUE_WORDS = new Set(["true", "false", "null", "undefined", "None", "True", "False"]);
+/** Lower-cases a resolved path where the file system folds case (Windows, macOS), so comparisons match. */
+const foldPath = (p: string): string => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
 
 /**
- * The fixed lexer of R6.5: returns the code tokens of one edit fragment, or undefined on a lexer
- * error (unterminated block comment or string, or an LF inside a single-line string). Whitespace,
- * comments, numbers, dollar-free non-f strings, and value keywords are discarded; everything else
- * (identifiers, keywords, single symbols, strings containing `$` or with an f prefix, kept whole)
- * is a code token.
+ * The real path of `p`, or of its nearest existing ancestor with the missing tail appended (a file write creates).
+ * One function for both the target and the repository root, so links and case resolve the same way on both sides.
  */
-function limitedCodeTokens(text: string, lang: LimitedLang): string[] | undefined {
-	const tokens: string[] = [];
-	let i = 0;
-	while (i < text.length) {
-		const c = text[i];
-		// 1. whitespace
-		if (/\s/.test(c)) {
-			i += 1;
-			continue;
-		}
-		// 2. line comment
-		if (lang === "py" ? c === "#" : text.startsWith("//", i)) {
-			const nl = text.indexOf("\n", i);
-			i = nl === -1 ? text.length : nl;
-			continue;
-		}
-		// 3. block comment (not py, no nesting)
-		if (lang !== "py" && text.startsWith("/*", i)) {
-			const end = text.indexOf("*/", i + 2);
-			if (end === -1) return undefined;
-			i = end + 2;
-			continue;
-		}
-		// 4. string: an optional prefix only counts directly before the opening quote.
-		let prefix = "";
-		let q = i;
-		if (lang === "py") {
-			for (const len of [2, 1]) {
-				const cand = text.slice(i, i + len);
-				if (/^[rRbBuUfF]+$/.test(cand) && (text[i + len] === "'" || text[i + len] === '"')) {
-					prefix = cand;
-					q = i + len;
-					break;
-				}
-			}
-		} else if (lang === "dart" && c === "r" && (text[i + 1] === "'" || text[i + 1] === '"')) {
-			prefix = "r";
-			q = i + 1;
-		}
-		let quote: string | undefined;
-		if (lang === "js") {
-			if (text[q] === "'" || text[q] === '"' || text[q] === "`") quote = text[q];
-		} else if (text.startsWith("'''", q) || text.startsWith('"""', q)) {
-			quote = text.slice(q, q + 3);
-		} else if (text[q] === "'" || text[q] === '"') {
-			quote = text[q];
-		}
-		if (quote !== undefined) {
-			const isRaw = /[rR]/.test(prefix);
-			const multi = quote.length === 3 || quote === "`";
-			let j = q + quote.length;
-			let closed = false;
-			while (j < text.length) {
-				if (!isRaw && text[j] === "\\") {
-					j += 2;
-					continue;
-				}
-				if (!multi && text[j] === "\n") return undefined;
-				if (text.startsWith(quote, j)) {
-					const end = j + quote.length;
-					const raw = text.slice(i, end);
-					if (raw.includes("$") || /[fF]/.test(prefix)) tokens.push(raw);
-					i = end;
-					closed = true;
-					break;
-				}
-				j += 1;
-			}
-			if (!closed) return undefined;
-			continue;
-		}
-		// 5. number
-		if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(text[i + 1] ?? ""))) {
-			let j = i;
-			while (j < text.length && /[0-9A-Za-z_.]/.test(text[j])) j += 1;
-			i = j;
-			continue;
-		}
-		// 6. identifier / keyword / value word
-		const ident = (lang === "py" ? /^[A-Za-z_][A-Za-z0-9_]*/ : /^[A-Za-z_$][A-Za-z0-9_$]*/).exec(text.slice(i));
-		if (ident) {
-			if (!LIMITED_VALUE_WORDS.has(ident[0])) tokens.push(ident[0]);
-			i += ident[0].length;
-			continue;
-		}
-		// 7. any other single character
-		tokens.push(c);
-		i += 1;
-	}
-	return tokens;
-}
-
-function sameTokenMultiset(a: string[], b: string[]): boolean {
-	if (a.length !== b.length) return false;
-	const counts = new Map<string, number>();
-	for (const t of a) counts.set(t, (counts.get(t) ?? 0) + 1);
-	for (const t of b) {
-		const n = counts.get(t);
-		if (!n) return false;
-		counts.set(t, n - 1);
-	}
-	return true;
-}
-
-const limitedLineCount = (s: string): number => s.replace(/\r\n/g, "\n").split("\n").length;
-
-/**
- * Limited-edit child (`PI_TASK_EDIT_LIMIT=small`, R6): write is always blocked, and edit may only make a
- * small, code-token-preserving change to an existing JS/TS, Python, or Dart test file inside the cwd.
- * Budget state lives in this closure, so each registered guard (one per child process) has its own.
- */
-function registerLimitedEditGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
-	const t = readTaskEnv(env);
-	if (t.editLimit !== "small") return;
-	let spent = 0;
-	const filesSeen = new Set<string>();
-	const held = new Map<string, () => void>();
-	const block = (why: string) => ({ block: true, reason: `${why}: describe the fix in your report instead` });
-	pi.on("tool_call", async (event: any, ctx: any) => {
-		// 1. write is always blocked.
-		if (event.toolName === "write") return block("write is not allowed for a limited-edit child; only small edits to existing test files are");
-		if (event.toolName !== "edit") return;
-		// 2. input shape
-		const p = event.input?.path;
-		const edits = event.input?.edits;
-		if (typeof p !== "string" || p === "" || !Array.isArray(edits) || edits.length === 0 || edits.some((e: any) => typeof e?.oldText !== "string" || typeof e?.newText !== "string")) {
-			return block("edit input must have a non-empty string path and an edits array of {oldText, newText} strings");
-		}
-		// 3. path, in the fixed order
-		const cwd = ctx?.cwd ?? process.cwd();
-		let cwdReal: string;
+function realOrNearest(p: string): { path: string; danglingLink: boolean } {
+	let cur = path.resolve(p);
+	const tail: string[] = [];
+	for (;;) {
 		try {
-			cwdReal = fs.realpathSync.native(cwd);
+			return { path: path.join(fs.realpathSync.native(cur), ...tail.reverse()), danglingLink: false };
 		} catch {
-			return block(`cannot resolve the working directory ${cwd}`);
-		}
-		let real: string;
-		try {
-			real = fs.realpathSync.native(toolPath(cwd, p));
-		} catch {
-			return block(`${p} does not resolve to an existing file`);
-		}
-		const fold = process.platform === "win32" || process.platform === "darwin";
-		const rel = path.relative(fold ? cwdReal.toLowerCase() : cwdReal, fold ? real.toLowerCase() : real);
-		if (rel === "" || path.isAbsolute(rel) || rel.split(path.sep)[0] === "..") {
-			return block(`${p} is outside the working directory`);
-		}
-		// 4. file kind
-		const segments = rel.split(/[\\/]/).map((s: string) => s.toLowerCase());
-		if (segments.some((s: string) => LIMITED_EXCLUDED_SEGMENTS.has(s))) {
-			return block(`${p} is in a directory a limited-edit child may not edit`);
-		}
-		const fileName = segments[segments.length - 1];
-		const lang = limitedLangOf(fileName);
-		if (lang === undefined || !isLimitedTestFile(segments, fileName)) {
-			return block(`${p} is not an existing JS/TS, Python, or Dart test file`);
-		}
-		// 5. code-token multiset invariance, lexed per edit item and compared across the whole call
-		const oldTokens: string[] = [];
-		const newTokens: string[] = [];
-		for (const e of edits) {
-			const o = limitedCodeTokens(e.oldText, lang);
-			const n = limitedCodeTokens(e.newText, lang);
-			if (o === undefined || n === undefined) return block("the edit text cannot be lexed (unterminated comment or string)");
-			oldTokens.push(...o);
-			newTokens.push(...n);
-		}
-		if (!sameTokenMultiset(oldTokens, newTokens)) {
-			return block("the edit adds or removes code tokens; only literals and comments may change");
-		}
-		// 6. size budget
-		const cost = edits.reduce((sum: number, e: any) => sum + Math.max(limitedLineCount(e.oldText), limitedLineCount(e.newText)), 0);
-		if (cost > 10) return block(`the edit costs ${cost} lines, over the 10-line per-call limit`);
-		if (spent + cost > 20) return block(`the edit costs ${cost} lines, over the 20-line total limit (${spent} already used)`);
-		if (!filesSeen.has(real) && filesSeen.size + 1 > 3) return block("a limited-edit child may edit at most 3 files");
-		// 7. file lock when the scope guard will not take it
-		if (t.files.length === 0) {
-			let release: () => void;
+			// A name realpath cannot resolve but lstat finds is a link whose target is missing: its target may lie anywhere.
 			try {
-				release = await lockFile(real);
-			} catch (e: any) {
-				return block(String(e?.message ?? e));
-			}
-			held.set(event.toolCallId, release);
+				if (fs.lstatSync(cur).isSymbolicLink()) return { path: cur, danglingLink: true };
+			} catch { /* the name does not exist: keep walking up */ }
+			const parent = path.dirname(cur);
+			if (parent === cur) return { path: path.join(cur, ...tail.reverse()), danglingLink: false };
+			tail.push(path.basename(cur));
+			cur = parent;
 		}
-		spent += cost;
-		filesSeen.add(real);
-	});
-	pi.on("tool_result", (event: any) => {
-		held.get(event.toolCallId)?.();
-		held.delete(event.toolCallId);
-	});
-	// A call blocked by a later extension's tool_call handler gets no tool_result, only tool_execution_end.
-	pi.on("tool_execution_end", (event: any) => {
-		held.get(event.toolCallId)?.();
-		held.delete(event.toolCallId);
+	}
+}
+
+/** The git top-level folder that holds `dir` (a `.git` folder or file), or `dir` itself outside a repository. */
+function repoRootOf(dir: string): string {
+	let cur = dir;
+	for (;;) {
+		if (fs.existsSync(path.join(cur, ".git"))) return cur;
+		const parent = path.dirname(cur);
+		if (parent === cur) return dir;
+		cur = parent;
+	}
+}
+
+/**
+ * Reviewer child (`PI_TASK_EDIT_LIMIT=small`): since 2026-12-07 it fixes what it finds in any file of its repository.
+ * Edit and write stay inside the git top-level folder of its cwd, never under `.git`, `.xiegent` or `.pi` there, so a
+ * reviewer cannot change hooks, the push-verify list, pi extensions or the agent definitions the next session loads.
+ */
+function registerReviewerPathGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
+	if (readTaskEnv(env).editLimit !== "small") return;
+	pi.on("tool_call", (event: any, ctx: any) => {
+		if (event.toolName !== "edit" && event.toolName !== "write") return;
+		const raw = event.input?.path;
+		if (typeof raw !== "string" || raw === "") return { block: true, reason: "edit and write need a non-empty string path" };
+		const cwd = ctx?.cwd ?? process.cwd();
+		const root = foldPath(repoRootOf(realOrNearest(cwd).path));
+		const resolved = realOrNearest(toolPath(cwd, raw));
+		if (resolved.danglingLink) return { block: true, reason: `${raw} goes through a link whose target is missing; report the fix instead` };
+		const target = foldPath(resolved.path);
+		const rel = path.relative(root, target);
+		if (rel === "" || path.isAbsolute(rel) || rel.split(path.sep)[0] === "..") {
+			return { block: true, reason: `${raw} is outside the repository you review (${root}); report the fix instead` };
+		}
+		if (rel.split(path.sep).some((s) => REVIEWER_DENIED_SEGMENTS.has(s))) {
+			return { block: true, reason: `${raw} is under .git, .xiegent or .pi, which a reviewer may not change; report the fix instead` };
+		}
+		return undefined;
 	});
 }
 
@@ -1589,8 +1428,8 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
  * blocked by an earlier guard never takes a file lock). `env` carries the child's PI_TASK_* values.
  */
 export function registerChildGuards(pi: GuardPi, env: Record<string, string | undefined> = process.env): void {
+	registerReviewerPathGuard(pi, env);
 	registerBashGuard(pi, env);
 	registerFinalFormatGuard(pi, env);
-	registerLimitedEditGuard(pi, env);
 	registerScopeGuard(pi, env); // last: a call blocked by an earlier guard never takes a file lock
 }

@@ -2108,25 +2108,5 @@ test("a late tool_execution_end for an earlier call does not release a later cal
 	assert.equal(fs.existsSync(dir), false, "second call's own end releases its lock");
 });
 
-test("the limited-edit guard also releases its lock on tool_execution_end without tool_result", async () => {
-	const file = path.join(work, "limited-lock.test.mjs");
-	fs.writeFileSync(file, "export const x = \"a\";\n");
-	const real = fs.realpathSync(file);
-	const dir = lockDirFor(real);
-	fs.rmSync(dir, { recursive: true, force: true });
-	const g = setup({ PI_TASK_EDIT_LIMIT: "small" });
-	const edit = { path: file, edits: [{ oldText: "\"a\"", newText: "\"b\"" }] };
-	const first = await g.call("edit", edit);
-	assert.equal(first.res, undefined);
-	assert.equal(fs.existsSync(dir), true, "limited-edit lock held during the call");
-	g.executionEnd(first.id); // blocked by a later extension: no tool_result
-	const lockGone = !fs.existsSync(dir);
-	const started = Date.now();
-	const second = await g.call("edit", edit);
-	const elapsed = Date.now() - started;
-	if (second.res === undefined) g.result(second.id);
-	fs.rmSync(dir, { recursive: true, force: true }); // clean up the orphan when this test fails
-	assert.equal(second.res, undefined);
-	assert.equal(lockGone, true, "limited-edit lock released by tool_execution_end");
-	assert.ok(elapsed < 2000, `second limited edit took ${elapsed}ms`);
-});
+// The limited-edit guard and its own file lock were removed on 2026-12-07 (user decision: review in one round, the
+// reviewer fixes what it finds in any file). The same release on tool_execution_end is covered for the scope guard above.

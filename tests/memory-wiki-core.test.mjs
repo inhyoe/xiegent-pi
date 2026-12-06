@@ -1,0 +1,620 @@
+// LLM Wiki core, store, target, validation, gitignore, lint, and log security tests
+// Covers T5, T7, T10, T12, T13, T17, T20, T25, T26.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, test } from "node:test";
+import xiegentMemory, { autoApplyBatch } from "../extensions/xiegent-memory/index.ts";
+import { parseIngestProposals } from "../extensions/xiegent-memory/ingest-run.ts";
+import { parseProposals } from "../extensions/xiegent-memory/reflect-run.ts";
+import {
+	acquireLock,
+	appendWorklog,
+	applyWikiBatch,
+	applyWrite,
+	commitRawFailed,
+	ensureRepo,
+	listPendingRaw,
+	readWikiLog,
+	releaseLock,
+} from "../extensions/xiegent-memory/store.ts";
+import {
+	formatLogLine,
+	parseWikiLog,
+	pendingRawNamesFromLog,
+	validateWikiPage,
+} from "../extensions/xiegent-memory/wiki.ts";
+import { tmpDir } from "./tmp.mjs";
+
+const ENV_KEYS = ["PI_TASK_DEPTH", "PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME", "XIEGENT_WIKI", "XIEGENT_MEMORY_CONSENT"];
+const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+
+afterEach(() => {
+	for (const k of ENV_KEYS) {
+		if (savedEnv[k] === undefined) delete process.env[k];
+		else process.env[k] = savedEnv[k];
+	}
+	delete globalThis[Symbol.for("xiegent.memory")];
+});
+
+function git(dir, ...args) {
+	return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+		cwd: dir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
+}
+
+function freshEnv() {
+	const root = tmpDir("xmem-wiki-core-");
+	const home = path.join(root, "memory");
+	fs.mkdirSync(home, { recursive: true });
+	ensureRepo(home);
+	const cwd = path.join(root, "work");
+	fs.mkdirSync(cwd, { recursive: true });
+	const agentDir = path.join(root, "agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	fs.writeFileSync(path.join(agentDir, "xiegent-memory.json"), JSON.stringify({ enabled: true }));
+	process.env.XIEGENT_MEMORY_HOME = home;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	process.env.PI_TASK_DEPTH = "0";
+	process.env.XIEGENT_MEMORY_CONSENT = "off";
+	return { root, home, cwd, agentDir };
+}
+
+function makePage({
+	title = "Sample Page",
+	type = "topic",
+	updated = "2026-12-06",
+	summary = "One line summary",
+	sources = ["session:s1.jsonl"],
+	trust = "session",
+	body = "## 요약\n핵심 요약\n\n## 내용\n본문 (session:s1.jsonl)\n",
+} = {}) {
+	const srcLines = sources.map((s) => `  - ${s}`).join("\n");
+	return `---\ntitle: ${title}\ntype: ${type}\nupdated: ${updated}\nsummary: ${summary}\nsources:\n${srcLines}\ntrust: ${trust}\n---\n${body}`;
+}
+
+function createMemoryTool(home, cwd) {
+	const tools = new Map();
+	xiegentMemory(
+		{
+			on: () => () => {},
+			registerTool: (t) => tools.set(t.name, t),
+			registerCommand: () => {},
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+		},
+		{ memoryHome: home, wikiNow: () => Date.UTC(2026, 11, 6, 10, 0, 0) },
+	);
+	const tool = tools.get("memory");
+	assert.ok(tool);
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify: () => {}, confirm: async () => true },
+		sessionManager: { getBranch: () => [], getSessionId: () => "s1", getSessionFile: () => undefined },
+	};
+	return (params) => tool.execute("c1", params, undefined, undefined, ctx);
+}
+
+// ---------------------------------------------------------------- T5
+test("T5: invalid wiki targets and reserved names reject the whole batch and keep HEAD unchanged; raw/con.md rejected", async () => {
+	const { home, cwd } = freshEnv();
+	const headBefore = git(home, "rev-parse", "HEAD");
+	const good = { scope: "project", target: "wiki/topics/good.md", action: "put", text: makePage() };
+	const badTargets = [
+		"wiki/topics/../../global/rules.md",
+		"wiki/Topics/A.md",
+		"wiki\\topics\\a.md",
+		"wiki/index.md",
+		"wiki/log.md",
+		"raw/x.md",
+		"rules:all",
+		"wiki/topics/nul.md",
+		"wiki/topics/COM1.md",
+		"wiki/topics/com1.md",
+		"wiki/topics/nested/a.md",
+	];
+	for (const bad of badTargets) {
+		assert.throws(
+			() => parseIngestProposals(JSON.stringify([good, { scope: "project", target: bad, action: "put", text: makePage() }])),
+			/invalid target/,
+			`parser must reject ${bad}`,
+		);
+		await assert.rejects(
+			applyWikiBatch(home, {
+				cwd,
+				trigger: "settled",
+				proposals: [good, { scope: "project", target: bad, action: "put", text: makePage() }],
+				expect: {},
+				now: new Date(2026, 11, 6, 10, 0),
+			}),
+			/invalid target/,
+			`store must reject ${bad}`,
+		);
+		assert.equal(git(home, "rev-parse", "HEAD"), headBefore, `HEAD must stay unchanged for ${bad}`);
+	}
+
+	const callTool = createMemoryTool(home, cwd);
+	for (const reserved of ["raw/con.md", "raw/nul.md", "raw/lpt1.md", "raw/Bad.md", "raw/../escape.md"]) {
+		await assert.rejects(
+			callTool({ action: "add", scope: "project", target: reserved, text: "출처: test (가져온 날 2026-12-06)\nhello" }),
+			/bad raw target/,
+			`raw add must reject ${reserved}`,
+		);
+	}
+	assert.equal(git(home, "rev-parse", "HEAD"), headBefore);
+});
+
+// ---------------------------------------------------------------- T7
+test("T7: page over 12,000 chars, missing frontmatter key, empty sources, and secret-shaped text are each rejected", async () => {
+	const { home, cwd } = freshEnv();
+	const headBefore = git(home, "rev-parse", "HEAD");
+	const baseBody = "## 요약\n요약\n\n## 내용\n";
+
+	// 1. 12,001 chars
+	const header = "---\ntitle: Long\ntype: topic\nupdated: 2026-12-06\nsummary: Long page\nsources:\n  - session:s1\ntrust: session\n---\n";
+	const padLen = 12_001 - header.length - baseBody.length;
+	const overCap = header + baseBody + "a".repeat(padLen);
+	assert.equal(overCap.length, 12_001);
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: [{ scope: "project", target: "wiki/topics/long.md", action: "put", text: overCap }], expect: {} }),
+		/exceeds 12000 characters/,
+	);
+
+	// 2. Missing frontmatter key (summary omitted)
+	const missingKey = "---\ntitle: No Summary\ntype: topic\nupdated: 2026-12-06\nsources:\n  - session:s1\ntrust: session\n---\n## 요약\n내용\n";
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: [{ scope: "project", target: "wiki/topics/missing.md", action: "put", text: missingKey }], expect: {} }),
+		/missing frontmatter key summary/,
+	);
+
+	// 3. 0 sources
+	const zeroSources = "---\ntitle: Zero\ntype: topic\nupdated: 2026-12-06\nsummary: No sources\nsources: []\ntrust: session\n---\n## 요약\n내용\n";
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: [{ scope: "project", target: "wiki/topics/zero.md", action: "put", text: zeroSources }], expect: {} }),
+		/sources must have at least one item/,
+	);
+
+	// 4. Secret-shaped content
+	const secretText = makePage({
+		body: `## 요약\n키 기록\n\n## 내용\napi_key = "${"sk-" + "a".repeat(32)}"\n`,
+	});
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: [{ scope: "project", target: "wiki/topics/sec.md", action: "put", text: secretText }], expect: {} }),
+		/secret screen/,
+	);
+
+	// 5. Type/folder mismatch
+	const wrongType = makePage({ type: "decision" });
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: [{ scope: "project", target: "wiki/topics/mismatch.md", action: "put", text: wrongType }], expect: {} }),
+		/type does not match folder/,
+	);
+
+	assert.equal(git(home, "rev-parse", "HEAD"), headBefore);
+});
+
+// ---------------------------------------------------------------- T10
+test("T10: raw add enforces 32 KB limit, no duplicate, no replace/remove, secret screen, and commits raw + raw | log line together", async () => {
+	const { home, cwd } = freshEnv();
+	const callTool = createMemoryTool(home, cwd);
+
+	// Over 32 KB (40 KB)
+	await assert.rejects(
+		callTool({ action: "add", scope: "project", target: "raw/big.md", text: "출처: https://example.com\n" + "x".repeat(40 * 1024) }),
+		/32 KB 초과: big-1\.md, big-2\.md로 나눠 넣으세요/,
+	);
+
+	// Secret-shaped content rejected
+	await assert.rejects(
+		callTool({ action: "add", scope: "project", target: "raw/secret.md", text: `출처: test\napi_key = "${"sk-" + "b".repeat(28)}"` }),
+		/secret screen/,
+	);
+
+	// Valid add commits raw file and log.md raw | line in one commit
+	const headBefore = git(home, "rev-parse", "HEAD");
+	await callTool({
+		action: "add",
+		scope: "project",
+		target: "raw/karpathy.md",
+		text: "출처: https://example.com/wiki (가져온 날 2026-12-06)\nLLM Wiki notes.",
+	});
+	assert.equal(git(home, "rev-parse", "HEAD~1"), headBefore);
+	const filesInCommit = git(home, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n");
+	assert.ok(filesInCommit.some((f) => f.endsWith("/raw/karpathy.md")), filesInCommit.join(","));
+	assert.ok(filesInCommit.some((f) => f.endsWith("/wiki/log.md")), filesInCommit.join(","));
+	const logText = readWikiLog(home, "project", cwd);
+	assert.match(logText, /^## \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] raw \| karpathy$/m);
+
+	// Duplicate name rejected
+	await assert.rejects(
+		callTool({ action: "add", scope: "project", target: "raw/karpathy.md", text: "another" }),
+		/already exists/,
+	);
+
+	// replace and remove rejected
+	await assert.rejects(
+		callTool({ action: "replace", scope: "project", target: "raw/karpathy.md", old: "LLM Wiki", text: "Edited" }),
+		/only allows add/,
+	);
+	await assert.rejects(
+		callTool({ action: "remove", scope: "project", target: "raw/karpathy.md", old: "LLM Wiki" }),
+		/only allows add/,
+	);
+});
+
+// ---------------------------------------------------------------- T12
+test("T12: lint counts broken links, orphans, and unsourced references in log.md and returns findings for next ingest", async () => {
+	const { home, cwd } = freshEnv();
+	const pageA = makePage({
+		title: "Topic A",
+		type: "topic",
+		summary: "Links to missing b and missing raw",
+		sources: ["session:s1.jsonl", "raw/missing-file.md"],
+		body: "## 요약\n요약\n\n## 내용\n자세한 내용은 [[topics/b]]와 notes/not-listed.md 참조.\n",
+	});
+	const res = await applyWikiBatch(home, {
+		cwd,
+		trigger: "settled",
+		proposals: [{ scope: "project", target: "wiki/topics/a.md", action: "put", text: pageA }],
+		expect: {},
+		now: new Date(2026, 11, 6, 11, 0),
+	});
+	const lint = res.lintByScope.project;
+	assert.ok(lint);
+	assert.equal(lint.orphan, 1);
+	assert.equal(lint.broken, 1);
+	assert.equal(lint.unsourced, 1);
+	assert.equal(lint.rawFailed, 0);
+	const logText = readWikiLog(home, "project", cwd);
+	assert.match(logText, /^lint: orphan 1, broken 1, unsourced 1, raw-failed 0$/m);
+	assert.ok(res.lintFindings.some((f) => f.includes("topics/b")));
+	assert.ok(res.lintFindings.some((f) => f.includes("orphan")));
+	assert.ok(res.lintFindings.some((f) => f.includes("unsourced")));
+});
+
+// ---------------------------------------------------------------- T13
+test("T13: .gitignore ensures .obsidian/ and .trash/ on Reflection, memory tool, and worklog writes; modified tracked .obsidian stays out of memory commits; holds when lock is busy", async () => {
+	async function setupRepoWithoutObsidianIgnore({ trackWorkspace = false } = {}) {
+		const { home, cwd } = freshEnv();
+		// Strip .obsidian/ and .trash/ from .gitignore to simulate an existing store.
+		fs.writeFileSync(path.join(home, ".gitignore"), "node_modules/\n");
+		git(home, "add", ".gitignore");
+		git(home, "commit", "-qm", "strip obsidian from gitignore");
+		fs.mkdirSync(path.join(home, ".obsidian"), { recursive: true });
+		fs.writeFileSync(path.join(home, ".obsidian", "workspace.json"), '{"active":"a"}\n');
+		if (trackWorkspace) {
+			git(home, "add", "-f", ".obsidian/workspace.json");
+			git(home, "commit", "-qm", "track obsidian workspace");
+		}
+		return { home, cwd };
+	}
+
+	// 1. memory tool (applyWrite)
+	{
+		const { home, cwd } = await setupRepoWithoutObsidianIgnore();
+		const head0 = git(home, "rev-parse", "HEAD");
+		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "- rule via tool", cwd });
+		const gi = fs.readFileSync(path.join(home, ".gitignore"), "utf8");
+		assert.match(gi, /^\.obsidian\/$/m);
+		assert.match(gi, /^\.trash\/$/m);
+		const committedFiles = git(home, "log", "--name-only", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		assert.equal(committedFiles.some((f) => f.startsWith(".obsidian/")), false, `unexpected .obsidian in ${committedFiles}`);
+		assert.equal(fs.existsSync(path.join(home, ".obsidian", "workspace.json")), true);
+	}
+
+	// 2. Reflection (autoApplyBatch)
+	{
+		const { home, cwd } = await setupRepoWithoutObsidianIgnore();
+		const head0 = git(home, "rev-parse", "HEAD");
+		await autoApplyBatch(home, [{ scope: "global", target: "rules:all", action: "add", text: "- rule via reflection", cwd }]);
+		const committedFiles = git(home, "log", "--name-only", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		assert.equal(committedFiles.some((f) => f.startsWith(".obsidian/")), false);
+	}
+
+	// 3. worklog (appendWorklog)
+	{
+		const { home, cwd } = await setupRepoWithoutObsidianIgnore();
+		const head0 = git(home, "rev-parse", "HEAD");
+		await appendWorklog(home, cwd, "- 요청: 테스트\n- 한 일: 확인\n- 결과: 통과\n- 남은 일: 없음", new Date(2026, 11, 6, 10, 0));
+		const committedFiles = git(home, "log", "--name-only", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		assert.equal(committedFiles.some((f) => f.startsWith(".obsidian/")), false);
+	}
+
+	// 4. Modifying an already-tracked .obsidian/workspace.json stays out of memory commits and memory-scope git status is clean
+	{
+		const { home, cwd } = await setupRepoWithoutObsidianIgnore({ trackWorkspace: true });
+		fs.writeFileSync(path.join(home, ".obsidian", "workspace.json"), '{"active":"modified"}\n');
+		const head0 = git(home, "rev-parse", "HEAD");
+		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "- after tracked obsidian edit", cwd });
+		const committedFiles = git(home, "log", "--name-only", "--no-renames", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		assert.equal(committedFiles.some((f) => /^\.(obsidian|trash)\//i.test(f)), false, `obsidian leaked into commit: ${committedFiles}`);
+		const memStatus = git(
+			home,
+			"status",
+			"--porcelain",
+			"--",
+			".",
+			":(exclude,icase)overlay",
+			":(exclude,icase).obsidian",
+			":(exclude,icase).trash",
+		);
+		assert.equal(memStatus, "", `memory-scope git status must be clean, got: ${memStatus}`);
+		assert.equal(fs.readFileSync(path.join(home, ".obsidian", "workspace.json"), "utf8"), '{"active":"modified"}\n');
+	}
+
+	// 5. Another process holds the lock at startup; when released, first write enforces .gitignore under lock
+	{
+		const { home, cwd } = await setupRepoWithoutObsidianIgnore();
+		const foreignLock = await acquireLock(home, 1000);
+		const head0 = git(home, "rev-parse", "HEAD");
+		const writePromise = applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "- after lock", cwd }, 5000);
+		await new Promise((r) => setTimeout(r, 150));
+		// While locked, .gitignore has not been touched yet
+		assert.doesNotMatch(fs.readFileSync(path.join(home, ".gitignore"), "utf8"), /\.obsidian\//);
+		releaseLock(home, foreignLock.token);
+		await writePromise;
+		assert.match(fs.readFileSync(path.join(home, ".gitignore"), "utf8"), /^\.obsidian\/$/m);
+		const committedFiles = git(home, "log", "--name-only", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		assert.equal(committedFiles.some((f) => f.startsWith(".obsidian/")), false);
+	}
+});
+
+// ---------------------------------------------------------------- T17
+test("T17: Reflection parseProposals rejects put action and wiki/ targets; memory tool rejects writing wiki/", async () => {
+	const { home, cwd } = freshEnv();
+	assert.throws(
+		() => parseProposals(JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "put", text: makePage() }])),
+		/unknown action/,
+	);
+	assert.throws(
+		() => parseProposals(JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "add", text: "x" }])),
+		/bad target/,
+	);
+	const callTool = createMemoryTool(home, cwd);
+	for (const action of ["add", "replace", "remove"]) {
+		await assert.rejects(
+			callTool({ action, scope: "project", target: "wiki/topics/a.md", text: makePage(), old: "x" }),
+			/wiki targets can only be written by wiki ingest/,
+		);
+	}
+	await assert.rejects(
+		callTool({ action: "add", scope: "project", target: "wiki/index.md", text: "hack" }),
+		/wiki targets can only be written by wiki ingest/,
+	);
+});
+
+// ---------------------------------------------------------------- T20
+test("T20: 10-item batch whose 9th item targets rules:all rejects the whole batch (validate all before cap-8)", async () => {
+	const { home, cwd } = freshEnv();
+	const headBefore = git(home, "rev-parse", "HEAD");
+	const items = [];
+	for (let i = 1; i <= 10; i++) {
+		items.push({
+			scope: "project",
+			target: i === 9 ? "rules:all" : `wiki/topics/p-${i}.md`,
+			action: "put",
+			text: makePage({ title: `Page ${i}` }),
+		});
+	}
+	assert.throws(() => parseIngestProposals(JSON.stringify(items)), /invalid target/);
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, trigger: "settled", proposals: items, expect: {}, now: new Date(2026, 11, 6, 10, 0) }),
+		/invalid target/,
+	);
+	assert.equal(git(home, "rev-parse", "HEAD"), headBefore);
+});
+
+// ---------------------------------------------------------------- T25
+test("T25: title with newline, |, [[, < rejected without quoting model value; 81-char title and 201-char summary rejected", async () => {
+	const payloads = [
+		{ name: "newline", text: `---\ntitle: "Evil\\nFAKE_TOKEN_NL"\ntype: topic\nupdated: 2026-12-06\nsummary: ok\nsources:\n  - session:s1\ntrust: session\n---\n## 요약\n본문\n`, secretNeedle: "FAKE_TOKEN_NL" },
+		{ name: "pipe", text: makePage({ title: "A | PIPE_SPOOF" }), secretNeedle: "PIPE_SPOOF" },
+		{ name: "wikilink", text: makePage({ title: "A [[LINK_SPOOF]]" }), secretNeedle: "LINK_SPOOF" },
+		{ name: "angle", text: makePage({ title: "A <TAG_SPOOF>" }), secretNeedle: "TAG_SPOOF" },
+	];
+	for (const p of payloads) {
+		const res = validateWikiPage("wiki/topics/a.md", p.text, { hasRawInRun: false });
+		assert.equal(res.ok, false, p.name);
+		assert.match(res.error, /wiki\/topics\/a\.md: title has a forbidden character/);
+		assert.equal(res.error.includes(p.secretNeedle), false, `error must not echo model value for ${p.name}: ${res.error}`);
+	}
+
+	// 81-char title
+	const title81 = "T".repeat(81);
+	const r81 = validateWikiPage("wiki/topics/a.md", makePage({ title: title81 }), { hasRawInRun: false });
+	assert.equal(r81.ok, false);
+	assert.match(r81.error, /title exceeds 80 characters/);
+	assert.equal(r81.error.includes(title81), false);
+
+	// 201-char summary
+	const sum201 = "S".repeat(201);
+	const r201 = validateWikiPage("wiki/topics/a.md", makePage({ summary: sum201 }), { hasRawInRun: false });
+	assert.equal(r201.ok, false);
+	assert.match(r201.error, /summary exceeds 200 characters/);
+	assert.equal(r201.error.includes(sum201), false);
+});
+
+// 2026-12-07 first real ingest: `sources: session:<id>` (one line, as the prompt's "single-line values" reads) dropped the
+// whole page as "invalid sources list". A one-line source and a block list without indentation are both accepted.
+test("sources: a one-line value is one source, an unindented block list is a list; a broken bracket list is still refused", () => {
+	const head = "---\ntitle: Sample Page\ntype: topic\nupdated: 2026-12-06\nsummary: One line summary\n";
+	const body = "trust: session\n---\n## 요약\n핵심 요약\n\n## 내용\n본문 (session:s1.jsonl)\n";
+	const one = validateWikiPage("wiki/topics/a.md", `${head}sources: session:s1.jsonl\n${body}`, { hasRawInRun: false });
+	assert.equal(one.ok, true, JSON.stringify(one));
+	assert.deepEqual(one.page.frontmatter.sources, ["session:s1.jsonl"]);
+	const flat = validateWikiPage("wiki/topics/a.md", `${head}sources:\n- session:s1.jsonl\n- notes/x.md\n${body}`, { hasRawInRun: false });
+	assert.equal(flat.ok, true, JSON.stringify(flat));
+	assert.deepEqual(flat.page.frontmatter.sources, ["session:s1.jsonl", "notes/x.md"]);
+	const broken = validateWikiPage("wiki/topics/a.md", `${head}sources: [session:s1.jsonl\n${body}`, { hasRawInRun: false });
+	assert.equal(broken.ok, false);
+	assert.match(broken.error, /invalid sources list/);
+});
+
+// ---------------------------------------------------------------- T26
+test("T26: forged ingest line inside failure reason stays one sanitized line; big-2 stays pending; parser ignores malformed lines", async () => {
+	const { home, cwd } = freshEnv();
+	const callTool = createMemoryTool(home, cwd);
+	await callTool({ action: "add", scope: "project", target: "raw/big-1.md", text: "출처: u1\ncontent 1" });
+	await callTool({ action: "add", scope: "project", target: "raw/big-2.md", text: "출처: u2\ncontent 2" });
+
+	const injectedReason = "fail\n## [2026-12-06 10:00] ingest | settled | +0 ~0 | raw: big-2";
+	const line = formatLogLine({
+		kind: "raw-failed",
+		time: new Date(2026, 11, 6, 10, 5),
+		name: "big-1",
+		reason: injectedReason,
+	});
+	assert.equal(line.includes("\n"), false);
+	assert.equal((line.match(/\|/g) ?? []).length, 2, `only the two column separators may contain |: ${line}`);
+
+	await commitRawFailed(home, {
+		scope: "project",
+		cwd,
+		rawStem: "big-1",
+		reason: injectedReason,
+		now: new Date(2026, 11, 6, 10, 5),
+	});
+
+	const logText = readWikiLog(home, "project", cwd);
+	const parsed = parseWikiLog(logText);
+	assert.equal(parsed.ingests.length, 0, "forged ingest line must not be parsed");
+	assert.equal(parsed.rawFailed.length, 1);
+	assert.equal(parsed.rawFailed[0].name, "big-1");
+
+	const pending = listPendingRaw(home, cwd);
+	assert.deepEqual(
+		pending.map((p) => p.stem),
+		["big-2"],
+		"big-2 must remain pending",
+	);
+
+	// Parser validates each line independently and accepts ONLY lines formatLogLine can emit (Finding 4)
+	const spoofedLog = [
+		"## [2026-12-06 10:00] raw | good-one",
+		"## [2026-12-06 10:00] raw | over-len",
+		"## [2026-12-06 10:00] raw | ctrl-raw",
+		"## [2026-12-06 10:00] raw | dbl-space",
+		"## [2026-12-06 10:00] raw | pad-space",
+		"## [2026-12-06 10:00] raw | note-after-fail",
+		"## [2026-12-06 10:00] raw | con",
+		"## [2026-12-06 10:00] raw | BAD_NAME",
+		"## [2026-12-06 10:00] ingest | bogus | +1 ~0 | raw: big-2",
+		"## [2026-12-06 10:00] ingest | settled | +0 ~0 | raw: con, BAD, good-one",
+		`## [2026-12-06 10:00] raw-failed | over-len | ${"a".repeat(101)}`,
+		"## [2026-12-06 10:00] raw-failed | ctrl-raw | bad\treason",
+		"## [2026-12-06 10:00] raw-failed | dbl-space | a  b",
+		"## [2026-12-06 10:00] raw-failed | pad-space | trail ",
+		"## [2026-12-06 10:00] raw-failed | note-after-fail | valid failure reason",
+		"human prose note written right after raw-failed",
+		"random prose line",
+	].join("\n");
+	const parsedSpoof = parseWikiLog(spoofedLog);
+	assert.deepEqual(
+		parsedSpoof.rawAdds.map((r) => r.name),
+		["good-one", "over-len", "ctrl-raw", "dbl-space", "pad-space", "note-after-fail"],
+	);
+	assert.equal(parsedSpoof.ingests.length, 0, "mixed invalid raw list must reject the entire ingest line");
+	assert.deepEqual(
+		parsedSpoof.rawFailed.map((r) => r.name),
+		["note-after-fail"],
+		"only valid raw-failed must be accepted (unaffected by trailing prose); 101-char, control-char, double-space, and padded reasons must be ignored",
+	);
+	assert.deepEqual(
+		pendingRawNamesFromLog(spoofedLog),
+		["good-one", "over-len", "ctrl-raw", "dbl-space", "pad-space"],
+		"note-after-fail must be completed (not pending) while malformed entries stay pending",
+	);
+});
+
+// ---------------------------------------------------------------- Probe 1 (Finding 1)
+test("Probe 1 (Finding 1): overlay/ rename, delete, add and .obsidian/.trash new+modified files stay out of memory commits and preserve overlay index", async () => {
+	function setupOverlayAndObsidianRepo() {
+		const { home, cwd } = freshEnv();
+		fs.writeFileSync(path.join(home, ".gitignore"), "node_modules/\n");
+		fs.mkdirSync(path.join(home, "overlay"), { recursive: true });
+		fs.writeFileSync(path.join(home, "overlay", "a.json"), '{"v":"a"}\n');
+		fs.writeFileSync(path.join(home, "overlay", "c.json"), '{"v":"c"}\n');
+		fs.mkdirSync(path.join(home, ".obsidian"), { recursive: true });
+		fs.writeFileSync(path.join(home, ".obsidian", "tracked.json"), '{"x":1}\n');
+		fs.mkdirSync(path.join(home, ".trash"), { recursive: true });
+		fs.writeFileSync(path.join(home, ".trash", "old.md"), "trash v1\n");
+		git(home, "add", "-f", ".gitignore", "overlay/a.json", "overlay/c.json", ".obsidian/tracked.json", ".trash/old.md");
+		git(home, "commit", "-qm", "seed overlay, obsidian, and trash");
+
+		// Stage overlay/ rename + delete + add
+		git(home, "mv", "overlay/a.json", "overlay/b.json");
+		git(home, "rm", "-q", "overlay/c.json");
+		fs.writeFileSync(path.join(home, "overlay", "d.json"), '{"v":"d"}\n');
+		git(home, "add", "overlay/d.json");
+		// Add new + edit tracked files under .obsidian/ and .trash/
+		fs.writeFileSync(path.join(home, ".obsidian", "new.json"), '{"new":true}\n');
+		fs.writeFileSync(path.join(home, ".obsidian", "tracked.json"), '{"x":2}\n');
+		fs.writeFileSync(path.join(home, ".trash", "new-trash.md"), "new trash\n");
+		fs.writeFileSync(path.join(home, ".trash", "old.md"), "trash v2\n");
+		return { home, cwd };
+	}
+
+	// Case A: memory write succeeds without committing overlay/, .obsidian/, or .trash/ and keeps overlay index intact
+	{
+		const { home, cwd } = setupOverlayAndObsidianRepo();
+		const stagedOverlayBefore = git(home, "diff", "--cached", "--name-status", "--no-renames", "--", "overlay");
+		const stageMetaBefore = git(home, "ls-files", "--stage", "--", "overlay");
+		const head0 = git(home, "rev-parse", "HEAD");
+
+		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "- rule with overlay and obsidian dirty", cwd });
+
+		const headDiff = git(home, "show", "--name-status", "--no-renames", "--format=", "HEAD").split("\n").filter(Boolean);
+		const rangeDiff = git(home, "log", "--name-status", "--no-renames", "--format=", `${head0}..HEAD`).split("\n").filter(Boolean);
+		for (const line of [...headDiff, ...rangeDiff]) {
+			const filePath = line.split("\t")[1] ?? line;
+			assert.equal(
+				/^(?:overlay|\.(?:obsidian|trash))\//i.test(filePath),
+				false,
+				`excluded path leaked into commit: ${line}`,
+			);
+		}
+		assert.equal(
+			git(home, "diff", "--cached", "--name-status", "--no-renames", "--", "overlay"),
+			stagedOverlayBefore,
+			"staged overlay diff must match before and after write",
+		);
+		assert.equal(
+			git(home, "ls-files", "--stage", "--", "overlay"),
+			stageMetaBefore,
+			"staged overlay blob/mode entries must match before and after write",
+		);
+		assert.equal(
+			git(home, "status", "--porcelain", "--", ".", ":(exclude,icase)overlay", ":(exclude,icase).obsidian", ":(exclude,icase).trash"),
+			"",
+			"memory-scope git status must be clean after write",
+		);
+	}
+
+	// Case B: commit failure (pre-commit hook fails) leaves HEAD and staged overlay index intact
+	{
+		const { home, cwd } = setupOverlayAndObsidianRepo();
+		const stagedOverlayBefore = git(home, "diff", "--cached", "--name-status", "--no-renames", "--", "overlay");
+		const stageMetaBefore = git(home, "ls-files", "--stage", "--", "overlay");
+		const head0 = git(home, "rev-parse", "HEAD");
+		const hook = path.join(home, ".git", "hooks", "pre-commit");
+		fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+		await assert.rejects(
+			applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "- rule failing hook", cwd }),
+		);
+		assert.equal(git(home, "rev-parse", "HEAD"), head0);
+		assert.equal(
+			git(home, "diff", "--cached", "--name-status", "--no-renames", "--", "overlay"),
+			stagedOverlayBefore,
+			"failed commit must leave staged overlay diff intact",
+		);
+		assert.equal(
+			git(home, "ls-files", "--stage", "--", "overlay"),
+			stageMetaBefore,
+			"failed commit must leave staged overlay blob/mode intact",
+		);
+	}
+});

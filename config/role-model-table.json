@@ -1,5 +1,5 @@
 {
-  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is false for agy models: in pi alone agy runs only as a read-only headless child (spec 4). config/xiegent-task.json uses agy/<id>-<effort> names; here the ref is the part before the effort.",
+  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is a capability, not a write grant: an agy model with canEdit true is a write candidate only when the host write pass-list admits it (balanced spec 2026-12-06, Requirement 2; empty until then), else it is skipped (agy-write-not-enabled). config/xiegent-task.json uses agy/<id>-<effort> names; here the ref is the part before the effort and pi.effortByUse (write, review, default) picks the suffix. canonicalModel names the maker's model when the key differs (agy Claude), so a review never pairs a model with itself on another path. Balanced spec 2026-12-06, Requirement 1: backend/debugger, frontend/designer and the reviewer pairs.",
   "version": 1,
   "spec": "orca-xiegent spec 2026-12-04, sections 1-1, 1-2, 1-3 and 4",
   "models": {
@@ -25,7 +25,22 @@
       "label": "Neon",
       "company": "google",
       "cli": "agy",
-      "pi": { "ref": "agy/gemini-4-neon", "canEdit": false }
+      "canonicalModel": "gemini-4-neon",
+      "pi": { "ref": "agy/gemini-4-neon", "canEdit": true, "effortByUse": { "write": "medium", "review": "xhigh", "default": "xhigh" } }
+    },
+    "agy-claude-opus-5-5": {
+      "label": "Opus 5.5 (agy)",
+      "company": "anthropic",
+      "cli": "agy",
+      "canonicalModel": "claude-opus-5-5",
+      "pi": { "ref": "agy/claude-opus-5-5", "canEdit": true, "effortByUse": { "write": "high", "review": "high", "default": "high" } }
+    },
+    "agy-claude-sonnet-5-5": {
+      "label": "Sonnet 5.5 (agy)",
+      "company": "anthropic",
+      "cli": "agy",
+      "canonicalModel": "claude-sonnet-5-5",
+      "pi": { "ref": "agy/claude-sonnet-5-5", "canEdit": true, "effortByUse": { "write": "high", "review": "high", "default": "high" } }
     },
     "gemini-4-hydrogen": {
       "label": "Hydrogen",
@@ -64,23 +79,23 @@
       "note": "effort xhigh is fixed by the owner"
     },
     "backend": {
-      "cli": ["claude", "codex"],
-      "hard": ["claude-opus-5-5", "gpt-6.2-astra"],
-      "other": ["claude-sonnet-5-5", "gpt-6.2-sol"],
+      "cli": ["agy", "claude", "codex"],
+      "hard": ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
+      "other": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
       "effort": { "rule": "jev" }
     },
     "debugger": {
-      "cli": ["claude", "codex"],
-      "hard": ["claude-opus-5-5", "gpt-6.2-astra"],
-      "other": ["claude-sonnet-5-5", "gpt-6.2-sol"],
+      "cli": ["agy", "claude", "codex"],
+      "hard": ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
+      "other": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
       "effort": { "rule": "jev" },
       "note": "no independent debugging benchmark exists, so confidence in this order is low; require evidence lines and a reproduction in the result (spec 1-2)"
     },
     "reviewer": {
       "cli": "by-model",
       "selection": "company-pair",
-      "hard": ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
-      "other": ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
+      "hard": ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
+      "other": ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
       "effort": { "rule": "jev" },
       "rule": "upper models only, another company than the implementation model's first, DeepSeek last (quality-first spec 2026-12-05, Requirement 4; order in role-routing.ts pickReviewer); candidates, not an order"
     },
@@ -100,15 +115,15 @@
       "note": "Fable 5.2, Opus 5.5 as the replacement; effort xhigh as it is today"
     },
     "frontend": {
-      "cli": ["claude"],
-      "hard": ["claude-sonnet-5-5"],
-      "other": ["claude-sonnet-5-5"],
+      "cli": ["claude", "agy"],
+      "hard": ["claude-sonnet-5-5", "agy-claude-sonnet-5-5"],
+      "other": ["claude-sonnet-5-5", "agy-claude-sonnet-5-5"],
       "effort": { "rule": "jev" }
     },
     "designer": {
-      "cli": ["claude"],
-      "hard": ["claude-sonnet-5-5"],
-      "other": ["claude-sonnet-5-5"],
+      "cli": ["claude", "agy"],
+      "hard": ["claude-sonnet-5-5", "agy-claude-sonnet-5-5"],
+      "other": ["claude-sonnet-5-5", "agy-claude-sonnet-5-5"],
       "effort": { "rule": "jev" }
     },
     "explore": {

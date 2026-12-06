@@ -575,15 +575,15 @@ test("Scenario 4-3 (§13.4-1): scoped and limited-edit children, lock dir cleane
 		assert.equal(fs.readFileSync(spaced, "utf8"), "data\n", "(b) the spaced file is untouched");
 		void a;
 
-		// (c) limited-edit child: its write block comes first.
+		// (c) reviewer child (PI_TASK_EDIT_LIMIT=small): since 2026-12-07 (user decision: review in one round, the reviewer
+		// fixes what it finds) it has no write block of its own inside its repository, so the write guard is the one that speaks.
 		const pi2 = fakePi();
 		const limitedEnv = { PI_TASK_EDIT_LIMIT: "small", PI_TASK_DEPTH: "1" };
 		registerChildGuards(pi2.api, { ...limitedEnv });
 		xiegentWriteGuard(pi2.api, { env: { ...limitedEnv } });
 		const limited = harnessFor(pi2);
 		const resC = await limited.call(writeCall(path.join("docs", "a.md")), ctxFor(root, newSession()));
-		assert.match(resC?.reason ?? "", /limited-edit child/, "(c) the limited-edit guard speaks first");
-		assert.notEqual(resC?.reason, WRITE_GUARD_REASON);
+		assert.equal(resC?.reason, WRITE_GUARD_REASON, "(c) the reviewer child reaches the write guard");
 	} finally {
 		process.chdir(originalCwd);
 		fs.rmSync(lockDir, { recursive: true, force: true });

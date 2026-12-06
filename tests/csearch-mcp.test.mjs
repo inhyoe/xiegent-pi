@@ -525,7 +525,8 @@ test("R3.3: explore, debugger, planner, and reviewer prompts keep frontmatter to
 		"explore.md": "tools: read, grep, find, ls",
 		"debugger.md": "tools: read, grep, find, ls, bash",
 		"planner.md": "tools: read, grep, find, ls, write, edit",
-		"reviewer.md": "tools: read, grep, find, ls, bash, edit",
+		// 2026-12-07 user decision (review in one round, the reviewer fixes what it finds): reviewer gained write.
+		"reviewer.md": "tools: read, grep, find, ls, bash, edit, write",
 	};
 
 	for (const [file, toolsLine] of Object.entries(expectedToolsLine)) {

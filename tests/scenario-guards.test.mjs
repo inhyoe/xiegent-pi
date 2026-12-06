@@ -146,8 +146,9 @@ test("R1-4 리드(하위 아님)는 같은 400줄 파일을 통째로 읽는다"
 });
 
 test("R2-1 뒤 확장이 하위의 첫 edit를 막아도 같은 파일의 다음 edit는 실행되고 잠금이 남지 않는다", async () => {
-	// A limited-edit child (PI_TASK_EDIT_LIMIT=small) may only change literals and comments of a test
-	// file, so the scene edits a comment: the guard takes the file lock before the later extension blocks.
+	// A scoped child (PI_TASK_FILES names the file): its guard takes the file lock before the later extension blocks.
+	// (Until 2026-12-07 this used the limited-edit reviewer guard, removed by the user decision "review in one round,
+	// the reviewer fixes what it finds"; the scope guard holds the same lock.)
 	const cwd = tmpDir("xg-scenario-r2-");
 	fs.mkdirSync(path.join(cwd, "tests"));
 	const target = path.join(cwd, "tests", "sample.test.mjs");
@@ -175,7 +176,7 @@ test("R2-1 뒤 확장이 하위의 첫 edit를 막아도 같은 파일의 다음
 	};
 	const s = await createScenario({
 		cwd,
-		factories: [(pi) => registerChildGuards(pi, { PI_TASK_EDIT_LIMIT: "small" }), blocker],
+		factories: [(pi) => registerChildGuards(pi, { PI_TASK_FILES: JSON.stringify([target]) }), blocker],
 		tools: ["edit"],
 		responses: [
 			fauxAssistantMessage([fauxToolCall("edit", firstEdit)]),
@@ -210,7 +211,7 @@ test("R2-2 (대조) 뒤 확장이 막지 않으면 첫 edit가 실행되고 잠�
 	fs.writeFileSync(target, 'const value = "1";\n// marker one\nexport default value;\n');
 	const s = await createScenario({
 		cwd,
-		factories: [(pi) => registerChildGuards(pi, { PI_TASK_EDIT_LIMIT: "small" })],
+		factories: [(pi) => registerChildGuards(pi, { PI_TASK_FILES: JSON.stringify([target]) })],
 		tools: ["edit"],
 		responses: [
 			fauxAssistantMessage([fauxToolCall("edit", { path: target, edits: [{ oldText: "// marker one", newText: "// marker two" }] })]),

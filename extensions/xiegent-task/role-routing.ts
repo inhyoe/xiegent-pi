@@ -9,7 +9,7 @@
  */
 
 /** Why a candidate was passed over, or why the whole role keeps its xiegent-task.json mapping. */
-type SkipReason = "agy-read-only" | "no-login" | "no-subscription" | "unknown-provider" | "unknown-model" | "not-in-table";
+type SkipReason = "agy-read-only" | "agy-write-not-enabled" | "no-login" | "no-subscription" | "unknown-provider" | "unknown-model" | "not-in-table";
 
 interface Skipped {
 	id: string;
@@ -88,8 +88,16 @@ export function pickRoleModel(input: {
 	check: (ref: string) => string | undefined;
 	/** A model id of the order to try first (takeHardTurn); the rest keep their order. */
 	first?: string;
+	/**
+	 * The host write pass-list (balanced spec 2026-12-06, Requirement 2): agy model ids that may run as a write child.
+	 * Empty or missing (always, until R2 ships the isolated clone): every agy candidate is skipped as `agy-write-not-enabled`.
+	 */
+	agyWriteAllow?: readonly string[];
 }): RoleRoute {
-	const { table, role, check } = input;
+	const { table, role } = input;
+	const agyAllow = input.agyWriteAllow ?? [];
+	// An agy candidate is a write child: it runs only when the host pass-list admits it (R2), else it is skipped.
+	const check = (ref: string, id: string): string | undefined => (ref.startsWith("agy/") && !agyAllow.includes(id) ? "agy-write-not-enabled" : input.check(ref));
 	const stage = input.hard === true ? "hard" : "other";
 	const skipped: Skipped[] = [];
 	const roles = table.roles;
@@ -101,15 +109,19 @@ export function pickRoleModel(input: {
 	const listed = entry[stage];
 	if (!Array.isArray(listed)) return fail(role, stage, "role entry has no order list", skipped);
 	if (listed.length === 0) return fail(role, stage, "empty order", skipped);
-	const order = input.first !== undefined && listed.includes(input.first) ? [input.first, ...listed.filter((id) => id !== input.first)] : listed;
+	const order = withAgyTwins(models, input.first !== undefined && listed.includes(input.first) ? [input.first, ...listed.filter((id) => id !== input.first)] : listed);
+	let lastLimited: string | undefined;
 	for (const id of order) {
+		// The agy path of a Max Claude model is tried only right after that model is resting after a limit (429 handoff).
+		const twinOf = AGY_TWIN.get(id as string);
+		if (twinOf !== undefined && !(listed as unknown[]).includes(id) && lastLimited !== twinOf) continue;
 		if (typeof id !== "string" || !own(models, id) || !isRecord(models[id])) {
 			skipped.push({ id: String(id), reason: "not-in-table" });
 			continue;
 		}
 		const m = models[id] as Record<string, unknown>;
 		const pi = isRecord(m.pi) ? m.pi : undefined;
-		const ref = typeof pi?.ref === "string" ? pi.ref : "";
+		const ref = typeof pi?.ref === "string" ? refFor(m, "write") : "";
 		if (!ref) {
 			skipped.push({ id, reason: "not-in-table" });
 			continue;
@@ -120,11 +132,12 @@ export function pickRoleModel(input: {
 		}
 		let why: string | undefined;
 		try {
-			why = check(ref);
+			why = check(ref, id);
 		} catch {
 			why = "check-failed";
 		}
 		if (why !== undefined) {
+			lastLimited = why === "limit-rest" ? id : undefined;
 			skipped.push({ id, reason: why });
 			continue;
 		}
@@ -148,7 +161,7 @@ export function pickRoleModel(input: {
  * may hand the child over to. Same filter as the pick (table models only, `pi.canEdit`, `check`); a candidate that
  * cannot be judged is left out.
  */
-function usableCandidates(models: Record<string, unknown>, order: unknown[], check: (ref: string) => string | undefined, firstId: string): RouteCandidate[] {
+function usableCandidates(models: Record<string, unknown>, order: unknown[], check: (ref: string, id: string) => string | undefined, firstId: string): RouteCandidate[] {
 	const out: RouteCandidate[] = [];
 	const seen = new Set<string>();
 	let started = false;
@@ -158,10 +171,10 @@ function usableCandidates(models: Record<string, unknown>, order: unknown[], che
 		if (!started || !own(models, id) || !isRecord(models[id])) continue;
 		const m = models[id] as Record<string, unknown>;
 		const pi = isRecord(m.pi) ? m.pi : undefined;
-		const ref = typeof pi?.ref === "string" ? pi.ref : "";
+		const ref = typeof pi?.ref === "string" ? refFor(m, "write") : "";
 		if (!ref || pi?.canEdit !== true || seen.has(ref) || typeof m.company !== "string") continue;
 		try {
-			if (check(ref) !== undefined) continue;
+			if (check(ref, id) !== undefined) continue;
 		} catch {
 			continue;
 		}
@@ -171,8 +184,50 @@ function usableCandidates(models: Record<string, unknown>, order: unknown[], che
 	return out;
 }
 
-/** Requirement 2 (quality-first spec 2026-12-05): hard children of these roles share one Opus:Astra 4:1 turn per process. */
-export const HARD_TURN_ROLES: ReadonlySet<string> = new Set(["planner", "backend", "debugger"]);
+/**
+ * The agy path of a Max Claude model (balanced spec 2026-12-06, Requirement 1): when every account of the Max model is at
+ * its limit (429), the same Claude model through agy is the very next try, ahead of another model of the same company.
+ * Keyed by the agy model id, valued by the Max model id it stands in for.
+ */
+const AGY_TWIN: ReadonlyMap<string, string> = new Map([
+	["agy-claude-opus-5-5", "claude-opus-5-5"],
+	["agy-claude-sonnet-5-5", "claude-sonnet-5-5"],
+]);
+
+/** `order` with the agy path of each Max Claude model right after it, unless the order already lists that path. */
+function withAgyTwins(models: Record<string, unknown>, order: unknown[]): unknown[] {
+	const out: unknown[] = [];
+	for (const id of order) {
+		out.push(id);
+		for (const [twin, max] of AGY_TWIN) if (id === max && own(models, twin) && !order.includes(twin)) out.push(twin);
+	}
+	return out;
+}
+
+/**
+ * The ref a model runs as for `use`: an agy model's `pi.effortByUse[use]` suffix when the table gives one (write: R2,
+ * review: R4), else the shipped AGY_EFFORT suffix, else the bare ref.
+ */
+function refFor(m: Record<string, unknown>, use: "write" | "review" | "default"): string {
+	const pi = isRecord(m.pi) ? m.pi : undefined;
+	const base = typeof pi?.ref === "string" ? pi.ref : "";
+	if (!base) return "";
+	const by = isRecord(pi?.effortByUse) ? pi.effortByUse[use] : undefined;
+	if (typeof by === "string" && EFFORT_WORDS.has(by)) return `${base}-${by}`;
+	return AGY_EFFORT[base] ? `${base}-${AGY_EFFORT[base]}` : base;
+}
+
+/** The maker's model of a table model (`canonicalModel`, else its key): Max Opus and agy Opus are one model. */
+function canonicalOf(models: Record<string, unknown>, id: string): string {
+	const m = own(models, id) ? models[id] : undefined;
+	return isRecord(m) && typeof m.canonicalModel === "string" && m.canonicalModel ? m.canonicalModel : id;
+}
+
+/**
+ * Balanced spec 2026-12-06, Requirement 1: only a new hard planner child takes the Opus:Astra 4:1 turn; hard backend
+ * and debugger start on Astra by the table order.
+ */
+export const HARD_TURN_ROLES: ReadonlySet<string> = new Set(["planner"]);
 export const HARD_TURN_KEY = Symbol.for("xiegent.hardTurn.v1");
 
 /** The turn state shared by every copy of this module (`next`: the value the next new hard child takes; tests preset it). */
@@ -238,7 +293,8 @@ export function tableRoleModels(table: Record<string, unknown>, role: string, op
 			const order = cur[stage];
 			if (!Array.isArray(order)) continue;
 			for (const id of order) {
-				if (typeof id !== "string" || !own(models, id) || !isRecord(models[id])) continue;
+				// agy children are not resumed through pi (balanced spec 2026-12-06, Requirement 3 is a later step).
+				if (typeof id !== "string" || !own(models, id) || !isRecord(models[id]) || (models[id] as Record<string, unknown>).cli === "agy") continue;
 				const pi = isRecord((models[id] as Record<string, unknown>).pi) ? ((models[id] as Record<string, unknown>).pi as Record<string, unknown>) : undefined;
 				const ref = typeof pi?.ref === "string" ? pi.ref : "";
 				if (!ref || pi?.canEdit !== true || seen.has(ref)) continue;
@@ -290,6 +346,17 @@ function tableModelOfRef(table: Record<string, unknown>, ref: unknown, accounts?
 		if (base) r = `${base}${r.slice(slash)}`;
 	}
 	return tableModelOf(table, r);
+}
+
+/**
+ * True when two refs run the same maker model (`canonicalModel`) on any path, account or effort: Opus on a second
+ * account (`<account>/claude-opus-5-5`) and agy Opus (`agy/claude-opus-5-5-high`) are one model. False when either is unknown.
+ */
+export function sameModel(table: Record<string, unknown>, a: unknown, b: unknown, accounts?: ReadonlyMap<string, string>): boolean {
+	const models = table.models;
+	const ma = tableModelOfRef(table, a, accounts);
+	const mb = tableModelOfRef(table, b, accounts);
+	return isRecord(models) && ma !== undefined && mb !== undefined && canonicalOf(models, ma.id) === canonicalOf(models, mb.id);
 }
 
 /** A handover target for a running child (model ref and company), `low` when it breaks the company pairing. */
@@ -392,30 +459,34 @@ const VERIFIER_OTHER_FIRST = "gpt-6.2-sol";
 
 // Requirement 4 (quality-first spec 2026-12-05): a reviewer is always an upper model (Opus, Fable, Astra, Neon).
 /** Step 1, independent candidates by implementation company; any other company uses REVIEWER_ANY. */
+// Balanced spec 2026-12-06, Requirement 1: the review pairs by implementation company; an Opus seat is Max Opus, then agy Opus.
 const REVIEWER_INDEPENDENT: Record<string, readonly string[]> = {
 	anthropic: ["gpt-6.2-astra", "gemini-4-neon"],
-	openai: ["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"],
+	openai: ["gemini-4-neon", "claude-opus-5-5", "agy-claude-opus-5-5"],
+	google: ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
 };
-const REVIEWER_ANY = ["claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
+const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
 /** Step 2, another upper model of the implementation's company (독립성 낮음). */
-const REVIEWER_SAME_COMPANY = ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon"];
+const REVIEWER_SAME_COMPANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon"];
 /** Step 3, the last resort (독립성 낮음). */
 const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
 /** A reviewer whose implementation model is unknown (구현 모델 모름). */
-const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2"];
+const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2"];
 
 /**
  * Requirement 4 reviewer: steps 1-3 in that order, each step in its own order; a model of the table's reviewer list only.
  * The implementation's own model is never a candidate, on any account. Every usable model becomes a candidate for a
  * later limit or error retry, so no configured fallback (Sonnet) is needed.
  */
-function pickReviewer(input: { table: Record<string, unknown>; implModel: string | undefined; accounts?: ReadonlyMap<string, string>; check: (ref: string) => string | undefined }, stage: string, order: unknown[]): RoleRoute {
+function pickReviewer(input: { table: Record<string, unknown>; implModel: string | undefined; accounts?: ReadonlyMap<string, string>; lastResort?: boolean; check: (ref: string) => string | undefined }, stage: string, order: unknown[]): RoleRoute {
 	const { table, check } = input;
 	const models = table.models as Record<string, unknown>;
 	const skipped: Skipped[] = [];
 	const impl = typeof input.implModel === "string" ? input.implModel.trim() : "";
 	const implModel = impl ? tableModelOfRef(table, impl, input.accounts) : undefined;
 	const keyOf = (ref: string): string => ref.slice(ref.lastIndexOf("/") + 1).toLowerCase();
+	// The implementation's maker model: Max Opus and agy Opus (any account, any effort suffix) are the same model.
+	const implCanon = implModel ? canonicalOf(models, implModel.id) : impl ? keyOf(impl).replace(/-(?:minimal|low|medium|high|xhigh|max)$/, "") : undefined;
 	const companyOfId = (id: string): string | undefined => {
 		const m = own(models, id) ? models[id] : undefined;
 		return isRecord(m) && typeof m.company === "string" ? m.company : undefined;
@@ -434,9 +505,9 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 			const pi = isRecord(m) && isRecord(m.pi) ? m.pi : undefined;
 			const base = typeof pi?.ref === "string" ? pi.ref : "";
 			const company = companyOfId(id);
-			if (!order.includes(id) || !base || !company) continue;
-			const ref = AGY_EFFORT[base] ? `${base}-${AGY_EFFORT[base]}` : base;
-			if (implModel?.id === id || (impl && keyOf(ref) === keyOf(impl)) || candidates.some((c) => c.model === ref)) continue;
+			if (!order.includes(id) || !base || !company || !isRecord(m)) continue;
+			const ref = refFor(m, "review");
+			if (implModel?.id === id || (implCanon !== undefined && canonicalOf(models, id) === implCanon) || candidates.some((c) => c.model === ref)) continue;
 			let why: string | undefined;
 			try {
 				why = check(ref);
@@ -446,6 +517,14 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 			if (why !== undefined) skipped.push({ id, reason: why });
 			else candidates.push({ model: ref, modelId: id, company, ...(step.low ? { low: true } : {}) });
 		}
+	}
+	// Auto review only (`lastResort`): DeepSeek closes the chain whatever its own check said (login, rest), so an agy candidate
+	// skipped when it runs (its /usage) does not leave the review with nothing to try. Never the implementation itself.
+	if (input.lastResort && implModel && implModel.id !== REVIEWER_LAST && candidates.length > 0 && order.includes(REVIEWER_LAST)) {
+		const m = own(models, REVIEWER_LAST) ? models[REVIEWER_LAST] : undefined;
+		const ref = isRecord(m) && isRecord(m.pi) && typeof m.pi.ref === "string" ? m.pi.ref : "";
+		const company = companyOfId(REVIEWER_LAST);
+		if (ref && company && !candidates.some((c) => c.model === ref)) candidates.push({ model: ref, modelId: REVIEWER_LAST, company, low: true });
 	}
 	const unknown = implModel ? "" : `; 구현 모델 모름: implementation model ${impl ? `${impl} is not in the table` : "not given"}`;
 	if (candidates.length === 0) {
@@ -489,6 +568,8 @@ export function pickReviewModel(input: {
 	reviewerModel?: string;
 	hard?: unknown;
 	accounts?: ReadonlyMap<string, string>;
+	/** Auto review: DeepSeek stays at the end of the chain whatever its own check said (see pickReviewer). */
+	lastResort?: boolean;
 	check: (ref: string) => string | undefined;
 }): RoleRoute {
 	const { table, role, check } = input;
@@ -514,7 +595,7 @@ export function pickReviewModel(input: {
 		const pi = isRecord(m.pi) ? m.pi : undefined;
 		const base = typeof pi?.ref === "string" ? pi.ref : "";
 		if (!base || typeof m.company !== "string") continue;
-		const ref = AGY_EFFORT[base] ? `${base}-${AGY_EFFORT[base]}` : base;
+		const ref = refFor(m, "review");
 		const list = byCompany.get(m.company) ?? [];
 		if (!list.some((x) => x.ref === ref)) list.push({ ref, id });
 		byCompany.set(m.company, list);

@@ -38,6 +38,27 @@ import { getPortableEnvState } from "../shared/portable-env.ts";
 import { canonicalRemote } from "./remote-guard.ts";
 import { maskMemory, screenBatchTexts, screenMemory } from "./screen.ts";
 import { isSecretPath } from "./secret-paths.ts";
+import {
+	buildWikiIndex,
+	formatLogLine,
+	lintWikiScope,
+	parseRawTarget,
+	parseWikiLog,
+	parseWikiPageLoose,
+	parseWikiTarget,
+	pendingRawNamesFromLog,
+	RAW_MAX_BYTES,
+	validateWikiPage,
+	WIKI_FOLDERS,
+	WIKI_MAX_PUTS_PER_RUN,
+	type WikiFolder,
+	type WikiIndexEntry,
+	type WikiLintPage,
+	type WikiLintResult,
+	type WikiTrigger,
+	type WikiTrust,
+	type WikiType,
+} from "./wiki.ts";
 
 function notifyAfterCommit(home: string): void {
 	try {
@@ -73,7 +94,7 @@ const GIT_EMAIL = "xiegent-memory@localhost";
 
 export type Scope = "global" | "project";
 export type RulesSectionName = "all" | "coding" | "review";
-export type Action = "add" | "replace" | "remove" | "archive";
+export type Action = "add" | "replace" | "remove" | "archive" | "put";
 
 /** One change proposed by the Reflection child. Same meaning as the memory tool's add/replace/remove. */
 export interface Proposal {
@@ -1067,6 +1088,22 @@ export function notesDir(home: string, scope: Scope, cwd: string): string {
 	return path.join(scopeDir(home, scope, cwd), "notes");
 }
 
+export function wikiDir(home: string, scope: Scope, cwd: string): string {
+	return path.join(scopeDir(home, scope, cwd), "wiki");
+}
+
+export function rawDir(home: string, scope: Scope, cwd: string): string {
+	return path.join(scopeDir(home, scope, cwd), "raw");
+}
+
+export function wikiLogPath(home: string, scope: Scope, cwd: string): string {
+	return path.join(wikiDir(home, scope, cwd), "log.md");
+}
+
+export function wikiIndexPath(home: string, scope: Scope, cwd: string): string {
+	return path.join(wikiDir(home, scope, cwd), "index.md");
+}
+
 export function lockPath(home: string): string {
 	return path.join(home, ".git", LOCK_FILE);
 }
@@ -1088,9 +1125,9 @@ export function git(home: string, args: string[], opts?: GitSyncOptions): string
 	).trim();
 }
 
-const MEMORY_SCOPE_PATHSPEC = ["--", ".", ":(exclude,icase)overlay"] as const;
+const MEMORY_SCOPE_PATHSPEC = ["--", ".", ":(exclude,icase)overlay", ":(exclude,icase).obsidian", ":(exclude,icase).trash"] as const;
 
-/** Pathspec-magic sibling of git(): enables :(exclude,icase)overlay; never pass user note paths here. */
+/** Pathspec-magic sibling of git(): enables :(exclude,icase) for overlay/.obsidian/.trash; never pass user note paths here. */
 function gitPathspecRaw(home: string, args: string[]): string {
 	return runGitSyncText([...GIT_IDENTITY, ...args], {
 		cwd: home,
@@ -1483,10 +1520,14 @@ export interface EolMigrationHooks {
  * keeps its worktree bytes. Any failure restores the index and `.gitattributes`, so the next
  * call retries the migration instead of finding the eol marker without its commit.
  */
+const EOL_MIGRATION_FOREIGN_PATHSPEC = [":(icase)overlay", ":(icase).obsidian", ":(icase).trash"] as const;
+
 function* migrateLineEndings(home: string, hooks?: EolMigrationHooks): Migration<void> {
 	if (!needsEolMigration(home)) return;
 	if (yield* migrationGit(home, ["status", "--porcelain", ...MEMORY_SCOPE_PATHSPEC], false)) return;
-	if (yield* migrationGit(home, ["diff", "--cached", "--name-only", "-z", "--", ":(icase)overlay"], false)) return;
+	// overlay/, .obsidian/ and .trash/ sit outside MEMORY_SCOPE_PATHSPEC, so the scope status above
+	// cannot see them; the pathspec-less commit below would otherwise carry them (R1).
+	if (yield* migrationGit(home, ["diff", "--cached", "--name-only", "-z", "--", ...EOL_MIGRATION_FOREIGN_PATHSPEC], false)) return;
 	const attrsAbs = path.join(home, ".gitattributes");
 	const originalAttrs = readBytes(attrsAbs);
 	const wroteAttrs = Buffer.from(GITATTRIBUTES);
@@ -1514,8 +1555,8 @@ function* migrateLineEndings(home: string, hooks?: EolMigrationHooks): Migration
 		// Someone else's staged change: back to HEAD, or out of the index if HEAD has no such path.
 		if (foreign.length > 0) yield* gitBytes(home, ["update-index", "-z", "--index-info"], restoreRecords(foreign, head));
 		hooks?.beforeCommit?.(home);
-		if (yield* migrationGit(home, ["diff", "--cached", "--name-only", "-z", "--", ":(icase)overlay"], false)) {
-			throw new Error("xiegent-memory: overlay staged during eol migration");
+		if (yield* migrationGit(home, ["diff", "--cached", "--name-only", "-z", "--", ...EOL_MIGRATION_FOREIGN_PATHSPEC], false)) {
+			throw new Error("xiegent-memory: overlay/.obsidian/.trash staged during eol migration");
 		}
 		if (yield* migrationGit(home, ["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", ...MEMORY_SCOPE_PATHSPEC], false)) {
 			yield* migrationGit(home, ["commit", "-qm", "memory: normalize line endings"]);
@@ -1580,7 +1621,8 @@ function* initializeRepo(home: string): Migration<void> {
 	// Windows default): serializeRules emits LF and fileHashes hashes raw bytes, so a checkout
 	// or rollback (reset --hard) flipping files to CRLF would change hashes and dirty the tree.
 	fs.writeFileSync(path.join(home, ".gitattributes"), GITATTRIBUTES);
-	yield* migrationGit(home, ["add", "--", "global/rules.md", ".gitattributes"]);
+	fs.writeFileSync(path.join(home, ".gitignore"), ".obsidian/\n.trash/\n");
+	yield* migrationGit(home, ["add", "--", "global/rules.md", ".gitattributes", ".gitignore"]);
 	yield* migrationGit(home, ["commit", "-qm", "xiegent-memory: init"]);
 }
 
@@ -2439,6 +2481,13 @@ function assertSafeTargetTree(home: string, id: string): void {
 		assertPlainTargetDir(path.join(notesDir, "archive"), notesReal, `projects/${id}/notes/archive`);
 	}
 	assertPlainTargetDir(path.join(target, "worklog"), targetReal, `projects/${id}/worklog`);
+	assertPlainTargetDir(path.join(target, "raw"), targetReal, `projects/${id}/raw`);
+	const wikiReal = assertPlainTargetDir(path.join(target, "wiki"), targetReal, `projects/${id}/wiki`);
+	if (wikiReal) {
+		for (const folder of WIKI_FOLDERS) {
+			assertPlainTargetDir(path.join(target, "wiki", folder), wikiReal, `projects/${id}/wiki/${folder}`);
+		}
+	}
 }
 
 /**
@@ -2703,7 +2752,46 @@ function parsePorcelainZ(raw: string): PorcelainEntry[] {
 	return out;
 }
 
+const OBSIDIAN_IGNORE_LINES = [".obsidian/", ".trash/"] as const;
+
+/**
+ * Ensures `.gitignore` ignores `.obsidian/` and `.trash/`.
+ * Caller must hold the store lock (called as the first step of commitPendingChanges).
+ */
+function ensureMemoryGitignore(home: string): void {
+	assertSafeScopeRel(home, ".gitignore");
+	const gitignoreAbs = path.join(home, ".gitignore");
+	const existing = readRegularFile(gitignoreAbs);
+	if (existing.kind === "other") {
+		throw new Error("xiegent-memory: refusing to write: .gitignore is not a regular file");
+	}
+	const current = existing.kind === "file" ? existing.bytes.toString("utf8") : "";
+	const lineSet = new Set(current.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()));
+	const missing = OBSIDIAN_IGNORE_LINES.filter((entry) => !lineSet.has(entry));
+	if (missing.length > 0) {
+		const normalized = current.replace(/\r\n/g, "\n");
+		const sep = normalized.length === 0 || normalized.endsWith("\n") ? "" : "\n";
+		const next = `${normalized}${sep}${missing.join("\n")}\n`;
+		writeAtomicRegularFile(home, gitignoreAbs, Buffer.from(next, "utf8"));
+	}
+}
+
 async function commitPendingChanges(home: string): Promise<void> {
+	if (await writeInProgress(home)) {
+		const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
+		const entries = parsePorcelainZ(dirtyRaw);
+		const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
+		throw uncommittedRefusal(home, dirty);
+	}
+	if (needsEolMigration(home)) {
+		const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
+		const entries = parsePorcelainZ(dirtyRaw);
+		if (entries.length > 0) {
+			const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
+			throw uncommittedRefusal(home, dirty);
+		}
+	}
+	ensureMemoryGitignore(home);
 	const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
 	const entries = parsePorcelainZ(dirtyRaw);
 	const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
@@ -2735,7 +2823,24 @@ async function commitPendingChanges(home: string): Promise<void> {
 		throw new Error(`xiegent-memory: refusing to commit secret path(s): ${details}`);
 	}
 
-	await gitPathspecAsync(home, ["add", "-A", ...MEMORY_SCOPE_PATHSPEC]);
+	// Stage only worktree-dirty entries from the already-filtered memory-scope status
+	// using literal NUL-delimited stdin pathspecs; passing literal `:(exclude)` entries
+	// for gitignored `.obsidian`/`.trash` directly to `git add -A` causes Git to exit 1
+	// with "paths are ignored by one of your .gitignore files".
+	const toStage = [...new Set(entries.filter((e) => e.y !== " ").map((e) => e.rel))];
+	if (toStage.length > 0) {
+		await runGitAsync(
+			[...GIT_IDENTITY, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+			{
+				cwd: home,
+				timeout: gitTimeoutForArgs(["add"]),
+				env: { ...process.env, GIT_LITERAL_PATHSPECS: "1", GIT_TERMINAL_PROMPT: "0" },
+				input: `${toStage.join("\0")}\0`,
+				indexLock: memoryIndexLock(home),
+			},
+			"utf8",
+		);
+	}
 	if (await gitPathspecAsync(home, ["status", "--porcelain", ...MEMORY_SCOPE_PATHSPEC])) {
 		await gitPathspecAsync(home, ["commit", "-qm", "xiegent-memory: commit pending changes before write", ...MEMORY_SCOPE_PATHSPEC]);
 	}
@@ -3155,7 +3260,10 @@ export type ParsedTarget =
 	| { kind: "rules"; section: RulesSectionName }
 	| { kind: "notes"; name: string }
 	| { kind: "worklog" }
-	| { kind: "worklog-month"; month: string };
+	| { kind: "worklog-month"; month: string }
+	| { kind: "wiki"; folder: WikiFolder; type: WikiType; slug: string; fileName: string }
+	| { kind: "wiki-index" }
+	| { kind: "raw"; name: string; stem: string };
 
 export function parseTarget(target: string): ParsedTarget {
 	if (target === "worklog") return { kind: "worklog" };
@@ -3167,6 +3275,17 @@ export function parseTarget(target: string): ParsedTarget {
 	const nm = target.match(/^notes\/(.+)$/);
 	if (nm && nm[1].endsWith(".md") && nm[1] !== ".md" && !nm[1].startsWith(".") && !nm[1].includes("/") && !nm[1].includes("\\")) {
 		return { kind: "notes", name: nm[1] };
+	}
+	if (target === "wiki/index.md") return { kind: "wiki-index" };
+	if (/^wiki[\\/]/i.test(target)) {
+		const w = parseWikiTarget(target);
+		if (w) return { kind: "wiki", ...w };
+		throw new Error("xiegent-memory: bad wiki target");
+	}
+	if (/^raw[\\/]/i.test(target)) {
+		const r = parseRawTarget(target);
+		if (r) return { kind: "raw", ...r };
+		throw new Error("xiegent-memory: bad raw target");
 	}
 	throw new Error(`xiegent-memory: bad target ${JSON.stringify(target)} (want rules:all|rules:coding|rules:review or notes/<name>.md)`);
 }
@@ -3374,11 +3493,12 @@ export function relPath(scope: Scope, target: string, cwd: string): string {
 		if (scope !== "project") throw new Error(WORKLOG_TARGET_ERROR);
 		return worklogRelPath(cwd, t.kind === "worklog-month" ? t.month : worklogMonth(new Date()));
 	}
-	if (scope === "global") {
-		return t.kind === "rules" ? "global/rules.md" : `global/notes/${t.name}`;
-	}
-	const pid = projectId(cwd);
-	return t.kind === "rules" ? `projects/${pid}/rules.md` : `projects/${pid}/notes/${t.name}`;
+	const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+	if (t.kind === "rules") return `${prefix}/rules.md`;
+	if (t.kind === "notes") return `${prefix}/notes/${t.name}`;
+	if (t.kind === "wiki") return `${prefix}/wiki/${t.folder}/${t.fileName}`;
+	if (t.kind === "wiki-index") return `${prefix}/wiki/index.md`;
+	return `${prefix}/raw/${t.name}`;
 }
 
 export function fileHashes(home: string, rels: string[]): Hashes {
@@ -3437,10 +3557,15 @@ export async function applyBatch(
 				const month = t.kind === "worklog-month" ? t.month : worklogMonth(r.now ?? new Date());
 				return `projects/${identityFor(r.cwd).id}/worklog/${month}.md`;
 			}
-			if (r.scope === "global") return t.kind === "rules" ? "global/rules.md" : `global/notes/${t.name}`;
-			const pid = identityFor(r.cwd).id;
-			return t.kind === "rules" ? `projects/${pid}/rules.md` : `projects/${pid}/notes/${t.name}`;
+			const prefix = r.scope === "global" ? "global" : `projects/${identityFor(r.cwd).id}`;
+			if (t.kind === "rules") return `${prefix}/rules.md`;
+			if (t.kind === "notes") return `${prefix}/notes/${t.name}`;
+			if (t.kind === "wiki") return `${prefix}/wiki/${t.folder}/${t.fileName}`;
+			if (t.kind === "wiki-index") return `${prefix}/wiki/index.md`;
+			return `${prefix}/raw/${t.name}`;
 		};
+		const logRelFor = (r: WriteRequest): string =>
+			r.scope === "global" ? "global/wiki/log.md" : `projects/${identityFor(r.cwd).id}/wiki/log.md`;
 		// Validate target trees and paths before commitPendingChanges so a planted link never reaches a commit.
 		const preCheckTargets = async (): Promise<void> => {
 			const checkedProjects = new Set<string>();
@@ -3454,7 +3579,13 @@ export async function applyBatch(
 					}
 				}
 				const t = parseTarget(req.target);
+				if (t.kind === "wiki" || t.kind === "wiki-index") {
+					throw new Error("xiegent-memory: wiki targets can only be written by wiki ingest");
+				}
 				assertSafeScopeRel(home, relFor(req), { allowNonDirParentFile: true });
+				if (t.kind === "raw") {
+					assertSafeScopeRel(home, logRelFor(req), { allowNonDirParentFile: true });
+				}
 				if (req.action === "archive" && t.kind === "notes") {
 					const dest = req.scope === "global" ? `global/notes/archive/${t.name}` : `projects/${identityFor(req.cwd).id}/notes/archive/${t.name}`;
 					assertSafeScopeRel(home, dest, { allowNonDirParentFile: true });
@@ -3487,6 +3618,15 @@ export async function applyBatch(
 		}
 		const touched: string[] = [...new Set(rels)];
 		for (const rel of pendingMeta.keys()) if (!touched.includes(rel)) touched.push(rel);
+		// Raw additions also append a `raw | <stem>` line to `<scope>/wiki/log.md` in the same commit (R7).
+		const rawLogRels = new Map<number, string>();
+		for (let i = 0; i < reqs.length; i++) {
+			const t = parseTarget(reqs[i].target);
+			if (t.kind !== "raw") continue;
+			const logRel = logRelFor(reqs[i]);
+			rawLogRels.set(i, logRel);
+			if (!touched.includes(logRel)) touched.push(logRel);
+		}
 		// Archive destinations join the touched set so the expect-hash check
 		// and the rollback below cover them too.
 		const archiveDest = new Map<string, string>();
@@ -3522,6 +3662,12 @@ export async function applyBatch(
 			const req = reqs[i];
 			const rel = rels[i];
 			const target = parseTarget(req.target);
+			if (target.kind === "wiki" || target.kind === "wiki-index") {
+				throw new Error("xiegent-memory: wiki targets can only be written by wiki ingest");
+			}
+			if (req.action === "put") {
+				throw new Error("xiegent-memory: put action is only allowed for wiki ingest");
+			}
 			if (req.action === "archive" && target.kind !== "notes") {
 				throw new Error(`xiegent-memory: archive needs notes/<name>.md, got ${JSON.stringify(req.target)}`);
 			}
@@ -3582,6 +3728,27 @@ export async function applyBatch(
 				if (current === undefined) throw new Error(`xiegent-memory: no such worklog ${target.month}`);
 				exactlyOnce(current, old, req.target);
 				next = replaceOnce(current, old, cleanWorklogReplacement(old, text));
+			} else if (target.kind === "raw") {
+				if (req.action !== "add") {
+					throw new Error(`xiegent-memory: raw/${target.name} only allows add`);
+				}
+				if (existed) {
+					throw new Error(`xiegent-memory: raw/${target.name} already exists`);
+				}
+				if (text.trim() === "") {
+					throw new Error(`xiegent-memory: raw/${target.name} is empty`);
+				}
+				if (Buffer.byteLength(text, "utf8") > RAW_MAX_BYTES) {
+					throw new Error(`xiegent-memory: raw/${target.name} 32 KB 초과: ${target.stem}-1.md, ${target.stem}-2.md로 나눠 넣으세요`);
+				}
+				const normalizedRaw = text.replace(/\r\n/g, "\n");
+				next = normalizedRaw.endsWith("\n") ? normalizedRaw : `${normalizedRaw}\n`;
+				const logRel = rawLogRels.get(i)!;
+				const curLog = (virtual.has(logRel) ? virtual.get(logRel) : originalRaw.get(logRel)) ?? "";
+				const logLine = formatLogLine({ kind: "raw", time: req.now ?? new Date(), name: target.stem });
+				const normLog = curLog.replace(/\r\n/g, "\n");
+				const sep = normLog.length === 0 || normLog.endsWith("\n") ? "" : "\n";
+				virtual.set(logRel, `${normLog}${sep}${logLine}\n`);
 			} else if (req.action === "add") {
 				if (existed) throw new Error(`xiegent-memory: note ${target.name} already exists`);
 				const lines = text.split("\n");
@@ -3610,7 +3777,16 @@ export async function applyBatch(
 				exactlyOnce(current, old, req.target);
 				next = undefined;
 			}
-			const fileName = target.kind === "notes" ? target.name : target.kind === "worklog-month" ? `${target.month}.md` : target.kind === "worklog" ? "worklog.md" : "rules.md";
+			const fileName =
+				target.kind === "notes"
+					? target.name
+					: target.kind === "raw"
+						? target.name
+						: target.kind === "worklog-month"
+							? `${target.month}.md`
+							: target.kind === "worklog"
+								? "worklog.md"
+								: "rules.md";
 			const nameCheck = screenMemory(fileName);
 			if (!nameCheck.ok) throw new Error(`xiegent-memory: refusing to write; file name rejected by the secret screen (${nameCheck.reason})`);
 			if (next !== undefined) {
@@ -4168,4 +4344,767 @@ export function searchNotes(home: string, query: string, cwd?: string, scopes?: 
 		}
 	}
 	return out;
+}
+
+// ---------------------------------------------------------------- wiki & raw store (ai-docs)
+
+export interface WikiProposal {
+	scope: Scope;
+	target: string;
+	action: "put";
+	text: string;
+	reason?: string;
+}
+
+export interface WikiBatchResult {
+	commit: string;
+	committed: boolean;
+	added: number;
+	updated: number;
+	applied: number;
+	targets: string[];
+	dropped: string[];
+	lintByScope: Partial<Record<Scope, WikiLintResult>>;
+	lintFindings: string[];
+}
+
+export class MissingExistingPageError extends Error {
+	readonly missingExistingPath: string;
+	readonly scope: Scope;
+	readonly target: string;
+	constructor(rel: string, scope: Scope, target: string) {
+		super(`xiegent-memory: existing wiki page ${scope}/${target} was not in ingest input`);
+		this.name = "MissingExistingPageError";
+		this.missingExistingPath = rel;
+		this.scope = scope;
+		this.target = target;
+	}
+}
+
+export interface StoredWikiPage {
+	scope: Scope;
+	folder: WikiFolder;
+	slug: string;
+	target: string;
+	relPath: string;
+	title: string;
+	updated: string;
+	summary: string;
+	sources: string[];
+	trust: WikiTrust;
+	body: string;
+	rawText: string;
+	sha256: string;
+}
+
+function sha256Hex(bytes: Buffer): string {
+	return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function listRegularMdNames(dir: string): Set<string> {
+	const out = new Set<string>();
+	let entries: string[];
+	try {
+		const st = lstatIdIfAny(dir);
+		if (!st || st.isSymbolicLink() || !st.isDirectory()) return out;
+		entries = fs.readdirSync(dir);
+	} catch {
+		return out;
+	}
+	for (const name of entries) {
+		if (!name.endsWith(".md")) continue;
+		const st = lstatIdIfAny(path.join(dir, name));
+		if (st && !st.isSymbolicLink() && st.isFile()) out.add(name);
+	}
+	return out;
+}
+
+function readRegularUtf8(abs: string): string | undefined {
+	try {
+		const r = readRegularFile(abs);
+		return r.kind === "file" ? r.bytes.toString("utf8") : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Lists all regular wiki pages in `scope`, skipping symlinks (R1, 10절 Note 1). */
+export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWikiPage[] {
+	const base = wikiDir(home, scope, cwd);
+	const baseStat = lstatIdIfAny(base);
+	if (!baseStat || baseStat.isSymbolicLink() || !baseStat.isDirectory()) return [];
+	const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+	const out: StoredWikiPage[] = [];
+	for (const folder of WIKI_FOLDERS) {
+		const dir = path.join(base, folder);
+		const dirStat = lstatIdIfAny(dir);
+		if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+		let files: string[];
+		try {
+			files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			const target = `wiki/${folder}/${file}`;
+			const parsedTarget = parseWikiTarget(target);
+			if (!parsedTarget) continue;
+			const abs = path.join(dir, file);
+			let read: ReturnType<typeof readRegularFile>;
+			try {
+				read = readRegularFile(abs);
+			} catch {
+				continue;
+			}
+			if (read.kind !== "file") continue;
+			const rawText = read.bytes.toString("utf8");
+			const parsed = parseWikiPageLoose(rawText, parsedTarget.slug);
+			out.push({
+				scope,
+				folder,
+				slug: parsedTarget.slug,
+				target,
+				relPath: `${prefix}/${target}`,
+				title: parsed.title,
+				updated: parsed.updated,
+				summary: parsed.summary,
+				sources: parsed.sources,
+				trust: parsed.trust,
+				body: parsed.body,
+				rawText,
+				sha256: sha256Hex(read.bytes),
+			});
+		}
+	}
+	return out;
+}
+
+export function readWikiLog(home: string, scope: Scope, cwd: string): string {
+	return readRegularUtf8(wikiLogPath(home, scope, cwd)) ?? "";
+}
+
+/** Reads `wiki/index.md` or `wiki/<folder>/<slug>.md` (never following symlinks). */
+export function readWikiFile(home: string, scope: Scope, cwd: string, target: string): { text: string; relPath: string; external: boolean } {
+	const parsed = parseTarget(target);
+	const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+	if (parsed.kind === "wiki-index") {
+		const abs = wikiIndexPath(home, scope, cwd);
+		const r = readRegularFile(abs);
+		if (r.kind === "other") throw new Error("xiegent-memory: wiki/index.md is not a regular file");
+		const text = r.kind === "file" ? r.bytes.toString("utf8") : "(empty)";
+		const pages = listWikiPages(home, scope, cwd);
+		const external = pages.some((p) => p.trust === "external");
+		return { text, relPath: `${prefix}/wiki/index.md`, external };
+	}
+	if (parsed.kind !== "wiki") throw new Error("xiegent-memory: bad wiki target");
+	const abs = path.join(wikiDir(home, scope, cwd), parsed.folder, parsed.fileName);
+	const r = readRegularFile(abs);
+	if (r.kind === "missing") throw new Error(`xiegent-memory: no such wiki page ${target}`);
+	if (r.kind === "other") throw new Error(`xiegent-memory: ${target} is not a regular file`);
+	const text = r.bytes.toString("utf8");
+	const info = parseWikiPageLoose(text, parsed.slug);
+	return { text, relPath: `${prefix}/${target}`, external: info.trust === "external" };
+}
+
+/** Reads `raw/<name>.md` (never following symlinks; always marked external). */
+export function readRawFile(home: string, scope: Scope, cwd: string, target: string): { text: string; relPath: string; external: true } {
+	const parsed = parseTarget(target);
+	if (parsed.kind !== "raw") throw new Error("xiegent-memory: bad raw target");
+	const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+	const abs = path.join(rawDir(home, scope, cwd), parsed.name);
+	const r = readRegularFile(abs);
+	if (r.kind === "missing") throw new Error(`xiegent-memory: no such raw file ${target}`);
+	if (r.kind === "other") throw new Error(`xiegent-memory: ${target} is not a regular file`);
+	return { text: r.bytes.toString("utf8"), relPath: `${prefix}/raw/${parsed.name}`, external: true };
+}
+
+export interface PendingRawFile {
+	scope: Scope;
+	stem: string;
+	name: string;
+	relPath: string;
+	bytes: number;
+	text: string;
+	addedAt: string;
+	order: number;
+}
+
+/**
+ * Unprocessed raw files across both scopes in oldest-first order (R6, R11).
+ * Skips symlinks and missing files.
+ */
+export function listPendingRaw(home: string, cwd: string): PendingRawFile[] {
+	const out: PendingRawFile[] = [];
+	let order = 0;
+	for (const scope of ["global", "project"] as Scope[]) {
+		const logText = readWikiLog(home, scope, cwd);
+		if (!logText) continue;
+		const parsed = parseWikiLog(logText);
+		const timeByStem = new Map<string, string>();
+		for (const a of parsed.rawAdds) {
+			if (!timeByStem.has(a.name)) timeByStem.set(a.name, a.time);
+		}
+		const pending = pendingRawNamesFromLog(logText);
+		const dir = rawDir(home, scope, cwd);
+		const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+		for (const stem of pending) {
+			const name = `${stem}.md`;
+			const abs = path.join(dir, name);
+			let r: ReturnType<typeof readRegularFile>;
+			try {
+				r = readRegularFile(abs);
+			} catch {
+				continue;
+			}
+			if (r.kind !== "file") continue;
+			const text = r.bytes.toString("utf8");
+			out.push({
+				scope,
+				stem,
+				name,
+				relPath: `${prefix}/raw/${name}`,
+				bytes: r.bytes.length,
+				text,
+				addedAt: timeByStem.get(stem) ?? "",
+				order: order++,
+			});
+		}
+	}
+	out.sort((a, b) => a.addedAt.localeCompare(b.addedAt) || a.order - b.order);
+	return out;
+}
+
+export interface WikiIndexLineItem {
+	id: string;
+	scope: Scope;
+	line: string;
+}
+
+export function listWikiIndexLines(home: string, cwd: string): WikiIndexLineItem[] {
+	const out: WikiIndexLineItem[] = [];
+	for (const scope of ["global", "project"] as Scope[]) {
+		const text = readRegularUtf8(wikiIndexPath(home, scope, cwd));
+		if (!text) continue;
+		let idx = 0;
+		for (const rawLine of text.replace(/\r\n/g, "\n").split("\n")) {
+			const trimmed = rawLine.trim();
+			if (!trimmed.startsWith("- [[")) continue;
+			out.push({ id: `${scope}:${idx++}`, scope, line: `${scope}: ${trimmed}` });
+		}
+	}
+	return out;
+}
+
+export interface WikiSearchHit {
+	kind: "wiki" | "raw";
+	scope: Scope;
+	relPath: string;
+	title: string;
+	excerpt: string;
+	external: boolean;
+}
+
+export function searchWikiAndRaw(home: string, query: string, cwd?: string, scopes?: Scope[]): WikiSearchHit[] {
+	const q = query.toLowerCase();
+	const list: Scope[] = scopes ?? ["global", "project"];
+	const out: WikiSearchHit[] = [];
+	for (const scope of list) {
+		if (cwd === undefined && scope === "project") continue;
+		const effectiveCwd = cwd ?? "";
+		for (const p of listWikiPages(home, scope, effectiveCwd)) {
+			// Mask whole text before searching or slicing so secrets straddling
+			// the 200-char excerpt boundary can never leak a partial prefix (R8).
+			const maskedTitle = maskMemory(p.title);
+			const maskedSummary = maskMemory(p.summary);
+			const maskedBody = maskMemory(p.body);
+			const haystack = `${maskedTitle}\n${maskedSummary}\n${maskedBody}`;
+			if (!haystack.toLowerCase().includes(q)) continue;
+			const line = haystack.split("\n").find((l) => l.toLowerCase().includes(q)) ?? maskedSummary;
+			out.push({
+				kind: "wiki",
+				scope,
+				relPath: p.relPath,
+				title: maskedTitle,
+				excerpt: line.trim().slice(0, 200),
+				external: p.trust === "external",
+			});
+		}
+		const dir = rawDir(home, scope, effectiveCwd);
+		const dirStat = lstatIdIfAny(dir);
+		if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+		const prefix = scope === "global" ? "global" : `projects/${projectId(effectiveCwd)}`;
+		let files: string[];
+		try {
+			files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			if (!parseRawTarget(`raw/${file}`)) continue;
+			let r: ReturnType<typeof readRegularFile>;
+			try {
+				r = readRegularFile(path.join(dir, file));
+			} catch {
+				continue;
+			}
+			if (r.kind !== "file") continue;
+			// Mask whole file before searching or slicing (R8).
+			const text = maskMemory(r.bytes.toString("utf8"));
+			const haystack = `${file}\n${text}`;
+			if (!haystack.toLowerCase().includes(q)) continue;
+			const line = haystack.split("\n").find((l) => l.toLowerCase().includes(q)) ?? file;
+			out.push({
+				kind: "raw",
+				scope,
+				relPath: `${prefix}/raw/${file}`,
+				title: file,
+				excerpt: line.trim().slice(0, 200),
+				external: true,
+			});
+		}
+	}
+	return out;
+}
+
+function appendLogLines(existing: string | undefined, lines: readonly string[]): string {
+	const base = (existing ?? "").replace(/\r\n/g, "\n");
+	const sep = base.length === 0 || base.endsWith("\n") ? "" : "\n";
+	return `${base}${sep}${lines.join("\n")}\n`;
+}
+
+function collectScopeLintAndIndex(
+	home: string,
+	scope: Scope,
+	cwd: string,
+	virtualPages: ReadonlyMap<string, string>,
+	rawFailedCount: number,
+): { indexText: string; pageCount: number; lint: WikiLintResult } {
+	const prefix = scope === "global" ? "global" : `projects/${projectId(cwd)}`;
+	const existing = listWikiPages(home, scope, cwd);
+	const byKey = new Map<string, { folder: WikiFolder; slug: string; title: string; summary: string; updated: string; sources: string[]; body: string }>();
+	for (const p of existing) {
+		byKey.set(`${p.folder}/${p.slug}`, {
+			folder: p.folder,
+			slug: p.slug,
+			title: p.title,
+			summary: p.summary,
+			updated: p.updated,
+			sources: p.sources,
+			body: p.body,
+		});
+	}
+	const wikiPrefix = `${prefix}/wiki/`;
+	for (const [rel, text] of virtualPages) {
+		if (!rel.startsWith(wikiPrefix)) continue;
+		const subTarget = `wiki/${rel.slice(wikiPrefix.length)}`;
+		const pt = parseWikiTarget(subTarget);
+		if (!pt) continue;
+		const parsed = parseWikiPageLoose(text, pt.slug);
+		byKey.set(`${pt.folder}/${pt.slug}`, {
+			folder: pt.folder,
+			slug: pt.slug,
+			title: parsed.title,
+			summary: parsed.summary,
+			updated: parsed.updated,
+			sources: parsed.sources,
+			body: parsed.body,
+		});
+	}
+	const indexEntries: WikiIndexEntry[] = [];
+	const lintPages: WikiLintPage[] = [];
+	for (const p of byKey.values()) {
+		indexEntries.push({ folder: p.folder, slug: p.slug, title: p.title, summary: p.summary, updated: p.updated });
+		lintPages.push({ folder: p.folder, slug: p.slug, sources: p.sources, body: p.body });
+	}
+	const rawFiles = listRegularMdNames(rawDir(home, scope, cwd));
+	const noteFiles = listRegularMdNames(notesDir(home, scope, cwd));
+	const lint = lintWikiScope({ pages: lintPages, rawFiles, noteFiles, rawFailedCount });
+	return { indexText: buildWikiIndex(indexEntries), pageCount: byKey.size, lint };
+}
+
+async function writeAndCommitTouched(
+	home: string,
+	touched: readonly string[],
+	virtual: ReadonlyMap<string, string>,
+	originalExisted: ReadonlyMap<string, boolean>,
+	message: string,
+): Promise<boolean> {
+	const batchLeft = new Map<string, Buffer>();
+	try {
+		for (const rel of touched) {
+			const next = virtual.get(rel);
+			if (next === undefined) continue;
+			const abs = path.join(home, rel);
+			const bytes = Buffer.from(next, "utf8");
+			writeAtomicRegularFile(home, abs, bytes);
+			batchLeft.set(rel, bytes);
+			await gitAsync(home, ["add", "--", rel]);
+		}
+		const commitPaths = (await gitAsync(home, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--", ...touched]))
+			.split("\0")
+			.filter(Boolean);
+		if (commitPaths.length > 0) {
+			await gitAsync(home, ["commit", "-qm", message, "--", ...commitPaths]);
+			return true;
+		}
+		return false;
+	} catch (e: unknown) {
+		await settleGitTimeoutCleanups();
+		try {
+			await gitAsync(home, ["reset", "-q", "HEAD", "--", ...touched]);
+		} catch {
+			/* continue restoring files */
+		}
+		try {
+			const trackedTouched = await trackedSpellings(home, [...touched]);
+			const inHead = await pathsInHead(home, trackedTouched);
+			for (const [i, rel] of touched.entries()) {
+				const left = batchLeft.get(rel);
+				const abs = path.join(home, rel);
+				if (left !== undefined) {
+					let cur: Buffer | undefined;
+					try {
+						cur = fs.readFileSync(abs);
+					} catch (readErr: unknown) {
+						const code = (readErr as NodeJS.ErrnoException).code;
+						if (code !== "ENOENT" && code !== "ENOTDIR") continue;
+					}
+					if (cur !== undefined && !cur.equals(left)) continue;
+				}
+				const trackedRel = trackedTouched[i];
+				if (!originalExisted.get(rel) && !inHead.includes(trackedRel)) {
+					try {
+						fs.rmSync(abs, { force: true });
+					} catch {
+						/* best-effort rollback */
+					}
+				}
+				if (inHead.includes(trackedRel)) {
+					try {
+						await gitAsync(home, ["checkout", "-q", "-f", "HEAD", "--", trackedRel]);
+					} catch {
+						/* best-effort rollback */
+					}
+				}
+			}
+		} catch {
+			/* best-effort rollback */
+		}
+		throw new Error(`xiegent-memory: wiki write failed, rolled back (${(e as Error).message})`);
+	}
+}
+
+export interface ApplyWikiBatchOpts {
+	cwd: string;
+	trigger: WikiTrigger;
+	proposals: readonly unknown[];
+	expect: Hashes;
+	raw?: { scope: Scope; stem: string };
+	now?: Date;
+	lockWaitMs?: number;
+}
+
+/**
+ * Validates and commits one wiki ingest batch atomically (R1, R2, R5, R6, R9).
+ * Validates ALL proposals first before capping to 8; never quotes model values in errors.
+ */
+export async function applyWikiBatch(home: string, opts: ApplyWikiBatchOpts): Promise<WikiBatchResult> {
+	const hasRawInRun = Boolean(opts.raw);
+	const validated: { scope: Scope; target: string; text: string }[] = [];
+	for (let i = 0; i < opts.proposals.length; i++) {
+		const rawItem = opts.proposals[i];
+		if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
+			throw new Error(`xiegent-memory: wiki proposal ${i}: invalid proposal shape`);
+		}
+		const rec = rawItem as Record<string, unknown>;
+		if (rec.scope !== "global" && rec.scope !== "project") {
+			throw new Error(`xiegent-memory: wiki proposal ${i}: invalid scope`);
+		}
+		if (rec.action !== "put") {
+			throw new Error(`xiegent-memory: wiki proposal ${i}: invalid action`);
+		}
+		if (typeof rec.target !== "string" || !parseWikiTarget(rec.target)) {
+			throw new Error(`xiegent-memory: wiki proposal ${i}: invalid target`);
+		}
+		if (typeof rec.text !== "string") {
+			throw new Error(`xiegent-memory: wiki proposal ${i}: missing text`);
+		}
+		const check = validateWikiPage(rec.target, rec.text, { hasRawInRun });
+		if (!check.ok) {
+			throw new Error(`xiegent-memory: ${check.error}`);
+		}
+		validated.push({ scope: rec.scope, target: rec.target, text: rec.text });
+	}
+
+	const accepted = validated.slice(0, WIKI_MAX_PUTS_PER_RUN);
+	const droppedItems = validated.slice(WIKI_MAX_PUTS_PER_RUN);
+	if (accepted.length === 0 && !opts.raw) {
+		return {
+			commit: headCommit(home),
+			committed: false,
+			added: 0,
+			updated: 0,
+			applied: 0,
+			targets: [],
+			dropped: [],
+			lintByScope: {},
+			lintFindings: [],
+		};
+	}
+
+	const { lock, endTurn } = await acquireWriteLock(home, opts.lockWaitMs);
+	let headBefore = "";
+	let committedHead: string | undefined;
+	try {
+		headBefore = await gitAsync(home, ["rev-parse", "HEAD"]);
+		const affectedScopes = new Set<Scope>();
+		for (const item of accepted) affectedScopes.add(item.scope);
+		for (const item of droppedItems) affectedScopes.add(item.scope);
+		if (opts.raw) affectedScopes.add(opts.raw.scope);
+
+		let identity: ProjectIdentity | undefined;
+		if (affectedScopes.has("project")) {
+			identity = await projectIdentityAsync(opts.cwd);
+			assertSafeTargetTree(home, identity.id);
+		}
+		const scopePrefix = (scope: Scope): string => (scope === "global" ? "global" : `projects/${identity!.id}`);
+
+		const preCheckPaths = (): void => {
+			if (identity) assertSafeTargetTree(home, identity.id);
+			for (const item of accepted) {
+				assertSafeScopeRel(home, `${scopePrefix(item.scope)}/${item.target}`, { allowNonDirParentFile: true });
+			}
+			for (const scope of affectedScopes) {
+				assertSafeScopeRel(home, `${scopePrefix(scope)}/wiki/index.md`, { allowNonDirParentFile: true });
+				assertSafeScopeRel(home, `${scopePrefix(scope)}/wiki/log.md`, { allowNonDirParentFile: true });
+			}
+		};
+
+		preCheckPaths();
+		await runMigration(migrateLineEndings(home));
+		await commitPendingChanges(home);
+		preCheckPaths();
+
+		const pendingMeta = new Map<string, string>();
+		if (identity) {
+			const pending = await prepareProject(home, identity, opts.cwd);
+			if (pending) pendingMeta.set(pending.rel, pending.text);
+		}
+
+		const virtual = new Map<string, string>();
+		for (const [rel, text] of pendingMeta) virtual.set(rel, text);
+		const touchedSet = new Set<string>(pendingMeta.keys());
+		const originalExisted = new Map<string, boolean>();
+		const existingBefore = new Map<string, boolean>();
+		const trustByRel = new Map<string, WikiTrust>();
+		const scopeAdded = new Map<Scope, Set<string>>();
+		const scopeUpdated = new Map<Scope, Set<string>>();
+		for (const scope of affectedScopes) {
+			scopeAdded.set(scope, new Set());
+			scopeUpdated.set(scope, new Set());
+		}
+
+		for (const item of accepted) {
+			const rel = `${scopePrefix(item.scope)}/${item.target}`;
+			const abs = path.join(home, rel);
+			if (!existingBefore.has(rel)) {
+				const r = readRegularFile(abs);
+				if (r.kind === "other") {
+					throw new Error(`xiegent-memory: refusing to write: ${rel} is not a regular file`);
+				}
+				if (r.kind === "file") {
+					const actualSha = sha256Hex(r.bytes);
+					const expected = rel in opts.expect ? opts.expect[rel] : undefined;
+					if (expected === undefined || expected === null) {
+						throw new MissingExistingPageError(rel, item.scope, item.target);
+					}
+					if (expected !== actualSha) {
+						throw new Error(`xiegent-memory: stale wiki snapshot for ${item.scope}/${item.target}`);
+					}
+					existingBefore.set(rel, true);
+					originalExisted.set(rel, true);
+					trustByRel.set(rel, parseWikiPageLoose(r.bytes.toString("utf8")).trust);
+				} else {
+					if (rel in opts.expect && opts.expect[rel] !== null) {
+						throw new Error(`xiegent-memory: stale wiki snapshot for ${item.scope}/${item.target}`);
+					}
+					existingBefore.set(rel, false);
+					originalExisted.set(rel, false);
+				}
+			}
+
+			const headTrust = trustByRel.get(rel);
+			const check = validateWikiPage(item.target, item.text, { hasRawInRun, headTrust });
+			if (!check.ok) {
+				throw new Error(`xiegent-memory: ${check.error}`);
+			}
+			trustByRel.set(rel, check.trust);
+			virtual.set(rel, check.finalText);
+			touchedSet.add(rel);
+			if (existingBefore.get(rel)) scopeUpdated.get(item.scope)!.add(rel);
+			else scopeAdded.get(item.scope)!.add(rel);
+		}
+
+		const now = opts.now ?? new Date();
+		const lintByScope: Partial<Record<Scope, WikiLintResult>> = {};
+		const lintFindings: string[] = [];
+
+		for (const scope of affectedScopes) {
+			const pfx = scopePrefix(scope);
+			const logRel = `${pfx}/wiki/log.md`;
+			const idxRel = `${pfx}/wiki/index.md`;
+			const logAbs = path.join(home, logRel);
+			const idxAbs = path.join(home, idxRel);
+			const logRead = readRegularFile(logAbs);
+			if (logRead.kind === "other") throw new Error(`xiegent-memory: refusing to write: ${logRel} is not a regular file`);
+			const idxRead = readRegularFile(idxAbs);
+			if (idxRead.kind === "other") throw new Error(`xiegent-memory: refusing to write: ${idxRel} is not a regular file`);
+			const curLogText = logRead.kind === "file" ? logRead.bytes.toString("utf8") : undefined;
+			originalExisted.set(logRel, logRead.kind === "file");
+			originalExisted.set(idxRel, idxRead.kind === "file");
+
+			const parsedLog = parseWikiLog(curLogText ?? "");
+			const { indexText, pageCount, lint } = collectScopeLintAndIndex(home, scope, opts.cwd, virtual, parsedLog.rawFailed.length);
+			lintByScope[scope] = lint;
+			for (const f of lint.findings) {
+				if (lintFindings.length < 20) lintFindings.push(`${scope}: ${f}`);
+			}
+
+			if (pageCount > 0 || idxRead.kind === "file") {
+				virtual.set(idxRel, indexText);
+				touchedSet.add(idxRel);
+			}
+
+			const scopeDropped = droppedItems.filter((d) => d.scope === scope).map((d) => d.target);
+			const scopeRaw = opts.raw && opts.raw.scope === scope ? [opts.raw.stem] : [];
+			const newLines: string[] = [
+				formatLogLine({
+					kind: "ingest",
+					time: now,
+					trigger: opts.trigger,
+					added: scopeAdded.get(scope)!.size,
+					updated: scopeUpdated.get(scope)!.size,
+					rawNames: scopeRaw,
+				}),
+			];
+			if (scopeDropped.length > 0) {
+				newLines.push(formatLogLine({ kind: "dropped", paths: scopeDropped }));
+			}
+			newLines.push(
+				formatLogLine({
+					kind: "lint",
+					orphan: lint.orphan,
+					broken: lint.broken,
+					unsourced: lint.unsourced,
+					rawFailed: lint.rawFailed,
+				}),
+			);
+			virtual.set(logRel, appendLogLines(curLogText, newLines));
+			touchedSet.add(logRel);
+		}
+
+		const touched = [...touchedSet];
+		for (const rel of pendingMeta.keys()) {
+			originalExisted.set(rel, fs.existsSync(path.join(home, rel)));
+		}
+		const totalAdded = [...scopeAdded.values()].reduce((n, s) => n + s.size, 0);
+		const totalUpdated = [...scopeUpdated.values()].reduce((n, s) => n + s.size, 0);
+		const rawTag = opts.raw ? ` (raw: ${opts.raw.stem})` : "";
+		const commitMsg = `wiki ingest (${opts.trigger}): +${totalAdded} ~${totalUpdated}${rawTag}`;
+		const committed = await writeAndCommitTouched(home, touched, virtual, originalExisted, commitMsg);
+		committedHead = await gitAsync(home, ["rev-parse", "HEAD"]);
+		return {
+			commit: committedHead,
+			committed,
+			added: totalAdded,
+			updated: totalUpdated,
+			applied: totalAdded + totalUpdated,
+			targets: [...new Set(accepted.map((a) => `${a.scope}/${a.target}`))],
+			dropped: droppedItems.map((d) => `${d.scope}/${d.target}`),
+			lintByScope,
+			lintFindings,
+		};
+	} finally {
+		await settleGitTimeoutCleanups();
+		releaseLock(home, lock.token);
+		endTurn();
+		if (committedHead !== undefined && committedHead !== headBefore) notifyAfterCommit(home);
+	}
+}
+
+export interface CommitRawFailedOpts {
+	scope: Scope;
+	cwd: string;
+	rawStem: string;
+	reason: string;
+	now?: Date;
+	lockWaitMs?: number;
+}
+
+/**
+ * Records a `raw-failed | <stem> | <reason>` entry (plus updated `lint:` counts)
+ * in `<scope>/wiki/log.md` in one commit without deleting the raw file (R11).
+ */
+export async function commitRawFailed(home: string, opts: CommitRawFailedOpts): Promise<{ commit: string; lint: WikiLintResult }> {
+	const { lock, endTurn } = await acquireWriteLock(home, opts.lockWaitMs);
+	let headBefore = "";
+	let committedHead: string | undefined;
+	try {
+		headBefore = await gitAsync(home, ["rev-parse", "HEAD"]);
+		const identity = opts.scope === "project" ? await projectIdentityAsync(opts.cwd) : undefined;
+		const pfx = opts.scope === "global" ? "global" : `projects/${identity!.id}`;
+		const logRel = `${pfx}/wiki/log.md`;
+
+		const preCheck = (): void => {
+			if (identity) assertSafeTargetTree(home, identity.id);
+			assertSafeScopeRel(home, logRel, { allowNonDirParentFile: true });
+		};
+		preCheck();
+		await runMigration(migrateLineEndings(home));
+		await commitPendingChanges(home);
+		preCheck();
+
+		const virtual = new Map<string, string>();
+		const originalExisted = new Map<string, boolean>();
+		if (identity) {
+			const pending = await prepareProject(home, identity, opts.cwd);
+			if (pending) {
+				virtual.set(pending.rel, pending.text);
+				originalExisted.set(pending.rel, fs.existsSync(path.join(home, pending.rel)));
+			}
+		}
+
+		const logAbs = path.join(home, logRel);
+		const logRead = readRegularFile(logAbs);
+		if (logRead.kind === "other") throw new Error(`xiegent-memory: refusing to write: ${logRel} is not a regular file`);
+		const curLogText = logRead.kind === "file" ? logRead.bytes.toString("utf8") : undefined;
+		originalExisted.set(logRel, logRead.kind === "file");
+
+		const failLine = formatLogLine({
+			kind: "raw-failed",
+			time: opts.now ?? new Date(),
+			name: opts.rawStem,
+			reason: opts.reason,
+		});
+		const afterFailLog = appendLogLines(curLogText, [failLine]);
+		const parsedAfter = parseWikiLog(afterFailLog);
+		const { lint } = collectScopeLintAndIndex(home, opts.scope, opts.cwd, new Map(), parsedAfter.rawFailed.length);
+		const lintLine = formatLogLine({
+			kind: "lint",
+			orphan: lint.orphan,
+			broken: lint.broken,
+			unsourced: lint.unsourced,
+			rawFailed: lint.rawFailed,
+		});
+		virtual.set(logRel, appendLogLines(curLogText, [failLine, lintLine]));
+		const touched = [...virtual.keys()];
+		await writeAndCommitTouched(home, touched, virtual, originalExisted, `wiki: raw-failed ${opts.rawStem}`);
+		committedHead = await gitAsync(home, ["rev-parse", "HEAD"]);
+		return { commit: committedHead, lint };
+	} finally {
+		await settleGitTimeoutCleanups();
+		releaseLock(home, lock.token);
+		endTurn();
+		if (committedHead !== undefined && committedHead !== headBefore) notifyAfterCommit(home);
+	}
 }
