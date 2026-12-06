@@ -1,0 +1,174 @@
+// W4a (balanced spec 2026-12-06, Requirement 2 steps 1-3, Scenarios 2-2 and 2-3): the host's snapshot before an agy write
+// child and its checks after, on a real git repository and a `--no-local` clone.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { checkAfterAgy, normalizeFilesEntry, pathAllowed, snapshotForAgy } from "../extensions/xiegent-task/agy-acceptance.ts";
+import { tmpDir } from "./tmp.mjs";
+
+const git = (cwd, ...a) =>
+	execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+/** A source repository (src/a.ts, src/b.ts, README.md, .gitignore with *.log) and its --no-local clone. */
+function setup() {
+	const root = tmpDir("xg-agy-accept-");
+	const source = path.join(root, "source");
+	fs.mkdirSync(path.join(source, "src"), { recursive: true });
+	fs.writeFileSync(path.join(source, "src", "a.ts"), "export const a = 1;\n");
+	fs.writeFileSync(path.join(source, "src", "b.ts"), "export const b = 1;\n");
+	fs.writeFileSync(path.join(source, "README.md"), "readme\n");
+	fs.writeFileSync(path.join(source, ".gitignore"), "*.log\n");
+	git(source, "init", "-q");
+	git(source, "add", ".");
+	git(source, "commit", "-q", "-m", "base");
+	const clone = path.join(root, "clone");
+	git(root, "clone", "-q", "--no-local", source, clone);
+	return { root, source, clone };
+}
+
+const snap = (s, extra = {}) => snapshotForAgy({ cloneDir: s.clone, sourceRepo: s.source, ...extra });
+const write = (dir, rel, text) => {
+	fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+	fs.writeFileSync(path.join(dir, rel), text);
+};
+
+test("2-1 base: an edit of an allowed file passes and is the only change; nothing changed is an empty pass", async () => {
+	const s = setup();
+	const before = await snap(s);
+	assert.match(before.baseOid, /^[0-9a-f]{40}$/);
+	assert.deepEqual(await checkAfterAgy(before, { files: ["src/a.ts"] }), { ok: true, changed: [], disposable: [] });
+	write(s.clone, "src/a.ts", "export const a = 2;\n");
+	assert.deepEqual(await checkAfterAgy(before, { files: ["src/a.ts"] }), { ok: true, changed: ["src/a.ts"], disposable: [] });
+});
+
+test("2-2 outside files: a tracked file, a new untracked file and a new ignored file outside `files` all stop the acceptance", async () => {
+	for (const [rel, text] of [["src/b.ts", "x"], ["new.ts", "x"], ["debug.log", "x"]]) {
+		const s = setup();
+		const before = await snap(s);
+		write(s.clone, "src/a.ts", "export const a = 2;\n");
+		write(s.clone, rel, text);
+		const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
+		assert.equal(r.ok, false, rel);
+		assert.equal(r.reason, "changes outside files", rel);
+		assert.deepEqual(r.paths, [rel], rel);
+	}
+});
+
+test("2-2 a deleted file and both sides of a rename must be in `files`", async () => {
+	const s = setup();
+	const before = await snap(s);
+	fs.renameSync(path.join(s.clone, "src", "a.ts"), path.join(s.clone, "src", "c.ts"));
+	const only = await checkAfterAgy(before, { files: ["src/a.ts"] });
+	assert.equal(only.ok, false);
+	assert.deepEqual(only.paths, ["src/c.ts"]);
+	const both = await checkAfterAgy(before, { files: ["src/a.ts", "src/c.ts"] });
+	assert.deepEqual(both, { ok: true, changed: ["src/a.ts", "src/c.ts"], disposable: [] });
+});
+
+test("2-2 git metadata: a changed hook, config or index stops the acceptance before any git runs", async () => {
+	for (const [rel, text] of [["hooks/pre-commit", "#!/bin/sh\necho owned\n"], ["config", "[core]\n\thooksPath = /tmp/x\n"], ["index", "garbage"]]) {
+		const s = setup();
+		const before = await snap(s);
+		write(path.join(s.clone, ".git"), rel, text);
+		let gitCalls = 0;
+		const r = await checkAfterAgy(before, { files: ["src/a.ts"], runGit: async () => (gitCalls++, "") });
+		assert.equal(r.ok, false, rel);
+		assert.equal(r.reason, "git metadata changed", rel);
+		assert.deepEqual(r.paths, [`.git/${rel}`], rel);
+		assert.equal(gitCalls, 0, `${rel}: no git runs on changed metadata`);
+	}
+});
+
+test("2-2 the source's config or hooks changing stops it; a concurrent commit in the source does not", async () => {
+	const s = setup();
+	const before = await snap(s);
+	write(s.source, "src/a.ts", "export const a = 9;\n");
+	git(s.source, "commit", "-q", "-am", "concurrent work elsewhere");
+	write(s.clone, "src/a.ts", "export const a = 2;\n");
+	assert.equal((await checkAfterAgy(before, { files: ["src/a.ts"] })).ok, true, "refs and objects of the source may move");
+	write(path.join(s.source, ".git"), "hooks/post-checkout", "#!/bin/sh\n");
+	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
+	assert.equal(r.reason, "source git config or hooks changed");
+	assert.deepEqual(r.paths, ["hooks/post-checkout"]);
+});
+
+test("2-2 skip-worktree: a changed file git is told to ignore is still seen by the file snapshot", async () => {
+	const s = setup();
+	git(s.clone, "update-index", "--skip-worktree", "src/b.ts");
+	const before = await snap(s);
+	write(s.clone, "src/b.ts", "export const b = 99;\n");
+	assert.equal(git(s.clone, "status", "--porcelain").trim(), "", "control: git itself reports nothing");
+	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
+	assert.equal(r.ok, false);
+	assert.deepEqual(r.paths, ["src/b.ts"]);
+});
+
+test("2-2 a git that fails, times out or prints garbage is a check failure, never an empty diff", async () => {
+	const s = setup();
+	const before = await snap(s);
+	const real = (await import("../extensions/xiegent-task/agy-acceptance.ts")).runControlledGit;
+	const cases = {
+		throws: async () => {
+			throw Object.assign(new Error("killed"), { name: "TimeoutError" });
+		},
+		garbage: async (cwd, args) => (args[0] === "status" ? "not nul terminated" : real(cwd, args)),
+		otherHead: async (cwd, args) => (args[0] === "rev-parse" ? "0".repeat(40) : real(cwd, args)),
+	};
+	for (const [name, runGit] of Object.entries(cases)) {
+		const r = await checkAfterAgy(before, { files: ["src/a.ts"], runGit });
+		assert.equal(r.ok, false, name);
+		assert.match(r.reason, name === "otherHead" ? /^base changed$/ : /^git check failed: /, name);
+	}
+});
+
+test("2-3 a new link in the work tree stops it; a new .codegraph/ is disposable only when allowed and new", async () => {
+	const s = setup();
+	const before = await snap(s);
+	fs.symlinkSync(s.root, path.join(s.clone, "escape"), process.platform === "win32" ? "junction" : "dir");
+	const r = await checkAfterAgy(before, { files: ["src/a.ts", "escape"] });
+	assert.equal(r.reason, "link created or changed");
+	assert.deepEqual(r.paths, ["escape"]);
+
+	const c = setup();
+	const cb = await snap(c);
+	write(c.clone, ".codegraph/index.db", "x");
+	write(c.clone, "src/a.ts", "export const a = 2;\n");
+	assert.deepEqual(await checkAfterAgy(cb, { files: ["src/a.ts"], allowNewCodegraph: true }), { ok: true, changed: ["src/a.ts"], disposable: [".codegraph/index.db"] });
+	assert.equal((await checkAfterAgy(cb, { files: ["src/a.ts"] })).reason, "changes outside files", "not allowed: counted");
+
+	const t = setup();
+	write(t.source, ".codegraph/index.db", "tracked");
+	git(t.source, "add", ".");
+	git(t.source, "commit", "-q", "-m", "tracked index");
+	git(t.clone, "pull", "-q");
+	const tb = await snap(t);
+	write(t.clone, ".codegraph/index.db", "changed");
+	const tr = await checkAfterAgy(tb, { files: ["src/a.ts"], allowNewCodegraph: true });
+	assert.equal(tr.reason, "changes outside files", "an existing (tracked) index is never exempt");
+});
+
+test("paths: whole segments only, folder entries end with /, invalid entries are refused, case folds only where the file system does", async () => {
+	assert.deepEqual(normalizeFilesEntry("src/a.ts"), { path: "src/a.ts", dir: false });
+	assert.deepEqual(normalizeFilesEntry("src/"), { path: "src", dir: true });
+	assert.deepEqual(normalizeFilesEntry("src\\a.ts", "win32"), { path: "src/a.ts", dir: false });
+	assert.deepEqual(normalizeFilesEntry("src\\a.ts", "linux"), { path: "src\\a.ts", dir: false }, "a backslash is a name character on Linux");
+	for (const bad of ["", "/abs", "C:/x", "c:x", "a/../b", "./a", "a//b", "..", "a\0b", 5, null]) assert.equal(normalizeFilesEntry(bad, "win32"), undefined, String(bad));
+	const files = [{ path: "src/a.ts", dir: false }, { path: "lib", dir: true }];
+	assert.equal(pathAllowed("src/a.ts", files, false), true);
+	assert.equal(pathAllowed("src/a.ts.bak", files, false), false, "a prefix of another file name is not the file");
+	assert.equal(pathAllowed("lib/x/y.ts", files, false), true);
+	assert.equal(pathAllowed("library.ts", files, false), false, "a folder entry matches by whole segment");
+	assert.equal(pathAllowed("SRC/A.ts", files, false), false);
+	assert.equal(pathAllowed("SRC/A.ts", files, true), true);
+	assert.equal(pathAllowed("src/a.ts\nx", files, false), false);
+
+	const s = setup();
+	const before = await snap(s);
+	write(s.clone, "src/a.ts", "export const a = 2;\n");
+	assert.equal((await checkAfterAgy(before, { files: ["../source/src/a.ts"] })).reason, "invalid files entry");
+	assert.equal((await checkAfterAgy(before, { files: [] })).reason, "no files");
+	if (process.platform === "linux") assert.equal(before.foldCase, false, "Linux keeps case");
+	if (process.platform === "win32") assert.equal(before.foldCase, true, "NTFS folds case");
+});
