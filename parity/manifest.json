@@ -455,7 +455,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/notify/notify.ts",
       "agy": "core/ux/notify/notify.ts",
-      "sha256": "b07d5e9c557a55b79d0a579565cf28291d449d36dabf7841d2df4e6b31cebe6a"
+      "sha256": "b1b377bfaffed3b5cb5e4257f7b66867f8cd41b5c72dd8afd03b42d4ce2625d4"
     },
     {
       "id": "core-ux-portable-env-lock",
