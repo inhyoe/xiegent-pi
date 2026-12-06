@@ -1,0 +1,154 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const defaultRoot = () => path.join(os.homedir(), ".xiegent", "agy-clones");
+type Failure = { ok: false; reason: string };
+type Lock = { ok: true; release(): void };
+const failure = (err: unknown): Failure => ({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+
+function checkTaskId(id: string) {
+	if (typeof id !== "string" || !/^[a-z\d][a-z\d._-]*$/i.test(id) || id.includes("..") || id.endsWith(".") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(id)) {
+		throw new Error("invalid taskId");
+	}
+}
+
+async function git(cwd: string, ...args: string[]) {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^git_/i.test(key)));
+	const { stdout } = await exec("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], {
+		cwd: os.homedir(), windowsHide: true, timeout: 60_000, encoding: "utf8",
+		env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "file", GIT_NO_REPLACE_OBJECTS: "1" },
+	});
+	return stdout.replace(/\r?\n$/, "");
+}
+
+function checkDirectory(dir: string) {
+	const st = fs.lstatSync(dir);
+	if (!st.isDirectory() || path.relative(dir, fs.realpathSync.native(dir))) throw new Error(`not a real directory: ${dir}`);
+	if (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o022))) throw new Error(`not a host-controlled directory: ${dir}`);
+}
+
+/** The exclusive file is outside the clone. Never infer permission to steal it from PID or age. */
+export async function acquireCloneLock({ root = defaultRoot(), repoId, taskId }: {
+	root?: string; repoId: string; taskId: string;
+}): Promise<Lock | Failure> {
+	try {
+		checkTaskId(taskId);
+		if (typeof repoId !== "string" || !/^[a-f0-9]{16}$/.test(repoId)) throw new Error("invalid repoId");
+		root = path.resolve(root);
+		let ancestor = root;
+		while (path.dirname(ancestor) !== ancestor && !fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
+		if (path.relative(ancestor, fs.realpathSync.native(ancestor))) throw new Error("linked clone management path");
+		const parent = path.join(root, repoId);
+		await fs.promises.mkdir(root, { mode: 0o700, recursive: true });
+		checkDirectory(root);
+		await fs.promises.mkdir(parent, { mode: 0o700, recursive: true });
+		checkDirectory(parent);
+		const file = path.join(parent, `.${taskId}.lock`);
+		try {
+			await fs.promises.writeFile(file, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+		} catch (err) {
+			if (err instanceof Error && "code" in err && err.code === "EEXIST") return { ok: false, reason: "busy" };
+			throw err;
+		}
+		let held = true;
+		return { ok: true, release() {
+			if (held) fs.unlinkSync(file);
+			held = false;
+		} };
+	} catch (err) { return failure(err); }
+}
+
+function rejectAlternates(gitDir: string) {
+	for (const name of ["alternates", "http-alternates"]) {
+		if (fs.lstatSync(path.join(gitDir, "objects", "info", name), { throwIfNoEntry: false })) throw new Error(`unexpected ${name}`);
+	}
+}
+
+function inside(parent: string, child: string) {
+	const rel = path.relative(parent, child);
+	return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** Caller holds the task lock. Never walk through a link to clean it. */
+export async function detachNodeModulesLink(dir: string): Promise<{ ok: true } | Failure> {
+	try {
+		dir = path.resolve(dir);
+		checkDirectory(dir);
+		const gitDir = path.join(dir, ".git");
+		if (!fs.lstatSync(gitDir).isDirectory()) throw new Error("clone must have its own .git directory");
+		rejectAlternates(gitDir);
+		const modules = path.join(dir, "node_modules");
+		const link = fs.lstatSync(modules, { throwIfNoEntry: false });
+		if (link) {
+			if (!link.isSymbolicLink() || link.nlink !== 1) throw new Error("node_modules is not a private directory link");
+			const target = fs.realpathSync.native(modules);
+			const before = fs.statSync(target, { bigint: true });
+			if (!before.isDirectory() || inside(target, dir) || inside(gitDir, target)) throw new Error("invalid node_modules target");
+			fs.unlinkSync(modules);
+			const after = fs.lstatSync(target, { bigint: true });
+			if (!after.isDirectory() || before.dev !== after.dev || before.ino !== after.ino) throw new Error("node_modules target changed");
+		}
+		const pending = [dir];
+		while (pending.length) {
+			const parent = pending.pop()!;
+			for (const entry of await fs.promises.readdir(parent, { withFileTypes: true })) {
+				const file = path.join(parent, entry.name);
+				if (!path.relative(parent, gitDir) && /^(?:commondir$|gitdir$|sharedindex\.)/i.test(entry.name)) throw new Error(`shared git metadata: ${entry.name}`);
+				if (!path.relative(path.join(parent, ".git"), file) && path.relative(gitDir, file)) throw new Error(`nested .git: ${file}`);
+				if (!inside(gitDir, file) && !path.relative(path.join(parent, "node_modules"), file)) throw new Error(`unexpected node_modules: ${file}`);
+				if (entry.isDirectory()) { pending.push(file); continue; }
+				if ((await fs.promises.lstat(file)).nlink !== 1) throw new Error(`hardlinked file: ${file}`);
+				if (entry.isSymbolicLink() && !inside(gitDir, file)) {
+					const dest = path.resolve(parent, await fs.promises.readlink(file));
+					const real = await fs.promises.realpath(file);
+					if (inside(dir, dest) && inside(dir, real) && !inside(gitDir, real) && !inside(real, parent)) continue;
+				}
+				if (!entry.isFile()) throw new Error(`unexpected link or special file: ${file}`);
+			}
+		}
+		const layout = (await git(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path")).split(/\r?\n/);
+		const expected = [dir, gitDir, gitDir, path.join(gitDir, "index")];
+		if (layout.length !== expected.length || expected.some((p, i) => path.relative(p, layout[i]))) throw new Error("external git layout");
+		return { ok: true };
+	} catch (err) { return failure(err); }
+}
+
+/** baseOid is the full starting HEAD pinned by the host. Caller holds release() through adoption. */
+export async function prepareAgyClone({ source, baseOid, taskId, root = defaultRoot() }: {
+	source: string; baseOid: string; taskId: string; root?: string;
+}): Promise<(Lock & { dir: string; cleanupCommand: string }) | Failure> {
+	try {
+		checkTaskId(taskId);
+		if (typeof baseOid !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseOid)) throw new Error("invalid baseOid");
+		source = fs.realpathSync.native(source);
+		const common = fs.realpathSync.native(await git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+		const repoId = createHash("sha256").update(common).digest("hex").slice(0, 16);
+		const lock = await acquireCloneLock({ root, repoId, taskId });
+		if (!lock.ok) return lock;
+		let cleanupCommand: string | undefined;
+		try {
+			rejectAlternates(common);
+			const dir = path.resolve(root, repoId, taskId);
+			await fs.promises.mkdir(dir, { mode: 0o700 }); // Never reuse a partial or retained checkout.
+			// POSIX shell (Git Bash on Windows), including host paths containing a single quote.
+			cleanupCommand = `rm -rf -- '${dir.replaceAll("'", "'\\''")}'`;
+			await git(path.dirname(dir), "clone", "--no-local", "--no-checkout", "--template=", "--", source, dir);
+			const fresh = await detachNodeModulesLink(dir);
+			if (!fresh.ok) throw new Error(fresh.reason); // Do not let checkout write through a shared index/gitdir.
+			await git(dir, "checkout", "--detach", baseOid, "--");
+			if (await git(dir, "rev-parse", "--verify", "HEAD") !== baseOid.toLowerCase()) throw new Error("checkout differs from pinned OID");
+			const safe = await detachNodeModulesLink(dir);
+			if (!safe.ok) throw new Error(safe.reason);
+			return { ...lock, dir, cleanupCommand };
+		} catch (err) {
+			lock.release();
+			if (cleanupCommand) return { ok: false, reason: `${failure(err).reason}\nRetained clone; clean up with: ${cleanupCommand}` };
+			throw err;
+		}
+	} catch (err) { return failure(err); }
+}
