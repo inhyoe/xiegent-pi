@@ -26,7 +26,7 @@ import { TASK_DEPTH_ENV, taskDepth } from "../shared/task-env.ts";
 import { redactText } from "../shared/redact.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
 import { limitKind } from "./retry.ts";
-import { probeAgyUsage } from "./agy-usage.ts";
+import { AGY_NO_AUTO_UPDATE_ENV, probeAgyUsage } from "./agy-usage.ts";
 import {
 	type ChildSpec,
 	type ChildState,
@@ -136,14 +136,16 @@ function agyStdinLine(text: string): string {
 	return `${JSON.stringify({ event: "user", message: { content: sanitizeAgyText(text) } })}\n`;
 }
 
-/** The parent environment without CLOUD_CODE_URL (any case) and with the pi child's PI_TASK_DEPTH. */
+/** The parent environment without CLOUD_CODE_URL (any case), with the pi child's PI_TASK_DEPTH and agy's updater off. */
 export function agyChildEnv(base: NodeJS.ProcessEnv, depth: number): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(base)) {
-		if (key.toUpperCase() === AGY_DROPPED_ENV) continue;
+		const upper = key.toUpperCase();
+		if (upper === AGY_DROPPED_ENV || upper === AGY_NO_AUTO_UPDATE_ENV) continue;
 		env[key] = value;
 	}
 	env[TASK_DEPTH_ENV] = String(depth + 1);
+	env[AGY_NO_AUTO_UPDATE_ENV] = "true";
 	return env;
 }
 
