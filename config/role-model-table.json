@@ -1,0 +1,236 @@
+{
+  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is false for agy models: in pi alone agy runs only as a read-only headless child (spec 4). config/xiegent-task.json uses agy/<id>-<effort> names; here the ref is the part before the effort.",
+  "version": 1,
+  "spec": "orca-xiegent spec 2026-12-04, sections 1-1, 1-2, 1-3 and 4",
+  "models": {
+    "claude-opus-5-5": {
+      "label": "Opus 5.5",
+      "company": "anthropic",
+      "cli": "claude",
+      "pi": { "ref": "anthropic/claude-opus-5-5", "canEdit": true }
+    },
+    "claude-sonnet-5-5": {
+      "label": "Sonnet 5.5",
+      "company": "anthropic",
+      "cli": "claude",
+      "pi": { "ref": "anthropic/claude-sonnet-5-5", "canEdit": true }
+    },
+    "claude-fable-5-2": {
+      "label": "Fable 5.2",
+      "company": "anthropic",
+      "cli": "claude",
+      "pi": { "ref": "anthropic/claude-fable-5-2", "canEdit": true }
+    },
+    "gemini-4-neon": {
+      "label": "Neon",
+      "company": "google",
+      "cli": "agy",
+      "pi": { "ref": "agy/gemini-4-neon", "canEdit": false }
+    },
+    "gemini-4-hydrogen": {
+      "label": "Hydrogen",
+      "company": "google",
+      "cli": "agy",
+      "pi": { "ref": "agy/gemini-4-hydrogen", "canEdit": false }
+    },
+    "gpt-6.2-astra": {
+      "label": "Astra",
+      "company": "openai",
+      "cli": "codex"
+    },
+    "gpt-6.2-sol": {
+      "label": "Sol",
+      "company": "openai",
+      "cli": "codex"
+    },
+    "gpt-6.1-terra": {
+      "label": "Terra",
+      "company": "openai",
+      "cli": "codex"
+    },
+    "deepseek-v4.1-flash-fast": {
+      "label": "DeepSeek V4.1 Flash Fast",
+      "company": "deepseek",
+      "cli": "pi",
+      "pi": { "ref": "commandcode/deepseek/deepseek-v4.1-flash-fast", "canEdit": true }
+    }
+  },
+  "roles": {
+    "planner": {
+      "cli": ["claude", "codex"],
+      "hard": ["claude-opus-5-5", "gpt-6.2-astra"],
+      "other": ["claude-sonnet-5-5", "claude-opus-5-5"],
+      "effort": { "rule": "fixed", "value": "xhigh" },
+      "note": "effort xhigh is fixed by the owner"
+    },
+    "backend": {
+      "cli": ["claude", "codex"],
+      "hard": ["claude-opus-5-5", "gpt-6.2-astra"],
+      "other": ["claude-sonnet-5-5", "gpt-6.2-sol"],
+      "effort": { "rule": "jev" }
+    },
+    "debugger": {
+      "cli": ["claude", "codex"],
+      "hard": ["claude-opus-5-5", "gpt-6.2-astra"],
+      "other": ["claude-sonnet-5-5", "gpt-6.2-sol"],
+      "effort": { "rule": "jev" },
+      "note": "no independent debugging benchmark exists, so confidence in this order is low; require evidence lines and a reproduction in the result (spec 1-2)"
+    },
+    "reviewer": {
+      "cli": "by-model",
+      "selection": "company-pair",
+      "hard": ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
+      "other": ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
+      "effort": { "rule": "jev" },
+      "rule": "upper models only, another company than the implementation model's first, DeepSeek last (quality-first spec 2026-12-05, Requirement 4; order in role-routing.ts pickReviewer); candidates, not an order"
+    },
+    "verifier": {
+      "cli": "by-model",
+      "selection": "company-pair",
+      "hard": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol"],
+      "other": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol"],
+      "effort": { "rule": "jev" },
+      "rule": "the third company: neither the implementation model's nor the reviewer's (spec section 2); candidates, not an order"
+    },
+    "security-reviewer": {
+      "cli": ["claude"],
+      "hard": ["claude-fable-5-2", "claude-opus-5-5"],
+      "other": ["claude-fable-5-2", "claude-opus-5-5"],
+      "effort": { "rule": "fixed", "value": "xhigh" },
+      "note": "Fable 5.2, Opus 5.5 as the replacement; effort xhigh as it is today"
+    },
+    "frontend": {
+      "cli": ["claude"],
+      "hard": ["claude-sonnet-5-5"],
+      "other": ["claude-sonnet-5-5"],
+      "effort": { "rule": "jev" }
+    },
+    "designer": {
+      "cli": ["claude"],
+      "hard": ["claude-sonnet-5-5"],
+      "other": ["claude-sonnet-5-5"],
+      "effort": { "rule": "jev" }
+    },
+    "explore": {
+      "cli": ["pi", "claude"],
+      "hard": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "other": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "effort": { "rule": "jev" }
+    },
+    "librarian": {
+      "cli": ["pi", "claude"],
+      "hard": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "other": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "effort": { "rule": "jev" }
+    },
+    "devops": {
+      "cli": ["codex", "claude", "pi"],
+      "hard": ["gpt-6.1-terra", "claude-sonnet-5-5", "deepseek-v4.1-flash-fast"],
+      "other": ["gpt-6.1-terra", "claude-sonnet-5-5", "deepseek-v4.1-flash-fast"],
+      "effort": { "rule": "jev" }
+    },
+    "qa": {
+      "cli": ["pi", "claude"],
+      "hard": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "other": ["deepseek-v4.1-flash-fast", "claude-sonnet-5-5"],
+      "effort": { "rule": "jev" }
+    }
+  },
+  "taskTypes": [
+    {
+      "key": "multi-file-coherence",
+      "role": "backend",
+      "stage": "hard",
+      "label": "여러 파일 정합, 큰 코드 읽기, 알고리즘·성능",
+      "first": "gemini-4-neon",
+      "avoid": "최신 외부 API(낡은 학습), 보안 경계(Docker 링크 탈출 7건)"
+    },
+    {
+      "key": "cli-ops-failure-modes",
+      "role": "backend",
+      "stage": "hard",
+      "label": "CLI·터미널·운영 중 실패 방식(시간 제한, 경쟁, 재시작)",
+      "first": "gpt-6.2-astra",
+      "avoid": "지름길, 막힘을 알리지 않음 → 지시서에 \"막히면 멈추고 보고\""
+    },
+    {
+      "key": "guard-security-long-session",
+      "role": "backend",
+      "stage": "hard",
+      "label": "가드·보안·실패 처리·재시도, 긴 세션(20턴 넘게)",
+      "first": "claude-opus-5-5",
+      "avoid": "비쌈·느림"
+    },
+    {
+      "key": "scoped-small-edit",
+      "role": "backend",
+      "stage": "other",
+      "label": "범위가 정해진 반복·작은 수정",
+      "first": "gpt-6.2-sol",
+      "avoid": "코드 이해 꼴찌 → 지시서에 파일·함수까지 지정"
+    },
+    {
+      "key": "read-and-understand-edit",
+      "role": "backend",
+      "stage": "other",
+      "label": "코드를 읽고 이해해야 하는 보통 수정, 긴 세션",
+      "first": "claude-sonnet-5-5",
+      "avoid": "지어낸 시험 수치, 요청 밖 추가"
+    },
+    {
+      "key": "strict-short-format",
+      "role": "backend",
+      "stage": "other",
+      "label": "형식이 엄격한 짧은 일(문맥 200k 아래)",
+      "first": "gemini-4-hydrogen",
+      "avoid": "TB 54.0, 200k 넘으면 턴 경계가 깨짐, 피드백을 기다리지 않음"
+    },
+    {
+      "key": "intermittent-bug",
+      "role": "debugger",
+      "stage": "hard",
+      "label": "가끔만 나는(들쭉날쭉한) 버그",
+      "first": "gpt-6.2-astra",
+      "avoid": "6.2는 미측정"
+    },
+    {
+      "key": "symptom-only-bug",
+      "role": "debugger",
+      "stage": "hard",
+      "label": "증상만 있는 버그, 빨리 원인 좁히기",
+      "first": "gemini-4-neon",
+      "avoid": "틀린 단정 → 근거 줄·재현 필수"
+    },
+    {
+      "key": "failure-network-concurrency-cause",
+      "role": "debugger",
+      "stage": "hard",
+      "label": "실패 처리·네트워크·동시성 원인",
+      "first": "claude-opus-5-5",
+      "avoid": "비쌈"
+    },
+    {
+      "key": "ordinary-cause-finding",
+      "role": "debugger",
+      "stage": "other",
+      "label": "보통 원인 찾기",
+      "first": "claude-sonnet-5-5",
+      "avoid": "Sol은 코드 이해 꼴찌라 마지막"
+    }
+  ],
+  "handoff": {
+    "nextInOrder": {
+      "only": ["company-limit", "account-problem", "error-before-edit"],
+      "limitSignals": ["http-429", "usage-80-85-percent"]
+    },
+    "sameCompany": {
+      "switchAccountFirst": true,
+      "accounts": { "claude": 2, "codex": 2 }
+    },
+    "afterCommit": {
+      "switchCompany": false,
+      "onLimit": ["same-company-other-account", "wait"]
+    },
+    "prLine": "구현 모델: <model id>"
+  }
+}

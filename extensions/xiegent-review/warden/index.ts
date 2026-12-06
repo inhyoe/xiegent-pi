@@ -1,0 +1,125 @@
+/**
+ * Xiegent warden: the Jev classifier judges every successful write/edit against the
+ * project's pi-warden.md (each `#` heading is one rule; a `paths:` line scopes it to
+ * matching files). One bool question per applicable rule asks whether the change violates
+ * it, and the verdict is appended to the tool result so the writer sees it and fixes
+ * violations. Advisory, fail-open: never blocks, never throws.
+ * `XIEGENT_WARDEN=off` disables it.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { classifyJev } from "../../shared/jev-fallback.ts";
+import { isOff } from "../../shared/flags.ts";
+import { redactText } from "../../shared/redact.ts";
+import { buildJudgeInput, findWardenFile, formatVerdict, parseWardenRules, rulesForFile, selectRules } from "./rules.ts";
+import type { WardenRule } from "./rules.ts";
+
+const JUDGE_TIMEOUT_MS = 10_000;
+const VERDICT_THRESHOLD = 0.7;
+const LOG_PATH = path.join(os.homedir(), ".xiegent", "warden-log.jsonl");
+
+/** Parsed rules by warden file, re-read only when the file's mtime changes. */
+const ruleCache = new Map<string, { mtimeMs: number; rules: WardenRule[] }>();
+
+function loadRules(wardenFile: string): WardenRule[] | undefined {
+	let mtimeMs: number;
+	try {
+		mtimeMs = fs.statSync(wardenFile).mtimeMs;
+	} catch {
+		ruleCache.delete(wardenFile);
+		return undefined;
+	}
+	const hit = ruleCache.get(wardenFile);
+	if (hit && hit.mtimeMs === mtimeMs) return hit.rules;
+	let rules: WardenRule[];
+	try {
+		rules = parseWardenRules(fs.readFileSync(wardenFile, "utf8"));
+	} catch {
+		return undefined;
+	}
+	ruleCache.set(wardenFile, { mtimeMs, rules });
+	return rules;
+}
+
+/**
+ * Appends a note to the tool result. structuredContent passes through untouched:
+ * replacing only content would drop it for programmatic callers (docs/extensions.md).
+ */
+function withNote(event: any, text: string): any {
+	const out: any = { content: [...(event.content ?? []), { type: "text", text }] };
+	if (event.structuredContent !== undefined) out.structuredContent = event.structuredContent;
+	return out;
+}
+
+/** One JSON line per judgement (never file content); write errors are ignored. */
+function appendLog(entry: Record<string, unknown>): void {
+	try {
+		fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
+		fs.appendFileSync(LOG_PATH, `${JSON.stringify(entry)}\n`);
+	} catch {
+		/* ignore write errors */
+	}
+}
+
+const short = (s: unknown, max = 100): string => String(s ?? "").split("\n")[0].slice(0, max).trim() || "unknown";
+
+export default function xiegentWarden(pi: ExtensionAPI): void {
+	pi.on("tool_result", async (event: any, ctx: any) => {
+		if (isOff("XIEGENT_WARDEN")) return undefined;
+		try {
+			if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
+			if (event.isError) return undefined;
+			const inputPath = event.input?.path;
+			if (typeof inputPath !== "string" || inputPath === "") return undefined;
+			const cwd = ctx?.cwd ?? process.cwd();
+			const file = path.resolve(cwd, inputPath);
+			const wardenFile = findWardenFile(file, cwd, fs.existsSync);
+			if (!wardenFile) return undefined;
+			const rules = loadRules(wardenFile);
+			if (!rules) return undefined;
+			const rel = path.relative(path.dirname(wardenFile), file).split(path.sep).join("/");
+			const selected = selectRules(rulesForFile(rules, rel));
+			const judged = buildJudgeInput(event.toolName, event.input ?? {});
+			if (selected.length === 0 || !judged) return undefined;
+			// Mask secrets before judging, so the classifier never sees real values.
+			const change = redactText(judged);
+			const registry = ctx?.modelRegistry;
+			const started = Date.now();
+			const fail = (reason: string): any => withNote(event, `Jev warden: skipped (${reason}).`);
+			if (!registry) return fail("no classifier");
+			// One call answers all questions (docs/codemode.md#classify); one bool question per rule.
+			const questions: Record<string, unknown> = {};
+			selected.forEach((rule, i) => {
+				questions[`rule${i}`] = {
+					type: "bool",
+					instructions: `Does this change to ${rel} violate the rule "${rule.title}"?\nRule: ${rule.body}`,
+					criteria: { true: "The change violates the rule.", false: "The change does not violate the rule." },
+				};
+			});
+			let res: any;
+			try {
+				res = await classifyJev(registry, { state: { file: rel, change }, questions }, { timeoutMs: JUDGE_TIMEOUT_MS, maxRetries: 0 });
+			} catch (e) {
+				return fail(short((e as Error)?.message ?? e));
+			}
+			if (!res || res.stopReason !== "stop") return fail(short(res?.errorMessage ?? "classifier error"));
+			const results = selected.map((rule, i) => ({ title: rule.title, probability: res.answers?.[`rule${i}`]?.probability ?? 0 }));
+			const violations = results.filter((r) => r.probability >= VERDICT_THRESHOLD).map((r) => ({ title: r.title, p: r.probability }));
+			appendLog({
+				ts: new Date().toISOString(),
+				project: cwd,
+				file: path.relative(cwd, file).split(path.sep).join("/"),
+				tool: event.toolName,
+				rules: selected.map((r) => r.title),
+				violations,
+				provider: res.provider ?? "unknown",
+				ms: Date.now() - started,
+			});
+			return withNote(event, formatVerdict(results, VERDICT_THRESHOLD));
+		} catch {
+			return undefined; // advisory, fail-open: never blocks, never throws
+		}
+	});
+}

@@ -1,0 +1,71 @@
+{
+  "reason": "MCP server settings live in each platform's own files (pi mcp.json, agy mcp_config.json)",
+  "hunks": [
+    {
+      "pi": [
+        "\tconst agentDir = opts?.agentDir ?? (baseEnv.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, \".pi\", \"agent\"));"
+      ],
+      "agy": [
+        "\tconst stateDir = opts?.agentDir ?? (baseEnv.XIEGENT_STATE_DIR?.trim() || path.join(homeDir, \".gemini\", \"config\"));"
+      ],
+      "before": "\tconst homeDir = opts?.homeDir ?? os.homedir();",
+      "after": "\tconst cwd = opts?.cwd ?? process.cwd();",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\tfor (const file of [path.join(agentDir, \"mcp.json\"), path.join(cwd, \".pi\", \"mcp.json\")]) {"
+      ],
+      "agy": [
+        "\tfor (const file of [path.join(stateDir, \"mcp_config.json\"), path.join(cwd, \".agents\", \"mcp_config.json\")]) {"
+      ],
+      "before": "\tlet hasEnabled = false;",
+      "after": "\t\tlet st: fs.Stats;",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\tconst agentDir = opts?.agentDir ?? (baseEnv.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, \".pi\", \"agent\"));"
+      ],
+      "agy": [
+        "\tconst stateDir = opts?.agentDir ?? (baseEnv.XIEGENT_STATE_DIR?.trim() || path.join(homeDir, \".gemini\", \"config\"));"
+      ],
+      "before": "\tconst homeDir = opts?.homeDir ?? os.homedir();",
+      "after": "\tconst cwd = opts?.cwd ?? process.cwd();",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\tfor (const file of [path.join(agentDir, \"mcp.json\"), path.join(cwd, \".pi\", \"mcp.json\")]) {"
+      ],
+      "agy": [
+        "\tfor (const file of [path.join(stateDir, \"mcp_config.json\"), path.join(cwd, \".agents\", \"mcp_config.json\")]) {"
+      ],
+      "before": "\tlet enabledEntry = false;",
+      "after": "\t\tlet st: fs.Stats;",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\tconst agentDir = opts?.agentDir ?? (baseEnv.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, \".pi\", \"agent\"));"
+      ],
+      "agy": [
+        "\tconst stateDir = opts?.agentDir ?? (baseEnv.XIEGENT_STATE_DIR?.trim() || path.join(homeDir, \".gemini\", \"config\"));"
+      ],
+      "before": "\tconst homeDir = opts?.homeDir ?? os.homedir();",
+      "after": "\tconst cwd = opts?.cwd ?? process.cwd();",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\tfor (const file of [path.join(agentDir, \"mcp.json\"), path.join(cwd, \".pi\", \"mcp.json\")]) {"
+      ],
+      "agy": [
+        "\tfor (const file of [path.join(stateDir, \"mcp_config.json\"), path.join(cwd, \".agents\", \"mcp_config.json\")]) {"
+      ],
+      "before": "\tconst cwd = opts?.cwd ?? process.cwd();",
+      "after": "\t\tlet st: fs.Stats;",
+      "why": "platform MCP config file names and folders"
+    }
+  ]
+}

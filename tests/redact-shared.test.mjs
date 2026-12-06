@@ -1,0 +1,145 @@
+// extensions/shared/redact.ts holds the secret patterns and maskers (no pi imports);
+// extensions/xiegent-review/redact/index.ts only wires them into pi hooks and re-exports `redact`.
+// Every secret below is assembled from fragments at run time, so this file holds no
+// real-looking key (and no mask placeholder) literally.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { redact, redactDeep, redactText } from "../extensions/shared/redact.ts";
+import xiegentRedact, { redact as redactViaExtension } from "../extensions/xiegent-review/redact/index.ts";
+
+const mark = (kind) => "[" + "REDAC" + "TED:" + kind + "]";
+
+const apiKey = "s" + "k-ant-" + "A".repeat(24);
+const awsKey = "AK" + "IA" + "ABCDEFGHIJKLMNOP";
+const ghClassic = "gh" + "p_" + "b".repeat(24);
+const ghPat = "github_" + "pat_" + "c".repeat(24);
+const slackToken = "xo" + "xb-" + "d".repeat(14);
+const googleKey = "AI" + "za" + "E".repeat(35);
+const jwt = "ey" + "J" + "f".repeat(12) + "." + "g".repeat(12) + "." + "h".repeat(12);
+const pemPayload = "MIIB" + "payload".repeat(6);
+const pem = "-----BEGIN " + "PRIVA" + "TE KEY-----\n" + pemPayload + "\n-----END " + "PRIVA" + "TE KEY-----";
+const bearerToken = "i".repeat(20);
+const urlPassword = "hunter2" + "pass";
+const envValue = "plain-looking-value-123";
+const ctx7Key = "ctx7" + "sk-" + "Ab3_".repeat(6);
+const ctx7Short = "ctx7" + "sk-short";
+
+// [label, input text, secret fragment that must not survive, expected placeholder kind]
+const cases = [
+	["api key", `key is ${apiKey} ok`, apiKey, "api-key"],
+	["aws key", `found ${awsKey} in logs`, awsKey, "aws-key"],
+	["github classic token", ghClassic, ghClassic, "github-token"],
+	["github fine-grained token", ghPat, ghPat, "github-token"],
+	["slack token", slackToken, slackToken, "slack-token"],
+	["google key", googleKey, googleKey, "google-key"],
+	["jwt", `token: ${jwt}`, jwt, "jwt"],
+	["private key block", pem, pemPayload, "private-key"],
+	["bearer token", "Authorization: Bearer " + bearerToken, bearerToken, "token"],
+	["url password", "postgres://dbuser:" + urlPassword + "@db.example.com/app", urlPassword, "password"],
+	["env assignment", "OPENAI_API_KEY=" + envValue, envValue, "secret"],
+	["env assignment with colon and quotes", "APP_SECRET: '" + envValue + "'", envValue, "secret"],
+];
+
+for (const [label, input, secret, kind] of cases) {
+	test(`redact masks ${label}`, () => {
+		const out = redact(input);
+		assert.equal(out.text.includes(secret), false, "secret survived masking");
+		assert.ok(out.text.includes(mark(kind)), `missing placeholder for ${kind}`);
+		assert.ok(out.count >= 1, "count must report the mask");
+		// redactText is redact() without the count.
+		assert.equal(redactText(input), out.text);
+	});
+}
+
+test("Scenario 12-4: redact masks a Context7-shaped key but leaves a short look-alike", () => {
+	const out = redactText(`key ${ctx7Key} ok`);
+	assert.equal(out.includes(ctx7Key), false, "Context7 key survived masking");
+	assert.ok(out.includes(mark("api-key")), "missing api-key placeholder");
+	assert.equal(redactText(ctx7Short), ctx7Short);
+	assert.deepEqual(redact(ctx7Short), { text: ctx7Short, count: 0 });
+});
+
+test("redact counts every secret in a mixed text", () => {
+	const out = redact(`${apiKey} and ${awsKey} and OPENAI_API_KEY=${envValue}`);
+	assert.equal(out.count, 3);
+	assert.equal(out.text.includes(apiKey), false);
+	assert.equal(out.text.includes(awsKey), false);
+	assert.equal(out.text.includes(envValue), false);
+});
+
+test("redact leaves ordinary code and short look-alikes untouched", () => {
+	for (const text of [
+		"const token = getToken(); // reads process.env",
+		"password = short",
+		"s" + "k-short",
+		"AK" + "IA123",
+		"ordinary prose with Bearer of bad news",
+	]) {
+		assert.deepEqual(redact(text), { text, count: 0 }, text);
+	}
+});
+
+test("redact does not re-mask an already-masked env value", () => {
+	const text = "OPENAI_API_KEY=" + mark("secret");
+	assert.deepEqual(redact(text), { text, count: 0 });
+});
+
+test("redactDeep masks nested strings, array items, and object keys", () => {
+	const input = {
+		command: `grep -r ${awsKey} .`,
+		headers: ["Authorization: Bearer " + bearerToken, "Accept: text/plain"],
+		nested: { token: apiKey, chain: [{ inner: jwt }] },
+		[ghClassic]: "value under a secret-shaped key",
+	};
+	const out = redactDeep(input);
+	const flat = JSON.stringify(out);
+	for (const secret of [awsKey, apiKey, jwt, ghClassic, bearerToken]) {
+		assert.equal(flat.includes(secret), false, "secret survived redactDeep");
+	}
+	assert.equal(out.command, `grep -r ${mark("aws-key")} .`);
+	assert.equal(out.headers[1], "Accept: text/plain");
+	assert.equal(out.nested.chain[0].inner, mark("jwt"));
+	assert.equal(out[mark("github-token")], "value under a secret-shaped key");
+	// The input object is not rewritten in place.
+	assert.equal(input.nested.token, apiKey);
+	assert.equal(input[ghClassic], "value under a secret-shaped key");
+});
+
+test("redactDeep passes non-strings through unchanged", () => {
+	for (const value of [0, 42, -1.5, true, false, null, undefined, Number.NaN, 10n]) {
+		assert.ok(Object.is(redactDeep(value), value), String(value));
+	}
+	assert.equal(redactDeep("no secrets here"), "no secrets here");
+	assert.deepEqual(redactDeep([1, "safe", null, [true]]), [1, "safe", null, [true]]);
+	assert.deepEqual(redactDeep({}), {});
+});
+
+test("extension entry re-exports the shared redact with identical behaviour", () => {
+	// Same function object: existing importers of xiegent-redact get the shared implementation.
+	assert.equal(redactViaExtension, redact);
+	const samples = cases.map((c) => c[1]).concat(["plain text", "OPENAI_API_KEY=" + mark("secret")]);
+	for (const text of samples) {
+		assert.deepEqual(redactViaExtension(text), redact(text), text.slice(0, 40));
+	}
+});
+
+test("extension wiring still masks tool results and blocks placeholder write-back", () => {
+	const handlers = {};
+	xiegentRedact({ on: (name, fn) => (handlers[name] = fn) });
+	assert.equal(typeof handlers.tool_result, "function");
+	assert.equal(typeof handlers.tool_call, "function");
+
+	const masked = handlers.tool_result({ content: [{ type: "text", text: `leak ${apiKey}` }, { type: "image", data: "x" }] });
+	assert.equal(masked.content[0].text.includes(apiKey), false);
+	assert.equal(masked.content[1].type, "image");
+	assert.match(masked.content[2].text, /secret value\(s\) masked/);
+	assert.equal(handlers.tool_result({ content: [{ type: "text", text: "nothing secret" }] }), undefined);
+
+	const blocked = handlers.tool_call(
+		{ toolName: "write", input: { path: "never-written.txt", content: "KEY=" + mark("secret") } },
+		{ cwd: process.cwd() },
+	);
+	assert.equal(blocked.block, true);
+	const allowed = handlers.tool_call({ toolName: "write", input: { path: "never-written.txt", content: "plain" } }, { cwd: process.cwd() });
+	assert.equal(allowed, undefined);
+});

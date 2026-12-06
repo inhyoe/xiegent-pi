@@ -1,0 +1,369 @@
+/**
+ * Clarify verdict gate — 순수 로직 (docs/specs/2026-11-03-clarify-verdict-gate-design.md, R1~R5).
+ * No pi imports: node tests import this file directly. index.ts가 가변 상태를
+ * 들고 pi 이벤트(before_agent_start/message_update/message_end/tool_call)에 배선한다.
+ */
+import { isMutatingBash, readOnlyBlockSentence } from "../../xiegent-guard/gate/gate.ts";
+
+/** R2 판정 줄: `명확한가` + 반각/전각 콜론 + `예`/`아니오` (공백·전각 콜론 변형 허용). `예`/`아니오` 바로 뒤는 한글 음절·영문자·숫자가 아니면 인정(공백·마크다운 장식·구두점·줄 끝·문자열 끝 허용): `예시`·`아니오라고` 같은 접두 일치를 막는다. 앞 장식(`**`, `- `, `> `, `#`)은 부분 일치라 그대로 허용된다. */
+export const VERDICT_RE = /명확한가\s*[:：]\s*(예|아니오)(?![\p{L}\p{N}])/u;
+
+/** 판정 줄 뒤 같은 줄에 와야 하는 점수 (`\d`는 반각 숫자만이다). */
+const SCORE_RE = /^[^\n\d]{0,12}?(\d{1,2})\s*\/\s*10(?!\d)/;
+
+// 전수 검사용 전역 정규식 (VERDICT_RE와 같은 패턴).
+const VERDICT_RE_GLOBAL = new RegExp(VERDICT_RE.source, "gu");
+
+/** 판정 줄 검사 결과. */
+export type VerdictIssue = "ok" | "no-line" | "no-score" | "mismatch";
+
+/**
+ * 판정 줄은 점수가 있고 판정과 맞아야 한다 (설계 B1). VERDICT_RE에 맞는 자리를
+ * 앞에서부터 모두 훑어, 일치 끝부터 같은 줄 끝까지의 나머지에 점수가 있고
+ * (`예`이며 N = 10) 또는 (`아니오`이며 0 ≤ N ≤ 9)이면 즉시 "ok". 하나도
+ * 유효하지 않으면 첫 번째로 만난 문제(점수 없음 → "no-score", 조건 불일치 →
+ * "mismatch")를, 맞는 자리가 아예 없으면 "no-line"을 돌려준다.
+ */
+export function verdictIssue(text: unknown): VerdictIssue {
+	if (typeof text !== "string") return "no-line";
+	VERDICT_RE_GLOBAL.lastIndex = 0;
+	let issue: "no-score" | "mismatch" | undefined;
+	let match: RegExpExecArray | null;
+	while ((match = VERDICT_RE_GLOBAL.exec(text)) !== null) {
+		const restStart = match.index + match[0].length;
+		const lineEnd = text.indexOf("\n", restStart);
+		const rest = text.slice(restStart, lineEnd === -1 ? text.length : lineEnd);
+		const score = SCORE_RE.exec(rest);
+		if (score === null) {
+			issue ??= "no-score";
+			continue;
+		}
+		const n = Number(score[1]);
+		if (match[1] === "예" ? n === 10 : n <= 9) return "ok";
+		issue ??= "mismatch";
+	}
+	return issue ?? "no-line";
+}
+
+/** 텍스트에 유효한 판정 줄(점수가 있고 판정과 맞음)이 있으면 true. */
+export function hasVerdictLine(text: unknown): boolean {
+	return verdictIssue(text) === "ok";
+}
+
+// 스트리밍 중간 텍스트용 판정 검사: 버퍼 전체에 verdictIssue를 적용해 ok이면
+// true다. 판정 단어(`예`/`아니오`)의 일치가 버퍼 꼬리에서 정확히 끝나면 아직
+// 미정으로 본다. 예 뒤에 문자가 없어 부정 lookahead가 공허하게 통과하므로
+// 예+시처럼 청크로 갈린 lookalike를 판정으로 오인할 수 있기 때문이다. 점수는
+// 판정 단어 뒤에 와야 하므로 점수 끝에는 따로 꼬리 규칙을 두지 않는다.
+export function hasStreamingVerdictLine(text: unknown): boolean {
+	if (typeof text !== "string") return false;
+	if (verdictIssue(text) !== "ok") return false;
+	VERDICT_RE_GLOBAL.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = VERDICT_RE_GLOBAL.exec(text)) !== null) {
+		if (match.index + match[0].length < text.length) return true;
+	}
+	return false;
+}
+
+/** R3 차단 사유 (설계 3절 문구 그대로). 해제 채널은 clarify_verdict 제출이다. */
+export const BLOCK_REASON =
+	"[clarify-gate] 작업·질문 전에 clarify_verdict로 판정 줄('명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10', N은 0~9)을 먼저 제출하고, 보이는 텍스트 첫 줄에도 같은 판정 줄을 써라. 사실 질문이면 판정 없이 답만 하고 변경 도구를 쓰지 마라.";
+
+/** R3 해제 채널: provider-agnostic 판정 제출 도구. 일부 provider는 tool-bearing assistant 메시지에 text 블록을 두지 않아(thinking+toolCall만) 텍스트 기반 해제가 동작하지 않으므로, 텍스트가 없어도 이 도구 호출로 판정을 기록한다. */
+export const CLARIFY_VERDICT_TOOL = "clarify_verdict";
+
+/** clarify_verdict 실행 성공 확인 (짧게, 명령 실행·파일 변경 없음). */
+export const VERDICT_TOOL_OK = "[clarify-gate] 판정 기록됨.";
+
+/** clarify_verdict 입력에 유효한 판정 줄이 없을 때의 도구 결과 (요구 형식 고지). */
+export const VERDICT_TOOL_FORMAT =
+	"[clarify-gate] 판정 줄이 없다. verdict에 '명확한가: 예/아니오 - N/10' 형식의 판정 줄을 넣어 호출하라.";
+
+/** clarify_verdict 입력의 판정 줄에 점수가 없을 때의 도구 결과. */
+export const VERDICT_TOOL_NO_SCORE =
+	"[clarify-gate] 판정 줄에 점수가 없다. 같은 줄에 '명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10'(N은 0~9, 반각 숫자) 형식으로 다시 제출하라.";
+
+/** clarify_verdict 입력의 판정과 점수가 어긋날 때의 도구 결과. */
+export const VERDICT_TOOL_MISMATCH =
+	"[clarify-gate] 판정과 점수가 맞지 않는다. 다섯 축이 모두 Clear일 때만 '예 - 10/10'이고, 하나라도 Clear가 아니면 '아니오 - N/10'(N은 0~9)이다. 다시 매겨 제출하라.";
+
+/** R3 차단 대상 구현 역할. */
+export const IMPLEMENTER_ROLES = ["backend", "frontend", "designer", "devops", "qa"];
+
+/** R3 허용 조사 역할 (task 위임). */
+export const RESEARCH_ROLES = ["explore", "librarian"];
+
+/** 게이트 상태: 주입된 실행의 판정 대기 여부 + /clarify command 모드 예약 + 스트리밍 델타 누적 버퍼. */
+export interface ClarifyGateState {
+	verdictPending: boolean;
+	commandArmed: boolean;
+	streamedText: string;
+}
+
+/** 스트리밍 버퍼 상한: 판정 줄 인식에 필요한 꼬리만 유지한다. */
+const STREAMED_TEXT_CAP = 4000;
+
+/** 초기 상태: 대기 없음. */
+export function emptyGateState(): ClarifyGateState {
+	return { verdictPending: false, commandArmed: false, streamedText: "" };
+}
+
+/** /clarify command가 위임 메시지를 보낼 때 다음 실행을 게이트 대상으로 예약한다. */
+export function armForCommandRun(state: ClarifyGateState): void {
+	state.commandArmed = true;
+}
+
+/**
+ * 실행 시작 시 상태 초기화 (R1·R4 보수적 기본값: 매 주입 실행마다 판정 줄 요구).
+ * command 예약이나 프롬프트의 마커가 있으면 pending, 주입 여부는 뒤이어 도는
+ * 주입 핸들러가 markInjected로 기록한다. command 예약은 여기서 소비한다.
+ */
+export function beginRun(state: ClarifyGateState, promptHasMarker: boolean): void {
+	const armed = state.commandArmed;
+	state.commandArmed = false;
+	state.verdictPending = armed || promptHasMarker;
+	state.streamedText = "";
+}
+
+/** 주입 핸들러가 실제로 주입했을 때 호출한다 (R1: 주입된 실행만 대상). */
+export function markInjected(state: ClarifyGateState): void {
+	state.verdictPending = true;
+}
+
+/** assistant 텍스트에 판정 줄이 나오면 pending을 해제한다 (R2). 해제했으면 true. */
+export function noteAssistantText(state: ClarifyGateState, text: unknown): boolean {
+	if (!state.verdictPending) return false;
+	if (!hasVerdictLine(text)) return false;
+	state.verdictPending = false;
+	return true;
+}
+
+/**
+ * clarify_verdict 제출로 pending을 해제한다 (provider-agnostic 해제 채널).
+ * toolName이 정확히 일치하고 input.verdict에 판정 줄이 있을 때만 해제한다.
+ * 부분 일치는 인정하지 않는다 ("clarify_verdict2"·"x_clarify_verdict" 불가).
+ * input.verdict가 없거나·비었거나·lookalike("예시" 등)면 해제하지 않는다. 해제했으면 true.
+ */
+export function noteVerdictToolCall(
+	state: ClarifyGateState,
+	toolName: unknown,
+	input: unknown,
+): boolean {
+	if (!state.verdictPending) return false;
+	if (toolName !== CLARIFY_VERDICT_TOOL) return false;
+	const verdict =
+		input != null && typeof input === "object" && !Array.isArray(input)
+			? (input as Record<string, unknown>).verdict
+			: undefined;
+	if (!hasVerdictLine(verdict)) return false;
+	state.verdictPending = false;
+	return true;
+}
+
+// 스트리밍 중간 텍스트용: 버퍼 꼬리에서 끝나는 일치는 미정으로 둔다. 해제했으면 true.
+export function noteAssistantTextStreaming(state: ClarifyGateState, text: unknown): boolean {
+	if (!state.verdictPending) return false;
+	if (!hasStreamingVerdictLine(text)) return false;
+	state.verdictPending = false;
+	return true;
+}
+
+// 새 assistant 메시지·텍스트 블록이 시작될 때 델타 버퍼를 비운다.
+// 버퍼가 메시지 경계를 넘으면 두 메시지의 조각이 이어 붙어 가짜 판정이 된다.
+export function beginAssistantText(state: ClarifyGateState): void {
+	state.streamedText = "";
+}
+
+/**
+ * text_delta 델타를 버퍼에 이어 붙이고 판정 줄을 검사한다. 누적 스냅샷 없이
+ * 델타만 오는 provider에서도, 판정 줄이 청크 경계로 갈려도 인식한다.
+ * 문자열이 아닌 델타는 무시한다. 해제했으면 true.
+ */
+export function noteAssistantDelta(state: ClarifyGateState, delta: unknown): boolean {
+	if (typeof delta !== "string") return false;
+	// 자르기 전에 검사한다: 거대한 단일 델타(판정 줄 + 수천 자)에서는 상한으로
+	// 앞을 자르면 진짜 판정이 사라진다. 검사 뒤 버퍼에는 꼬리 겹침만 남긴다.
+	const combined = state.streamedText + delta;
+	const cleared = noteAssistantTextStreaming(state, combined);
+	state.streamedText = combined.slice(-STREAMED_TEXT_CAP);
+	return cleared;
+}
+
+/**
+ * assistant 메시지에서 텍스트만 꺼낸다. assistant가 아니면 undefined.
+ * content가 문자열이면 그대로, 배열이면 text 블록들을 줄바꿈으로 잇는다.
+ */
+export function assistantTextOf(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const rec = message as Record<string, unknown>;
+	if (rec.role !== "assistant") return undefined;
+	if (typeof rec.content === "string") return rec.content;
+	if (!Array.isArray(rec.content)) return undefined;
+	const parts: string[] = [];
+	for (const block of rec.content) {
+		if (block != null && typeof block === "object" && !Array.isArray(block)) {
+			const b = block as Record<string, unknown>;
+			if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+		}
+	}
+	return parts.join("\n");
+}
+
+/** 세션 항목에서 메시지를 꺼낸다: 래퍼({type:"message",message}) 또는 메시지 객체 자체. */
+function messageOfEntry(entry: unknown): unknown {
+	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+	const rec = entry as Record<string, unknown>;
+	if (rec.type === "message") return rec.message;
+	// type이 있는데 message가 아닌 항목(custom 등)은 role을 달고 있어도 메시지로 보지 않는다.
+	if (rec.type !== undefined) return undefined;
+	if (typeof rec.role === "string") return entry;
+	return undefined;
+}
+
+/** 메시지의 role. 메시지가 아니면 undefined. */
+function roleOf(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const role = (message as Record<string, unknown>).role;
+	return typeof role === "string" ? role : undefined;
+}
+
+/**
+ * 메시지에서 텍스트 블록 목록만 꺼낸다. 판정 검사용: 블록 경계를 넘나드는
+ * 일치를 막으려 문자열 content는 블록 하나로 본다. assistant가 아니면 undefined.
+ */
+export function assistantTextBlocks(message: unknown): string[] | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const rec = message as Record<string, unknown>;
+	if (rec.role !== "assistant") return undefined;
+	if (typeof rec.content === "string") return [rec.content];
+	if (!Array.isArray(rec.content)) return undefined;
+	const parts: string[] = [];
+	for (const block of rec.content) {
+		if (block != null && typeof block === "object" && !Array.isArray(block)) {
+			const b = block as Record<string, unknown>;
+			if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+		}
+	}
+	return parts;
+}
+
+/** 확정 메시지용: 각 텍스트 블록을 독립적으로 검사한다. 해제했으면 true. */
+export function noteAssistantMessage(state: ClarifyGateState, message: unknown): boolean {
+	if (!state.verdictPending) return false;
+	const blocks = assistantTextBlocks(message);
+	if (blocks === undefined) return false;
+	for (const block of blocks) {
+		if (hasVerdictLine(block)) {
+			state.verdictPending = false;
+			return true;
+		}
+	}
+	return false;
+}
+
+/** 누적 스냅샷용: 앞 블록은 확정 검사, 마지막 블록만 꼬리 미정. 해제했으면 true. */
+export function noteAssistantMessageStreaming(state: ClarifyGateState, message: unknown): boolean {
+	if (!state.verdictPending) return false;
+	const blocks = assistantTextBlocks(message);
+	if (blocks === undefined) return false;
+	for (let i = 0; i < blocks.length; i++) {
+		const hit =
+			i === blocks.length - 1 ? hasStreamingVerdictLine(blocks[i]) : hasVerdictLine(blocks[i]);
+		if (hit) {
+			state.verdictPending = false;
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * 스트리밍 이벤트를 놓쳤을 때의 폴백: 세션 브랜치에서 마지막 user 메시지
+ * 뒤의 assistant 텍스트에 판정 줄이 있으면 pending을 해제한다. user·toolResult
+ * 반향은 assistantTextBlocks의 role 검사가 막는다. 블록 단위로 검사한다.
+ * 해제했으면 true.
+ */
+export function noteBranch(state: ClarifyGateState, branch: unknown): boolean {
+	if (!state.verdictPending) return false;
+	if (!Array.isArray(branch)) return false;
+	let start = -1;
+	for (let i = 0; i < branch.length; i++) {
+		if (roleOf(messageOfEntry(branch[i])) === "user") start = i + 1;
+	}
+	// user 경계가 없으면 어느 턴의 판정인지 알 수 없으므로 스캔하지 않는다.
+	if (start < 0) return false;
+	for (let i = start; i < branch.length; i++) {
+		if (noteAssistantMessage(state, messageOfEntry(branch[i]))) return true;
+	}
+	return false;
+}
+
+/** task 입력에서 위임 항목들을 꺼낸다 (단건 또는 tasks 배치). */
+function taskItems(input: unknown): Array<Record<string, unknown>> {
+	if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+	const rec = input as Record<string, unknown>;
+	if (Array.isArray(rec.tasks)) {
+		return rec.tasks.filter(
+			(t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t),
+		);
+	}
+	return [rec];
+}
+
+/**
+ * task 위임의 역할 목록. category 위임은 어떤 도구를 갖는지 여기서 알 수 없고,
+ * 역할이 없거나 비어 있어도 무엇이 올지 모르므로 undefined(=차단 쪽)를 돌린다.
+ */
+function taskRoles(input: unknown): string[] | undefined {
+	const items = taskItems(input);
+	if (items.length === 0) return undefined;
+	const roles: string[] = [];
+	for (const it of items) {
+		if (typeof it.category === "string" && it.category.trim() !== "") return undefined;
+		if (typeof it.subagent_type !== "string" || it.subagent_type.trim() === "") return undefined;
+		roles.push(it.subagent_type.trim().toLowerCase());
+	}
+	return roles;
+}
+
+/** 차단 결정. 허용이면 undefined. */
+export interface GateBlock {
+	reason: string;
+}
+
+/**
+ * R3 허용/차단 표. pending이 아니면 전부 허용, pending이면 edit·write·변경
+ * bash·구현 역할 task·parallel_plan·ask_user를 막는다. 그 밖(read·검색·조사용
+ * bash·explore/librarian task·memory·web 조사 도구)은 허용한다.
+ */
+export function gateToolCall(
+	toolName: string,
+	input: unknown,
+	state: ClarifyGateState,
+): GateBlock | undefined {
+	if (!state.verdictPending) return undefined;
+	// 해제 채널은 정확히 일치할 때만 통과한다 (부분 일치 금지).
+	if (toolName === CLARIFY_VERDICT_TOOL) return undefined;
+	if (toolName === "edit" || toolName === "write") return { reason: BLOCK_REASON };
+	if (toolName === "parallel_plan") return { reason: BLOCK_REASON };
+	if (typeof toolName === "string" && toolName.includes("ask_user")) return { reason: BLOCK_REASON };
+	if (toolName === "task") {
+		const roles = taskRoles(input);
+		if (roles !== undefined && roles.length > 0 && roles.every((r) => RESEARCH_ROLES.includes(r))) {
+			return undefined;
+		}
+		return { reason: BLOCK_REASON };
+	}
+	if (toolName === "bash") {
+		const command =
+			input != null && typeof input === "object" && !Array.isArray(input)
+				? (input as Record<string, unknown>).command
+				: undefined;
+		if (typeof command === "string" && isMutatingBash(command)) {
+			return { reason: BLOCK_REASON + readOnlyBlockSentence(command) };
+		}
+		return undefined;
+	}
+	return undefined;
+}

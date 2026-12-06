@@ -1,0 +1,322 @@
+/**
+ * Reflection trigger and lifecycle (plans/memory.md, phase 2).
+ *
+ * Counts tool calls, starts one background Reflection at the configured
+ * threshold or before compaction, and runs a manual one for /reflect.
+ * All store/child/UI access goes through ReflectDeps so createReflector has
+ * no runtime imports and can be tested with fakes.
+ */
+import type { BatchResult, Hashes, Proposal, Scope } from "./store.ts";
+import { maskMemory } from "./screen.ts";
+import { capNotifyText, logSafeText } from "./child-text.ts";
+
+/** One conversation message, already reduced to text by index.ts. */
+export interface ConvMessage {
+	role: "user" | "assistant" | "tool";
+	text: string;
+	isError?: boolean;
+}
+
+export interface ReflectionInput {
+	/** Masked conversation since the last Reflection, at most 64 KB (the newest part is kept). */
+	conversation: string;
+	rules: { global: string; project: string };
+	/** One line per note: "<scope>/notes/<name>.md: <description>", at most 40 lines. */
+	notes: string[];
+	/** Scopes whose rules exceed 80% of the 8,000-character cap: the child should also merge and clean up there. */
+	nearCap: Scope[];
+}
+
+const textOf = (content: unknown): string =>
+	typeof content === "string"
+		? content
+		: Array.isArray(content)
+			? content
+					.filter((p: any) => p?.type === "text")
+					.map((p: any) => String(p.text ?? ""))
+					.join("\n")
+			: "";
+
+/** Session entries to the plain conversation Reflection reads: user and assistant text, tool calls, and tool results (errors longer). */
+export function toConversation(entries: readonly any[]): ConvMessage[] {
+	const out: ConvMessage[] = [];
+	for (const e of entries) {
+		if (e?.type !== "message") continue;
+		const m = e.message;
+		if (m?.role === "user") {
+			const t = textOf(m.content).trim();
+			if (t) out.push({ role: "user", text: t });
+		} else if (m?.role === "assistant") {
+			const t = textOf(m.content).trim();
+			if (t) out.push({ role: "assistant", text: t });
+			for (const p of Array.isArray(m.content) ? m.content : []) {
+				// Mask whole, then cut: a cut first can drop a key's END marker and leave its body unmatched.
+				if (p?.type === "toolCall") out.push({ role: "tool", text: `call ${p.name} ${maskMemory(JSON.stringify(p.arguments ?? {})).slice(0, 200)}` });
+			}
+		} else if (m?.role === "toolResult") {
+			const t = maskMemory(textOf(m.content));
+			out.push({ role: "tool", text: `${m.toolName} ${m.isError ? "error" : "result"}: ${t.slice(0, m.isError ? 1000 : 200)}`, isError: Boolean(m.isError) });
+		}
+	}
+	return out;
+}
+
+/** What createReflector needs; index.ts binds these to the store, the child runner, and the UI. */
+export interface ReflectDeps {
+	buildPrompt(input: ReflectionInput): string;
+	/** Runs the child; resolves with its final answer text; rejects on error or timeout; rejects soon after `signal` aborts. */
+	run(prompt: string, signal: AbortSignal): Promise<string>;
+	parse(text: string): Proposal[];
+	/** Masking for text sent to the child (redact() shapes and credential assignments). */
+	mask(text: string): string;
+	readRules(scope: Scope): string;
+	listNotes(): { scope: Scope; name: string; description: string }[];
+	relPath(scope: Scope, target: string): string;
+	hashes(rels: string[]): Hashes;
+	/** One transaction; rejects (writing nothing) on any invalid item or any hash mismatch with `expect`. */
+	applyBatch(items: Proposal[], expect: Hashes, message: string): Promise<BatchResult>;
+	/** One display line for the user (no model turn). */
+	notify(line: string): void;
+	/** Appends one JSON line to the reflection log; skipped triggers write nothing. */
+	appendLog?(line: string): void;
+	/** Memory repo path, for the notify line's `git -C <home> show` hint. */
+	home: string;
+}
+
+/** Which entry point started a run; it names the run in the reflection log. */
+export type ReflectTrigger = "settled" | "compact" | "manual";
+
+const DEFAULT_MAX_INPUT_BYTES = 65536;
+const NEAR_CAP_CHARS = 6400;
+
+function prefixOf(m: ConvMessage): string {
+	if (m.role === "user") return "[user]";
+	if (m.role === "assistant") return "[assistant]";
+	return m.isError ? "[tool error]" : "[tool]";
+}
+
+function groupOf(p: Proposal): string {
+	if (p.target.startsWith("rules:")) return `${p.scope}/${p.target.slice("rules:".length)}`;
+	if (p.target.startsWith("notes/")) return `${p.scope}/notes`;
+	return `${p.scope}/${p.target}`;
+}
+
+function summaryLine(proposals: Proposal[], home: string): string {
+	const counts = new Map<string, number>();
+	for (const p of proposals) {
+		const sym = p.action === "add" ? "+" : p.action === "replace" ? "~" : "-";
+		const key = `${sym} ${groupOf(p)}`;
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	const parts: string[] = [];
+	for (const [key, n] of counts) {
+		parts.push(`${key[0]}${n} ${key.slice(2)}`);
+	}
+	return `memory: ${parts.join(", ")} (git -C ${home} show)`;
+}
+
+function errorMessage(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * The logged view of the proposals: scope, target, action and reason only.
+ * Conversation text and the `text` / `old` payloads never reach the log.
+ */
+function logProposals(proposals: Proposal[], mask: (text: string) => string): Record<string, unknown>[] {
+	return proposals.map((p) => {
+		const out: Record<string, unknown> = { scope: p.scope, target: p.target, action: p.action };
+		// Mask whole, then cut: a cut first can drop a key's END marker and leave its body unmatched.
+		if (typeof p.reason === "string") out.reason = capNotifyText(mask(p.reason), 200);
+		return out;
+	});
+}
+
+export interface Reflector {
+	onToolCall(): void;
+	onSettled(messages: ConvMessage[]): void;
+	onBeforeCompact(messages: ConvMessage[]): void;
+	reflectNow(messages: ConvMessage[]): Promise<string>;
+	shutdown(): void;
+	/** True for the whole execute span (model run through apply), not just the model call. */
+	readonly running: boolean;
+	/** Resolves at once when idle; otherwise when the current run finishes. */
+	whenIdle(): Promise<void>;
+}
+
+export function createReflector(
+	deps: ReflectDeps,
+	opts: { everyToolCalls: number; maxInputBytes?: number },
+): Reflector {
+	let toolCalls = 0;
+	let consumed = 0;
+	let isRunning = false;
+	let shut = false;
+	let controller: AbortController | null = null;
+	let idleWaiters: (() => void)[] = [];
+	// A failing automatic run rolls consumed back, so the same failure repeats on
+	// every trigger; the same line is only shown once until a run succeeds.
+	let lastFailureLine: string | undefined;
+	const maxBytes = opts.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
+
+	async function execute(messages: ConvMessage[], trigger: ReflectTrigger): Promise<string | undefined> {
+		const isManual = trigger === "manual";
+		if (shut || isRunning) {
+			if (isManual) {
+				const line = "memory: nothing new";
+				deps.notify(line);
+				return line;
+			}
+			return undefined;
+		}
+		const start = messages.length >= consumed ? consumed : 0;
+		const fresh = messages.slice(start);
+		if (fresh.length === 0) {
+			if (isManual) {
+				// A shown "nothing new" breaks a run of identical failure lines.
+				lastFailureLine = undefined;
+				const line = "memory: nothing new";
+				deps.notify(line);
+				return line;
+			}
+			return undefined;
+		}
+		// Advance only after the run finishes without a failure, so a failed
+		// send or save retries the same messages on the next trigger.
+		const prevConsumed = consumed;
+		// One timestamp per run, shared by the log line written when it ends.
+		const t = new Date(Date.now()).toISOString();
+		// The log is best-effort: a throwing (or missing) writer must not change
+		// the outcome, the notify line, the return value, or consumed.
+		const log = (build: () => Record<string, unknown>): void => {
+			try {
+				deps.appendLog?.(JSON.stringify(build()));
+			} catch {
+				/* logging must not fail the run */
+			}
+		};
+		// Proposals the parser produced: the failure line reports them when the batch, not the parse, failed.
+		let parsed: Proposal[] | null = null;
+		toolCalls = 0;
+		isRunning = true;
+		const ac = new AbortController();
+		controller = ac;
+		const signal = ac.signal;
+		try {
+			const lines = fresh.map((m) => `${prefixOf(m)} ${deps.mask(m.text)}`);
+			let conversation = lines.join("\n");
+			if (Buffer.byteLength(conversation, "utf8") > maxBytes) {
+				const buf = Buffer.from(conversation, "utf8");
+				conversation = buf.subarray(buf.length - maxBytes).toString("utf8");
+			}
+			const globalRules = deps.readRules("global");
+			const projectRules = deps.readRules("project");
+			const listed = deps.listNotes();
+			const slice = listed.slice(0, 40);
+			const notes = slice.map((n) => deps.mask(`${n.scope}/notes/${n.name}: ${n.description}`));
+			const nearCap: Scope[] = [];
+			if (globalRules.length > NEAR_CAP_CHARS) nearCap.push("global");
+			if (projectRules.length > NEAR_CAP_CHARS) nearCap.push("project");
+			const rels: string[] = [
+				deps.relPath("global", "rules:all"),
+				deps.relPath("project", "rules:all"),
+				...slice.map((n) => deps.relPath(n.scope, `notes/${n.name}`)),
+			];
+			const expect: Hashes = deps.hashes(rels);
+			// Everything sent to the child is masked; the hashes above stay based on the original file bytes.
+			const input: ReflectionInput = { conversation, rules: { global: deps.mask(globalRules), project: deps.mask(projectRules) }, notes, nearCap };
+			const prompt = deps.buildPrompt(input);
+			let text: string;
+			try {
+				text = await deps.run(prompt, signal);
+			} catch (e: unknown) {
+				if (signal.aborted || shut) return undefined;
+				throw e;
+			}
+			if (signal.aborted || shut) return undefined;
+			let proposals: Proposal[];
+			try {
+				proposals = deps.parse(text);
+			} catch (e: unknown) {
+				if (signal.aborted || shut) return undefined;
+				throw e;
+			}
+			if (signal.aborted || shut) return undefined;
+			if (!proposals || proposals.length === 0) {
+				consumed = messages.length;
+				lastFailureLine = undefined;
+				const line = "memory: nothing new";
+				deps.notify(line);
+				log(() => ({ t, trigger, proposals: [], applied: 0 }));
+				return line;
+			}
+			parsed = proposals;
+			let batch: BatchResult;
+			try {
+				batch = await deps.applyBatch(proposals, expect, `reflection: ${proposals.length} changes`);
+			} catch (e: unknown) {
+				if (signal.aborted || shut) return undefined;
+				throw e;
+			}
+			if (signal.aborted || shut) return undefined;
+			consumed = messages.length;
+			lastFailureLine = undefined;
+			const line = summaryLine(proposals, deps.home);
+			deps.notify(line);
+			log(() => ({ t, trigger, proposals: logProposals(proposals, deps.mask), applied: batch.files.length }));
+			return line;
+		} catch (e: unknown) {
+			if (signal.aborted || shut) return undefined;
+			consumed = prevConsumed;
+			const line = `memory: reflection failed: ${capNotifyText(errorMessage(e))}`;
+			if (isManual || line !== lastFailureLine) deps.notify(line);
+			lastFailureLine = line;
+			// The whole message is masked before the cut, so a secret straddling
+			// the cap cannot leak a prefix.
+			log(() => ({ t, trigger, proposals: parsed ? logProposals(parsed, deps.mask) : [], applied: 0, error: logSafeText(deps.mask(errorMessage(e))) }));
+			return line;
+		} finally {
+			isRunning = false;
+			if (controller === ac) controller = null;
+			const waiters = idleWaiters;
+			idleWaiters = [];
+			for (const resolve of waiters) resolve();
+		}
+	}
+
+	return {
+		onToolCall(): void {
+			toolCalls += 1;
+		},
+		onSettled(messages: ConvMessage[]): void {
+			if (shut || isRunning) return;
+			if (toolCalls < opts.everyToolCalls) return;
+			void execute(messages, "settled").catch(() => {});
+		},
+		onBeforeCompact(messages: ConvMessage[]): void {
+			if (shut || isRunning) return;
+			void execute(messages, "compact").catch(() => {});
+		},
+		async reflectNow(messages: ConvMessage[]): Promise<string> {
+			const line = await execute(messages, "manual");
+			// Aborted mid-run notifies nothing; still resolve with a line.
+			if (line !== undefined) return line;
+			return "memory: nothing new";
+		},
+		shutdown(): void {
+			shut = true;
+			try {
+				controller?.abort();
+			} catch {
+				/* abort must not throw */
+			}
+		},
+		get running(): boolean {
+			return isRunning;
+		},
+		whenIdle(): Promise<void> {
+			if (!isRunning) return Promise.resolve();
+			return new Promise((resolve) => idleWaiters.push(resolve));
+		},
+	};
+}

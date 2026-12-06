@@ -1,0 +1,71 @@
+{
+  "reason": "the one file of the pair that holds the platform names the shared guards print and match: its package names, its design-gate folders and the wording that names its tools (F12, D22)",
+  "hunks": [
+    {
+      "pi": [
+        "export const PLATFORM: Platform = \"pi\";"
+      ],
+      "agy": [
+        "export const PLATFORM: Platform = \"agy\";"
+      ],
+      "before": "",
+      "after": "",
+      "why": "which platform this copy is"
+    },
+    {
+      "pi": [
+        "export const LIVE_PACKAGE_NAMES: readonly string[] = Object.freeze([\"xiegent\"]);"
+      ],
+      "agy": [
+        "export const LIVE_PACKAGE_NAMES: readonly string[] = Object.freeze([\"xiegent\", \"xiegent-agy\"]);"
+      ],
+      "before": "/** `package.json` names that mark a checkout as the live Xiegent checkout (live checkout guard). */",
+      "after": "",
+      "why": "package names that mark the live checkout: agy also treats xiegent-agy as live"
+    },
+    {
+      "pi": [
+        "export const DESIGN_GATE_DIRS: readonly string[] = Object.freeze([\"xiegent-guard/design-gate/\"]);"
+      ],
+      "agy": [
+        "export const DESIGN_GATE_DIRS: readonly string[] = Object.freeze([\"xiegent-guard/design-gate/\", \"core/guard/design-gate/\"]);"
+      ],
+      "before": "/** Lower-case, `/`-separated path pieces of the folders that hold the design-gate code, which an edit must not touch unapproved. */",
+      "after": "",
+      "why": "folders that hold the design-gate code: agy keeps its copy under core/guard"
+    },
+    {
+      "pi": [
+        "\teditTool: \"Use the edit tool (or write for new files) so the read guard and the Jev review see the change.\","
+      ],
+      "agy": [
+        "\teditTool: \"Use replace_file_content or multi_replace_file_content (or edit_file), or write_to_file (or write_file) for new files, so the read guard sees the change.\","
+      ],
+      "before": "\t/** The bash write guard: what to use instead of writing a guarded source file through bash. */",
+      "after": "\t/** The bash write guard: how to analyse data without a bash script. */",
+      "why": "the edit tools the platform has"
+    },
+    {
+      "pi": [
+        "\treadOnlyAnalysis: \"For read-only data analysis, use read/grep/find, or ctx_execute (language javascript) when available, instead of a bash script.\","
+      ],
+      "agy": [
+        "\treadOnlyAnalysis: \"For read-only data analysis, use view_file (or read_file) and the xiegent grep, find and ls tools (call_mcp_tool) instead of a bash script.\","
+      ],
+      "before": "\t/** The bash write guard: how to analyse data without a bash script. */",
+      "after": "\t/** The live checkout refusal: what the checkout is and what breaks when an edit there is wrong. */",
+      "why": "the read tools the platform has"
+    },
+    {
+      "pi": [
+        "\tliveCheckout: \"the package currently loaded by pi (a main worktree). A syntax error there breaks every new child agent.\","
+      ],
+      "agy": [
+        "\tliveCheckout: \"the checkout the installed agy plugin was built from (a main worktree). A syntax error there is built into the next plugin install and breaks the hooks of every new session.\","
+      ],
+      "before": "\t/** The live checkout refusal: what the checkout is and what breaks when an edit there is wrong. */",
+      "after": "} as const);",
+      "why": "how the platform loads Xiegent"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "reason": "agy and pi run different models per role (spec section 5): the heading that lists the roles an Opus block serves, and the line that says which program injects the blocks, are per platform",
+  "hunks": [
+    {
+      "pi": [
+        "xiegent-ux 확장이 세션마다 그 세션 모델의 블록을 시스템 프롬프트 `<model_notes>` 절로 넣습니다(리드와 하위 모두, 하위는 그 시도의 모델). 코드는 `extensions/xiegent-ux/model-notes/index.ts`입니다."
+      ],
+      "agy": [
+        "agy 훅(`hooks/model-notes.mjs`)이 세션을 시작할 때, 그리고 모델이 바뀐 뒤 첫 호출마다 그 모델의 블록을 `<model_notes>` 절로 넣습니다. 코드는 `core/ux/model-notes/index.ts`입니다."
+      ],
+      "before": "",
+      "after": "",
+      "why": "pi: the xiegent-ux extension injects the block; agy: the hooks/model-notes.mjs hook does"
+    },
+    {
+      "pi": [
+        "- `## <조각> <설명>` 제목이 블록을 엽니다. 첫 단어(조각)가 `공급자/모델 id`에 들어 있으면(대소문자 무시) 그 블록을 쓰고, 위에서부터 처음 맞는 하나만 씁니다."
+      ],
+      "agy": [
+        "- `## <조각> <설명>` 제목이 블록을 엽니다. 첫 단어(조각)가 훅이 받은 `modelName`에 들어 있으면(대소문자 무시, 점·공백·밑줄은 하이픈으로 바꿔 한 번 더 맞춰 봄) 그 블록을 쓰고, 위에서부터 처음 맞는 하나만 씁니다."
+      ],
+      "before": "",
+      "after": "- 줄마다 독립 출처 2개 이상(공개 보고, 또는 이 PC의 서로 다른 세션 기록)이 있어야 넣습니다. 근거는 `docs/model-prompts-evidence.md`의 같은 번호(`<!-- E-… -->`)에 있습니다. HTML 주석은 모델에 가지 않습니다.",
+      "why": "pi matches the provider/model id; agy matches the modelName its hook receives (dots, spaces and underscores also tried as hyphens, hooks/model-notes.mjs)"
+    },
+    {
+      "pi": [
+        "## claude-opus-5-5 Claude Opus 5.5 (리드·planner·backend·reviewer·debugger)"
+      ],
+      "agy": [
+        "## claude-opus-5-5 Claude Opus 5.5 (reviewer·debugger)"
+      ],
+      "before": "",
+      "after": "- Do not end a turn with a summary that only announces or offers the next step while work you can do remains; make the next tool call in the same message. <!-- E-O1 -->",
+      "why": "pi: Opus 5.5 leads and runs planner, backend, reviewer and debugger; agy: the lead is Gemini and Opus 5.5 runs reviewer and debugger as Tier 2 Orca claude workers"
+    }
+  ]
+}

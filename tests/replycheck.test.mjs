@@ -1,0 +1,614 @@
+// Tests for xiegent-replycheck (extensions/xiegent-review/replycheck/):
+// the lead's FINAL reply of each user turn is checked at agent_settled and at
+// most one corrective follow-up user message is sent so the lead fixes it next.
+// Pure logic lives in replycheck.ts (no pi imports); wiring lives in the
+// default export of index.ts. Modules are loaded with dynamic import: a failing
+// import must fail the test.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import path from "node:path";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const LOGIC_PATH = path.join(HERE, "..", "extensions", "xiegent-review", "replycheck", "replycheck.ts");
+const INDEX_PATH = path.join(HERE, "..", "extensions", "xiegent-review", "replycheck", "index.ts");
+const WAKE_PATH = path.join(HERE, "..", "extensions", "shared", "wake-state.ts");
+
+const logic = await import(pathToFileURL(LOGIC_PATH).href);
+const indexModule = await import(pathToFileURL(INDEX_PATH).href);
+const wakeState = await import(pathToFileURL(WAKE_PATH).href);
+const {
+	REPLYCHECK_MARKER,
+	LANG_FOLLOWUP,
+	PERM_FOLLOWUP,
+	COMBINED_FOLLOWUP,
+	MIN_LETTERS,
+	HANGUL_MIN_SHARE,
+	stripForLangCheck,
+	needsKoreanRewrite,
+	userAskedOtherLanguage,
+	isPermissionAsk,
+	hasIrreversible,
+	decideFollowup,
+	isTelegramPrompt,
+	settledTurn,
+	UNSTARTED_BODY,
+	UNSTARTED_FOLLOWUP,
+	hasUnstartedAgentList,
+	stripCodeAndQuotes,
+	checkReply,
+	followupFor,
+} = logic;
+
+const ENGLISH =
+	"Here is a summary of the work done in this session. All existing tests still pass without any change.";
+const KOREAN =
+	"작업이 모두 완료되었습니다. 기존 테스트를 전부 실행했고 모두 통과했습니다. " +
+	"변경된 파일 목록과 실행 결과는 아래에 정리했습니다. 추가로 확인할 사항이 있으면 알려주세요.";
+
+const user = (content) => ({ role: "user", content });
+const asst = (content) => ({ role: "assistant", content });
+
+/** Wires the default export on a fake pi and returns handlers plus sent messages. */
+function wire(env = {}) {
+	const keys = ["PI_TASK_DEPTH", "XIEGENT_REPLYCHECK"];
+	const saved = {};
+	for (const k of keys) saved[k] = process.env[k];
+	for (const k of keys) delete process.env[k];
+	for (const k of Object.keys(env)) process.env[k] = env[k];
+	const handlers = {};
+	const sent = [];
+	const pi = {
+		on: (name, handler) => {
+			(handlers[name] ??= []).push(handler);
+			return () => {};
+		},
+		sendUserMessage: (message) => {
+			sent.push(message);
+		},
+	};
+	try {
+		indexModule.default(pi);
+	} finally {
+		for (const k of keys) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
+	}
+	const emit = (name, event, ctx) => {
+		let result;
+		for (const handler of handlers[name] ?? []) result = handler(event, ctx);
+		return result;
+	};
+	return { handlers, sent, emit };
+}
+
+const settled = (branch) => ({
+	ctx: { sessionManager: { getBranch: () => branch } },
+});
+
+test("constants: marker and follow-up messages", () => {
+	assert.equal(REPLYCHECK_MARKER, "[xiegent-replycheck]");
+	assert.equal(
+		LANG_FOLLOWUP,
+		"[xiegent-replycheck] 방금 답이 한국어가 아니다. 같은 내용을 한국어로 다시 써라.",
+	);
+	assert.equal(
+		PERM_FOLLOWUP,
+		"[xiegent-replycheck] 되돌릴 수 있는 후속 작업은 묻지 말고 진행하라. 사용자 결정이 꼭 필요하면 ask_user로 근거와 추천안을 묶어 한 번에 물어라.",
+	);
+	assert.ok(COMBINED_FOLLOWUP.startsWith("[xiegent-replycheck] "));
+	assert.ok(COMBINED_FOLLOWUP.includes("같은 내용을 한국어로 다시 써라."));
+	assert.ok(COMBINED_FOLLOWUP.includes("묻지 말고 진행하라."));
+	assert.equal(MIN_LETTERS, 40);
+	assert.equal(HANGUL_MIN_SHARE, 0.3);
+});
+
+test("English reply triggers one Korean follow-up", () => {
+	const { handlers, sent, emit } = wire({});
+	assert.ok(Array.isArray(handlers.agent_settled), "agent_settled must be wired");
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(ENGLISH)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [LANG_FOLLOWUP]);
+});
+
+test("Korean reply triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(KOREAN)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("English reply when the user asked in English triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("이번 결과는 영어로 답해줘"), asst(ENGLISH)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("code-heavy Korean reply triggers nothing", () => {
+	const code = "const x = 1;\n".repeat(60);
+	const reply = `완료했습니다.\n\`\`\`ts\n${code}\`\`\`\n위 코드를 확인해 주세요.`;
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("이 코드 설명해줘"), asst(reply)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("short English reply triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("됐어?"), asst("OK, done.")]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("irreversible question triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("배포 준비됐어?"), asst("배포 준비가 모두 끝났습니다. 다음: 배포할까?")]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("reversible question triggers the permission follow-up", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([
+		user("테스트가 부족한 것 같아"),
+		asst("테스트가 부족한 것 같습니다. 다음에는 테스트 추가할까?"),
+	]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [PERM_FOLLOWUP]);
+});
+
+test("both violations send one combined message", () => {
+	const { sent, emit } = wire({});
+	const reply = `${ENGLISH} Should I add more unit tests?`;
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(reply)]);
+	emit("agent_settled", {}, ctx);
+	assert.equal(sent.length, 1, "both violations must produce exactly one message");
+	assert.equal(sent[0], COMBINED_FOLLOWUP);
+});
+
+test("the caused turn never triggers a second follow-up", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(ENGLISH), user(LANG_FOLLOWUP), asst(ENGLISH)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [], "the follow-up turn must not trigger again");
+});
+
+test("wrapped branch entries are unwrapped", () => {
+	const { sent, emit } = wire({});
+	const branch = [
+		{ type: "message", message: user("테스트 결과를 요약해줘") },
+		{ type: "message", message: asst(ENGLISH) },
+	];
+	const { ctx } = settled(branch);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [LANG_FOLLOWUP]);
+});
+
+test("block-array assistant content is judged on text blocks only", () => {
+	const { sent, emit } = wire({});
+	const content = [
+		{ type: "text", text: ENGLISH },
+		{ type: "toolCall", id: "c1", name: "bash", arguments: {} },
+	];
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(content)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [LANG_FOLLOWUP]);
+});
+
+test("getBranch failure sends nothing and never throws", () => {
+	const { sent, emit } = wire({});
+	const ctx = {
+		sessionManager: {
+			getBranch: () => {
+				throw new Error("no branch");
+			},
+		},
+	};
+	assert.doesNotThrow(() => emit("agent_settled", {}, ctx));
+	assert.deepEqual(sent, []);
+});
+
+test("XIEGENT_REPLYCHECK=off wires nothing", () => {
+	const { handlers } = wire({ XIEGENT_REPLYCHECK: "off" });
+	assert.deepEqual(Object.keys(handlers), [], "off must register no handlers");
+});
+
+test("child sessions wire nothing", () => {
+	const { handlers } = wire({ PI_TASK_DEPTH: "1" });
+	assert.deepEqual(Object.keys(handlers), [], "a child must register no handlers");
+});
+
+test("pure: strip removes fences, inline code, URLs, paths, table rows", () => {
+	const stripped = stripForLangCheck(
+		["보라", "```ts", "const hello = 'world';", "```", "`inline-code`", "https://example.com/a", "docs/foo.ts", "| a | `b` |"].join(
+			"\n",
+		),
+	);
+	assert.ok(!stripped.includes("hello"), "fenced code must go");
+	assert.ok(!stripped.includes("inline-code"), "inline code must go");
+	assert.ok(!stripped.includes("example.com"), "URLs must go");
+	assert.ok(!stripped.includes("docs/foo.ts"), "paths must go");
+	assert.ok(!stripped.includes("| a |"), "table rows must go");
+	assert.ok(stripped.includes("보라"), "prose must stay");
+});
+
+test("pure: letter threshold and Hangul share", () => {
+	assert.equal(needsKoreanRewrite("OK, done."), false, "short replies are never judged");
+	assert.equal(needsKoreanRewrite(ENGLISH), true);
+	assert.equal(needsKoreanRewrite(KOREAN), false);
+	assert.equal(needsKoreanRewrite(123), false, "non-strings are fail-closed to false");
+});
+
+test("pure: other-language requests", () => {
+	assert.equal(userAskedOtherLanguage("이번 결과는 영어로 답해줘"), true);
+	assert.equal(userAskedOtherLanguage("in English please"), true);
+	assert.equal(userAskedOtherLanguage("테스트 결과를 요약해줘"), false);
+});
+
+const COMMIT_LINE = "fix(memory): share project storage across checkouts and worktrees";
+
+test("English commit message asked for in Korean triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("영문 커밋 메시지만 출력해줘"), asst(COMMIT_LINE)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("Korean reply quoting a long English log triggers nothing", () => {
+	const reply =
+		"실패 로그는 아래와 같습니다. 원인은 설정 파일을 읽지 못해서입니다. " +
+		"아래 로그를 자세히 보면 원인이 아주 분명하게 드러납니다.\n" +
+		"> Error: failed to load the configuration file from disk repeatedly\n".repeat(5) +
+		"위 로그를 확인하고 설정을 고치면 문제가 해결됩니다.";
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("왜 실패했어?"), asst(reply)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("Telegram-originated English reply triggers nothing (no safe same-target routing)", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("[telegram] 테스트 결과를 요약해줘"), asst(ENGLISH)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [], "a follow-up would be delivered to the assigned/default target, not this chat/thread");
+});
+
+test("Telegram-originated reversible question triggers nothing either", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([
+		user("[telegram] 테스트가 부족한 것 같아"),
+		asst("테스트가 부족한 것 같습니다. 다음에는 테스트 추가할까?"),
+	]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("aborted run triggers nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("테스트 결과를 요약해줘"), asst(ENGLISH)]);
+	emit("agent_settled", { aborted: true }, ctx);
+	assert.deepEqual(sent, []);
+});
+
+test("errored or aborted assistant message triggers nothing", () => {
+	for (const stopReason of ["error", "aborted"]) {
+		const { sent, emit } = wire({});
+		const { ctx } = settled([
+			user("테스트 결과를 요약해줘"),
+			{ role: "assistant", content: ENGLISH, stopReason },
+		]);
+		emit("agent_settled", {}, ctx);
+		assert.deepEqual(sent, [], `stopReason=${stopReason} must not be judged`);
+	}
+});
+
+test("no assistant reply after the latest user message judges nothing (old reply is not current)", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([
+		user("테스트 결과를 요약해줘"),
+		asst(ENGLISH),
+		user("새로운 작업을 한국어로 시작해줘"),
+	]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [], "the earlier English reply must not restart work after a cancelled new task");
+});
+
+test("pure: foreign-language and artifact requests are recognised", () => {
+	for (const prompt of [
+		"영문 커밋 메시지만 출력해줘",
+		"영어 버전도 만들어줘",
+		"英語で書いて",
+		"일본어판으로 줘",
+		"일문으로 작성해줘",
+		"English only please",
+		"커밋 메시지 하나만 줘",
+	]) {
+		assert.equal(userAskedOtherLanguage(prompt), true, prompt);
+	}
+	assert.equal(userAskedOtherLanguage("테스트 결과를 요약해줘"), false);
+});
+
+test("pure: short single-line artifacts are not judged as non-Korean prose", () => {
+	assert.equal(decideFollowup(COMMIT_LINE, "뭐라고 쓸까?"), undefined, "conventional commit line");
+	assert.equal(
+		decideFollowup("npm run test -- --test-name-pattern replycheck-conventional-commit", "명령어만 줘"),
+		undefined,
+		"command line",
+	);
+	assert.equal(
+		decideFollowup("share-project-storage-across-checkouts-and-worktrees", "이름만 줘"),
+		undefined,
+		"identifier slug",
+	);
+	assert.equal(needsKoreanRewrite(ENGLISH), true, "short English prose is still judged");
+	assert.equal(decideFollowup(ENGLISH, "테스트 결과를 요약해줘"), LANG_FOLLOWUP, "real case still triggers");
+});
+
+test("pure: strip removes blockquotes, indented code, and log/stack lines", () => {
+	const stripped = stripForLangCheck(
+		[
+			"> quoted english log line here",
+			"    const indented = 'english code';",
+			"2026-11-05T10:00:00 ERROR something failed badly",
+			"at main (app.js:10:5)",
+			"보라",
+		].join("\n"),
+	);
+	assert.ok(!stripped.includes("quoted"), "blockquote lines must go");
+	assert.ok(!stripped.includes("indented"), "indented code must go");
+	assert.ok(!stripped.includes("something failed"), "timestamped log lines must go");
+	assert.ok(!stripped.includes("main"), "stack frames must go");
+	assert.ok(stripped.includes("보라"), "prose must stay");
+});
+
+test("pure: telegram prompt detection", () => {
+	assert.equal(isTelegramPrompt("[telegram] 안녕"), true);
+	assert.equal(isTelegramPrompt("[telegram]\n안녕"), true);
+	assert.equal(isTelegramPrompt("[telegram|chat:123] 안녕"), true);
+	assert.equal(isTelegramPrompt("테스트 결과를 요약해줘"), false);
+	assert.equal(isTelegramPrompt(123), false);
+	assert.equal(decideFollowup(ENGLISH, "[telegram] 테스트 결과를 요약해줘"), undefined);
+});
+
+test("pure: settledTurn only takes the assistant reply after the latest user message", () => {
+	const current = settledTurn([user("요약해줘"), asst(ENGLISH), user("새 작업"), asst(KOREAN)]);
+	assert.equal(current.userPrompt, "새 작업");
+	assert.equal(current.reply, KOREAN);
+	assert.equal(current.abortedOrErrored, false);
+	const none = settledTurn([user("요약해줘"), asst(ENGLISH), user("새 작업")]);
+	assert.equal(none.userPrompt, "새 작업");
+	assert.equal(none.reply, undefined, "no reply yet for the latest user message");
+	const errored = settledTurn([
+		user("요약해줘"),
+		{ role: "assistant", content: ENGLISH, stopReason: "error" },
+	]);
+	assert.equal(errored.abortedOrErrored, true);
+	assert.equal(settledTurn([asst(ENGLISH)]), undefined, "no user message means no turn to judge");
+});
+
+test("pure: permission asks and irreversible keywords", () => {
+	assert.equal(isPermissionAsk("테스트가 부족합니다. 테스트 추가할까?"), true);
+	assert.equal(isPermissionAsk("다음: 배포할까?"), true, "asking is separate from irreversibility");
+	assert.equal(isPermissionAsk("작업이 완료되었습니다."), false);
+	assert.equal(isPermissionAsk(`${ENGLISH} Should I add more unit tests?`), true);
+	assert.equal(hasIrreversible("다음: 배포할까?"), true);
+	assert.equal(hasIrreversible("테스트 추가할까?"), false);
+	assert.equal(decideFollowup("다음: 배포할까?", "배포 준비됐어?"), undefined);
+});
+
+// R6: a final line that conditions starting work on a user action is a permission ask.
+const CONDITIONAL_START_LINES = [
+	"**다음:** A1으로 갈지만 정해 달라. 정하면 1단계(설계 문서)부터 시작한다.",
+	"'진행'이라고 하면 바로 시작한다.",
+	"승인하면 구현을 진행하겠습니다.",
+	"원하면 바로 착수할게요.",
+	"정해 주시면 바로 시작하겠습니다.",
+	"**정하면 바로 시작한다.**",
+	"정하면 바로 시작한다. !",
+];
+
+const NON_PERMISSION_LINES = [
+	"진행 중: t1·t2 결과 대기.",
+	"테스트가 통과하면 PR을 진행한다.",
+	"끝나면 결과를 보고한다.",
+	"배포는 승인하면 진행한다.",
+	"정하면 알려 줘.",
+	"파일을 복원하면 검증을 시작한다.",
+	"값을 설정하면 빌드를 진행한다.",
+	"경로를 지정하면 복사를 시작한다.",
+];
+
+test("pure: conditional-start last lines are permission asks", () => {
+	for (const line of CONDITIONAL_START_LINES) {
+		assert.equal(isPermissionAsk(line), true, line);
+		assert.equal(decideFollowup(line, "다음은 어떻게 할까?"), PERM_FOLLOWUP, line);
+	}
+});
+
+test("pure: non-permission and exempt last lines produce no permission follow-up", () => {
+	for (const line of NON_PERMISSION_LINES) {
+		assert.equal(decideFollowup(line, "다음은 어떻게 할까?"), undefined, line);
+	}
+	const middleOnly = [
+		"조사 결과는 아래와 같습니다. 정하면 1단계부터 시작한다.",
+		"이번 턴은 여기까지 정리했습니다.",
+	].join("\n");
+	assert.equal(isPermissionAsk(middleOnly), false, "only the last line is judged");
+	assert.equal(decideFollowup(middleOnly, "다음은 어떻게 할까?"), undefined);
+	assert.equal(
+		isPermissionAsk("조사 결과: 승인하면 구현을 진행하겠습니다."),
+		true,
+		"condensed condition and start verb on the last line still count",
+	);
+});
+
+test("conditional-start last line triggers the permission follow-up at agent_settled", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("다음 단계 어떻게 할까?"), asst("정하면 1단계부터 시작한다.")]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [PERM_FOLLOWUP], "the lead stopped while waiting for the user to decide");
+});
+
+test("conditional-start last line on a Telegram turn still sends nothing", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("[telegram] 다음 단계 어떻게 할까?"), asst("정하면 1단계부터 시작한다.")]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, []);
+});
+
+// R3: listing agent-doable work without starting it (no `진행 중:` line).
+const NOV14_REPLY = "## 미완료\n\n**에이전트가 이어서 할 수 있는 것**\n1. 기억 정리 품질 확인\n2. 벤치 원인 정리";
+
+test("R3 constants: unstarted body and follow-up", () => {
+	assert.equal(
+		UNSTARTED_BODY,
+		"방금 답에 에이전트가 할 수 있는 일을 적어 놓고 착수하지 않았다. 되돌릴 수 있는 항목은 같은 턴에 바로 시작하고 '진행 중: X'로 써라.",
+	);
+	assert.equal(UNSTARTED_FOLLOWUP, `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`);
+});
+
+test("R3 pure: exact Nov 14 shape triggers UNSTARTED_FOLLOWUP", () => {
+	assert.equal(hasUnstartedAgentList(NOV14_REPLY), true);
+	assert.deepEqual(checkReply(NOV14_REPLY, "이전 미완료 작업 진행해"), {
+		lang: false,
+		perm: false,
+		unstarted: true,
+	});
+	assert.equal(decideFollowup(NOV14_REPLY, "이전 미완료 작업 진행해"), UNSTARTED_FOLLOWUP);
+});
+
+test("R3 pure: heading variants trigger", () => {
+	for (const reply of [
+		"### 에이전트가 바로 할 수 있는 일:",
+		"- **남은 손댈 일**",
+		"1) 손댈 일:",
+	]) {
+		assert.equal(hasUnstartedAgentList(reply), true, reply);
+		assert.equal(decideFollowup(reply, "다음 할 일 알려줘", 0), UNSTARTED_FOLLOWUP, reply);
+	}
+});
+
+test("R3: Nov 14 shape triggers through agent_settled", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("이전 미완료 작업 진행해"), asst(NOV14_REPLY)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [UNSTARTED_FOLLOWUP]);
+});
+
+test("R3 pure: combined lang+unstarted and perm+unstarted carry both bodies", () => {
+	const langUnstarted = decideFollowup(`${ENGLISH}\n\n**에이전트가 이어서 할 수 있는 것**\n1. 후속 정리`, "요약해줘");
+	assert.equal(langUnstarted, followupFor({ lang: true, perm: false, unstarted: true }));
+	assert.ok(langUnstarted.startsWith(`${REPLYCHECK_MARKER} `));
+	assert.ok(langUnstarted.includes("같은 내용을 한국어로 다시 써라."));
+	assert.ok(langUnstarted.includes(UNSTARTED_BODY));
+	const permUnstarted = decideFollowup(
+		"**에이전트가 이어서 할 수 있는 것**\n1. 테스트 보강\n테스트 추가할까?",
+		"테스트가 부족해",
+	);
+	assert.equal(permUnstarted, followupFor({ lang: false, perm: true, unstarted: true }));
+	assert.ok(permUnstarted.includes("묻지 말고 진행하라."));
+	assert.ok(permUnstarted.includes(UNSTARTED_BODY));
+});
+
+test("R3 pure: followupFor stays byte-identical for existing cases", () => {
+	assert.equal(followupFor({ lang: true, perm: false }), LANG_FOLLOWUP);
+	assert.equal(followupFor({ lang: false, perm: true }), PERM_FOLLOWUP);
+	assert.equal(followupFor({ lang: true, perm: true }), COMBINED_FOLLOWUP);
+	assert.equal(followupFor({ lang: false, perm: false }), undefined);
+	assert.equal(followupFor({ lang: false, perm: false, unstarted: true }), UNSTARTED_FOLLOWUP);
+});
+
+test("R3 negative: heading with a 진행 중 line triggers nothing", () => {
+	for (const progress of ["진행 중: 기억 정리", "**진행 중**: 기억 정리", "- 진행 중: 기억 정리"]) {
+		const reply = `${NOV14_REPLY}\n${progress}`;
+		assert.equal(hasUnstartedAgentList(reply), false, progress);
+		assert.equal(decideFollowup(reply, "진행해"), undefined, progress);
+	}
+});
+
+test("R3 negative: wakeups > 0 suppresses, negative/NaN default to 0, non-number suppresses", () => {
+	assert.equal(decideFollowup(NOV14_REPLY, "진행해", 1), undefined);
+	assert.equal(checkReply(NOV14_REPLY, "진행해", 2).unstarted, false);
+	assert.equal(decideFollowup(NOV14_REPLY, "진행해", -1), UNSTARTED_FOLLOWUP);
+	assert.equal(decideFollowup(NOV14_REPLY, "진행해", Number.NaN), UNSTARTED_FOLLOWUP);
+	assert.equal(decideFollowup(NOV14_REPLY, "진행해", "1"), undefined);
+});
+
+test("R3 negative: active wake source suppresses through agent_settled", () => {
+	let taskCount = 1;
+	let bgCount = 0;
+	wakeState.registerWakeSource("task", () => taskCount);
+	wakeState.registerWakeSource("bg", () => bgCount);
+	try {
+		assert.equal(wakeState.pendingWakeups(), 1);
+		const { sent, emit } = wire({});
+		const { ctx } = settled([user("이전 미완료 작업 진행해"), asst(NOV14_REPLY)]);
+		emit("agent_settled", {}, ctx);
+		assert.deepEqual(sent, [], "background work already in flight must not be nagged");
+	} finally {
+		taskCount = 0;
+		bgCount = 0;
+	}
+	assert.equal(wakeState.pendingWakeups(), 0, "wake sources must be cleaned back to 0");
+});
+
+test("R3 negative: heading only in fenced code or blockquote triggers nothing", () => {
+	const fenced = "설명 예시는 아래와 같습니다.\n```markdown\n**에이전트가 이어서 할 수 있는 것**\n1. 예시 항목\n```\n위 예시는 인용일 뿐입니다.";
+	assert.equal(hasUnstartedAgentList(fenced), false);
+	assert.equal(decideFollowup(fenced, "예시 보여줘"), undefined);
+	const quoted = "> **에이전트가 이어서 할 수 있는 것**\n인용한 제목일 뿐입니다.";
+	assert.equal(hasUnstartedAgentList(quoted), false);
+	assert.equal(decideFollowup(quoted, "예시 보여줘"), undefined);
+});
+
+test("R3 negative: heading only in tilde, longer, or unclosed fences triggers nothing", () => {
+	for (const fenced of [
+		"설명입니다.\n~~~markdown\n**에이전트가 이어서 할 수 있는 것**\n1. 항목\n~~~",
+		"````md\n```\n**에이전트가 이어서 할 수 있는 것**\n````",
+		"~~~~md\n~~~\n**에이전트가 이어서 할 수 있는 것**\n~~~~",
+		"```md\n**에이전트가 이어서 할 수 있는 것**",
+		"설명입니다.\r\n~~~markdown\r\n**에이전트가 이어서 할 수 있는 것**\r\n~~~",
+	]) {
+		assert.equal(hasUnstartedAgentList(fenced), false, fenced);
+		assert.equal(decideFollowup(fenced, "예시 보여줘"), undefined, fenced);
+		assert.ok(!stripCodeAndQuotes(fenced).includes("에이전트가 이어서"), fenced);
+	}
+});
+
+test("R3 positive: inline triple-backtick before a real heading does not swallow it", () => {
+	const reply = "예시 `` ```코드``` `` 참고.\n\n**에이전트가 이어서 할 수 있는 것**\n1. 작업";
+	assert.equal(hasUnstartedAgentList(reply), true);
+	assert.equal(decideFollowup(reply, "예시와 다음 작업 보여줘"), UNSTARTED_FOLLOWUP);
+	assert.ok(stripCodeAndQuotes(reply).includes("에이전트가 이어서 할 수 있는 것"));
+});
+
+test("R3 negative: heading only in indented code triggers nothing", () => {
+	for (const indented of [
+		"설명입니다.\n\n    **에이전트가 이어서 할 수 있는 것**\n    1. 항목",
+		"설명입니다.\n\n\t**에이전트가 이어서 할 수 있는 것**\n\t1. 항목",
+	]) {
+		assert.equal(hasUnstartedAgentList(indented), false, indented);
+		assert.equal(decideFollowup(indented, "예시 보여줘"), undefined, indented);
+	}
+});
+
+test("R3 negative: irreversible keyword, Telegram, and inline prose trigger nothing", () => {
+	for (const keyword of ["삭제", "배포", "출시", "릴리스", "merge", "결제"]) {
+		const reply = `**에이전트가 이어서 할 수 있는 것**\n1. ${keyword} 작업`;
+		assert.equal(decideFollowup(reply, "진행해"), undefined, keyword);
+	}
+	assert.equal(decideFollowup(NOV14_REPLY, "[telegram] 이전 미완료 작업 진행해"), undefined);
+	const prose = "이 항목은 에이전트가 할 수 있는 작업이지만 이미 끝났습니다. 긴 설명을 덧붙여 40자를 넘깁니다.";
+	assert.equal(hasUnstartedAgentList(prose), false);
+	assert.equal(decideFollowup(prose, "설명해줘"), undefined);
+});
+
+test("R3 negative: non-string, empty, and null replies never throw", () => {
+	for (const bad of [null, undefined, 123, {}, [], ""]) {
+		assert.equal(hasUnstartedAgentList(bad), false, String(bad));
+		assert.equal(decideFollowup(bad, "진행해"), undefined, String(bad));
+	}
+	assert.deepEqual(checkReply(null, "진행해"), { lang: false, perm: false, unstarted: false });
+});

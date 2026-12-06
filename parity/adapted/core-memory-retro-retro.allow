@@ -1,0 +1,49 @@
+{
+  "reason": "retro reads its config from the platform's own state folder and imports gate.ts through the platform's own folder layout",
+  "hunks": [
+    {
+      "pi": [
+        "import { isReadOnlyBash, readOnlyBlockSentence } from \"../../xiegent-guard/gate/gate.ts\";"
+      ],
+      "agy": [
+        "import { isReadOnlyBash, readOnlyBlockSentence } from \"../../guard/gate/gate.ts\";"
+      ],
+      "before": "import * as path from \"node:path\";",
+      "after": "",
+      "why": "import path follows each platform's folder layout"
+    },
+    {
+      "pi": [
+        "/** Default 지적 keywords (R1); overridable via ~/.pi/agent/xiegent-retro.json. */"
+      ],
+      "agy": [
+        "/** Default 지적 keywords (R1); overridable via ~/.xiegent/xiegent-retro.json. */"
+      ],
+      "before": "",
+      "after": "export const DEFAULT_KEYWORDS = [",
+      "why": "agent state folder: pi ~/.pi/agent, agy ~/.xiegent"
+    },
+    {
+      "pi": [
+        "/** Reads the agent-dir xiegent-retro.json; missing or broken means the defaults. */"
+      ],
+      "agy": [
+        "/** Reads the xiegent-retro.json config; missing or broken means the defaults. */"
+      ],
+      "before": "",
+      "after": "export function loadRetroConfig(agentDir?: string): RetroConfig {",
+      "why": "agent state folder: pi ~/.pi/agent, agy ~/.xiegent"
+    },
+    {
+      "pi": [
+        "\tconst dir = agentDir ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), \".pi\", \"agent\");"
+      ],
+      "agy": [
+        "\tconst dir = agentDir ?? (process.env.XIEGENT_STATE_DIR?.trim() || path.join(os.homedir(), \".xiegent\"));"
+      ],
+      "before": "export function loadRetroConfig(agentDir?: string): RetroConfig {",
+      "after": "\ttry {",
+      "why": "agent state folder: pi ~/.pi/agent, agy ~/.xiegent"
+    }
+  ]
+}

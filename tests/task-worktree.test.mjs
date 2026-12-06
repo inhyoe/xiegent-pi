@@ -1,0 +1,510 @@
+// Opt-in worktree isolation for one task (`worktree: true`): extensions/xiegent-task/worktree.ts with the
+// task tool driven through the real extension factory (stub pi packages, fake child) in a real temp repo.
+// Covers creation + path remap, the worktree being KEPT and reported at completion, a non-git cwd failing
+// closed, and an already existing branch.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { SLOW } from "./slow.mjs";
+import { pathToFileURL } from "node:url";
+import { defaultExecRunner, getGitLifecycleState, pruneSessionLease } from "../extensions/shared/git-lifecycle.ts";
+import { gitLifecycleExtension } from "../extensions/xiegent-ux/git-lifecycle/index.ts";
+import { createWorktree, inspectWorktree, remapPath, worktreeNote } from "../extensions/xiegent-task/worktree.ts";
+import { tmpHome } from "./tmp.mjs";
+import { ageWorktrees } from "./worktree-idle.mjs";
+
+process.env.XIEGENT_DIFFICULTY = "off"; // thinking routing is not under test here
+process.env.XIEGENT_BRIEF_GUARD ??= "off"; // brief guard is not under test here (mirrors tests/hermetic-env.mjs when run without --import)
+// The session store resolves ~ through os.homedir(), and the ~/ prompt-rewrite cases below need their
+// repo to have a ~/ form, so the temp root sits under the temp home.
+const home = tmpHome("xg-worktree-home-");
+const tmp = path.join(home, "tmp"); // a subdirectory, not a second temp dir: the home cleanup removes it
+fs.mkdirSync(tmp, { recursive: true });
+fs.cpSync(new URL("../extensions/", import.meta.url), path.join(tmp, "extensions"), { recursive: true });
+const stub = (name, code) => {
+	const dir = path.join(tmp, "node_modules", ...name.split("/"));
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version: "0.0.0", type: "module", main: "index.js" }));
+	fs.writeFileSync(path.join(dir, "index.js"), code);
+};
+stub("@earendil-works/pi-coding-agent", "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;\nexport const getMarkdownTheme = () => ({});\n");
+stub("@earendil-works/pi-tui", "export class Container { addChild() {} }\nexport class Markdown {}\nexport class Spacer {}\nexport class Text { constructor(text) { this.text = text; } }\nexport const truncateToWidth = (s) => s;\n");
+stub("typebox", "export const Type = new Proxy({}, { get: () => (...a) => ({ a }) });\n");
+const agentDir = path.join(tmp, "agent");
+fs.mkdirSync(agentDir);
+fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ retries: 0 }));
+// The fake child records where it ran (cwd, files it may edit) and writes one file, so the worktree is
+// dirty when it ends. XG_PERSIST keeps it alive after its first run (like the real RPC child, which stays
+// open until task_close) so a task_send follow-up can prove the worktree is still readable; a prompt
+// carrying "edit: <path>" is written to verbatim (with a leading ~ expanded, as a shell would), which is
+// how the prompt rewrite is observed from the outside.
+const spawnLog = path.join(tmp, "spawns.log");
+process.env.XG_SPAWN_LOG = spawnLog;
+const spawns = () => (fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const child = path.join(tmp, "fake-pi.mjs");
+fs.writeFileSync(
+	child,
+	[
+		'import fs from "node:fs";',
+		'import os from "node:os";',
+		'import path from "node:path";',
+		'import { execFileSync } from "node:child_process";',
+		'fs.appendFileSync(process.env.XG_SPAWN_LOG, JSON.stringify({ cwd: process.cwd(), files: process.env.PI_TASK_FILES ?? null }) + "\\n");',
+		"function emit(text) {",
+		'\tconst message = { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };',
+		'\tfs.writeSync(1, JSON.stringify({ type: "message_end", message }) + "\\n");',
+		'\tfs.writeSync(1, JSON.stringify({ type: "agent_settled" }) + "\\n");',
+		"}",
+		'const expand = (p) => { const q = (p.startsWith("@") ? p.slice(1) : p).replace(/^[`"\x27]+|[`"\x27]+$/g, ""); return q === "~" ? os.homedir() : /^~[\\\\/]/.test(q) ? path.join(os.homedir(), q.slice(2)) : q; };',
+		"function breakIndex() {",
+		"\t// A corrupted index makes the next `git status` exit non-zero, for the `changes unknown` report.",
+		'\ttry { const rel = execFileSync("git", ["rev-parse", "--git-path", "index"], { cwd: process.cwd(), encoding: "utf8" }).trim(); fs.writeFileSync(path.resolve(process.cwd(), rel), "not a git index\\n"); } catch (e) { emit("Verified: index break failed " + e.code); }',
+		"}",
+		"function answer(message) {",
+		'\tif (/BREAKINDEX/.test(String(message))) breakIndex();',
+		'\tconst edit = /edit: (\\S+)/.exec(message);',
+		"\tif (edit) {",
+		"\t\tconst target = expand(edit[1]);",
+		'\t\ttry { fs.writeFileSync(target, "edited by the child\\n"); emit("Done: edited " + target + "\\nVerified: the child wrote the file"); } catch (e) { emit("Verified: edit failed: " + e.code + "\\nDone: no edit"); }',
+		"\t\treturn;",
+		"\t}",
+		'\tfs.writeFileSync("child-edit.txt", "made by the child\\n");',
+		'\temit("Done: worktree check\\nVerified: fake child ran");',
+		"}",
+		"if (!process.env.XG_PERSIST) {",
+		'\tanswer(process.env.XG_WRITE_CHILD_EDIT ? "" : "no edit");',
+		"\tprocess.exit(0);",
+		"}",
+		"let prompts = 0;",
+		'let buf = "";',
+		'process.stdin.setEncoding("utf8");',
+		'process.stdin.on("data", (d) => {',
+		"\tbuf += d;",
+		"\tlet i = -1;",
+		'\twhile ((i = buf.indexOf("\\n")) !== -1) {',
+		"\t\tconst line = buf.slice(0, i);",
+		"\t\tbuf = buf.slice(i + 1);",
+		"\t\tlet cmd = null;",
+		"\t\ttry { cmd = JSON.parse(line); } catch { continue; }",
+		'\t\tif (cmd.type !== "prompt") continue;',
+		"\t\tprompts += 1;",
+		"\t\tif (prompts === 1) { answer(String(cmd.message || \"no edit\")); continue; }",
+		"\t\t// follow-up: read the file the first run left in the child's own cwd",
+		'\t\ttry { emit("followup sees: " + fs.readFileSync("child-edit.txt", "utf8").trim()); }',
+		'\t\tcatch (e) { emit("followup error: " + e.code); }',
+		"\t}",
+		"});",
+		'process.stdin.on("end", () => process.exit(0));',
+	].join("\n"),
+);
+process.env.PI_CODING_AGENT_DIR = agentDir;
+delete process.env.PI_TASK_DEPTH;
+process.argv[1] = child; // piInvocation() spawns process.execPath with process.argv[1]
+delete globalThis[Symbol.for("xiegent.task.handoff")];
+const href = pathToFileURL(path.join(tmp, "extensions", "xiegent-task", "index.ts")).href;
+let copies = 0;
+
+/** A git repository with one commit and a subdirectory to work in. */
+function repo(name, { dirty = false } = {}) {
+	const root = path.join(tmp, name);
+	fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+	fs.writeFileSync(path.join(root, "readme.txt"), "base\n");
+	fs.writeFileSync(path.join(root, "sub", "a.ts"), "export const a = 1;\n");
+	const g = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString().trim();
+	g("init", "-q", "-b", "main");
+	g("config", "user.email", "t@example.com");
+	g("config", "user.name", "t");
+	g("config", "commit.gpgsign", "false");
+	g("add", "-A");
+	g("commit", "-q", "-m", "base");
+	if (dirty) fs.writeFileSync(path.join(root, "uncommitted.txt"), "not carried over\n");
+	return { root, sub: path.join(root, "sub"), g };
+}
+
+const worktreePath = (root, id) => path.join(path.dirname(root), ".xiegent-worktrees", path.basename(root), id);
+const branches = (root) => execFileSync("git", ["branch", "--format=%(refname:short)"], { cwd: root, stdio: "pipe" }).toString().split("\n").filter(Boolean);
+const worktreeList = (root) => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, stdio: "pipe" }).toString().split("\\").join("/");
+
+/** One extension instance with a headless ctx; `run` drives the real task tool. */
+async function instance(ctxCwd) {
+	const { default: factory } = await import(`${href}?copy=${++copies}`);
+	const handlers = {};
+	const tools = {};
+	const sent = [];
+	factory({
+		on: (e, h) => ((handlers[e] ??= []).push(h), () => {}),
+		registerTool: (t) => (tools[t.name] = t),
+		registerCommand: () => {},
+		registerMessageRenderer: () => {},
+		sendMessage: async (m) => sent.push(m),
+	});
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: { notify() {}, setWidget() {} },
+		cwd: ctxCwd,
+		modelRegistry: undefined,
+	};
+	const fire = (e, event) => Promise.all((handlers[e] ?? []).map((fn) => fn(event, ctx)));
+	await fire("session_start", { reason: "startup" });
+	return {
+		tools,
+		sent,
+		run: (params) =>
+			tools.task.execute("call", { single_reason: "one small change in one repo; nothing to split", ...params }, undefined, undefined, ctx),
+		stop: () => fire("session_shutdown", { reason: "quit" }),
+	};
+}
+
+/** Waits for the next spawn record (the child is spawned in the background after the call returns). */
+async function nextSpawn(count, ms = 15000) {
+	for (const end = Date.now() + ms; spawns().length <= count; ) {
+		if (Date.now() > end) throw new Error(`timed out waiting for a child spawn (have ${spawns().length})`);
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	return spawns()[count];
+}
+
+/** Waits for the completion notification (the batched sendMessage) and returns its content. */
+async function completion(inst, ms = 15000) {
+	for (const end = Date.now() + ms; inst.sent.length === 0; ) {
+		if (Date.now() > end) throw new Error("timed out waiting for the completion notification");
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	return inst.sent[0].content;
+}
+
+test("task with worktree: true creates a worktree and runs the child inside it with remapped paths", SLOW, async () => {
+	const { root, sub } = repo("plain");
+	const inst = await instance(sub);
+	const res = await inst.run({
+		description: "worktree run",
+		prompt: "change the header in sub/a.ts",
+		subagent_type: "backend",
+		files: [path.join(root, "sub", "a.ts")],
+		worktree: true,
+	});
+	const id = res.details.background?.[0];
+	assert.ok(id, `the call must start a background task: ${JSON.stringify(res.content)}`);
+	const start = res.content[0].text;
+	assert.match(start, new RegExp(`worktree: .*${id}`), start);
+	assert.ok(!start.includes("uncommitted changes"), `a clean repo must not warn about uncommitted changes:\n${start}`);
+
+	const wt = worktreePath(root, id);
+	assert.ok(fs.existsSync(wt), `the worktree ${wt} should exist`);
+	assert.ok(branches(root).includes(`xiegent/task-${id}`), branches(root).join(", "));
+	assert.ok(worktreeList(root).includes(wt.split("\\").join("/")), worktreeList(root));
+
+	// The child ran inside the worktree, in the matching subdirectory, with its files remapped there.
+	const spawned = await nextSpawn(0);
+	assert.equal(spawned.cwd, path.join(wt, "sub"), `the child must run in the worktree's subdirectory, got ${spawned.cwd}`);
+	assert.deepEqual(JSON.parse(spawned.files), [path.join(wt, "sub", "a.ts")], "files are remapped into the worktree");
+
+	// A worktree at completion is reported with its counts and the removal command, and stays.
+	const note = await completion(inst);
+	assert.match(note, /worktree: .* branch: xiegent\/task-t\d+ \(1 files changed, 0 commits\)/, note);
+	assert.ok(note.includes(`git worktree remove "${wt}" && git branch -D xiegent/task-${id}`), note);
+	assert.ok(fs.existsSync(wt), `${wt} must be kept: the child stays open and a follow-up may need it`);
+	assert.ok(branches(root).includes(`xiegent/task-${id}`), `branch should be kept: ${branches(root)}`);
+	await inst.stop();
+});
+
+test("a worktree the child left changes in is kept, and the notification names path, branch and counts", async () => {
+	const { root, sub } = repo("dirtyrun", { dirty: true });
+	const inst = await instance(sub);
+	const res = await inst.run({ description: "worktree edit", prompt: "add a file", subagent_type: "backend", worktree: true });
+	const id = res.details.background?.[0];
+	const start = res.content[0].text;
+	assert.match(start, /note: the parent working tree has uncommitted changes; they are NOT carried into the worktree/, start);
+	const wt = worktreePath(root, id);
+	assert.ok(!fs.existsSync(path.join(wt, "uncommitted.txt")), "parent changes are not carried into the worktree");
+	const note = await completion(inst);
+	assert.ok(note.includes(`worktree: ${wt} branch: xiegent/task-${id} (1 files changed, 0 commits)`), note);
+	assert.ok(fs.existsSync(path.join(wt, "sub", "child-edit.txt")), "the kept worktree holds the child's change");
+	assert.ok(branches(root).includes(`xiegent/task-${id}`), "the branch is kept with the worktree");
+	assert.ok(!fs.existsSync(path.join(root, "sub", "child-edit.txt")), "the shared working tree stays untouched");
+	await inst.stop();
+});
+
+test("committed work is counted as changed and kept", async () => {
+	const { root } = repo("committed");
+	const made = await createWorktree({ cwd: root, taskId: "t77" });
+	assert.equal(made.ok, true, made.ok ? "" : made.error);
+	const { info } = made;
+	fs.writeFileSync(path.join(info.path, "work.txt"), "x\n");
+	execFileSync("git", ["add", "-A"], { cwd: info.path, stdio: "pipe" });
+	execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "child work"], { cwd: info.path, stdio: "pipe" });
+	const report = await inspectWorktree(info);
+	assert.deepEqual(report, { ok: true, changed: 1, commits: 1 });
+	assert.match(worktreeNote(info, report), /branch: xiegent\/task-t77 \(1 files changed, 1 commits\)/);
+	assert.ok(fs.existsSync(info.path), "committed work keeps the worktree");
+});
+
+test("a worktree task whose cwd is not a git repository fails closed and starts nothing", async () => {
+	const outside = path.join(tmp, "not-a-repo");
+	fs.mkdirSync(outside, { recursive: true });
+	const inst = await instance(outside);
+	const before = spawns().length;
+	await assert.rejects(inst.run({ description: "nowhere", prompt: "try", subagent_type: "backend", worktree: true }), (e) => {
+		assert.match(e.message, /worktree: .*not inside a git repository/);
+		assert.match(e.message, /NOT started/);
+		return true;
+	});
+	assert.equal(spawns().length, before, "no child may be spawned in the shared tree");
+	await inst.stop();
+});
+
+test("a branch that already exists fails closed instead of reusing it", async () => {
+	const { root } = repo("existing");
+	execFileSync("git", ["branch", "xiegent/task-t5"], { cwd: root, stdio: "pipe" });
+	const res = await createWorktree({ cwd: root, taskId: "t5" });
+	assert.equal(res.ok, false);
+	assert.match(res.error, /branch xiegent\/task-t5 already exists/);
+	assert.ok(!fs.existsSync(worktreePath(root, "t5")), "no worktree is left behind");
+
+	// Through the tool: a fresh instance reserves t1 first, so the pre-existing branch collides.
+	execFileSync("git", ["branch", "xiegent/task-t1"], { cwd: root, stdio: "pipe" });
+	const inst = await instance(root);
+	const before = spawns().length;
+	await assert.rejects(inst.run({ description: "reuse", prompt: "try", subagent_type: "backend", worktree: true }), (e) => {
+		assert.match(e.message, /branch xiegent\/task-t1 already exists/);
+		return true;
+	});
+	assert.equal(spawns().length, before, "no child may be spawned when the branch exists");
+	await inst.stop();
+});
+
+test("the e2e harness spawns the fake child from the temp copy, never from the live worktree", () => {
+	assert.ok(child.startsWith(tmp), child);
+});
+
+test("a ~/<repo> prompt path is rewritten into the worktree, proved by the child's own edit", async () => {
+	const root = repo("homerun");
+	const inst = await instance(root.sub);
+	try {
+		// The prompt names the file through the home-relative form: without the rewrite the child
+		// would edit the shared checkout instead of its worktree.
+		const target = path.join(root.root, "readme.txt");
+		const tilde = `~/${path.relative(os.homedir(), target).split(path.sep).join("/")}`;
+		if (!tilde.startsWith("~/") || tilde.includes("..")) {
+			// A repo outside the home directory has no `~/` form: nothing to prove here.
+			return;
+		}
+		process.env.XG_FIRST = `edit: ${tilde}`;
+		process.env.XG_PERSIST = "1"; // the prompt arrives on stdin, as it does for the real RPC child
+		const res = await inst.run({ description: "home path", prompt: `edit: ${tilde}`, subagent_type: "backend", worktree: true });
+		const id = res.details.background[0];
+		const wt = worktreePath(root.root, id);
+		const note = await completion(inst);
+		assert.ok(note.includes(`edited ${path.join(wt, "readme.txt")}`) || note.includes(`edited ${path.join(wt, "readme.txt").split("\\").join("/")}`), `the child must edit the worktree copy: ${note}`);
+		assert.equal(fs.readFileSync(path.join(wt, "readme.txt"), "utf8"), "edited by the child\n", "the worktree copy holds the edit");
+		assert.equal(fs.readFileSync(target, "utf8"), "base\n", "the shared checkout stays untouched");
+	} finally {
+		delete process.env.XG_FIRST;
+		delete process.env.XG_PERSIST;
+		await inst.stop();
+	}
+});
+
+test("a backticked prompt path is rewritten into the worktree, proved by the child's own edit", async () => {
+	const root = repo("backtickrun");
+	const inst = await instance(root.sub);
+	try {
+		const target = path.join(root.root, "readme.txt");
+		const tilde = `~/${path.relative(os.homedir(), target).split(path.sep).join("/")}`;
+		if (!tilde.startsWith("~/") || tilde.includes("..")) return; // a repo outside the home directory has no `~/` form
+		// The prompt names the file inside backticks, as a model quotes a path in prose. A `\\-~` range
+		// in the lookbehind class used to block exactly this, so the child would have edited the shared
+		// checkout (with no `files` restriction to remap for it).
+		process.env.XG_FIRST = `edit: \`${tilde}\``;
+		process.env.XG_PERSIST = "1"; // the prompt arrives on stdin, as it does for the real RPC child
+		const res = await inst.run({ description: "backtick path", prompt: `edit: \`${tilde}\``, subagent_type: "backend", worktree: true });
+		const id = res.details.background[0];
+		const wt = worktreePath(root.root, id);
+		const edited = path.join(wt, "readme.txt");
+		const note = await completion(inst);
+		assert.ok(note.includes(`edited ${edited}`) || note.includes(`edited ${edited.split("\\").join("/")}`), `the child must edit the worktree copy: ${note}`);
+		assert.equal(fs.readFileSync(edited, "utf8"), "edited by the child\n", "only the worktree copy changes");
+		assert.equal(fs.readFileSync(target, "utf8"), "base\n", "the shared checkout stays untouched");
+	} finally {
+		delete process.env.XG_FIRST;
+		delete process.env.XG_PERSIST;
+		await inst.stop();
+	}
+});
+
+test("task_output right after a worktree completion carries the worktree line", async () => {
+	const root = repo("outputrun");
+	const inst = await instance(root.sub);
+	try {
+		const res = await inst.run({ description: "output check", prompt: "do the thing", subagent_type: "backend", worktree: true });
+		const id = res.details.background[0];
+		const wt = worktreePath(root.root, id);
+		await nextSpawn(0);
+		// Called as soon as the task is done, before the 500 ms batched notification: the result itself
+		// must name the worktree, because marking it delivered drops the notification that would have.
+		let text = "";
+		for (const end = Date.now() + 15000; ; ) {
+			text = (await inst.tools.task_output.execute("call", { task_id: id }, undefined, undefined, {})).content[0].text;
+			if (/status=completed/.test(text) && /worktree: /.test(text)) break;
+			if (Date.now() > end) throw new Error(`the task_output result must carry the worktree line: ${text}`);
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		assert.ok(text.includes(`worktree: ${wt} branch: xiegent/task-${id} (1 files changed, 0 commits)`), text);
+		assert.ok(text.includes(`git worktree remove "${wt}" && git branch -D xiegent/task-${id}`), text);
+	} finally {
+		await inst.stop();
+	}
+});
+
+test("task_output reports changes unknown when the worktree's git status fails", async () => {
+	const root = repo("brokenindex");
+	const inst = await instance(root.sub);
+	try {
+		process.env.XG_PERSIST = "1";
+		const res = await inst.run({ description: "broken index", prompt: "BREAKINDEX then report", subagent_type: "backend", worktree: true });
+		const id = res.details.background[0];
+		const wt = worktreePath(root.root, id);
+		let text = "";
+		for (const end = Date.now() + 15000; ; ) {
+			text = (await inst.tools.task_output.execute("call", { task_id: id }, undefined, undefined, {})).content[0].text;
+			if (/changes unknown/.test(text)) break;
+			if (Date.now() > end) throw new Error(`a failed git read must be reported, not read as no changes: ${text}`);
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		assert.match(text, /worktree: .* \(changes unknown: git status failed/);
+		assert.ok(fs.existsSync(wt), "a git failure keeps the worktree");
+	} finally {
+		delete process.env.XG_PERSIST;
+		await inst.stop();
+	}
+});
+
+test("remapPath keeps entries outside the repo and handles a trailing slash and Windows casing", () => {
+	const info = { repoRoot: path.join(path.sep, "repo"), path: path.join(path.sep, "wt"), branch: "b", base: "sha", cwd: path.join(path.sep, "wt") };
+	assert.equal(remapPath(path.join(path.sep, "repo", "src", "a.ts"), info), path.join(path.sep, "wt", "src", "a.ts"));
+	assert.equal(remapPath(`${path.join(path.sep, "repo", "src")}/`, info), `${path.join(path.sep, "wt", "src")}/`);
+	assert.equal(remapPath(path.join(path.sep, "elsewhere", "a.ts"), info), path.join(path.sep, "elsewhere", "a.ts"));
+	assert.equal(remapPath("src/a.ts", info), "src/a.ts", "a relative entry already resolves inside the worktree");
+	if (process.platform === "win32") {
+		const win = { ...info, repoRoot: "C:\\repo", path: "C:\\wt" };
+		assert.equal(remapPath("c:\\repo\\src\\a.ts", win), path.join("C:\\wt", "src", "a.ts"));
+	}
+});
+
+test("lease-release inputs 1/2/3/5: cwd-only tasks re-entering a linked worktree keep its lease while open and release it on close", async () => {
+	const { root, g } = repo("cwdlease");
+	const wt = path.join(tmp, "wt-cwdlease");
+	g("worktree", "add", "-q", "-b", "feat/cwdonly", wt, "HEAD");
+	const wtReal = fs.realpathSync.native(wt);
+	const leasePaths = () => {
+		const dir = path.join(root, ".git", "xiegent-leases");
+		if (!fs.existsSync(dir)) return [];
+		return fs.readdirSync(dir).filter((n) => n.endsWith(".json")).flatMap((n) => { try { return JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")).paths ?? []; } catch { return []; } });
+	};
+	const leased = (p) => leasePaths().some((x) => fs.realpathSync.native(x) === p);
+	const waitFor = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; !fn(); ) { if (Date.now() > end) throw new Error(`timed out: ${what}`); await new Promise((r) => setTimeout(r, 20)); } };
+	const st = getGitLifecycleState();
+	const savedLeasedCwd = st.leasedCwd;
+	st.leasedCwd = root; // the lead session cwd, as the git-lifecycle UX records it
+	process.env.XG_PERSIST = "1";
+	process.env.XIEGENT_AUTO_REVIEW = "off";
+	const inst = await instance(root);
+	try {
+		const r1 = await inst.run({ description: "cwd one", prompt: "first run", subagent_type: "backend", cwd: wt });
+		const id1 = r1.details.background[0];
+		await waitFor(() => inst.sent.length >= 1, "first completion");
+		const r2 = await inst.run({ description: "cwd two", prompt: "first run", subagent_type: "backend", cwd: wt });
+		const id2 = r2.details.background[0];
+		await waitFor(() => inst.sent.length >= 2, "second completion");
+		// Re-enter the same linked worktree through the lease barrier (task_send follow-up).
+		const s1 = await inst.tools.task_send.execute("call", { task_id: id1, message: "continue one please" }, undefined, undefined, {});
+		assert.match(s1.content[0].text, /Follow-up started/, s1.content[0].text);
+		await waitFor(() => inst.sent.length >= 3, "first follow-up completion");
+		const s2 = await inst.tools.task_send.execute("call", { task_id: id2, message: "continue two please" }, undefined, undefined, {});
+		assert.match(s2.content[0].text, /Follow-up started/, s2.content[0].text);
+		await waitFor(() => inst.sent.length >= 4, "second follow-up completion");
+		await waitFor(() => leased(wtReal), "worktree appears in the session lease");
+		// Inputs 1+5: idle-open (not running) cwd-only tasks still protect W in the snapshot, and a prune keeps it.
+		const snap = st.taskProvider.snapshot();
+		assert.ok(snap.paths.some((p) => fs.realpathSync.native(p) === wtReal), `snapshot protects W: ${JSON.stringify(snap)}`);
+		assert.ok(snap.branches.includes("feat/cwdonly"), JSON.stringify(snap));
+		await pruneSessionLease({ cwd: root });
+		assert.equal(leased(wtReal), true, "prune keeps W while its tasks are open");
+		assert.equal(leased(fs.realpathSync.native(root)), true, "prune keeps the lead cwd");
+		// Input 2: closing one of two tasks in W keeps the lease.
+		await inst.tools.task_close.execute("call", { task_id: id1 }, undefined, undefined, {});
+		await new Promise((r) => setTimeout(r, 400));
+		assert.equal(leased(wtReal), true, "W stays leased while the second task is open");
+		// Input 3: closing the last task releases W from the lease.
+		await inst.tools.task_close.execute("call", { task_id: id2 }, undefined, undefined, {});
+		await waitFor(() => !leased(wtReal), "W leaves the lease after the last task closes", 5000);
+	} finally {
+		delete process.env.XG_PERSIST;
+		delete process.env.XIEGENT_AUTO_REVIEW;
+		st.leasedCwd = savedLeasedCwd;
+		await inst.stop();
+	}
+});
+
+test("lease-release input 5 in-flight: entries are snapshot-visible while the barrier write is blocked, prune racing it keeps W, and after close a merged W is reaped by the UX startScan", async () => {
+	const { root, g } = repo("cwdrace");
+	const baseSha = g("rev-parse", "HEAD");
+	const wt = path.join(tmp, "wt-cwdrace");
+	g("worktree", "add", "-q", "-b", "feat/cwdrace", wt, "HEAD");
+	const wtReal = fs.realpathSync.native(wt);
+	const leasePaths = () => {
+		const dir = path.join(root, ".git", "xiegent-leases");
+		if (!fs.existsSync(dir)) return [];
+		return fs.readdirSync(dir).filter((n) => n.endsWith(".json")).flatMap((n) => { try { return JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")).paths ?? []; } catch { return []; } });
+	};
+	const leased = (p) => leasePaths().some((x) => fs.realpathSync.native(x) === p);
+	const waitFor = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; !fn(); ) { if (Date.now() > end) throw new Error(`timed out: ${what}`); await new Promise((r) => setTimeout(r, 20)); } };
+	const st = getGitLifecycleState();
+	const savedLeasedCwd = st.leasedCwd;
+	st.leasedCwd = root;
+	process.env.XG_PERSIST = "1";
+	process.env.XIEGENT_AUTO_REVIEW = "off";
+	const inst = await instance(root);
+	const lockPath = path.join(root, ".git", "xiegent-lifecycle.lock");
+	try {
+		const r1 = await inst.run({ description: "race one", prompt: "first run", subagent_type: "backend", cwd: wt });
+		const id1 = r1.details.background[0];
+		await waitFor(() => inst.sent.length >= 1, "first completion");
+		// Hold the lifecycle lock so the barrier's writeSessionLease stays in flight (polling).
+		fs.writeFileSync(lockPath, JSON.stringify({ v: 1, pid: process.pid, token: "foreign", role: "reaper", createdAt: Date.now() }));
+		const sendP = inst.tools.task_send.execute("call", { task_id: id1, message: "continue please" }, undefined, undefined, {});
+		// While the write is blocked, the recorded entries must already protect W in the snapshot:
+		// recording after the write would fail this poll (the write cannot complete yet).
+		await waitFor(() => st.taskProvider.snapshot().paths.some((p) => fs.realpathSync.native(p) === wtReal), "snapshot protects W during the in-flight barrier", 4000);
+		const pruneP = pruneSessionLease({ cwd: root }); // queued on the same mutex, behind the barrier write
+		fs.rmSync(lockPath, { force: true });
+		const s1 = await sendP;
+		assert.match(s1.content[0].text, /Follow-up started/, s1.content[0].text);
+		await pruneP;
+		assert.equal(leased(wtReal), true, "the racing prune keeps W");
+		await waitFor(() => inst.sent.length >= 2, "follow-up completion");
+		// Close -> lease released; clean W; UX startScan (prune + reaper) then reaps the merged W.
+		await inst.tools.task_close.execute("call", { task_id: id1 }, undefined, undefined, {});
+		await waitFor(() => !leased(wtReal), "W leaves the lease after close", 5000);
+		fs.rmSync(path.join(wt, "child-edit.txt"), { force: true });
+		assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: wt, encoding: "utf8" }), "", "W is clean before the scan");
+		ageWorktrees(root); // #95: past both idle limits, so only the lease rule under test decides
+		Object.assign(st, { sessionId: undefined, cwdLeaseConfirmed: false, cwdLeasePromise: undefined, sessionReaped: false, driftInjected: false, drift: undefined, mergedPrCache: undefined, inFlight: undefined, scanGen: 0 });
+		const handlers = {};
+		gitLifecycleExtension({ exec: async (bin, args, opts) => bin === "gh" ? { code: 0, stdout: JSON.stringify([{ number: 1, headRefOid: baseSha }]), stderr: "" } : defaultExecRunner(bin, args, opts) })({ on: (name, h) => ((handlers[name] ??= []).push(h), () => {}) });
+		await handlers.session_start[0]({ reason: "startup" }, { cwd: root, sessionManager: { getSessionId: () => "lease-race-session" }, ui: { setStatus() {} } });
+		await st.inFlight;
+		assert.equal(fs.existsSync(wt), false, "merged closed W is reaped by startScan");
+		assert.ok(!branches(root).includes("feat/cwdrace"), branches(root).join(", "));
+	} finally {
+		fs.rmSync(lockPath, { force: true });
+		delete process.env.XG_PERSIST;
+		delete process.env.XIEGENT_AUTO_REVIEW;
+		st.leasedCwd = savedLeasedCwd;
+		await inst.stop();
+	}
+});

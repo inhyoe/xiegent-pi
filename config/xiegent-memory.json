@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "reflection": {
+    "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
+    "thinking": "medium",
+    "everyToolCalls": 25
+  },
+  "recall": {
+    "enabled": true,
+    "threshold": 0.7
+  },
+  "tidy": {
+    "enabled": true,
+    "cooldownHours": 24,
+    "maxArchivePerRun": 3,
+    "maxRuleRemovalRatio": 0.25
+  }
+}

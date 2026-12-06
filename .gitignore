@@ -1,0 +1,13 @@
+node_modules/
+*.bak
+*.bak.*
+.DS_Store
+skills/device-qa/qa-shots/
+skills/device-qa/scripts/qa-shots/
+bench/harbor/jobs/
+bench/harbor/__pycache__/
+
+docs/specs/
+plans/
+bench/
+private-overlay-out/

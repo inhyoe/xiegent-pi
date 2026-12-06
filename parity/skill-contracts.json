@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "skills": {
+    "clarify": {
+      "headings": [
+        "# Clarify",
+        "## 1단계: 명확도 평가 (5축)",
+        "## 2단계: 구체화 (경계선 라운드)",
+        "### 경계선이란",
+        "## 3단계: 산출물 크기",
+        "## 4단계: builder-check",
+        "## Red flags"
+      ]
+    },
+    "colab-gpu": {
+      "headings": ["# Colab GPU 상태 확인"]
+    },
+    "delegation-brief": {
+      "headings": [
+        "# 위임 양식",
+        "## 공통 양식 (debugger, devops, qa)",
+        "## 구현 양식 (backend, frontend)",
+        "## 조사 양식 (explore, librarian)",
+        "## 문서 양식 (planner, designer)",
+        "## 리뷰 양식 (reviewer, security-reviewer)",
+        "## 칸마다 쓰는 것",
+        "## 수정 재지시 양식 (fix)",
+        "## 후속 양식 (follow-up)",
+        "## 보내기 전 점검 (검사가 못 보는 것)",
+        "## 결과를 받을 때"
+      ]
+    },
+    "dev-team": {
+      "headings": ["# Dev team mode", "## Procedure"]
+    },
+    "guard-runtime-input-review": {
+      "headings": ["# 셸 가드의 실행 시 입력 검토"]
+    },
+    "retro": {
+      "headings": [
+        "# Retro",
+        "## 형식 (5항목)",
+        "## 저장하기 전에 기존 줄부터 찾는다",
+        "## 저장",
+        "## 원인 위치에 따라 고치는 곳",
+        "## 좋은 예: 기존 줄이 있어 새 줄 대신 검사를 처방",
+        "## 좋은 예: 기존 줄이 없는 제품 코드 실수",
+        "## 나쁜 예"
+      ]
+    },
+    "xiegent-setup": {
+      "headings": [
+        "# xiegent 설치 도우미",
+        "## 시작 전 전제: 진단부터 한다",
+        "## 1. 사전 검사",
+        "## 2.",
+        "## 3. 설치",
+        "## 4. 로그인",
+        "## 5. 개인 설정",
+        "## 6. 설치 후 검증",
+        "## 7. 첫 사용 안내",
+        "## 8. 문제 해결"
+      ]
+    }
+  }
+}

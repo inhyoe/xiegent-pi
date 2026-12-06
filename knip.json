@@ -1,0 +1,28 @@
+{
+  "$schema": "https://unpkg.com/knip@latest/overview/schema.json",
+  "entry": [
+    "extensions/xiegent-task/index.ts",
+    "extensions/xiegent-review/index.ts",
+    "extensions/xiegent-memory/group.ts",
+    "extensions/xiegent-ux/index.ts",
+    "extensions/xiegent-guard/index.ts",
+    "extensions/xiegent-checkpoint/index.ts",
+    "extensions/child-entry.ts",
+    "tests/*.test.mjs",
+    "skills/**/*.mjs"
+  ],
+  "project": [
+    "extensions/**/*.ts",
+    "tests/**/*.mjs",
+    "skills/**/*.{mjs,ts}"
+  ],
+  "ignore": [
+    "bench/**",
+    "docs/**"
+  ],
+  "ignoreDependencies": [
+    "@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-tui",
+    "typebox"
+  ]
+}

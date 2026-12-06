@@ -1,0 +1,3 @@
+{
+  "prePush": ["npm run typecheck", "npm run parity:check", "npm run public:check"]
+}

@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "roles": {
+    "backend": [
+      "Your final report lists every file you changed.",
+      "Your final report gives each test command you ran and its result.",
+      "Your final report says what is left undone, or that nothing is.",
+      "When you are blocked, the first line is BLOCKED: with one question that would unblock you."
+    ],
+    "frontend": [
+      "Your final report lists every file you changed.",
+      "Your final report gives each test command you ran and its result.",
+      "Your final report says what is left undone, or that nothing is.",
+      "When you are blocked, the first line is BLOCKED: with one question that would unblock you."
+    ],
+    "devops": [
+      "Your final report lists every file you changed.",
+      "Your final report gives each test command you ran and its result.",
+      "Your final report says what is left undone, or that nothing is.",
+      "When you are blocked, the first line is BLOCKED: with one question that would unblock you.",
+      "Your final report gives each commit SHA with its message and the push result."
+    ],
+    "reviewer": [
+      "The first line of your final message is exactly PASS or FAIL.",
+      "Every blocking finding cites a path:line and its evidence: a failing command with its output, a concrete input, or the requirement line that is not met."
+    ],
+    "security-reviewer": [
+      "The first line of your final message is exactly PASS or FAIL.",
+      "Every row of the bypass checklist carries a verdict and its evidence; an empty row makes PASS unavailable."
+    ],
+    "debugger": [
+      "The first line of your final message is CAUSE: confirmed, CAUSE: probable, or CAUSE: unknown.",
+      "CAUSE: confirmed needs both a command that reproduces the symptom and the path:line where the wrong value or decision is made; one of the two is CAUSE: probable; neither is CAUSE: unknown."
+    ],
+    "explore": [
+      "Your final message starts with <answer>, then <files> with absolute paths and line numbers, then <gaps> when something was not found.",
+      "Every claim rests on lines you read; what you did not find goes in <gaps>, not in a guess."
+    ],
+    "librarian": [
+      "Your final message starts with <answer>, then <evidence>, then <gaps> when something is unverified.",
+      "Every claim in <evidence> carries the URL you fetched and the source date; a number also carries a verbatim quote."
+    ],
+    "planner": [
+      "The first line of your final message is exactly WROTE or BLOCKED.",
+      "Your final message lists the path of every file you wrote."
+    ],
+    "designer": [
+      "Your final message gives the spec file path, the chosen direction in two or three sentences, and the assumptions the lead should confirm."
+    ],
+    "qa": [
+      "The first line of your final message is exactly QA: PASS, QA: FAIL, QA: BLOCKED, or QA: PARTIAL.",
+      "Every checklist line has a result and its evidence; a line without evidence is not PASS."
+    ]
+  }
+}

@@ -1,0 +1,445 @@
+// Worktree reporting, the node_modules junction and path remap, direct against
+// extensions/xiegent-task/worktree.ts in real temp git repositories: a task's worktree is never
+// deleted automatically (the child stays alive-idle and a panel shares it), so the report counts what
+// is in it and names the manual removal, a git failure says "changes unknown" instead of "no
+// changes", `status.showUntrackedFiles=all` is passed so a `no`-configured repository still counts new
+// files, and `~/<repo>` / `~\<repo>` forms are remapped like absolute paths.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createWorktree, inspectWorktree, remapPath, remapPaths, remapText, worktreeNote, worktreePrompt } from "../extensions/xiegent-task/worktree.ts";
+import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
+import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
+import { tmpDir } from "./tmp.mjs";
+
+const tmp = tmpDir("xg-worktree-cleanup-");
+let seq = 0;
+const win = process.platform === "win32";
+// The remap rule follows the file system: Windows and macOS fold case (APFS is case-insensitive by
+// default), Linux is exact. Folding errs towards the worktree, which is the safe direction.
+const foldsCase = win || process.platform === "darwin";
+
+/** A git repository with one commit, a subdirectory and a parent `node_modules` with a sentinel in it. */
+function repo() {
+	const root = path.join(tmp, `repo${++seq}`);
+	fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+	fs.writeFileSync(path.join(root, "readme.txt"), "base\n");
+	fs.writeFileSync(path.join(root, "sub", "a.ts"), "export const a = 1;\n");
+	const g = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString().trim();
+	g("init", "-q", "-b", "main");
+	g("config", "user.email", "t@example.com");
+	g("config", "user.name", "t");
+	g("config", "commit.gpgsign", "false");
+	g("add", "-A");
+	g("commit", "-q", "-m", "base");
+	const nodeModules = path.join(root, "node_modules");
+	fs.mkdirSync(path.join(nodeModules, "pkg"), { recursive: true });
+	fs.writeFileSync(path.join(nodeModules, "sentinel.txt"), "the parent's dependency tree\n");
+	return { root, nodeModules, g };
+}
+
+/** A fresh worktree (branch unique per call) plus the helpers that observe it. */
+async function worktree(name) {
+	const { root, nodeModules } = repo();
+	const made = await createWorktree({ cwd: root, taskId: name });
+	assert.equal(made.ok, true, made.ok ? "" : made.error);
+	return {
+		...made,
+		info: made.info,
+		nodeModules,
+		branches: () => execFileSync("git", ["branch", "--format=%(refname:short)"], { cwd: root, stdio: "pipe" }).toString().split("\n").filter(Boolean),
+		listed: () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, stdio: "pipe" }).toString().split("\\").join("/").includes(made.info.path.split("\\").join("/")),
+	};
+}
+
+/** Adds `node_modules/` to this worktree's ignore file, as a real repository with dependencies would. */
+function ignoreNodeModules(wt) {
+	const rel = execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: wt, stdio: "pipe" }).toString().trim();
+	fs.mkdirSync(path.dirname(path.resolve(wt, rel)), { recursive: true });
+	fs.writeFileSync(path.resolve(wt, rel), "node_modules/\n");
+}
+
+/** Corrupts the worktree's index so the next `git status` exits non-zero (no environment seam). */
+function breakIndex(wt) {
+	const rel = execFileSync("git", ["rev-parse", "--git-path", "index"], { cwd: wt, stdio: "pipe" }).toString().trim();
+	fs.writeFileSync(path.resolve(wt, rel), "this is not a git index\n");
+}
+const infoFor = (over) => ({ repoRoot: path.join(path.sep, "repo"), path: path.join(path.sep, "wt"), branch: "b", base: "sha", cwd: path.join(path.sep, "wt"), ...over });
+
+test("a failed git status reports the worktree with changes unknown and keeps it", async () => {
+	const wt = await worktree("statusfail");
+	breakIndex(wt.info.path);
+	const report = await inspectWorktree(wt.info);
+	assert.equal(report.ok, false, JSON.stringify(report));
+	assert.match(report.reason ?? "", /git status failed/, JSON.stringify(report));
+	assert.match(worktreeNote(wt.info, report), /\(changes unknown: git status failed/);
+	assert.ok(fs.existsSync(wt.info.path), "nothing is ever removed at completion");
+	assert.ok(wt.branches().includes(wt.info.branch), "and its branch stays");
+});
+
+test("a rev-list that cannot be read (not an exit 0 integer) is reported, not read as no changes", async () => {
+	const wt = await worktree("revlistfail");
+	// A base that does not resolve: the count exits non-zero with no integer on stdout.
+	const report = await inspectWorktree({ ...wt.info, base: "0123456789abcdef0123456789abcdef01234567" });
+	assert.equal(report.ok, false, JSON.stringify(report));
+	assert.match(report.reason ?? "", /git rev-list --count .* failed/, JSON.stringify(report));
+	assert.ok(fs.existsSync(wt.info.path));
+	assert.ok(wt.branches().includes(wt.info.branch));
+});
+
+test("an untracked file in the worktree counts as a change", async () => {
+	const wt = await worktree("untracked");
+	fs.writeFileSync(path.join(wt.info.path, "scratch.txt"), "the child's new file\n");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 1, commits: 0 });
+	assert.match(worktreeNote(wt.info, report), /branch: xiegent\/task-untracked \(1 files changed, 0 commits\)/);
+	assert.ok(fs.existsSync(path.join(wt.info.path, "scratch.txt")));
+});
+
+test("a commit on top of the base counts as a change even with a clean tree", async () => {
+	const wt = await worktree("commits");
+	fs.writeFileSync(path.join(wt.info.path, "sub", "a.ts"), "export const a = 2;\n");
+	execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "child work"], { cwd: wt.info.path, stdio: "pipe" });
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 1, commits: 1 });
+	assert.ok(fs.existsSync(wt.info.path));
+});
+
+test("a clean worktree is kept and reported as no changes, with the manual removal spelled out", async () => {
+	const wt = await worktree("clean");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 0, commits: 0 });
+	const note = worktreeNote(wt.info, report);
+	assert.match(note, new RegExp(`^worktree: ${wt.info.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} branch: xiegent/task-clean \\(no changes\\)`), note);
+	assert.ok(note.includes(`git worktree remove "${wt.info.path}" && git branch -D xiegent/task-clean`), note);
+	assert.match(note, /node_modules there is a symlink \(a junction on Windows\): unlink it first/, "the junction hint comes before the removal command");
+	assert.ok(note.indexOf("junction") < note.indexOf("git worktree remove"), note);
+	assert.ok(fs.existsSync(wt.info.path), `${wt.info.path} must still be there`);
+	assert.ok(wt.branches().includes(wt.info.branch), `the branch is kept too: ${wt.branches().join(", ")}`);
+	assert.ok(wt.listed(), "the worktree stays registered with the repository");
+});
+
+test("the junction hint unlinks node_modules before the removal, so the parent's dependencies survive", async () => {
+	const wt = await worktree("junction");
+	const link = path.join(wt.info.path, "node_modules");
+	assert.ok(fs.lstatSync(link).isSymbolicLink(), "createWorktree links the parent's node_modules");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 0, commits: 0 }, "the link createWorktree made is not counted as a change");
+	const note = worktreeNote(wt.info, report);
+	const expected = win ? `rmdir "${link}"` : `rm "${link}"`;
+	assert.ok(note.includes(expected), `the hint must unlink the junction first (${expected}):\n${note}`);
+	// Following the hint by hand: unlink, then git removes only the worktree. The link is a real directory
+	// entry (a junction) on Windows and a symlink elsewhere, where `rmdir` fails with ENOTDIR.
+	if (win) fs.rmdirSync(link);
+	else fs.unlinkSync(link);
+	execFileSync("git", ["worktree", "remove", wt.info.path], { cwd: wt.info.repoRoot, stdio: "pipe" });
+	assert.ok(!fs.existsSync(wt.info.path));
+	assert.ok(fs.existsSync(path.join(wt.nodeModules, "sentinel.txt")), "removal must not follow the junction into the parent");
+	assert.ok(fs.existsSync(path.join(wt.nodeModules, "pkg")), "the parent's node_modules is intact");
+});
+
+test("a repository with status.showUntrackedFiles=no still counts a new file", async () => {
+	const wt = await worktree("untrackedno");
+	// A repo (or its global config) that hides untracked files: `git status --porcelain` alone would
+	// print nothing and read as "no changes". The -c override must still see the child's new file.
+	execFileSync("git", ["config", "status.showUntrackedFiles", "no"], { cwd: wt.info.repoRoot, stdio: "pipe" });
+	fs.writeFileSync(path.join(wt.info.path, "new-only.txt"), "the child's only change\n");
+	const plain = execFileSync("git", ["status", "--porcelain"], { cwd: wt.info.path, stdio: "pipe" }).toString().trim();
+	assert.equal(plain, "", "the repository really is configured to hide untracked files");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 1, commits: 0 });
+	assert.match(worktreeNote(wt.info, report), /\(1 files changed, 0 commits\)/);
+	assert.ok(fs.existsSync(wt.info.path));
+});
+
+test("a real node_modules directory in the worktree is the child's work and counts", async () => {
+	const wt = await worktree("realnode");
+	const link = path.join(wt.info.path, "node_modules");
+	fs.unlinkSync(link); // the child installed its own dependencies instead of using the junction
+	fs.mkdirSync(path.join(link, "pkg"), { recursive: true });
+	fs.writeFileSync(path.join(link, "pkg", "installed.js"), "installed in the worktree\n");
+	const report = await inspectWorktree(wt.info);
+	assert.equal(report.ok, true, JSON.stringify(report));
+	assert.equal(report.changed, 1, JSON.stringify(report));
+	assert.ok(fs.existsSync(wt.info.path));
+});
+
+test("remapPath maps @-prefixed, ~ and absolute repository entries into the worktree and keeps the boundary", () => {
+	const info = infoFor({});
+	const under = (...parts) => path.join(info.repoRoot, ...parts);
+	assert.equal(remapPath(under("src", "a.ts"), info), path.join(info.path, "src", "a.ts"));
+	assert.equal(remapPath(`@${under("src", "a.ts")}`, info), `@${path.join(info.path, "src", "a.ts")}`, "the @ prefix pi's file tools use survives");
+	assert.equal(remapPath("@" + under("src").split(path.sep).join("/"), info), `@${path.join(info.path, "src")}`, "forward slashes are fine");
+	assert.equal(remapPath(`${under("src")}/`, info), `${path.join(info.path, "src")}/`, "a trailing slash marks a directory");
+	assert.equal(remapPath(info.repoRoot, info), info.path, "the repository root itself maps to the worktree root");
+	assert.equal(remapPath(`@${info.repoRoot}`, info), `@${info.path}`);
+	assert.equal(remapPath(`${under("..")}-other/a.ts`, info), `${under("..")}-other/a.ts`, "a sibling directory is outside the repo");
+	assert.equal(remapPath(path.join(path.sep, "elsewhere", "a.ts"), info), path.join(path.sep, "elsewhere", "a.ts"));
+	assert.equal(remapPath("src/a.ts", info), "src/a.ts", "a relative entry already resolves inside the worktree");
+	assert.deepEqual(remapPaths([under("a.ts"), "b.ts", `@${under("c.ts")}`], info), [path.join(info.path, "a.ts"), "b.ts", `@${path.join(info.path, "c.ts")}`]);
+	assert.equal(remapPaths(undefined, info), undefined);
+
+	// ~ expands against the home directory, so a path under it inside the repo is remapped.
+	const home = os.homedir();
+	const fake = infoFor({ repoRoot: path.join(home, "xg-repo"), path: path.join(home, "xg-wt") });
+	assert.equal(remapPath("@~/xg-repo/lib/x.ts", fake), `@${path.join(home, "xg-wt", "lib", "x.ts")}`);
+	assert.equal(remapPath("~/xg-repo/lib/x.ts", fake), path.join(home, "xg-wt", "lib", "x.ts"));
+	assert.equal(remapPath("~/xg-repo-other/x.ts", fake), "~/xg-repo-other/x.ts", "a home-relative sibling stays put");
+	assert.equal(remapPath("@~/outside/x.ts", fake), "@~/outside/x.ts", "a home path outside the repo is left alone");
+});
+
+test("remapPath is case- and slash-insensitive where the file system folds case, and exact elsewhere", () => {
+	if (!win) {
+		const info = infoFor({});
+		assert.equal(remapPath(path.join(info.repoRoot, "sub").split(path.sep).join("/") + "/a.ts", info), path.join(info.path, "sub", "a.ts"));
+		// A mixed-case root, so a folding platform and an exact one cannot agree by accident.
+		const mixed = infoFor({ repoRoot: path.join(path.sep, "Repo"), path: path.join(path.sep, "wt") });
+		const other = path.join(path.sep, "repo", "a.ts");
+		if (foldsCase) {
+			// macOS: the same directory spelled with another case still lives in the repository, so the
+			// entry is moved into the worktree (the child must not be sent back to the shared checkout).
+			assert.equal(remapPath(other, mixed), path.join(mixed.path, "a.ts"), "case is folded on macOS");
+			assert.equal(remapPath(`@${path.join(path.sep, "REPO", "sub", "a.ts")}`, mixed), `@${path.join(mixed.path, "sub", "a.ts")}`);
+			assert.equal(remapPath(`${path.join(path.sep, "Repo")}-other/a.ts`, mixed), `${path.join(path.sep, "Repo")}-other/a.ts`, "a sibling whose name only starts with the root is still outside");
+		} else {
+			assert.equal(remapPath(other, mixed), other, "a case-different root is a different path on Linux");
+		}
+		return;
+	}
+	const info = infoFor({ repoRoot: "C:\\repo", path: "C:\\wt" });
+	assert.equal(remapPath("C:\\repo\\src\\a.ts", info), path.join("C:\\wt", "src", "a.ts"));
+	assert.equal(remapPath("c:/repo/src/a.ts", info), path.join("C:\\wt", "src", "a.ts"), "lower case and forward slashes still match");
+	assert.equal(remapPath("@C:/REPO/src/a.ts", info), `@${path.join("C:\\wt", "src", "a.ts")}`, "the entry's own casing is kept");
+	assert.equal(remapPath("C:/repo-other/a.ts", info), "C:/repo-other/a.ts", "a prefix sibling must not match");
+	assert.equal(remapPath("C:\\repository\\a.ts", info), "C:\\repository\\a.ts");
+});
+
+test("remapText rewrites every mention of the repo root with a path boundary, matching case and slashes", () => {
+	const repoRoot = path.join(tmp, "promptrepo");
+	const info = infoFor({ repoRoot, path: path.join(tmp, "promptwt") });
+	const fwd = repoRoot.split("\\").join("/");
+	const variants = [repoRoot, fwd];
+	if (foldsCase) variants.push(repoRoot.toUpperCase(), `@${fwd.toLowerCase()}`);
+	for (const v of variants) {
+		const at = v.startsWith("@") ? "@" : "";
+		assert.equal(remapText(`${v}/sub/a.ts`, info), `${at}${v.includes("\\") ? info.path : info.path.split("\\").join("/")}/sub/a.ts`, v);
+		const out = remapText(`(see "${v}")`, info);
+		assert.ok(!out.toLowerCase().includes(v.toLowerCase()), `no repository path may survive: ${out}`);
+	}
+	assert.ok(remapText(`run in ${fwd}`, info).includes(info.path.split("\\").join("/")), "a forward-slash mention gets a forward-slash worktree path");
+	assert.ok(remapText(`run in ${repoRoot}`, info).includes(info.path), "a backslash mention gets the native worktree path");
+	// A path that only starts with the root, or continues past it without a separator, is not the root.
+	for (const near of [`${repoRoot}-other/a.ts`, `${path.dirname(repoRoot)}/${path.basename(repoRoot)}2/b.ts`, `${fwd}x/d.ts`]) {
+		assert.equal(remapText(`leave ${near}`, info), `leave ${near}`, `${near} must not be rewritten`);
+	}
+});
+
+test("remapText rewrites the ~ and ~\\ forms of the repo root too", () => {
+	const home = os.homedir();
+	const info = infoFor({ repoRoot: path.join(home, "xiegent"), path: path.join(home, "wt") });
+	// `~` and `~\` name the same tree as the absolute path: the child must not touch the shared checkout.
+	assert.equal(remapText("edit ~/xiegent/a.ts please", info), `edit ${info.path.split("\\").join("/")}/a.ts please`);
+	assert.equal(remapText("edit ~\\xiegent\\a.ts please", info), `edit ${info.path}\\a.ts please`);
+	assert.equal(remapText("edit @~/xiegent/a.ts please", info), `edit @${info.path.split("\\").join("/")}/a.ts please`, "the @~/ form pi's file tools use is rewritten too");
+	assert.equal(remapText("see ~/xiegent", info), `see ${info.path.split("\\").join("/")}`, "the root itself is rewritten");
+	// Boundaries: a repository whose name only starts with ours, and a plain home path, are left alone.
+	assert.equal(remapText("leave ~/xiegent-other/a.ts", info), "leave ~/xiegent-other/a.ts");
+	assert.equal(remapText("leave ~/notes/a.ts", info), "leave ~/notes/a.ts");
+	assert.equal(remapText("leave ~other/xiegent/a.ts", info), "leave ~other/xiegent/a.ts", "a tilde inside a name is not the home directory");
+	// The absolute forms still match in the same call.
+	const both = remapText(`a ${info.repoRoot}/x.ts b ~/xiegent/y.ts`, info);
+	assert.ok(!both.includes(info.repoRoot) && !both.includes("~/xiegent"), both);
+});
+
+test("worktreePrompt remaps the prompt and appends the worktree note", () => {
+	const repoRoot = path.join(tmp, "noteRepo");
+	const info = infoFor({ repoRoot, path: path.join(tmp, "noteWt"), branch: "xiegent/task-n1" });
+	const out = worktreePrompt(`Change ${repoRoot}/sub/a.ts and ${repoRoot.split("\\").join("/")}/readme.txt`, info);
+	assert.ok(!out.toLowerCase().includes(repoRoot.toLowerCase()), out);
+	assert.ok(out.includes(`${info.path}/sub/a.ts`) || out.includes(`${info.path}\\sub\\a.ts`), out);
+	assert.ok(out.includes(`${info.path.split("\\").join("/")}/readme.txt`), out);
+	assert.match(out, new RegExp(`<worktree>\\nYou are working in an isolated git worktree: ${info.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(branch xiegent/task-n1\\)`));
+});
+
+test("remapText remaps a path inside a backtick, a quote, a parenthesis or after @ (absolute, ~/ and ~\\ forms)", () => {
+	const home = os.homedir();
+	const repoRoot = path.join(home, "xiegent");
+	const info = infoFor({ repoRoot, path: path.join(tmp, "boundaryWt") });
+	const fwd = info.path.split("\\").join("/");
+	// The absolute and the home-relative forms name the same tree; every boundary marker must let the
+	// match through. A backtick is the case a `\\-~` range in the lookbehind class silently blocked.
+	const forms = [
+		{ repo: repoRoot, wt: info.path }, // native absolute
+		{ repo: repoRoot.split("\\").join("/"), wt: fwd }, // forward-slash absolute
+		{ repo: "~/xiegent", wt: fwd }, // ~/ form
+		{ repo: "~\\xiegent", wt: info.path }, // ~\ form keeps the text's slash style
+	];
+	for (const { repo, wt } of forms) {
+		assert.equal(remapText(`edit \`${repo}/a.ts\``, info), `edit \`${wt}/a.ts\``, `backtick boundary, ${repo}`);
+		assert.equal(remapText(`edit "${repo}/a.ts"`, info), `edit "${wt}/a.ts"`, `double-quote boundary, ${repo}`);
+		assert.equal(remapText(`edit (${repo}/a.ts)`, info), `edit (${wt}/a.ts)`, `parenthesis boundary, ${repo}`);
+		assert.equal(remapText(`edit @${repo}/a.ts`, info), `edit @${wt}/a.ts`, `@ boundary, ${repo}`);
+		assert.equal(remapText(`[${repo}/a.ts]`, info), `[${wt}/a.ts]`, `bracket boundary, ${repo}`);
+		assert.equal(remapText(`{${repo}/a.ts}`, info), `{${wt}/a.ts}`, `brace boundary, ${repo}`);
+		assert.equal(remapText(`<${repo}/a.ts>`, info), `<${wt}/a.ts>`, `angle boundary, ${repo}`);
+		assert.equal(remapText(`x=${repo}/a.ts`, info), `x=${wt}/a.ts`, `assignment boundary, ${repo}`);
+		// A preceding path character still means "the tail of a longer path", not the root.
+		for (const before of ["a", "0", "_", "-", ".", "~"]) {
+			const text = `see ${before}${repo}/a.ts`;
+			assert.equal(remapText(text, info), text, `a preceding "${before}" must not match, ${repo}`);
+		}
+	}
+});
+
+test("a staged rename counts as one changed file, and a rename plus another edit as two", async () => {
+	const renamed = await worktree("renameonly");
+	execFileSync("git", ["mv", "readme.txt", "renamed.txt"], { cwd: renamed.info.path, stdio: "pipe" });
+	const porcelain = execFileSync("git", ["status", "--porcelain", "-z"], { cwd: renamed.info.path, stdio: "pipe" }).toString();
+	assert.ok(porcelain.startsWith("R  renamed.txt\u0000readme.txt\u0000"), JSON.stringify(porcelain));
+	const alone = await inspectWorktree(renamed.info);
+	assert.deepEqual(alone, { ok: true, changed: 1, commits: 0 }, "the rename's source token is not a file of its own");
+	assert.match(worktreeNote(renamed.info, alone), /\(1 files changed, 0 commits\)/);
+
+	const both = await worktree("renameplus");
+	execFileSync("git", ["mv", "readme.txt", "renamed.txt"], { cwd: both.info.path, stdio: "pipe" });
+	fs.writeFileSync(path.join(both.info.path, "sub", "a.ts"), "export const a = 2;\n");
+	const report = await inspectWorktree(both.info);
+	assert.deepEqual(report, { ok: true, changed: 2, commits: 0 }, "the rename and the edited file, and nothing invented");
+});
+
+test("a rename committed beyond the base is one file, and a non-ASCII path is not counted twice", async () => {
+	const wt = await worktree("renamecommit");
+	const g = (...args) => execFileSync("git", args, { cwd: wt.info.path, stdio: "pipe" }).toString().trim();
+	fs.writeFileSync(path.join(wt.info.path, "caf\u00e9.txt"), "accented\n");
+	// Named explicitly: `add -A` would also commit the worktree's node_modules junction content.
+	g("-c", "user.email=t@example.com", "-c", "user.name=t", "add", "caf\u00e9.txt");
+	g("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "add accented");
+	g("mv", "readme.txt", "renamed.txt");
+	g("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "rename");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 2, commits: 2 }, "caf\u00e9.txt and renamed.txt: neither is counted twice");
+});
+
+test("the junction hint appears only when node_modules really is a link", async () => {
+	// Absent: nothing to unlink first.
+	const none = await worktree("nolink");
+	fs.unlinkSync(path.join(none.info.path, "node_modules"));
+	const noneNote = worktreeNote(none.info, { ok: true, changed: 0, commits: 0 });
+	assert.equal(noneNote.includes("junction"), false, noneNote);
+	assert.ok(noneNote.includes(`(no changes). remove with: git worktree remove "${none.info.path}"`), noneNote);
+	// A real directory: the child's own dependencies, and no link to unlink.
+	const real = await worktree("realdir");
+	fs.unlinkSync(path.join(real.info.path, "node_modules"));
+	fs.mkdirSync(path.join(real.info.path, "node_modules", "pkg"), { recursive: true });
+	const realNote = worktreeNote(real.info, { ok: true, changed: 0, commits: 0 });
+	assert.equal(realNote.includes("junction"), false, realNote);
+	assert.ok(realNote.includes(`git worktree remove "${real.info.path}"`), realNote);
+});
+
+/** Fake 500 ms flush timer: fire() runs everything queued. */
+function fakeTimers() {
+	let due = [];
+	return {
+		setTimer: (fn) => (due.push(fn), due.length),
+		clearTimer: () => {},
+		fire: () => {
+			const fns = due;
+			due = [];
+			for (const fn of fns) fn();
+		},
+	};
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A registry holding one already-completed worktree task; `report` is the injected worktree reader. */
+function worktreeRegistry(report) {
+	const sent = [];
+	const timers = fakeTimers();
+	const reg = createTaskRegistry({ send: (m) => sent.push(m), setTimer: timers.setTimer, clearTimer: timers.clearTimer, worktreeReport: report });
+	let finish;
+	const done = new Promise((r) => (finish = r));
+	const wt = { repoRoot: path.join(path.sep, "repo"), path: path.join(path.sep, "repo-wt"), branch: "xiegent/task-t1", base: "sha", cwd: path.join(path.sep, "repo-wt") };
+	const state = {
+		label: "work",
+		prompt: "p",
+		cwd: wt.path,
+		target: "agent:backend",
+		status: "completed",
+		output: "Done: x",
+		error: undefined,
+		items: [],
+		usage: emptyUsage(),
+		failures: 0,
+		startedAt: undefined,
+		endedAt: Date.now(),
+		lastEventAt: undefined,
+		worktree: wt,
+	};
+	const t = reg.register({ state, controller: new AbortController(), done, finish });
+	return { reg, sent, timers, t, wt };
+}
+
+/** Waits, in real time, until the registry holds a collected report (the reader is async). */
+async function settled(t) {
+	for (const end = Date.now() + 5000; t.worktreeCollected === undefined; ) {
+		if (Date.now() > end) throw new Error("timed out waiting for the worktree report");
+		await tick();
+		await pause(2);
+	}
+}
+
+test("task_output right after completion keeps the worktree line: not delivered until the report is collected", async () => {
+	let release;
+	const gate = new Promise((r) => (release = r));
+	const h = worktreeRegistry(() => gate);
+	h.reg.settle(h.t);
+	await pause(10); // the reader is in flight, the report is not collected
+	// The result omits the line, but the task stays undelivered so the batched notification (the other
+	// carrier of that line) is not dropped by the flush filter.
+	const early = h.reg.output(h.t.id);
+	assert.equal(early.includes("worktree:"), false, early);
+	assert.equal(h.t.delivered, false, "an unfinished report must not mark the task delivered");
+	release({ ok: true, changed: 1, commits: 0 });
+	await settled(h.t);
+	const late = h.reg.output(h.t.id);
+	assert.ok(late.includes(`worktree: ${h.wt.path} branch: xiegent/task-t1 (1 files changed, 0 commits)`), late);
+	assert.equal(h.t.delivered, true, "a result carrying the line is a full delivery");
+	h.timers.fire();
+	assert.equal(h.sent.length, 0, "no duplicate notification after a full task_output result");
+	await h.t.done;
+});
+
+test("a report that is still uncollected leaves the later notification carrying the worktree line", async () => {
+	let release;
+	const gate = new Promise((r) => (release = r));
+	const h = worktreeRegistry(() => gate);
+	h.reg.settle(h.t);
+	await pause(10);
+	h.reg.output(h.t.id); // a task_output that could not carry the line
+	release({ ok: true, changed: 2, commits: 1 });
+	await settled(h.t);
+	h.timers.fire();
+	assert.equal(h.sent.length, 1, "the completion notification still goes out with the line");
+	assert.ok(h.sent[0].content.includes(`worktree: ${h.wt.path} branch: xiegent/task-t1 (2 files changed, 1 commits)`), h.sent[0].content);
+	await h.t.done;
+});
+
+test("task_output reports the worktree with changes unknown when the git read fails", async () => {
+	const h = worktreeRegistry(() => {
+		throw new Error("git status failed in /repo-wt (fatal: index file smaller than expected)");
+	});
+	h.reg.settle(h.t);
+	await settled(h.t);
+	const text = h.reg.output(h.t.id);
+	assert.ok(
+		text.includes(`worktree: ${h.wt.path} branch: xiegent/task-t1 (changes unknown: git status failed in /repo-wt (fatal: index file smaller than expected))`),
+		text,
+	);
+	assert.ok(text.includes(`git worktree remove "${h.wt.path}"`), text);
+	await h.t.done;
+});

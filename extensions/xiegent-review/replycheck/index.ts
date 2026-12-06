@@ -1,0 +1,102 @@
+/**
+ * Xiegent replycheck: 리드 세션에서만 각 사용자 턴의 최종 답을 검사하고,
+ * 위반이면 턴당 최대 한 번 교정 후속 메시지를 보낸다.
+ *
+ * - 리드 전용 (`PI_TASK_DEPTH`>=1이면 등록 안 함); `XIEGENT_REPLYCHECK=off`로 끈다.
+ * - `agent_settled`에서 최신 user 메시지 뒤의 assistant 메시지만 최종 답으로 본다
+ *   (재시도·복구가 agent_end 뒤에 또 실행될 수 있어 agent_end는 최종이 아니다.
+ *   새 작업을 취소해 답이 없으면 이전 턴의 답을 판정하지 않는다).
+ * - 중단된 실행(`event.aborted`)과 stopReason이 aborted/error인 답은 건너뛴다.
+ * - 위반이면 `pi.sendUserMessage`로 새 턴을 열어 리드가 다음 메시지에서 고치게 한다.
+ *   텔레그램 턴은 replycheck.ts의 decideFollowup이 건너뛴다: 브리지가 agent_end에서
+ *   활성 턴을 비워 후속 턴의 답이 원래 chat/thread가 아닌 배정/기본 대상으로 간다.
+ * - 유발 턴에는 다시 걸지 않는다: 마지막 user 메시지가 우리 마커로 시작하면 건너뛴다.
+ * - 쓰기 직전 알림: 에이전트 실행 한 번에 최대 한 번, 영어가 대부분인 `tool_result`
+ *   끝에 KOREAN_NOTICE 한 줄을 붙여 리드가 답을 쓰기 전에 보게 한다(agent_start마다 초기화).
+ * - 드리프트 알림: 보이는 assistant 텍스트가 영어면(message_end) 다음 `tool_result`에
+ *   결과 언어와 무관하게 KOREAN_DRIFT_NOTICE를 붙인다(같은 실행에서도 drift마다 1회).
+ * - 순수 판정은 replycheck.ts에 있고, 이 파일은 배선만 한다. 핸들러는 절대 던지지 않는다.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isOff } from "../../shared/flags.ts";
+import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
+import { isOrcaWorker } from "../../shared/orca-worker.ts";
+import { taskDepth } from "../../shared/task-env.ts";
+import { pendingWakeups } from "../../shared/wake-state.ts";
+import { anchorUserText } from "../continue/continue.ts";
+import {
+	KOREAN_DRIFT_NOTICE,
+	KOREAN_NOTICE,
+	REPLYCHECK_MARKER,
+	branchMessages,
+	decideFollowup,
+	messageText,
+	needsKoreanRewrite,
+	settledTurn,
+	toolResultNeedsNotice,
+	userAskedOtherLanguage,
+} from "./replycheck.ts";
+
+export default function xiegentReplycheck(pi: ExtensionAPI): void {
+	if (taskDepth() >= 1) return;
+	if (isOff("XIEGENT_REPLYCHECK")) return;
+	// 일반 알림은 에이전트 실행 한 번당 최대 한 번. agent_start마다 되돌린다.
+	// drift 플래그는 다음 모델 요청이 시작되면(turn_start) 낡은 것으로 보고 지운다.
+	let noticed = false;
+	let drifted = false;
+	pi.on("agent_start", () => {
+		noticed = false;
+		drifted = false;
+	});
+	pi.on("turn_start", () => {
+		drifted = false;
+	});
+	pi.on("message_end", (event) => {
+		try {
+			if (isOrcaWorker()) return undefined;
+			if (event?.message?.role === "assistant" && needsKoreanRewrite(messageText(event.message))) {
+				drifted = true;
+			}
+		} catch {
+			// Notification-only: ignore.
+		}
+		return undefined;
+	});
+	pi.on("tool_result", (event, ctx) => {
+		try {
+			if (isOrcaWorker()) return undefined;
+			// drift 알림은 일반 알림이 이미 나갔어도 drift마다 나간다.
+			if (!drifted && noticed) return undefined;
+			if (!drifted && !toolResultNeedsNotice(event.content)) return undefined;
+			try {
+				const messages = branchMessages(ctx.sessionManager.getBranch());
+				if (userAskedOtherLanguage(anchorUserText(messages))) return undefined;
+			} catch {
+				// 사용자 언어를 못 읽으면 알림은 붙인다(한국어가 기본).
+			}
+			noticed = true;
+			const isDrift = drifted;
+			drifted = false;
+			const content = Array.isArray(event.content) ? event.content : [];
+			return { content: [...content, { type: "text" as const, text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] };
+		} catch {
+			return undefined;
+		}
+	});
+	pi.on("agent_settled", (event, ctx) => {
+		try {
+			if (isOrcaWorker()) return;
+			if (event.aborted) return;
+			const messages = branchMessages(ctx.sessionManager.getBranch());
+			const turn = settledTurn(messages);
+			if (!turn || turn.abortedOrErrored) return;
+			const { userPrompt, reply } = turn;
+			if (userPrompt.trimStart().startsWith(REPLYCHECK_MARKER)) return;
+			if (!reply) return;
+			const followup = decideFollowup(reply, anchorUserText(messages), pendingWakeups());
+			if (followup && claimFollowup(settleKey(ctx), "replycheck")) pi.sendUserMessage(followup);
+		} catch {
+			// Notification-only: ignore.
+		}
+	});
+}

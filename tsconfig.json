@@ -1,0 +1,15 @@
+{
+	"$schema": "https://json.schemastore.org/tsconfig",
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"allowImportingTsExtensions": true,
+		"noEmit": true,
+		"strict": true,
+		"noImplicitAny": false, // 호스트 스텁이 경계를 any로 두어 any 값 위를 도는 콜백 인자가 대량으로 암시적 any가 되므로 이 항목만 완화한다. extensions 내부는 고치지 않는다.
+		"skipLibCheck": true,
+		"types": ["node"]
+	},
+	"include": ["extensions/**/*.ts", "types/**/*.d.ts"]
+}

@@ -1,0 +1,4 @@
+{
+  "_comment": "Xiegent clarify settings. designDir = where project design docs (YYYY-MM-DD-<slug>-design.md) go; clarity is judged by the agent, not scored by regex.",
+  "designDir": "docs/specs"
+}

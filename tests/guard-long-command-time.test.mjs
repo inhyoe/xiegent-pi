@@ -1,0 +1,266 @@
+// Reading a long bash command must take time that grows with its length, not with its square
+// (xiegent-agy issue #39: 10,000 characters took 3.6 s, 40,000 took about 53 s).
+// The body below the import block is the same in xiegent-agy tests/agy-guard-long-command-time.test.mjs;
+// only the import paths differ (the entry-point test at the end is per repository).
+import { findGitDirBashTarget, findLiveBashTarget } from "../extensions/xiegent-guard/guardrails/gate.ts";
+import { isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
+import { bashWriteViolation } from "../extensions/xiegent-guard/reads/bash-guard.ts";
+import { isPipeBefore } from "../extensions/shared/bash-analyze.ts";
+import { parseBash } from "../extensions/shared/bash-parse.ts";
+// ---- shared body ----
+import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
+import { test } from "node:test";
+
+const LIVE = process.platform === "win32" ? "C:/live/xiegent-agy" : "/live/xiegent-agy";
+const CWD = process.platform === "win32" ? "C:/work" : "/work";
+const rep = (text, size) => text.repeat(Math.max(1, Math.ceil(size / text.length)));
+
+/** Command shapes of one size: a heredoc or a long generated command reaches these lengths in normal use. */
+const SHAPES = {
+	words: (n) => `echo ${rep("word ", n)}`,
+	quotes: (n) => `echo ${rep(`"a b" 'c d' `, n)}`,
+	heredoc: (n) => `cat > /tmp/x <<'EOF'\n${rep("line of text\n", n)}EOF`,
+	pipes: (n) => `echo a ${rep("| cat ", n)}`,
+	semis: (n) => rep("echo a; ", n),
+	nested: (n) => `${"echo $(".repeat(40)}x${")".repeat(40)} ${rep("word ", n)}`,
+};
+/** More shapes, checked for growth only (some are slower by a constant factor, not by the square). */
+const MORE_SHAPES = {
+	pwshArg: (n) => `pwsh -c "${"a".repeat(n)}"`,
+	pwshPipes: (n) => `pwsh -c "${rep("gci | ", n)}ri x"`,
+	bashC: (n) => `bash -c '${rep("echo a; ", n)}'`,
+	siblings: (n) => `echo ${rep("$(a) ", n)}`,
+	backticks: (n) => `echo ${rep("`a` ", n)}`,
+	andChain: (n) => `true ${rep("&& true ", n)}`,
+	forLoops: (n) => rep("for f in a b; do echo $f; done; ", n),
+	unquotedHeredoc: (n) => `cat <<EOF\n${rep("text $HOME more\n", n)}EOF`,
+	// One re-interpreted code string per segment, and lines joined by a backslash-newline (their segment text is not in the command).
+	shStrings: (n) => rep("sh -c 'echo a'; ", n),
+	evalStrings: (n) => rep("eval 'echo a'; ", n),
+	lineContinuations: (n) => rep("echo a \\\n", n),
+};
+const JUDGES = {
+	bashWriteViolation: (c) => bashWriteViolation(c, { allowTemp: false }),
+	isReadOnlyBash: (c) => isReadOnlyBash(c),
+	findLiveBashTarget: (c) => findLiveBashTarget(c, CWD, LIVE),
+	findGitDirBashTarget: (c) => findGitDirBashTarget(c, CWD),
+};
+/** One run of `fn` on `command`, in ms. */
+function once(fn, command) {
+	const t0 = performance.now();
+	fn(command);
+	return performance.now() - t0;
+}
+
+/**
+ * The small and the large command, measured one after the other twice (small, large, small, large); the fastest run of each is kept.
+ * A pause of a busy machine only lengthens a run, so the minimum is the least disturbed one, and because the two sizes alternate they
+ * see the same load: a load that changes between "all the small runs" and "all the large runs" cannot make a linear step look quadratic
+ * (agy issue #88). The ratio limit and the floors are unchanged.
+ */
+function timedPair(fn, small, large) {
+	let tSmall = Infinity;
+	let tLarge = Infinity;
+	for (let i = 0; i < 2; i++) {
+		tSmall = Math.min(tSmall, once(fn, small));
+		tLarge = Math.min(tLarge, once(fn, large));
+	}
+	return { tSmall, tLarge };
+}
+
+// How the timing tests tell a quadratic step from a loaded machine (xiegent-agy issue #39 and PR #58):
+// - They never rely on an absolute time. The same shape is read at two sizes in the same test, n and 4n, and the test
+//   checks how much longer the larger one takes. A load that slows one slows the other too.
+// - Linear growth gives a ratio of about 4 (5.5 at most was measured under 30% outside load), quadratic growth about 16.
+//   The limit 9 sits between them with room on both sides.
+// - The small run is floored (RATIO_FLOOR_MS) so a very short baseline cannot inflate the ratio.
+// - A generous absolute ceiling (PURE_CEILING_MS) only guards against a hang.
+const GROWTH_FACTOR = 4;
+const RATIO_LIMIT = 9;
+const RATIO_FLOOR_MS = 30;
+const PURE_CEILING_MS = 10000;
+
+/** Asserts that the time grew by less than RATIO_LIMIT when the length grew by GROWTH_FACTOR. */
+function assertLinear(label, tSmall, tLarge, floor = RATIO_FLOOR_MS) {
+	const ratio = tLarge / Math.max(tSmall, floor);
+	assert.ok(ratio < RATIO_LIMIT, `${label}: ${Math.round(tSmall)} ms at the small size, ${Math.round(tLarge)} ms at ${GROWTH_FACTOR}x the length (ratio ${ratio.toFixed(1)}, limit ${RATIO_LIMIT})`);
+}
+
+test("long command: time grows with the length, not with its square (4x the length stays far below 16x the time)", () => {
+	// The judgements every hook runs first; the others share the same parser. The shapes are the six plain ones and the
+	// five that were quadratic in a step of their own (re-interpreted strings, joined lines, sibling substitutions, for loops).
+	const growth = { bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget };
+	const growthShapes = { ...SHAPES, pwshArg: MORE_SHAPES.pwshArg, siblings: MORE_SHAPES.siblings, shStrings: MORE_SHAPES.shStrings, lineContinuations: MORE_SHAPES.lineContinuations, forLoops: MORE_SHAPES.forLoops };
+	for (const [shape, make] of Object.entries(growthShapes)) {
+		const small = make(20000);
+		const large = make(20000 * GROWTH_FACTOR);
+		for (const [name, judge] of Object.entries(growth)) {
+			const { tSmall, tLarge } = timedPair(judge, small, large);
+			assert.ok(tLarge < PURE_CEILING_MS, `${name} on ${shape} (${large.length} chars) took ${Math.round(tLarge)} ms`);
+			assertLinear(`${name} on ${shape} (${small.length} and ${large.length} chars)`, tSmall, tLarge);
+		}
+	}
+});
+
+test("long command: 40,000 and 100,000 characters are judged by every judgement without a hang (generous ceiling)", () => {
+	for (const [shape, make] of Object.entries(SHAPES)) {
+		for (const size of [40000, 100000]) {
+			const command = make(size);
+			assert.ok(command.length >= size, `${shape}: command is ${command.length} long`);
+			for (const [name, judge] of Object.entries({ bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget })) {
+				const t0 = performance.now();
+				judge(command);
+				const ms = performance.now() - t0;
+				assert.ok(ms < PURE_CEILING_MS, `${name} on ${shape} (${command.length} chars) took ${Math.round(ms)} ms`);
+			}
+		}
+	}
+});
+
+test("long command: the verdicts are the ones a short command gets (nothing is skipped above a length)", () => {
+	const dir = process.platform === "win32" ? "C:/work/dist" : "/work/dist";
+	const write = (n) => `${rep("echo a && ", n)}echo x > ${LIVE}/README.md`;
+	for (const size of [100, 3000, 40000, 100000]) {
+		assert.ok(findLiveBashTarget(write(size), CWD, LIVE) !== undefined, `a write to live at the end of ${size} characters is found`);
+		assert.equal(findLiveBashTarget(`${rep("echo a && ", size)}echo x > ${dir}/a.txt`, CWD, LIVE), undefined, `a write outside live after ${size} characters stays allowed`);
+		assert.equal(isReadOnlyBash(`${rep("echo a; ", size)}rm -rf x`), false, `a write at the end of ${size} characters is not read-only`);
+		assert.equal(isReadOnlyBash(`echo a ${rep("| cat ", size)}`), true, `a long read-only pipe of ${size} characters stays read-only`);
+	}
+	// A guarded write hidden behind many segments, a for-variable loop and a pipe: the fixes keep each earlier segment's effect.
+	for (const size of [200, 40000]) {
+		const loop = `${rep("echo a; ", size)}for f in src/*.ts; do sed -i x "$f"; done`;
+		assert.ok(bashWriteViolation(loop, { allowTemp: false }) !== undefined, `a loop-variable write after ${size} characters is found`);
+		const piped = `${rep("echo a | cat; ", size)}echo 'rm x' | bash -c 'sed -i x src/a.ts'`;
+		assert.ok(bashWriteViolation(piped, { allowTemp: false }) !== undefined, `a write through a shell after ${size} characters is found`);
+	}
+});
+
+test("long command: isPipeBefore gives the answers of a fresh scan for every segment, cached or not", () => {
+	/** The scan as it was before the offsets were kept per parse. */
+	const reference = (command, segments, idx) => {
+		if (idx <= 0) return false;
+		let pos = 0;
+		const offsets = [];
+		for (const seg of segments) {
+			const at = seg.raw === "" ? -1 : command.indexOf(seg.raw, pos);
+			offsets.push(at);
+			if (at >= 0) pos = at + seg.raw.length;
+		}
+		const prev = segments[idx - 1];
+		const prevAt = offsets[idx - 1];
+		const at = offsets[idx];
+		if (prev !== undefined && prevAt >= 0 && at >= 0) {
+			const between = command.slice(prevAt + prev.raw.length, at).trim();
+			return between === "|" || between === "|&";
+		}
+		return /\|[^;|&\n]*\b(?:sh|bash|zsh|dash|ksh)\b/.test(command);
+	};
+	const commands = [
+		"a | b | c; d && e | f",
+		"echo a |& cat | tee x; ls",
+		"cat <<EOF | bash\nrm x\nEOF",
+		"for f in a b; do echo $f | cat; done; echo x | sh",
+		"a;; | b",
+		"echo '|' | cat; echo \"x | y\"",
+		rep("echo a | cat; ", 3000),
+		rep("a && b | c || d; ", 2000),
+		`${rep("true; ", 500)}echo p | sh`,
+		"a | | b",
+		" | a",
+	];
+	for (const command of commands) {
+		const segments = parseBash(command);
+		for (let round = 0; round < 2; round++) {
+			for (let idx = 0; idx < segments.length; idx++) {
+				assert.equal(isPipeBefore(command, segments, idx), reference(command, segments, idx), `${command.slice(0, 40)} idx ${idx} round ${round}`);
+			}
+		}
+		// A different command with the same segments array must not reuse the cached offsets.
+		// A different command with the same segments array must not reuse the cached offsets: the prefix moves every start.
+		const other = `echo zz; ${command}`;
+		for (let idx = 0; idx < segments.length; idx++) assert.equal(isPipeBefore(other, segments, idx), reference(other, segments, idx));
+	}
+});
+
+
+
+// ---- entry point (pi): the real guardrails extension ----
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// The handler runs in this process, so its ratio floor is lower than the hook process of the agy test; the ceiling only guards a hang.
+const HANDLER_CEILING_MS = 30000;
+const HANDLER_RATIO_FLOOR_MS = 100;
+
+test("pi guardrails extension: 4x the command length takes far less than 16x the time, and a long write to live is still denied", async (t) => {
+	const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+	const indexModule = await import(pathToFileURL(path.join(repo, "extensions", "xiegent-guard", "guardrails", "index.ts")).href);
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "guardrails-longcmd-")));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const live = path.join(root, "xiegent");
+	const out = path.join(root, "elsewhere");
+	fs.mkdirSync(live);
+	fs.mkdirSync(out);
+	fs.writeFileSync(path.join(live, "package.json"), JSON.stringify({ name: "xiegent", version: "0.0.0" }));
+	fs.writeFileSync(path.join(live, "README.md"), "live" + String.fromCharCode(10));
+	for (const args of [["init", "-b", "main", "-q"], ["add", "-A"], ["commit", "-qm", "initial"]]) {
+		const git = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: live, encoding: "utf8" });
+		assert.equal(git.status, 0, `git ${args.join(" ")}: ${git.stderr}`);
+	}
+	const handlers = {};
+	const pi = {
+		on: (name, handler) => {
+			(handlers[name] ??= []).push(handler);
+			return () => {};
+		},
+		registerCommand: () => {},
+	};
+	indexModule.guardrailsExtension({ liveRoot: live })(pi);
+	const callOnce = (command) => {
+		const start = Date.now();
+		const result = handlers.tool_call[0]({ toolName: "bash", input: { command }, toolCallId: "c1" }, { cwd: out });
+		return { block: result?.block === true, ms: Date.now() - start };
+	};
+	// The faster of two runs, so a pause of the machine does not decide.
+	const call = (command) => {
+		let best;
+		for (let i = 0; i < 2; i++) {
+			const run = callOnce(command);
+			if (best === undefined || run.ms < best.ms) best = run;
+		}
+		return best;
+	};
+	// The small and the large command interleaved (small, large, small, large), the faster run of each kept: one load window for both.
+	const callPair = (smallCommand, largeCommand) => {
+		let small;
+		let large;
+		for (let i = 0; i < 2; i++) {
+			const s = callOnce(smallCommand);
+			if (small === undefined || s.ms < small.ms) small = s;
+			const l = callOnce(largeCommand);
+			if (large === undefined || l.ms < large.ms) large = l;
+		}
+		return { small, large };
+	};
+	const target = out.split(path.sep).join("/");
+	for (const [shape, make] of [
+		["words", (n) => SHAPES.words(n)],
+		["heredoc", (n) => `cat > ${target}/x <<'EOF'\n${rep("line of text\n", n)}EOF`],
+		["pipes", (n) => SHAPES.pipes(n)],
+	]) {
+		const { small, large } = callPair(make(10000), make(40000));
+		assert.equal(small.block, false, `${shape}: a harmless command must be allowed`);
+		assert.equal(large.block, false, `${shape}: a harmless command must be allowed`);
+		assert.ok(large.ms < HANDLER_CEILING_MS, `${shape}: the extension took ${large.ms} ms`);
+		assertLinear(`${shape} through the extension`, small.ms, large.ms, HANDLER_RATIO_FLOOR_MS);
+	}
+	const liveFile = live.split(path.sep).join("/");
+	assert.equal(call(`Remove-Item ${liveFile}/README.md`).block, true);
+	const long = call(`${rep("echo a && ", 40000)}Remove-Item ${liveFile}/README.md`);
+	assert.equal(long.block, true);
+	assert.ok(long.ms < HANDLER_CEILING_MS, `the long denial took ${long.ms} ms`);
+});

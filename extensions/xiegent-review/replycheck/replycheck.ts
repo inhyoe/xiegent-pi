@@ -1,0 +1,459 @@
+/**
+ * Xiegent replycheck: 리드 최종 답 검사 (순수 로직, pi import 없음).
+ * 배선은 index.ts가 agent_settled에서 한다. 이 모듈은 텍스트만 판정한다.
+ *
+ * - 언어 검사(R1): 펜스 코드·인라인 코드·URL·파일 경로·GFM 표 행·인용(>)·
+ *   들여쓴 코드·로그/스택으로 보이는 줄을 지운 뒤 남은 글자가 40자 이상인데
+ *   한글(가-힣) 비중이 0.3 미만이면 한국어가 아니다. 200자 이하 한 줄이
+ *   커밋 메시지·명령어·식별자로 보이면 산문으로 판정하지 않는다.
+ * - 허락 질문 검사(R2): 마지막 비어 있지 않은 줄이 허락 구문
+ *   (~할까? / 할까요? / 진행할까 / 해드릴까 / 원해? / 괜찮을까 /
+ *   Want me to / Shall I / Should I)으로 끝나고, 되돌릴 수 없는
+ *   키워드(삭제, 배포, 출시, 릴리스, force push, drop, rm -rf,
+ *   머지, merge, 결제)가 본문에 없으면 묻지 말고 진행할 일이다.
+ * - 조건부 착수 끝줄도 허락 질문으로 본다(R6): 끝줄 양끝의 마크다운 강조
+ *   기호(`**`, `__`, `*`, `_`, 백틱)를 벗긴 뒤, 사용자 행동 조건절(정하면·
+ *   고르면·선택하면·승인하면·답하면·말하면·원하면·동의하면·허락하면·
+ *   알려 주면·확인해 주면·라고 하면과 높임꼴 `<어간>(해|어|아)? ?주시면`)
+ *   뒤 40자 안에 착수 동사(시작·진행·착수)(한다·하겠다·할게·할게요·
+ *   합니다·하겠습니다·해요)가 줄 끝에 오면 사용자가 결정을 기다린 채 턴을
+ *   끝낸 것이다. 주어를 보지 않으므로 `자동 검사기가 승인하면 검증을
+ *   진행한다.`는 오탐이다.
+ * - 언어 예외: 사용자 최신 프롬프트가 다른 언어로 답하라고 명시했으면
+ *   언어 검사를 건너뛴다. 패턴 목록은 보수적이다: 산출물 언어 요청
+ *   ("문서는 일본어로"처럼 답은 한국어여야 하는 경우)까지 건너뛸 수 있다.
+ *   답 언어와 산출물 언어를 구분하려면 모델 판단이 필요한데, 단순 정규식
+ *   확장이 그 판단을 대신할 수 없어 단순함을 택했다. 의심되면 한국어로
+ *   답하고 산출물만 요청 언어로 쓰면 된다.
+ */
+export const REPLYCHECK_MARKER = "[xiegent-replycheck]";
+
+const LANG_BODY = "방금 답이 한국어가 아니다. 같은 내용을 한국어로 다시 써라.";
+const PERM_BODY =
+	"되돌릴 수 있는 후속 작업은 묻지 말고 진행하라. 사용자 결정이 꼭 필요하면 ask_user로 근거와 추천안을 묶어 한 번에 물어라.";
+export const UNSTARTED_BODY =
+	"방금 답에 에이전트가 할 수 있는 일을 적어 놓고 착수하지 않았다. 되돌릴 수 있는 항목은 같은 턴에 바로 시작하고 '진행 중: X'로 써라.";
+
+export const LANG_FOLLOWUP = `${REPLYCHECK_MARKER} ${LANG_BODY}`;
+export const PERM_FOLLOWUP = `${REPLYCHECK_MARKER} ${PERM_BODY}`;
+export const COMBINED_FOLLOWUP = `${REPLYCHECK_MARKER} ${LANG_BODY} ${PERM_BODY}`;
+export const UNSTARTED_FOLLOWUP = `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`;
+
+/** 언어 판정에 들어가는 최소 글자 수: 짧은 답("OK, done.")은 검사하지 않는다. */
+export const MIN_LETTERS = 40;
+/** 이 비중 미만이면 한국어가 아니다. */
+export const HANGUL_MIN_SHARE = 0.3;
+
+// 타임스탬프·[레벨] 접두, JS/Python 스택 프레임처럼 로그 출력으로 보이는 줄.
+const LOG_LIKE_LINE =
+	/^\s*\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}|^\s*\[?\d{1,2}:\d{2}:\d{2}(\.\d+)?\]?\s|^\s*\[(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\]|^\s*at\s+[\w.$<>]+\s*\([^)]*:\d+:\d+\)|^\s*at\s+\S+:\d+(?::\d+)?\s*$|^\s*File\s+"[^"]+",\s*line\s+\d+|^\s*Traceback \(most recent call last\)/;
+
+/**
+ * 코드와 인용을 줄 단위로 지운다: CommonMark 펜스(백틱·틸드, 3개 이상,
+ * 닫는 펜스는 여는 펜스보다 짧으면 안 되며 닫히지 않은 펜스는 끝까지),
+ * 인용 줄(>), 들여쓴 코드 줄(4칸·탭). 백틱 펜스의 정보 문자열에 백틱이
+ * 있으면 펜스가 아니라 인라인 코드 줄로 보아 뒤 본문을 삼키지 않는다.
+ */
+export function stripCodeAndQuotes(text: string): string {
+	if (typeof text !== "string") return "";
+	let fence: { char: "`" | "~"; len: number } | undefined;
+	const kept: string[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		if (fence) {
+			const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+			if (closing && closing[1][0] === fence.char && closing[1].length >= fence.len) fence = undefined;
+			continue;
+		}
+		const opening = line.match(/^ {0,3}(`{3,}|~{3,})/);
+		if (opening) {
+			const marker = opening[1];
+			const rest = line.slice(opening[0].length);
+			if (!(marker[0] === "`" && rest.includes("`"))) {
+				fence = { char: marker[0] === "`" ? "`" : "~", len: marker.length };
+				continue;
+			}
+		}
+		if (/^\s*>/.test(line) || /^(?: {4}|\t)/.test(line)) continue;
+		kept.push(line);
+	}
+	return kept.join("\n");
+}
+
+/**
+ * 언어 비중 계산에서 제외할 것: 펜스 코드 블록, GFM 표 행(코드 셀 포함),
+ * 인용 줄(>), 들여쓴 코드 블록(4칸·탭), 로그/스택으로 보이는 줄,
+ * 인라인 코드, URL, Windows/Unix 경로, 확장자 있는 파일명.
+ */
+export function stripForLangCheck(text: string): string {
+	if (typeof text !== "string") return "";
+	return stripCodeAndQuotes(text)
+		.split("\n")
+		.filter(
+			(line) =>
+				!/^\s*\|.*\|\s*$/.test(line) &&
+				!/^\s*>/.test(line) &&
+				!/^(?: {4}|\t)/.test(line) &&
+				!LOG_LIKE_LINE.test(line),
+		)
+		.join("\n")
+		.replace(/`[^`\n]*`/g, " ")
+		.replace(/https?:\/\/\S+/g, " ")
+		.replace(/[A-Za-z]:\\[^\s]*/g, " ")
+		.replace(/[\w.~-]+(?:\/[\w.~-]+)+/g, " ")
+		.replace(/[\w~-]+\.[A-Za-z0-9]{1,5}\b/g, " ");
+}
+
+function isHangul(ch: string): boolean {
+	return ch >= "가" && ch <= "힣";
+}
+
+/** 이 길이 이하의 한 줄 답만 산문이 아닌 산출물로 본다. */
+const SHORT_ARTIFACT_MAX_CHARS = 200;
+const COMMIT_LINE =
+	/^(?:feat|fix|docs|style|refactor|perf|test|tests|build|ci|chore|revert)(?:\([^)\n]*\))?!?:\s+\S/;
+const COMMAND_LINE =
+	/^\$\s+\S|^(?:git|npm|npx|node|pnpm|yarn|bun|deno|cargo|go|python3?|pip3?|docker|kubectl|gh|curl|wget|ls|cd|mkdir|rm|cp|mv|cat|echo|grep|find|sed|awk|tsc|eslint|prettier|make|bash|sh|pwsh|powershell)\s+\S/;
+
+/**
+ * 200자 이하 한 줄이 커밋 메시지·명령어·식별자면 true. 영어 산문 한 줄은
+ * 공백 있는 여러 단어인데 커밋 접두도 명령어도 아니라 여기서 걸리지 않는다.
+ */
+function isShortArtifactLine(reply: string): boolean {
+	const line = reply.trim();
+	if (!line || line.length > SHORT_ARTIFACT_MAX_CHARS || line.includes("\n")) return false;
+	if (COMMIT_LINE.test(line) || COMMAND_LINE.test(line)) return true;
+	return /^\S+$/.test(line) && /^[A-Za-z0-9_.\-/\\:@~+]+$/.test(line);
+}
+
+/**
+ * 도구 결과 끝에 붙이는 한국어 알림. 리드가 답을 쓰기 직전에 보도록
+ * 모델 요청의 도구 결과 마지막 텍스트로 들어간다.
+ */
+export const KOREAN_NOTICE =
+	"\n[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다(도구 결과가 영어여도).";
+
+export const KOREAN_DRIFT_NOTICE = "\n[xiegent-replycheck] 방금 보이는 글이 영어였다. 다음 글부터 한국어로 쓴다(도구 결과가 영어여도).";
+
+/** 남은 글자가 40자 이상인데 한글 비중이 0.3 미만이면 true. */
+export function needsKoreanRewrite(reply: unknown): boolean {
+	if (typeof reply !== "string") return false;
+	if (isShortArtifactLine(reply)) return false;
+	const letters = stripForLangCheck(reply).match(/\p{L}/gu) ?? [];
+	if (letters.length < MIN_LETTERS) return false;
+	const hangul = letters.filter(isHangul).length;
+	return hangul / letters.length < HANGUL_MIN_SHARE;
+}
+
+/**
+ * 도구 결과(content)가 영어 대부분이라 한국어 알림이 필요하면 true.
+ * text 블록만 이어 붙여 판정하고 다른 타입(이미지 등)은 무시한다.
+ * 배열이 아니면 false. 절대 던지지 않는다.
+ */
+export function toolResultNeedsNotice(content: unknown): boolean {
+	try {
+		if (!Array.isArray(content)) return false;
+		const parts: string[] = [];
+		for (const block of content) {
+			if (block === null || typeof block !== "object" || Array.isArray(block)) continue;
+			const rec = block as Record<string, unknown>;
+			if (rec.type === "text" && typeof rec.text === "string") parts.push(rec.text);
+		}
+		return needsKoreanRewrite(parts.join("\n"));
+	} catch {
+		return false;
+	}
+}
+
+// 명시적 타언어 요청. 보수적 목록이라 산출물 언어 요청까지 건너뛸 수 있다(위 주석).
+const OTHER_LANG_REQUESTS: RegExp[] = [
+	/영어로/,
+	/일본어로/,
+	/日本語で/,
+	/영문/,
+	/일문/,
+	/英語/,
+	/日本語/,
+	/영어\s*버전/,
+	/일본어\s*버전/,
+	/영어판/,
+	/일본어판/,
+	/커밋\s*메시지/,
+	/commit message/i,
+	/\benglish\b/i,
+	/\bjapanese\b/i,
+	/in english/i,
+	/answer in (english|japanese)/i,
+	/reply in (english|japanese)/i,
+	/respond in (english|japanese)/i,
+	/작성은 일본어/,
+	/일본어(로| 답변| 대답)/,
+	/영어(로 답변|로 대답)/,
+];
+
+/** 사용자 최신 프롬프트가 다른 언어로 답하라고 명시했으면 true. */
+export function userAskedOtherLanguage(prompt: unknown): boolean {
+	if (typeof prompt !== "string") return false;
+	return OTHER_LANG_REQUESTS.some((re) => re.test(prompt));
+}
+
+/** 되돌릴 수 없는 키워드: 있으면 허락 질문이라도 막지 않는다. */
+const IRREVERSIBLE_KEYWORDS = [
+	"삭제",
+	"배포",
+	"출시",
+	"릴리스",
+	"force push",
+	"drop",
+	"rm -rf",
+	"머지",
+	"merge",
+	"결제",
+];
+
+const PERM_KO = /(할까|할까요|진행할까|해드릴까|원해|괜찮을까)\s*[?？]*$/;
+const PERM_EN = /(want me to|shall i|should i)\b[^.!?。]*\?*\s*$/i;
+
+/** 사용자 행동을 조건으로 거는 절. 높임꼴은 아래 같은 어간에서 만든다. */
+const USER_ACTION_CLAUSES = [
+	"정하면",
+	"고르면",
+	"선택하면",
+	"승인하면",
+	"답하면",
+	"말하면",
+	"원하면",
+	"동의하면",
+	"허락하면",
+	"알려\\s?주면",
+	"확인해\\s?주면",
+	"(?:이)?라고\\s?하면",
+	// 높임꼴: 위 어간 + (해|어|아)? ?주시면. 어간이 줄 때(정하→정해, 알리→알려,
+	// 고르→골라)의 실제 표기도 함께 받는다.
+	"(?:정하|정해|고르|골라|선택하|선택해|승인하|승인해|답하|답해|말하|말해|원하|원해|동의하|동의해|허락하|허락해|알리|알려|확인하|확인해)(?:해|어|아)?\\s?주시면",
+];
+
+/** 조건절 앞에 올 수 있는 문자(줄 시작 포함). 단어 중간 일치는 인정하지 않는다. */
+const CLAUSE_BOUNDARY = "(?:^|[\\s.,!?:;('\"‘“*])";
+
+/** 착수 동사 + 종결. 뒤에는 마침표·느낌표(전각 포함)·공백이 어떤 순서로든 온다. */
+const START_ENDING = "(?:시작|진행|착수)(?:하겠습니다|하겠다|합니다|할게요|할게|한다|해요)[.!！\\s]*";
+
+/** 사용자 행동 조건절 뒤 40자 안에 착수 동사가 줄 끝에 오는 줄. */
+const CONDITIONAL_START = new RegExp(
+	`${CLAUSE_BOUNDARY}(?:${USER_ACTION_CLAUSES.join("|")}).{0,40}?${START_ENDING}$`,
+);
+
+/** 따옴표로 감싼 마지막 줄("...할까?")까지 벗겨서 본다. */
+function lastLine(text: string): string {
+	const lines = text
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+	const raw = lines.length > 0 ? lines[lines.length - 1] : "";
+	return raw.replace(/^["'«»“”‘’『』「」]+|["'«»“”‘’『』「」]+$/g, "");
+}
+
+/** 줄 양끝의 마크다운 강조 기호만 벗긴다(줄 안쪽 `**다음:**`는 그대로). */
+function stripEdgeEmphasis(line: string): string {
+	return line.replace(/^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$/g, "").trim();
+}
+
+/**
+ * 마지막 비어 있지 않은 줄이 허락 구문으로 끝나거나, 사용자 행동을 조건으로
+ * 착수를 미루는 문장이면 true.
+ */
+export function isPermissionAsk(reply: unknown): boolean {
+	if (typeof reply !== "string") return false;
+	const last = lastLine(reply);
+	if (!last) return false;
+	if (PERM_KO.test(last) || PERM_EN.test(last)) return true;
+	return CONDITIONAL_START.test(stripEdgeEmphasis(last));
+}
+
+// 에이전트가 할 수 있는 일을 목록 제목으로만 적어 둔 줄(R3)과 실제 착수를 알리는 줄.
+const LISTED_AGENT_WORK_HEADING =
+	/^(?:\s*(?:#{1,6}|\d+[.)]|[-*])\s*)?(?:\*\*|__)?(?:에이전트가\s*(?:이어서\s*|바로\s*|직접\s*)?할\s*수\s*있는|(?:남은\s*)?손댈\s*일)[^\n]{0,40}?(?:\*\*|__)?\s*:?\s*$/m;
+const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?진행\s*중(?:\*\*|__)?\s*:/;
+
+/**
+ * 코드(펜스·들여쓰기)와 인용 줄을 지운 뒤, 에이전트 작업 목록 제목은 있는데
+ * `진행 중:` 줄이 없으면 true.
+ */
+export function hasUnstartedAgentList(reply: unknown): boolean {
+	if (typeof reply !== "string") return false;
+	const stripped = stripCodeAndQuotes(reply);
+	return LISTED_AGENT_WORK_HEADING.test(stripped) && !IN_PROGRESS_LINE.test(stripped);
+}
+
+/** 본문에 되돌릴 수 없는 키워드가 있으면 true. */
+export function hasIrreversible(reply: unknown): boolean {
+	if (typeof reply !== "string") return false;
+	const lower = reply.toLowerCase();
+	return IRREVERSIBLE_KEYWORDS.some((k) => lower.includes(k.toLowerCase()));
+}
+
+export interface ReplyVerdict {
+	lang: boolean;
+	perm: boolean;
+	unstarted: boolean;
+}
+
+/** 언어 위반, 허락 질문, 미착수 목록을 각각 판정한다. */
+export function checkReply(reply: unknown, userPrompt: unknown, wakeups = 0): ReplyVerdict {
+	// 숫자가 아니거나 0보다 크면 이미 백그라운드 작업이 돌고 있는 것으로 보고,
+	// 음수·NaN은 안전하게 0으로 취급한다.
+	const effectiveWakeups =
+		typeof wakeups === "number" && Number.isFinite(wakeups) && wakeups > 0
+			? wakeups
+			: typeof wakeups === "number"
+				? 0
+				: 1;
+	return {
+		lang: needsKoreanRewrite(reply) && !userAskedOtherLanguage(userPrompt),
+		perm: isPermissionAsk(reply) && !hasIrreversible(reply),
+		unstarted: effectiveWakeups === 0 && hasUnstartedAgentList(reply) && !hasIrreversible(reply),
+	};
+}
+
+/** 판정을 후속 메시지 하나로: 걸린 본문을 모두 합치고, 없으면 undefined. */
+export function followupFor(
+	verdict: Partial<ReplyVerdict> & { lang: boolean; perm: boolean },
+): string | undefined {
+	const bodies = [
+		verdict.lang && LANG_BODY,
+		verdict.perm && PERM_BODY,
+		verdict.unstarted && UNSTARTED_BODY,
+	].filter(Boolean);
+	if (bodies.length === 0) return undefined;
+	return `${REPLYCHECK_MARKER} ${bodies.join(" ")}`;
+}
+
+/**
+ * pi-telegram 브리지가 만든 턴인지: 브리지는 프롬프트를 "[telegram]"(또는
+ * "[telegram|...]")으로 시작한다(turns.js TELEGRAM_PREFIX).
+ */
+export function isTelegramPrompt(prompt: unknown): boolean {
+	if (typeof prompt !== "string") return false;
+	return /^\s*\[telegram[\]|]/.test(prompt);
+}
+
+/**
+ * 답과 사용자 프롬프트에서 바로 후속 메시지를 구한다.
+ * 텔레그램 턴에는 후속 메시지를 만들지 않는다: 브리지는 agent_end에서
+ * 활성 턴(원래 chat/thread)을 비우고 최종 답을 이미 배달하므로,
+ * agent_settled에서 sendUserMessage로 연 새 턴은 활성 텔레그램 턴이 없는
+ * autonomous 실행이 되어 배정/기본 대상으로 배달된다. agent_before_settle
+ * 연속도 agent_end 뒤라 마찬가지이고, deliverAs(steer/followUp)는
+ * 스트리밍 중 큐잉 방식만 정할 뿐 원래 턴에 다시 붙여 주지 않는다.
+ * 같은 chat/thread로 보낼 공개 경로가 없어 건너뛴다.
+ */
+export function decideFollowup(reply: unknown, userPrompt: unknown, wakeups = 0): string | undefined {
+	if (isTelegramPrompt(userPrompt)) return undefined;
+	return followupFor(checkReply(reply, userPrompt, wakeups));
+}
+
+/**
+ * getBranch() 항목을 메시지 목록으로 푼다.
+ * 항목은 { type: "message", message } 래퍼이거나 베어 메시지다.
+ * 배열이 아니면 [] (fail-open).
+ */
+export function branchMessages(branch: unknown): unknown[] {
+	if (!Array.isArray(branch)) return [];
+	return branch.map((entry) => {
+		if (entry !== null && typeof entry === "object" && !Array.isArray(entry) && "message" in entry) {
+			const inner = (entry as Record<string, unknown>).message;
+			if (inner !== null && typeof inner === "object" && !Array.isArray(inner)) return inner;
+		}
+		return entry;
+	});
+}
+
+function messageRole(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const role = (message as Record<string, unknown>).role;
+	return typeof role === "string" ? role : undefined;
+}
+
+/**
+ * 메시지 텍스트: 문자열 content는 그대로, 블록 배열은 text 블록만 이어 붙인다
+ * (toolCall·thinking 블록은 답이 아니다).
+ */
+export function messageText(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const content = (message as Record<string, unknown>).content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return undefined;
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block !== null && typeof block === "object" && !Array.isArray(block)) {
+			const rec = block as Record<string, unknown>;
+			if (rec.type === "text" && typeof rec.text === "string") parts.push(rec.text);
+		}
+	}
+	return parts.join("\n");
+}
+
+/** 가장 마지막 user 메시지 텍스트. */
+export function lastUserText(messages: unknown[]): string | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messageRole(messages[i]) === "user") {
+			const text = messageText(messages[i]);
+			if (text !== undefined) return text;
+		}
+	}
+	return undefined;
+}
+
+function messageStopReason(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
+	const stopReason = (message as Record<string, unknown>).stopReason;
+	return typeof stopReason === "string" ? stopReason : undefined;
+}
+
+export interface SettledTurn {
+	userPrompt: string;
+	/** 최신 user 메시지보다 뒤에 있는 마지막 assistant 텍스트. 아직 답이 없으면 undefined. */
+	reply: string | undefined;
+	/** 그 답의 stopReason이 aborted/error이면 true. */
+	abortedOrErrored: boolean;
+}
+
+/**
+ * 판정 대상 턴: 최신 user 메시지와 그 뒤의 assistant 답만 본다.
+ * 새 작업을 시작하자마자 취소해 답이 없으면 reply가 undefined라
+ * 이전 턴의 답을 지금 답으로 오판정하지 않는다.
+ */
+export function settledTurn(messages: unknown[]): SettledTurn | undefined {
+	let userIndex = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messageRole(messages[i]) === "user") {
+			userIndex = i;
+			break;
+		}
+	}
+	if (userIndex < 0) return undefined;
+	const userPrompt = messageText(messages[userIndex]) ?? "";
+	for (let i = messages.length - 1; i > userIndex; i--) {
+		if (messageRole(messages[i]) !== "assistant") continue;
+		const text = messageText(messages[i]);
+		if (text === undefined) continue;
+		const stopReason = messageStopReason(messages[i]);
+		return {
+			userPrompt,
+			reply: text,
+			abortedOrErrored: stopReason === "aborted" || stopReason === "error",
+		};
+	}
+	return { userPrompt, reply: undefined, abortedOrErrored: false };
+}
+
+/** 가장 마지막 assistant 메시지 텍스트. */
+export function lastAssistantText(messages: unknown[]): string | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messageRole(messages[i]) === "assistant") {
+			const text = messageText(messages[i]);
+			if (text !== undefined) return text;
+		}
+	}
+	return undefined;
+}

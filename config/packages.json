@@ -1,0 +1,14 @@
+{
+  "minPiVersion": "1.4.0",
+  "packages": [
+    "git:github.com/code-yeongyu/pi-webfetch",
+    "npm:pi-ask-user",
+    {
+      "source": "npm:context-mode",
+      "extensions": [],
+      "skills": ["skills/context-mode"]
+    },
+    "npm:@narumitw/pi-lsp",
+    "git:github.com/inhyoe/pi-stereo-view@2aae6fe"
+  ]
+}

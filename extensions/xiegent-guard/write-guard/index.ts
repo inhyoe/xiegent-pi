@@ -1,0 +1,137 @@
+/**
+ * Xiegent write guard: blocks a `write` that would replace an existing file
+ * this session has not read (`read`), created (`write`), or changed
+ * (`edit`) yet. New files pass, `edit` is never blocked here, and there is
+ * no bypass flag — the fix is always one read away. Nested `write` calls
+ * are checked too, but only top-level results count as having read a file
+ * (a nested read's content never reached the model). Reads in the same
+ * assistant response as the write do not count either (registry.ts batch
+ * isolation). `XIEGENT_WRITE_GUARD=off` disables it, evaluated per event.
+ *
+ * Failure direction: malformed tool input and malformed `file://` URLs pass
+ * (the write tool itself fails on them); every other failure inside the
+ * write check — an unreadable target, an unexpected exception — blocks.
+ * The reason is a fixed string: it echoes no path or content.
+ */
+import type * as fs from "node:fs";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isOff } from "../../shared/flags.ts";
+import { MalformedFileUrlError, classifyTarget, resolvePiToolPath } from "./identity.ts";
+import { batchOf, isKnown, isSessionOverflowed, markKnown, recordAssistantMessage } from "./registry.ts";
+
+export const WRITE_GUARD_REASON =
+	"The file you are writing already exists and has not been read in this session, so write would replace content you have not seen. Read it with the read tool first, or change it with the edit tool.";
+
+export interface WriteGuardOptions {
+	env?: NodeJS.ProcessEnv;
+	platform?: NodeJS.Platform;
+	home?: string;
+	realpath?: (p: string) => string;
+	stat?: (p: string) => fs.Stats;
+}
+
+function sessionKeyOf(ctx: any): string {
+	try {
+		const id = ctx?.sessionManager?.getSessionId?.();
+		return typeof id === "string" && id !== "" ? id : "(no-session)";
+	} catch {
+		return "(no-session)";
+	}
+}
+
+function cwdOf(ctx: any): string {
+	try {
+		const cwd = ctx?.cwd;
+		return typeof cwd === "string" && cwd !== "" ? cwd : process.cwd();
+	} catch {
+		return process.cwd();
+	}
+}
+
+/**
+ * The top-level call id a tool_call belongs to: a nested call (e.g. codemode)
+ * carries `parentToolCallId: "tc2"` and `toolCallId: "tc2/1"`, while only
+ * `"tc2"` appears in the assistant message — so the batch lookup must use
+ * the parent id (or the part before the first `/`).
+ */
+function rootCallId(event: any): string | undefined {
+	try {
+		const parent = event?.parentToolCallId;
+		const raw = typeof parent === "string" && parent !== "" ? parent : event?.toolCallId;
+		if (typeof raw !== "string" || raw === "") return undefined;
+		const root = raw.split("/", 1)[0];
+		return root === "" ? undefined : root;
+	} catch {
+		return undefined;
+	}
+}
+
+export default function xiegentWriteGuard(pi: ExtensionAPI, opts?: WriteGuardOptions): void {
+	const env = opts?.env ?? process.env;
+	const off = (): boolean => isOff("XIEGENT_WRITE_GUARD", env);
+	const resolveOpts = { platform: opts?.platform, home: opts?.home };
+	const classifyOpts = { platform: opts?.platform, realpath: opts?.realpath, stat: opts?.stat };
+
+	pi.on("message_end", (event: any, ctx: any) => {
+		try {
+			if (off()) return undefined;
+			if (event?.message?.role !== "assistant") return undefined;
+			recordAssistantMessage(sessionKeyOf(ctx), event.message);
+		} catch {
+			// Bookkeeping only: never throw into the session.
+		}
+		return undefined;
+	});
+
+	pi.on("tool_call", (event: any, ctx: any) => {
+		let isWrite = false;
+		try {
+			if (off()) return undefined;
+			if (event?.toolName !== "write") return undefined;
+			isWrite = true;
+			const input = event?.input;
+			if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+			const rawPath = (input as { path?: unknown }).path;
+			if (typeof rawPath !== "string" || rawPath === "") return undefined;
+			let resolved: string;
+			try {
+				resolved = resolvePiToolPath(rawPath, cwdOf(ctx), resolveOpts);
+			} catch (e) {
+				// A malformed file:// URL fails in the write tool itself with the
+				// same throw, so it passes; anything else fails closed below.
+				if (e instanceof MalformedFileUrlError) return undefined;
+				throw e;
+			}
+			const res = classifyTarget(resolved, { mode: "check", ...classifyOpts });
+			if (res.kind === "unreadable") return { block: true, reason: WRITE_GUARD_REASON };
+			if (res.kind !== "file") return undefined;
+			const sessionKey = sessionKeyOf(ctx);
+			// No overflow check here: files known from earlier turns stay writable
+			// during an overflow; only writes outside the known set block.
+			if (!isKnown(sessionKey, res.key, batchOf(sessionKey, rootCallId(event)))) return { block: true, reason: WRITE_GUARD_REASON };
+			return undefined;
+		} catch {
+			return isWrite ? { block: true, reason: WRITE_GUARD_REASON } : undefined;
+		}
+	});
+
+	pi.on("tool_result", (event: any, ctx: any) => {
+		try {
+			if (off()) return undefined;
+			if (event?.parentToolCallId) return undefined;
+			if (event?.isError) return undefined;
+			const toolName = event?.toolName;
+			if (toolName !== "read" && toolName !== "edit" && toolName !== "write") return undefined;
+			const rawPath = event?.input?.path;
+			if (typeof rawPath !== "string" || rawPath === "") return undefined;
+			const sessionKey = sessionKeyOf(ctx);
+			if (isSessionOverflowed(sessionKey)) return undefined;
+			const resolved = resolvePiToolPath(rawPath, cwdOf(ctx), resolveOpts);
+			const res = classifyTarget(resolved, { mode: "fill", ...classifyOpts });
+			if (res.kind === "file") markKnown(sessionKey, res.key, batchOf(sessionKey, event?.toolCallId));
+		} catch {
+			// Recording a read must never break the tool it followed.
+		}
+		return undefined;
+	});
+}

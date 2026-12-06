@@ -1,0 +1,43 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+# A new push to a PR cancels that PR's older run (one run per PR). Runs on main are never grouped, so every merge
+# commit is tested.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('test-pr-{0}', github.event.pull_request.number) || format('test-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# The token can read the repository and nothing more, and checkout does not keep it in .git/config.
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the public check and some tests read git history
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --legacy-peer-deps --ignore-scripts
+      - run: npm run typecheck
+      # Same as `npm test`, plus --test-concurrency: the hosted runner has 2 CPUs, so the default
+      # (CPUs - 1 = 1) runs the files one at a time and the suite passes the time limit.
+      # 2 (not 4): with 4 on 2 CPUs the wall-clock speed checks (< 500 ms scans) failed (PR #334-#336).
+      - run: node --test --test-concurrency=2 --import ./tests/hermetic-env.mjs tests/*.test.mjs
+      - run: npm run lint
+        continue-on-error: true
+      - run: npm run deadcode
+        continue-on-error: true
+      # Parity lock (spec 3.2). `parity:check` holds this repository's shared files to parity/manifest.json and
+      # blocks. xiegent-agy is archived since 2026-12-05 (lead item 187), so there is no sibling comparison any
+      # more: a `same` file changes in pi alone, then `npm run parity:check -- --update` pins the new hash.
+      # --strict-coverage: a file or folder that parity/manifest.json does not list (pi extensions/shared/*.ts,
+      # skills/, config/) fails here. Add an entry in the PR that adds it: same, adapted, independent or platform-only.
+      - run: npm run parity:check -- --strict-coverage
+      # Public check (spec R6): an owner home path, email, IP, secret or private name in a tracked file blocks.
+      - run: npm run public:check -- --ci

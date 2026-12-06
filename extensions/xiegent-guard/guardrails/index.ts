@@ -1,0 +1,375 @@
+/**
+ * Xiegent guardrails: three guards, each backed by a real incident.
+ *
+ * 1. Live package edit guard: editing the running xiegent checkout (its
+ *    main worktree) once broke every new child agent when a file had a
+ *    syntax error. edit/write and mutating bash targeting that root are
+ *    blocked; work in a separate `git worktree add` worktree instead.
+ *    `/allow-live-edit on|off` is the deliberate exception.
+ * 2. Read-only mode: the user said "read모드로 해" and the agent still
+ *    tried to install/modify. `/readonly on|off|status`, or the prompt
+ *    phrases, toggle a mode that blocks edit/write, mutating bash and
+ *    implementer task calls.
+ * 3. Pre-push verification: a Flutter project failed CI because
+ *    `dart format` had not run before push. `git push` is blocked until
+ *    the repo's verify commands have a successful (exit 0) bash record
+ *    for the current HEAD, kept in <git-dir>/xiegent-verify.json so a
+ *    child process's run counts too. `/skip-verify-once` bypasses once.
+ *
+ * Runs in lead and child sessions alike (guards 1 and 3 only work if
+ * children enforce/record too). `XIEGENT_GUARDRAILS=off` disables all.
+ * Handlers never throw.
+ */
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isOff } from "../../shared/flags.ts";
+import { publishReadOnly } from "../../shared/readonly-state.ts";
+import { asShellToolCall } from "../../shared/shell-call.ts";
+import { isChild } from "../../shared/task-env.ts";
+import {
+	applyPromptToReadOnly,
+	bashToolResultSucceeded,
+	buildGitDirWriteReason,
+	buildLiveReason,
+	buildPrePushReason,
+	buildUnknownPushTargetReason,
+	collectGitPushes,
+	emptyGuardrailsState,
+	findGhPrMergeAutoBlock,
+	findGhPrMergeBucketBlock,
+	findGitDirBashTarget,
+	findLiveBashTarget,
+	gateReadOnlyToolCall,
+	GUARDRAILS_TAG,
+	isGitDirOrVerifyPath,
+	isInsideOrEqual,
+	matchVerifyExecution,
+	parseVerifyExecution,
+	READONLY_OFF_NOTICE,
+	READONLY_ON_NOTICE,
+	resolveCandidatePath,
+	userToggleText,
+	type GuardrailsState,
+} from "./gate.ts";
+import {
+	canonicalPathForCompare,
+	findPackageRoot,
+	gitAliasResolvesToPush,
+	mainWorktreeVerdict,
+	normalizeRealPath,
+	type GitProbeFn,
+	readGitAliasValue,
+	resolveRepo,
+	resolveToolPath,
+} from "./repo.ts";
+import { loadRequiredCommands, missingVerifyCommands, recordVerify } from "./verify.ts";
+
+export interface GuardrailsOptions {
+	/** Live package root override (tests point this at a temp repo). */
+	liveRoot?: string;
+	/** Child session: delegated text and the slash commands must not change this guard state. Defaults to isChild(). */
+	child?: boolean;
+	/**
+	 * The git runner for the live root's main-worktree probe when the filesystem cannot classify the root (tests pass a
+	 * slow or failing one). Defaults to repo.ts's single `git rev-parse` run.
+	 */
+	gitProbe?: GitProbeFn;
+}
+
+interface LiveInfo {
+	root: string;
+	/** The root as it was given (before realpath): raw bash text carries that spelling on macOS. */
+	spellings: string[];
+	isMain: boolean;
+}
+
+function notify(ctx: unknown, text: string): void {
+	try {
+		(ctx as { ui?: { notify?: (t: string, level?: string) => void } } | null)?.ui?.notify?.(text, "info");
+	} catch {
+		// Notification only.
+	}
+}
+
+function stringField(input: unknown, key: string): string | undefined {
+	if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+	const value = (input as Record<string, unknown>)[key];
+	return typeof value === "string" ? value : undefined;
+}
+
+/** Alias lookup for the git write-target scan: `alias.<name>` as git config reports it there. */
+const aliasValueIn = (name: string, dir: string) => readGitAliasValue(dir, name);
+
+export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: GuardrailsOptions = {}): void {
+	const child = opts.child ?? isChild();
+	// RO mode is shared beyond this extension (a reviewer child must not get edit), so the
+	// current value goes out as soon as the state exists and again on every change below.
+	publishReadOnly(state.readOnly);
+	let liveInfo: LiveInfo | undefined;
+	let liveComputed = false;
+	const live = (): LiveInfo | undefined => {
+		if (liveComputed) return liveInfo;
+		liveComputed = true;
+		try {
+			const rootRaw =
+				opts.liveRoot !== undefined
+					? path.resolve(opts.liveRoot)
+					: findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
+			if (rootRaw === undefined || rootRaw === "") return undefined;
+			const root = normalizeRealPath(rootRaw);
+			const verdict = mainWorktreeVerdict(root, opts.gitProbe !== undefined ? { gitProbeFn: opts.gitProbe } : {});
+			// Fail closed: a root git could not classify (timeout, no git, an answer this cannot read) stays protected. That
+			// is no answer either, so it is asked again on the next tool call; a real answer (main or not) is kept.
+			liveInfo = { root, spellings: [root, rootRaw], isMain: verdict !== "not-main" };
+			if (verdict === "unknown") liveComputed = false;
+		} catch {
+			liveInfo = undefined;
+		}
+		return liveInfo;
+	};
+
+	// A child's mode comes from the lead's design (a read-only delegation carries
+	// no edit tools), never from delegated text or a command inside the child, so
+	// these three toggles are not registered there at all.
+	if (!child) {
+		pi.registerCommand("allow-live-edit", {
+			description: "Allow edits to the live xiegent checkout in this session: /allow-live-edit on|off",
+			handler: async (args, ctx) => {
+				const arg = args.trim().toLowerCase();
+				if (arg === "on") {
+					state.allowLiveEdit = true;
+					notify(ctx, `${GUARDRAILS_TAG} live edits allowed for this session.`);
+				} else if (arg === "off") {
+					state.allowLiveEdit = false;
+					notify(ctx, `${GUARDRAILS_TAG} live edits blocked again.`);
+				} else {
+					notify(ctx, `${GUARDRAILS_TAG} live edits are currently ${state.allowLiveEdit ? "allowed" : "blocked"}. Use /allow-live-edit on|off.`);
+				}
+			},
+		});
+
+		pi.registerCommand("readonly", {
+			description: "Read-only mode: /readonly on|off|status blocks edits, mutating bash and implementer tasks",
+			handler: async (args, ctx) => {
+				const arg = args.trim().toLowerCase();
+				if (arg === "on") {
+					if (!state.readOnly) {
+						state.readOnly = true;
+						state.pendingNotice = READONLY_ON_NOTICE;
+						publishReadOnly(state.readOnly);
+					}
+					notify(ctx, `${GUARDRAILS_TAG} read-only mode on.`);
+				} else if (arg === "off") {
+					if (state.readOnly) {
+						state.readOnly = false;
+						state.pendingNotice = READONLY_OFF_NOTICE;
+						publishReadOnly(state.readOnly);
+					}
+					notify(ctx, `${GUARDRAILS_TAG} read-only mode off.`);
+				} else {
+					notify(ctx, `${GUARDRAILS_TAG} read-only mode is ${state.readOnly ? "on" : "off"}.`);
+				}
+			},
+		});
+
+		pi.registerCommand("skip-verify-once", {
+			description: "Bypass pre-push verification for the next git push only",
+			handler: async (_args, ctx) => {
+				state.skipVerifyOnce = true;
+				notify(ctx, `${GUARDRAILS_TAG} the next git push will skip pre-push verification.`);
+			},
+		});
+	}
+
+	pi.on("input", (event) => {
+		// Delegated text (the task prompt, a follow-up message) is not the user
+		// speaking: in a child it is not read at all, so it cannot carry the
+		// mode phrases in or out of a fenced block.
+		if (child) return { action: "continue" };
+		try {
+			// Only the user speaking may toggle read-only mode (extension
+			// input counts only as a Telegram bridge user message).
+			const toggleText = userToggleText(event?.source, event?.text);
+			if (toggleText !== undefined && applyPromptToReadOnly(state, toggleText)) publishReadOnly(state.readOnly);
+		} catch {
+			// Fail open.
+		}
+		return { action: "continue" };
+	});
+
+	pi.on("before_agent_start", () => {
+		try {
+			// The prompt here can carry injected task/system text, so it
+			// never toggles read-only mode; it only delivers the notice.
+			if (state.pendingNotice !== undefined && state.pendingNotice !== "") {
+				const content = state.pendingNotice;
+				state.pendingNotice = undefined;
+				return { message: { customType: "xiegent-guardrails", content, display: false } };
+			}
+		} catch {
+			// Fail open.
+		}
+		return undefined;
+	});
+
+	pi.on("tool_call", (event, ctx) => {
+		try {
+			const ctxCwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
+			// bg_run runs its command with bash in its own cwd, so every guard
+			// below judges it as that bash call (design: 2026-11-08 bg parity).
+			const call = asShellToolCall(event.toolName, (event as { input?: unknown }).input ?? {}, ctxCwd);
+			const toolName = call.toolName;
+			const input: unknown = call.input;
+			const cwd = call.cwd ?? ctxCwd;
+
+			if (toolName === "bash") {
+				const command = stringField(input, "command");
+				if (command !== undefined && command !== "") {
+					const block = findGhPrMergeAutoBlock(command);
+					if (block !== undefined) return { block: true, reason: block.reason };
+					const bucketBlock = findGhPrMergeBucketBlock(command);
+					if (bucketBlock !== undefined) return { block: true, reason: bucketBlock.reason };
+				}
+			}
+
+			const readOnlyBlock = gateReadOnlyToolCall(toolName, input, state);
+			if (readOnlyBlock) return { block: true, reason: readOnlyBlock.reason };
+
+			// Guard 3a: direct writes into a git dir / the verify records
+			// would forge pre-push verification; git itself is exempt (the
+			// bash probe skips git invocations).
+			if (toolName === "edit" || toolName === "write") {
+				const rawPath = stringField(input, "path");
+				if (rawPath !== undefined && rawPath !== "") {
+					const target = resolveToolPath(rawPath, cwd);
+					if (isGitDirOrVerifyPath(target)) {
+						return { block: true, reason: buildGitDirWriteReason(target) };
+					}
+				}
+			} else if (toolName === "bash") {
+				const command = stringField(input, "command");
+				if (command !== undefined && command !== "") {
+					const target = findGitDirBashTarget(
+						command,
+						cwd,
+						(raw, dir) => {
+							const abs = resolveCandidatePath(raw, dir);
+							return abs === "" ? "" : normalizeRealPath(abs);
+						},
+						aliasValueIn,
+					);
+					if (target !== undefined) {
+						return { block: true, reason: buildGitDirWriteReason(target) };
+					}
+				}
+			}
+
+			// Guard 1: live package edits. Only a writing tool with the guard on asks where live is: a read, or any call
+			// after /allow-live-edit on, never starts the live git probe (an "unknown" verdict is re-asked per call).
+			const liveInfo =
+				!state.allowLiveEdit && (toolName === "edit" || toolName === "write" || toolName === "bash") ? live() : undefined;
+			if (liveInfo !== undefined && liveInfo.isMain && !state.allowLiveEdit) {
+				if (toolName === "edit" || toolName === "write") {
+					const rawPath = stringField(input, "path");
+					if (rawPath !== undefined && rawPath !== "") {
+						const target = resolveToolPath(rawPath, cwd);
+						if (isInsideOrEqual(target, liveInfo.root)) {
+							return { block: true, reason: buildLiveReason(target, liveInfo.root) };
+						}
+					}
+				} else if (toolName === "bash") {
+					const command = stringField(input, "command");
+					if (command !== undefined && command !== "") {
+						const target = findLiveBashTarget(
+							command,
+							cwd,
+							liveInfo.root,
+							(raw, dir) => {
+								const abs = resolveCandidatePath(raw, dir);
+								return abs === "" ? "" : normalizeRealPath(abs);
+							},
+							aliasValueIn,
+							liveInfo.spellings,
+							canonicalPathForCompare,
+						);
+						if (target !== undefined) {
+							return { block: true, reason: buildLiveReason(target, liveInfo.root) };
+						}
+					}
+				}
+			}
+
+			// Guard 3: pre-push verification.
+			if (toolName === "bash") {
+				const command = stringField(input, "command");
+				if (command !== undefined && command !== "") {
+					const pushes = collectGitPushes(command, cwd).filter(
+						(push) =>
+							push.alias === undefined ||
+							gitAliasResolvesToPush(push.dir, push.alias, { gitDir: push.gitDir, workTree: push.workTree }),
+					);
+					if (pushes.length > 0) {
+						if (state.skipVerifyOnce) {
+							state.skipVerifyOnce = false;
+							return undefined;
+						}
+						for (const push of pushes) {
+							// A push whose directory an earlier cd made unreadable has no
+							// repo to verify: fail closed instead of trusting the cwd's.
+							if (push.dir === "") return { block: true, reason: buildUnknownPushTargetReason() };
+							const target = { gitDir: push.gitDir, workTree: push.workTree };
+							const repo = resolveRepo(push.dir, target);
+							if (repo === undefined) continue;
+							const required = loadRequiredCommands(repo.root);
+							if (required.length === 0) continue;
+							const missing = missingVerifyCommands(repo, required);
+							if (missing.length > 0) {
+								return { block: true, reason: buildPrePushReason(repo.head, missing) };
+							}
+						}
+					}
+				}
+			}
+			return undefined;
+		} catch {
+			return undefined;
+		}
+	});
+
+	pi.on("tool_result", (event, ctx) => {
+		try {
+			if (event?.toolName !== "bash") return undefined;
+			if (!bashToolResultSucceeded(event)) return undefined;
+			const input: unknown = (event as { input?: unknown }).input ?? {};
+			const command = stringField(input, "command");
+			if (command === undefined || command === "") return undefined;
+			const cwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
+			// Only a real verify run records: the whole command is exactly a
+			// required command (or an &&-chain of them, after a leading cd),
+			// judged from the parsed command words, and it exited 0.
+			const execution = parseVerifyExecution(command, cwd);
+			if (execution === undefined) return undefined;
+			const repo = resolveRepo(execution.dir);
+			if (repo === undefined) return undefined;
+			const matched = matchVerifyExecution(execution, loadRequiredCommands(repo.root));
+			if (matched === undefined) return undefined;
+			for (const req of matched) recordVerify(repo, req, execution.dir);
+			return undefined;
+		} catch {
+			return undefined;
+		}
+	});
+}
+
+/** Factory maker (the clarify pattern): tests inject options like liveRoot. */
+export function guardrailsExtension(opts: GuardrailsOptions = {}) {
+	return (pi: ExtensionAPI): void => {
+		wireGuardrails(pi, emptyGuardrailsState(), opts);
+	};
+}
+
+export default function xiegentGuardrails(pi: ExtensionAPI): void {
+	if (isOff("XIEGENT_GUARDRAILS")) return;
+	guardrailsExtension()(pi);
+}

@@ -1,0 +1,44 @@
+{
+  "name": "xiegent",
+  "version": "0.1.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "description": "Xiegent for pi: background sub-agents, the dev-team harness, secret redaction, the Jev classifier, long-term memory, and HTML visuals",
+  "keywords": ["pi-package"],
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test --import ./tests/hermetic-env.mjs tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "deadcode": "knip",
+    "parity:check": "node scripts/parity-check.mjs --platform pi",
+    "public:check": "node scripts/public-check.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/xiegent-task/index.ts",
+      "./extensions/xiegent-review/index.ts",
+      "./extensions/xiegent-memory/group.ts",
+      "./extensions/xiegent-ux/index.ts",
+      "./extensions/xiegent-guard/index.ts",
+      "./extensions/xiegent-checkpoint/index.ts"
+    ],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.5.0",
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^24.0.0",
+    "knip": "^6.45.1",
+    "oxlint": "^1.93.0",
+    "typescript": "^5.9.0"
+  }
+}

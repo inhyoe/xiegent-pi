@@ -1,0 +1,692 @@
+/**
+ * Headless agy child for xiegent-task (docs/specs/2026-12-03-pibolt-agy-headless-design.md, Requirement 2-5).
+ *
+ * A category (or one of its fallbacks) whose model starts with `agy/` runs the unmodified Antigravity CLI in
+ * headless stream-json mode instead of a pi child. The process boundary is fixed here:
+ * - argv is a constant list (agyArgs): no user or model text ever reaches it, and
+ *   `--dangerously-skip-permissions` is never passed. The prompt travels on stdin as one stream-json line.
+ * - `--settings` pins the session to agy's standard `default` mode (`agentMode: ""`), the `request-review`
+ *   tool preset, and deny rules for writes, commands, MCP and web tools. agy 1.5.21 ignores `--mode default`
+ *   ("unrecognized --mode value") and rejects `agentMode: "default"`, so the design's `--mode default` (E4) is
+ *   carried by this settings object instead.
+ * - The child runs in a fresh, empty temporary folder, never the repository. Only the files the task names in
+ *   `mustRead` are copied in (sha256 recorded first). After the run the folder is counted again: any new entry,
+ *   or a changed or missing copy, fails the attempt. The folder is then removed.
+ * - `CLOUD_CODE_URL` is dropped from the child environment; nothing here opens agy's credential files.
+ * - The task timeout is handed to `--print-timeout`; 30 s past it the process tree is killed (killRpcTree).
+ * The result is the last `result` event of the stdout NDJSON. A failed attempt moves to the category's
+ * fallback once (runAgyChain); agy not found leaves the line "agy를 찾지 못함".
+ */
+import { ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { TASK_DEPTH_ENV, taskDepth } from "../shared/task-env.ts";
+import { redactText } from "../shared/redact.ts";
+import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
+import { limitKind } from "./retry.ts";
+import {
+	type ChildSpec,
+	type ChildState,
+	type RunChildOpts,
+	MAX_ITEMS_KEPT,
+	appendStderr,
+	cap,
+	emptyToolTiming,
+	ensureRpcGroupHooks,
+	hasOsPid,
+	isDone,
+	killRpcTree,
+	maskModel,
+	maskSecrets,
+	recordToolTiming,
+	resolveSlots,
+	rpcGroupPids,
+	runChild,
+	stderrExcerpt,
+	timeoutText,
+} from "./child-run.ts";
+
+// The timeout wording lives beside the pi child's (child-run.ts); both children state a time limit the same way.
+export { timeoutText };
+
+const AGY_MODEL_PREFIX = "agy/";
+/** Environment variable naming the agy executable (a test puts a fake node script here). */
+const AGY_BIN_ENV = "XIEGENT_AGY_BIN";
+/** The one line a missing agy leaves (Requirement 3, scenario 3-4). */
+export const AGY_NOT_FOUND = "agy를 찾지 못함";
+/** The line a child that created or changed a file in its folder leaves (E4 reinforcement). */
+export const AGY_WROTE_FILES = "자식이 파일을 만들거나 바꿈";
+/** Heading of the soft-denied actions appended to the report (scenario 3-2). */
+export const AGY_DENIED_HEADING = "읽기 전용이라 거절된 동작";
+/** Error prefix when a secret or credential file is blocked from copying into an agy child's folder. */
+export const AGY_SECRET_INPUT_BLOCKED = "agy 자식에 비밀이나 자격 증명 파일을 넘길 수 없음";
+/** Error prefix when a requested input file does not exist. */
+export const AGY_MISSING_INPUT = "agy 입력 파일을 찾지 못함";
+/** Kill the process tree this long after the task timeout when agy has not ended by itself. */
+const AGY_KILL_GRACE_MS = 30_000;
+/** Longest soft-deny excerpt appended to a report. */
+const AGY_DENIED_MAX = 2000;
+/** Upper bound of the input files copied into the child's folder. */
+const AGY_INPUT_MAX_BYTES = 512 * 1024 * 1024;
+/** Environment variable that would redirect agy's requests (a proxy); never passed to the child (E6). */
+const AGY_DROPPED_ENV = "CLOUD_CODE_URL";
+/** Home subdirectories holding credentials or local agent state that must never be copied into an agy child. */
+const AGY_CREDENTIAL_HOME_DIRS: readonly (readonly string[])[] = [
+	[".gemini"],
+	[".pi"],
+	[".ssh"],
+	[".aws"],
+	[".claude"],
+	[".codex"],
+	[".config", "gh"],
+	[".xiegent"],
+];
+const AGY_EXPLICIT_MUST_READ = Symbol.for("xiegent.agy.explicitMustRead");
+interface AgyExplicitMustReadCarrier {
+	readonly [AGY_EXPLICIT_MUST_READ]?: readonly string[];
+}
+
+/** Attaches the task call's explicit `mustRead` entries so runAgyChild fails before spawning when one is missing. */
+export function withAgyExplicitMustRead<T extends ChildSpec>(spec: T, explicit: readonly string[]): T {
+	return explicit.length ? ({ ...spec, [AGY_EXPLICIT_MUST_READ]: [...explicit] } as T) : spec;
+}
+
+function agyExplicitMustRead(spec: ChildSpec): readonly string[] | undefined {
+	return (spec as ChildSpec & AgyExplicitMustReadCarrier)[AGY_EXPLICIT_MUST_READ];
+}
+
+/**
+ * Session-only agy settings (never saved by agy): standard default mode, the request-review preset, non-workspace
+ * access off, and deny rules that apply in every mode. A constant: nothing a user or model writes is part of it.
+ */
+export const AGY_SETTINGS_JSON =
+	'{"agentMode":"","toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","unsandboxed(*)","mcp(*)","read_url(*)","execute_url(*)"]}}';
+
+export const isAgyModel = (model: string | undefined): model is string => typeof model === "string" && model.startsWith(AGY_MODEL_PREFIX);
+
+/** The agy model name after `agy/`, or undefined when it is empty, has whitespace, starts with `-`, or has other characters. */
+export function agyModelName(model: string | undefined): string | undefined {
+	if (!isAgyModel(model)) return undefined;
+	const name = model.slice(AGY_MODEL_PREFIX.length);
+	return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) ? name : undefined;
+}
+
+/**
+ * The fixed argument list of one agy child. Only the validated model name and the timeout are data. A `-max` effort at the
+ * end of the name runs as `-xhigh`: no child thinks at max (quality-first spec, Requirement 5).
+ */
+export function agyArgs(modelName: string, timeoutMs: number): string[] {
+	const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+	const capped = modelName.replace(/-max$/i, "-xhigh");
+	return ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", AGY_SETTINGS_JSON, "--model", capped, "--print-timeout", `${seconds}s`];
+}
+
+/** NUL and every control character except tab, line feed and carriage return removed (C0, DEL, C1). */
+export function sanitizeAgyText(text: string): string {
+	// eslint-disable-next-line no-control-regex -- matching control characters is the point: they are removed.
+	return String(text ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
+}
+
+/** The one stdin line: `{"event":"user","message":{"content":<text>}}` and a newline. */
+function agyStdinLine(text: string): string {
+	return `${JSON.stringify({ event: "user", message: { content: sanitizeAgyText(text) } })}\n`;
+}
+
+/** The parent environment without CLOUD_CODE_URL (any case) and with the pi child's PI_TASK_DEPTH. */
+export function agyChildEnv(base: NodeJS.ProcessEnv, depth: number): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(base)) {
+		if (key.toUpperCase() === AGY_DROPPED_ENV) continue;
+		env[key] = value;
+	}
+	env[TASK_DEPTH_ENV] = String(depth + 1);
+	return env;
+}
+
+export interface AgyInvocation {
+	command: string;
+	/** Arguments before agyArgs (the script path when the executable is a JavaScript file). */
+	prefix: string[];
+	/** The resolved executable path. */
+	bin: string;
+}
+
+const envValue = (env: NodeJS.ProcessEnv, name: string): string | undefined => {
+	if (env[name] !== undefined) return env[name];
+	const key = Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase());
+	return key === undefined ? undefined : env[key];
+};
+const isFile = (p: string): boolean => {
+	try {
+		return fs.statSync(p).isFile();
+	} catch {
+		return false;
+	}
+};
+
+/**
+ * The agy executable: `XIEGENT_AGY_BIN` when set (a missing file there is "not found", PATH is not searched),
+ * else `agy` on PATH (`agy.exe` on Windows: a `.cmd` cannot run without a shell), else
+ * `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows. A `.js`/`.mjs`/`.cjs` file runs with node.
+ */
+export function resolveAgyBin(opts: { env: NodeJS.ProcessEnv; platform?: string; exists?: (p: string) => boolean; nodePath?: string }): AgyInvocation | undefined {
+	const platform = opts.platform ?? process.platform;
+	const exists = opts.exists ?? isFile;
+	const win = platform === "win32";
+	const p = win ? path.win32 : path.posix;
+	const wrap = (bin: string): AgyInvocation => {
+		if (/\.(?:m|c)?js$/i.test(bin)) return { command: opts.nodePath ?? nodeExecutable(), prefix: [bin], bin };
+		return { command: bin, prefix: [], bin };
+	};
+	const override = envValue(opts.env, AGY_BIN_ENV);
+	if (override !== undefined && override.trim() !== "") return exists(override) ? wrap(override) : undefined;
+	const pathList = envValue(opts.env, "PATH") ?? "";
+	for (const dir of pathList.split(win ? ";" : ":")) {
+		if (!dir.trim()) continue;
+		const candidate = p.join(dir.trim(), win ? "agy.exe" : "agy");
+		if (exists(candidate)) return wrap(candidate);
+	}
+	if (win) {
+		const local = envValue(opts.env, "LOCALAPPDATA");
+		if (local) {
+			const candidate = p.join(local, "agy", "bin", "agy.exe");
+			if (exists(candidate)) return wrap(candidate);
+		}
+	}
+	return undefined;
+}
+
+function nodeExecutable(): string {
+	const exe = path.basename(process.execPath).toLowerCase();
+	return /^(node|bun)(\.exe)?$/.test(exe) ? process.execPath : "node";
+}
+
+/** sha256 of a file, read in chunks so a large video is never held in memory at once. */
+function sha256File(file: string): string {
+	const hash = createHash("sha256");
+	const fd = fs.openSync(file, "r");
+	try {
+		const buf = Buffer.alloc(1024 * 1024);
+		for (;;) {
+			const n = fs.readSync(fd, buf, 0, buf.length, null);
+			if (n <= 0) break;
+			hash.update(buf.subarray(0, n));
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return hash.digest("hex");
+}
+
+/** Every entry under `dir`, relative and with `/` separators (directories, files and links alike). */
+function listEntries(dir: string): string[] {
+	const out: string[] = [];
+	const walk = (rel: string): void => {
+		for (const ent of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+			const child = rel ? `${rel}/${ent.name}` : ent.name;
+			out.push(child);
+			if (ent.isDirectory() && !ent.isSymbolicLink()) walk(child);
+		}
+	};
+	walk("");
+	return out.sort();
+}
+
+interface AgyInput {
+	/** Name inside the child's folder. */
+	name: string;
+	source: string;
+	sha256: string;
+}
+
+interface CopyAgyInputsOpts {
+	baseCwd: string;
+	env: NodeJS.ProcessEnv;
+	platform: string;
+	explicit?: readonly string[];
+}
+
+function agyHomeDirs(env: NodeJS.ProcessEnv): string[] {
+	const out: string[] = [];
+	const add = (v: string | undefined): void => {
+		const t = v?.trim();
+		if (t && !out.includes(t)) out.push(t);
+	};
+	add(envValue(env, "HOME"));
+	add(envValue(env, "USERPROFILE"));
+	try { add(os.homedir()); } catch { /* ignore */ }
+	return out;
+}
+
+function canonicalPath(p: string, platform: string): string {
+	const norm = path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+	return platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function resolveWithRealAncestors(p: string): string {
+	try {
+		return fs.realpathSync(p);
+	} catch {
+		const abs = path.resolve(p);
+		const tail: string[] = [];
+		let cur = abs;
+		for (;;) {
+			const parent = path.dirname(cur);
+			if (parent === cur) return abs;
+			tail.unshift(path.basename(cur));
+			cur = parent;
+			try {
+				return path.join(fs.realpathSync(cur), ...tail);
+			} catch {
+				/* keep climbing */
+			}
+		}
+	}
+}
+
+function isInsideAnyDir(candidate: string, dirs: readonly string[], platform: string): boolean {
+	const c = canonicalPath(candidate, platform);
+	for (const d of dirs) {
+		if (c === d || c.startsWith(`${d}/`)) return true;
+	}
+	return false;
+}
+
+function safeFileName(p: string): string {
+	const base = path.basename(String(p ?? "").replace(/\\/g, "/"));
+	return sanitizeAgyText(base) || "input";
+}
+
+function resolveAgyInputPath(raw: string, baseCwd: string, homeDirs: readonly string[]): string {
+	const s = String(raw ?? "");
+	const home = homeDirs[0] ?? os.homedir();
+	if (s === "~") return path.resolve(home);
+	if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(path.join(home, s.slice(2)));
+	return path.resolve(baseCwd, s);
+}
+
+/**
+ * Copies the named files into `dir` (validate secret/credential boundaries and existence first, then hash and copy).
+ * Resolves relative paths against `opts.baseCwd` (never process.cwd()). Throws a one-line error with only the file
+ * basename when a file is blocked or missing.
+ */
+function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): AgyInput[] {
+	const explicitList = opts.explicit ?? [];
+	if (files.length === 0 && explicitList.length === 0) return [];
+	const homeDirs = agyHomeDirs(opts.env);
+	const credDirs: string[] = [];
+	const addCred = (p: string): void => {
+		const c = canonicalPath(p, opts.platform);
+		if (c && !credDirs.includes(c)) credDirs.push(c);
+	};
+	for (const home of homeDirs) {
+		const realHome = resolveWithRealAncestors(home);
+		for (const segs of AGY_CREDENTIAL_HOME_DIRS) {
+			addCred(path.join(home, ...segs));
+			addCred(path.join(realHome, ...segs));
+		}
+	}
+	const candidates: { raw: string; required: boolean }[] = [
+		...explicitList.map((raw) => ({ raw, required: true })),
+		...files.map((raw) => ({ raw, required: opts.explicit === undefined })),
+	];
+	const seenResolved = new Set<string>();
+	const planned: { real: string; source: string; base: string }[] = [];
+	let total = 0;
+	for (const { raw, required } of candidates) {
+		const resolved = resolveAgyInputPath(raw, opts.baseCwd, homeDirs);
+		const key = canonicalPath(resolved, opts.platform);
+		if (seenResolved.has(key)) continue;
+		seenResolved.add(key);
+		const fileName = safeFileName(raw);
+		if (isSecretPath(resolved) || isInsideAnyDir(resolved, credDirs, opts.platform)) {
+			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${fileName}`);
+		}
+		let real: string;
+		let st: fs.Stats;
+		try {
+			real = fs.realpathSync(resolved);
+			st = fs.statSync(real);
+		} catch {
+			if (!required) continue;
+			throw new Error(`${AGY_MISSING_INPUT}: ${fileName}`);
+		}
+		if (isSecretPath(real) || isInsideAnyDir(real, credDirs, opts.platform)) {
+			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${fileName}`);
+		}
+		if (!st.isFile()) throw new Error(`input is not a regular file: ${fileName}`);
+		total += st.size;
+		if (total > AGY_INPUT_MAX_BYTES) throw new Error(`input files exceed ${AGY_INPUT_MAX_BYTES} bytes`);
+		planned.push({ real, source: resolved, base: fileName });
+	}
+	const out: AgyInput[] = [];
+	const used = new Set<string>();
+	for (const item of planned) {
+		let name = item.base;
+		for (let i = 2; used.has(name.toLowerCase()); i++) name = `${i}-${item.base}`;
+		used.add(name.toLowerCase());
+		const sha256 = sha256File(item.real);
+		fs.copyFileSync(item.real, path.join(dir, name));
+		out.push({ name, source: item.source, sha256 });
+	}
+	return out;
+}
+
+/** What changed in the child's folder: new entries, and copies that changed or went missing. Empty when clean. */
+function agyFolderChanges(dir: string, inputs: AgyInput[]): string[] {
+	const expected = new Map(inputs.map((i) => [i.name, i.sha256]));
+	const changes: string[] = [];
+	let entries: string[];
+	try {
+		entries = listEntries(dir);
+	} catch (e) {
+		return [`folder unreadable: ${(e as Error).message}`];
+	}
+	const seen = new Set(entries);
+	for (const entry of entries) {
+		const want = expected.get(entry);
+		if (want === undefined) changes.push(`new: ${entry}`);
+		else {
+			let got: string | undefined;
+			try {
+				got = fs.lstatSync(path.join(dir, entry)).isFile() ? sha256File(path.join(dir, entry)) : undefined;
+			} catch {
+				got = undefined;
+			}
+			if (got !== want) changes.push(`changed: ${entry}`);
+		}
+	}
+	for (const name of expected.keys()) if (!seen.has(name)) changes.push(`missing: ${name}`);
+	return changes;
+}
+
+/** Lines of agy's stderr that are soft-deny notices (a tool action that needed approval in headless mode). */
+function softDenyNotices(stderr: string | undefined): string[] {
+	if (!stderr) return [];
+	return stderr
+		.split(/\r\n|\n|\r/)
+		.map((l) => l.trim())
+		.filter((l) => l && /\b(?:soft-?denied|denied|not allowed|requires? approval|permissions?\.allow)\b/i.test(l));
+}
+
+/** The prompt agy receives: the category's system text, the task prompt, and the copied input names. */
+function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[]): string {
+	const parts = [spec.systemPrompt, spec.prompt];
+	if (inputs.length) parts.push(`Input files (copied into your working folder; read them there):\n${inputs.map((i) => `- ${i.name}`).join("\n")}`);
+	return parts.filter((p) => p && p.trim()).join("\n\n");
+}
+
+export interface AgyRunOpts extends RunChildOpts {
+	/** Kill the tree this long after the task timeout (default AGY_KILL_GRACE_MS). A test seam, by argument. */
+	agyGraceMs?: number;
+}
+
+/** One agy attempt to its end, mutating `state` like runChild does for a pi child. Never throws for a child failure. */
+export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> {
+	const nowFn = opts?.now ?? (() => Date.now());
+	const setT = opts?.setTimer ?? ((fn: () => void, ms: number) => { const h = setTimeout(fn, ms); (h as { unref?: () => void }).unref?.(); return h; });
+	const clearT = opts?.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+	const baseEnv = opts?.codegraphOpts?.baseEnv ?? process.env;
+	const platform = opts?.platform ?? process.platform;
+	state.model = maskModel(spec.model);
+	state.thinking = undefined; // agy takes no thinking level: the status line shows the bare agy/<model>
+	const fail = (error: string, line?: string): ChildState => {
+		Object.assign(state, { status: "error", error: redactText(error), endedAt: nowFn() });
+		if (line) state.items.push({ type: "text", text: redactText(line) });
+		if (!state.output) state.output = "(no output)";
+		onChange();
+		return state;
+	};
+	const name = agyModelName(spec.model);
+	if (!name) return fail(`agy model name rejected: ${JSON.stringify(maskModel(spec.model) ?? "")} (letters, digits, '.', '_', '-' after agy/, not starting with '-')`);
+	if (signal?.aborted || isDone(state)) {
+		if (!isDone(state)) Object.assign(state, { status: "cancelled", error: "aborted", endedAt: nowFn() });
+		return state;
+	}
+	const controller = resolveSlots(opts, maxConcurrent);
+	let slot: Awaited<ReturnType<typeof controller.acquire>> | undefined;
+	try {
+		slot = await controller.acquire(spec.model, signal);
+	} catch {
+		if (!isDone(state)) {
+			Object.assign(state, { status: "cancelled", error: "aborted", endedAt: nowFn() });
+			onChange();
+		}
+		return state;
+	}
+	const release = (): void => {
+		if (slot === undefined) return;
+		const held = slot;
+		slot = undefined;
+		controller.release(held);
+	};
+	let workDir: string | undefined;
+	const removeWorkDir = (): void => {
+		if (workDir === undefined) return;
+		try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+		workDir = undefined;
+	};
+	let runStarted = false;
+	const notifyRunEnd = (): void => {
+		if (!runStarted) return;
+		runStarted = false;
+		state.runStartedAt = undefined;
+		state.runDeadlineAt = undefined;
+		try { opts?.onRunEnd?.(); } catch { /* ignore */ }
+	};
+	try {
+		Object.assign(state, { status: "running", error: undefined, limit: undefined, endedAt: undefined, output: "" });
+		state.startedAt ??= nowFn();
+		state.lastEventAt = nowFn();
+		onChange();
+		const inv = resolveAgyBin({ env: baseEnv, platform });
+		if (!inv) return fail(AGY_NOT_FOUND, AGY_NOT_FOUND);
+		workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-")));
+		let inputs: AgyInput[];
+		try {
+			inputs = copyAgyInputs(spec.mustRead ?? [], workDir, {
+				baseCwd: spec.cwd,
+				env: baseEnv,
+				platform,
+				explicit: agyExplicitMustRead(spec),
+			});
+		} catch (e) {
+			const msg = (e as Error).message;
+			return fail(
+				msg.startsWith(AGY_SECRET_INPUT_BLOCKED) || msg.startsWith(AGY_MISSING_INPUT)
+					? msg
+					: `agy input copy failed: ${msg}`,
+			);
+		}
+		const depth = opts?.codegraphOpts?.baseEnv ? taskDepth(baseEnv) : taskDepth();
+		const spawnFn = opts?.spawnFn ?? spawn;
+		const args = [...inv.prefix, ...agyArgs(name, spec.timeoutMs)];
+		const startedAt = nowFn();
+		runStarted = true;
+		state.runStartedAt = startedAt;
+		state.runDeadlineAt = startedAt + spec.timeoutMs;
+		try { opts?.onRunStart?.(startedAt, spec.timeoutMs); } catch { /* ignore */ }
+		let proc: ChildProcess;
+		try {
+			proc = spawnFn(inv.command, args, {
+				cwd: workDir,
+				shell: false,
+				stdio: ["pipe", "pipe", "pipe"],
+				detached: platform !== "win32",
+				windowsHide: true,
+				env: agyChildEnv(baseEnv, depth),
+			}) as ChildProcess;
+		} catch (e) {
+			notifyRunEnd();
+			const code = (e as NodeJS.ErrnoException)?.code;
+			return code === "ENOENT" ? fail(AGY_NOT_FOUND, AGY_NOT_FOUND) : fail(`agy failed to start: ${(e as Error).message}`);
+		}
+		const osPid = hasOsPid(proc, opts);
+		if (proc.pid && osPid) { rpcGroupPids().add(proc.pid); ensureRpcGroupHooks(); }
+		const killTree = (): void => {
+			killRpcTree(proc.pid, { platform, kill: opts?.killFn, execFileFn: opts?.execFileFn, setTimer: setT, osPid });
+			if (!proc.pid || opts?.spawnFn) { try { proc.kill("SIGTERM"); } catch { /* ignore */ } }
+		};
+		let killedBy: "abort" | "timeout" | undefined;
+		let deadlinePassed = false;
+		let stderr: string | undefined = "";
+		let lastResult: Record<string, unknown> | undefined;
+		let badLines = 0;
+		let spawnError: NodeJS.ErrnoException | undefined;
+		const deadlineTimer = setT(() => { deadlinePassed = true; }, spec.timeoutMs);
+		const killTimer = setT(() => { if (proc.exitCode === null) { killedBy ??= "timeout"; killTree(); } }, spec.timeoutMs + (opts?.agyGraceMs ?? AGY_KILL_GRACE_MS));
+		const onAbort = (): void => { killedBy ??= "abort"; killTree(); };
+		if (signal) signal.addEventListener("abort", onAbort, { once: true });
+		const onEvent = (ev: any): void => {
+			state.lastEventAt = nowFn();
+			if (ev?.event === "result" && ev.result && typeof ev.result === "object") {
+				lastResult = ev.result as Record<string, unknown>;
+				return;
+			}
+			const step = ev?.event === "step_update" ? ev.step_update : undefined;
+			if (!step || step.step_type !== "tool" || step.state !== "DONE") return;
+			const toolName = String(step.tool_name ?? step.tool_info?.name ?? "tool");
+			const params = step.tool_info?.parameters ?? {};
+			state.usage.toolCalls++;
+			state.items.push({ type: "tool", name: redactText(toolName), args: maskSecrets(params) as Record<string, unknown> });
+			if (state.items.length > MAX_ITEMS_KEPT) state.items.splice(0, state.items.length - MAX_ITEMS_KEPT);
+			const ms = typeof step.duration_seconds === "number" ? step.duration_seconds * 1000 : 0;
+			recordToolTiming((state.toolTiming ??= emptyToolTiming()), toolName, params, ms);
+			onChange();
+		};
+		let buf = "";
+		const onLine = (line: string): void => {
+			if (!line.trim()) return;
+			let ev: unknown;
+			try {
+				ev = JSON.parse(line);
+			} catch {
+				badLines++;
+				return;
+			}
+			onEvent(ev);
+		};
+		const closed = new Promise<number>((resolve) => {
+			proc.stdout?.on("data", (d) => {
+				buf += d.toString();
+				const lines = buf.split("\n");
+				buf = lines.pop() ?? "";
+				for (const l of lines) onLine(l);
+			});
+			proc.stderr?.on("data", (d) => { stderr = appendStderr(stderr, d.toString()); });
+			proc.on("error", (e) => {
+				spawnError = e as NodeJS.ErrnoException;
+				resolve(1);
+			});
+			proc.on("close", (c) => resolve(c ?? 1));
+		});
+		proc.stdin?.on("error", () => {});
+		try {
+			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs)));
+		} catch { /* the close handler reports it */ }
+		if (signal?.aborted) onAbort();
+		const exitCode = await closed;
+		if (buf.trim()) onLine(buf);
+		clearT(deadlineTimer);
+		clearT(killTimer);
+		if (signal) { try { signal.removeEventListener("abort", onAbort); } catch { /* ignore */ } }
+		if (proc.pid) rpcGroupPids().delete(proc.pid);
+		notifyRunEnd();
+		const changes = workDir ? agyFolderChanges(workDir, inputs) : [];
+		removeWorkDir();
+		const result = lastResult;
+		const usage = (result?.usage ?? {}) as Record<string, unknown>;
+		const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+		const u = state.usage;
+		u.input += num(usage.input_tokens);
+		u.output += num(usage.output_tokens) + num(usage.thinking_tokens);
+		u.cacheRead += num(usage.cache_read_tokens);
+		if (result) u.turns += Math.max(1, num(result.num_turns));
+		u.genMs = (u.genMs ?? 0) + num(result?.duration_seconds) * 1000;
+		state.endedAt = nowFn();
+		if (killedBy === "abort") {
+			Object.assign(state, { status: "cancelled", error: "aborted" });
+			if (!state.output) state.output = "(no output)";
+			onChange();
+			return state;
+		}
+		const changeLine = changes.length ? `${AGY_WROTE_FILES}: ${changes.join(", ")}` : undefined;
+		if (changeLine) state.items.push({ type: "text", text: redactText(changeLine) });
+		const response = typeof result?.response === "string" ? result.response : "";
+		const success = result?.status === "SUCCESS" && response.trim() !== "" && killedBy === undefined && !changeLine;
+		if (success) {
+			const denied = softDenyNotices(stderr);
+			let report = response;
+			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
+			state.output = redactText(cap(report));
+			state.items.push({ type: "text", text: state.output });
+			if (state.items.length > MAX_ITEMS_KEPT) state.items.splice(0, state.items.length - MAX_ITEMS_KEPT);
+			state.status = "completed";
+			onChange();
+			return state;
+		}
+		let error: string;
+		if (killedBy === "timeout" || (deadlinePassed && result?.status !== "SUCCESS")) error = `timed out after ${timeoutText(spec.timeoutMs)}`;
+		else if (spawnError?.code === "ENOENT") error = AGY_NOT_FOUND;
+		else if (changeLine) error = changeLine;
+		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
+		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
+		else error = "agy finished without a text answer";
+		const excerpt = stderrExcerpt(stderr);
+		if (error !== AGY_NOT_FOUND && excerpt) error += `\nstderr: ${excerpt.slice(-1000)}`;
+		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });
+		const agyLimit =
+			killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT"
+				? (limitKind(typeof result?.error === "string" ? result.error : undefined) ?? (state.usage.toolCalls === 0 ? limitKind(excerpt) : undefined))
+				: undefined;
+		Object.assign(state, { status: "error", error: redactText(error), ...(agyLimit ? { limit: agyLimit } : {}) });
+		if (!state.output) state.output = "(no output)";
+		onChange();
+		return state;
+	} finally {
+		notifyRunEnd();
+		removeWorkDir();
+		release();
+	}
+}
+
+/**
+ * A pi child, or an agy child when the spec's model starts with `agy/` (a fallback entry in a pi chain reaches
+ * agy through here). Same signature as runChild.
+ */
+export function runTaskChild(spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> {
+	return isAgyModel(spec.model) ? runAgyChild(spec, state, maxConcurrent, signal, onChange, opts) : runChild(spec, state, maxConcurrent, signal, onChange, opts);
+}
+
+/**
+ * Runs the `agy/` head of a model chain, moving to the next model once per failed agy attempt (E7); the first
+ * non-agy model and the rest of the chain go to `runRest` (the pi retrier). A timeout or abort ends the task, and
+ * a failure with no model left is the task's failure. A spec whose model is not agy goes to `runRest` unchanged.
+ */
+export async function runAgyChain(
+	spec: ChildSpec,
+	state: ChildState,
+	signal: AbortSignal | undefined,
+	onChange: () => void,
+	runAgy: (spec: ChildSpec) => Promise<ChildState>,
+	runRest: (spec: ChildSpec) => Promise<ChildState>,
+): Promise<ChildState> {
+	if (!isAgyModel(spec.model) || spec.limitRoute) return runRest(spec);
+	let chain = [spec.model, ...(spec.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== "");
+	while (isAgyModel(chain[0])) {
+		await runAgy({ ...spec, model: chain[0], fallback: chain.slice(1) });
+		if (state.status !== "error" || signal?.aborted || state.error?.startsWith("timed out")) return state;
+		const rest = chain.slice(1);
+		if (rest.length === 0) return state;
+		state.failures++;
+		const firstLine = (state.error ?? "error").split("\n")[0];
+		state.items.push({ type: "text", text: `attempt ${state.failures} failed (agy; switching to ${maskModel(rest[0])}): ${firstLine}` });
+		Object.assign(state, { status: "queued", error: undefined, limit: undefined, endedAt: undefined, output: "" });
+		state.model = maskModel(rest[0]);
+		chain = rest;
+		onChange();
+	}
+	return runRest({ ...spec, model: chain[0], fallback: chain.slice(1) });
+}

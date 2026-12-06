@@ -1,0 +1,868 @@
+{
+  "version": 1,
+  "coverage": {
+    "agy": [
+      {
+        "dir": "core",
+        "ext": ".ts"
+      },
+      {
+        "dir": "skills",
+        "folders": true
+      },
+      {
+        "dir": "config",
+        "files": true
+      }
+    ],
+    "pi": [
+      {
+        "dir": "extensions/shared",
+        "ext": ".ts"
+      },
+      {
+        "dir": "skills",
+        "folders": true
+      },
+      {
+        "dir": "config",
+        "files": true
+      }
+    ]
+  },
+  "entries": [
+    {
+      "id": "core-guard-design-gate-gate",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/design-gate/gate.ts",
+      "agy": "core/guard/design-gate/gate.ts",
+      "sha256": "0e8dd86e5b47221565bcdd496289a195f17dba80056836d9da09be0b1151edae"
+    },
+    {
+      "id": "core-guard-gate-gate",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/gate/gate.ts",
+      "agy": "core/guard/gate/gate.ts",
+      "sha256": "5964f1da1baeb86bb53d0710ff49d4356773f9209667ef67d267eec552597090"
+    },
+    {
+      "id": "core-guard-guardrails-gate",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/guardrails/gate.ts",
+      "agy": "core/guard/guardrails/gate.ts",
+      "sha256": "210897a406d5eaff30aaeaf938905b0e2b1fad47061b83cf6bfff9ec1b861e23"
+    },
+    {
+      "id": "core-guard-guardrails-network",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/guardrails/network.ts",
+      "agy": "core/guard/guardrails/network.ts",
+      "sha256": "897426b62446465b87198bfa4ed253b9bbb364a3da690a3959c84b627a4f4f0e"
+    },
+    {
+      "id": "core-guard-guardrails-powershell",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/guardrails/powershell.ts",
+      "agy": "core/guard/guardrails/powershell.ts",
+      "sha256": "79ed6933dae605ba28663c0f2f745adfe221b4fd4bcec059383c5ca409775b10"
+    },
+    {
+      "id": "core-guard-guardrails-repo",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/guardrails/repo.ts",
+      "agy": "core/guard/guardrails/repo.ts",
+      "sha256": "51e51ee4e4a5a9351d3c425f71048944474cbe83ba3c57d04f3effc241a73150"
+    },
+    {
+      "id": "core-guard-guardrails-verify",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/guardrails/verify.ts",
+      "agy": "core/guard/guardrails/verify.ts",
+      "sha256": "56ec8cda2c2786a30b882f9f26caf1fcb9ec8f56d6ac276a0ecc73cb5c0551c1"
+    },
+    {
+      "id": "core-guard-reads-bash-guard",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/reads/bash-guard.ts",
+      "agy": "core/guard/reads/bash-guard.ts",
+      "sha256": "d115ea09ddebf8ac85ab8acedb36489c75e2d496ca8fc0e40e8c2735f388f138"
+    },
+    {
+      "id": "core-guard-write-guard-identity",
+      "kind": "same",
+      "pi": "extensions/xiegent-guard/write-guard/identity.ts",
+      "agy": "core/guard/write-guard/identity.ts",
+      "sha256": "26b370e7502b03de125dd0c26d1653f08af1ba9f0283b8643915eba74792e798"
+    },
+    {
+      "id": "core-memory-bm25",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/bm25.ts",
+      "agy": "core/memory/bm25.ts",
+      "sha256": "238085d1ce154f544d623c18672efacb7201059be44bed995e7bc4cfede19a10"
+    },
+    {
+      "id": "core-memory-child-text",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/child-text.ts",
+      "agy": "core/memory/child-text.ts",
+      "sha256": "650a8ae534a66b357126feddcabd55c31166fa75cb7d18ec54302c1611a143b2"
+    },
+    {
+      "id": "core-memory-consent",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/consent.ts",
+      "agy": "core/memory/consent.ts",
+      "sha256": "26358a0083ace419e855e45049aced38aefb818620c2547a69ac0b8bb6e64c74"
+    },
+    {
+      "id": "core-memory-reflect-run",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/reflect-run.ts",
+      "agy": "core/memory/reflect-run.ts",
+      "sha256": "863452b1c14da424a41172589b635069a075aa391957c2716cce8b4ef87fa50a"
+    },
+    {
+      "id": "core-memory-reflect",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/reflect.ts",
+      "agy": "core/memory/reflect.ts",
+      "sha256": "80f427143fa08f3918c3562acb4de1ed1553608656837b777673c47671ceeddb"
+    },
+    {
+      "id": "core-memory-remote-guard",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/remote-guard.ts",
+      "agy": "core/memory/remote-guard.ts",
+      "sha256": "9cb0c8b392262f6d115d0546bf2b3587170244dba2f8e66cef2ca03603532a74"
+    },
+    {
+      "id": "core-memory-retro-retro",
+      "kind": "adapted",
+      "pi": "extensions/xiegent-memory/retro/retro.ts",
+      "agy": "core/memory/retro/retro.ts",
+      "piSha256": "814e1f5ca952fe1ecb71773206ac483d60fffe0f4e9f61dec64f2bf4abb08c2a",
+      "agySha256": "2f0f66122444e58777afcf1a2d1542ced7edd90527481c2901a2c34d05485819"
+    },
+    {
+      "id": "core-memory-screen",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/screen.ts",
+      "agy": "core/memory/screen.ts",
+      "sha256": "2f7fce86feff5a54364d6645bb993f6adf1bf1d2f99bb7b35654dd2027f89183"
+    },
+    {
+      "id": "core-memory-secret-paths",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/secret-paths.ts",
+      "agy": "core/memory/secret-paths.ts",
+      "sha256": "4e602e4bdbcb419b1ffc33248e39f117c32dc0986ee0a0a6d325a34cacce1bd0"
+    },
+    {
+      "id": "core-memory-session-search",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/session-search.ts",
+      "agy": "core/memory/session-search.ts",
+      "sha256": "c847193a45ce77a5105b78fb450640738362e29d82e290a8f6ae4d3c597bd1cc"
+    },
+    {
+      "id": "core-memory-skilldraft-draft",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/skilldraft/draft.ts",
+      "agy": "core/memory/skilldraft/draft.ts",
+      "sha256": "d1149427fbeb05310bd477f7f2553c89008ebd0bafaa95a3d3d8848ad95a2367"
+    },
+    {
+      "id": "core-memory-store",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/store.ts",
+      "agy": "core/memory/store.ts",
+      "sha256": "35b64ef606b602f61b50c595f06c46835cb8a19d6f2b528d7879cdee56a22432"
+    },
+    {
+      "id": "core-memory-sync-pull",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/sync-pull.ts",
+      "agy": "core/memory/sync-pull.ts",
+      "sha256": "db7cc4e878e994b536cf5f680025ac86c0397976c3289f3e6704f52701d02683"
+    },
+    {
+      "id": "core-memory-sync-push",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/sync-push.ts",
+      "agy": "core/memory/sync-push.ts",
+      "sha256": "389477a68f5d2174f7c67cd053e60b235102d9ad321f062cbe9404e9fab7c042"
+    },
+    {
+      "id": "core-memory-tidy-run",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/tidy-run.ts",
+      "agy": "core/memory/tidy-run.ts",
+      "sha256": "967afeb1f53ac8552fdac64d8cf0b5bf8db4df46be843462b2256b48b2640fdf"
+    },
+    {
+      "id": "core-memory-tidy",
+      "kind": "same",
+      "pi": "extensions/xiegent-memory/tidy.ts",
+      "agy": "core/memory/tidy.ts",
+      "sha256": "781d20d8c64dbac4bdcbe04a2792c66660fdc4dbfa693a97e84f0a6616e29225"
+    },
+    {
+      "id": "core-review-completion-gate-completion-gate",
+      "kind": "same",
+      "pi": "extensions/xiegent-review/completion-gate/completion-gate.ts",
+      "agy": "core/review/completion-gate/completion-gate.ts",
+      "sha256": "9e00673ec44e820b74cf8fa792b832717464605bf3b3593a21e0069853335933"
+    },
+    {
+      "id": "core-review-continue-continue",
+      "kind": "same",
+      "pi": "extensions/xiegent-review/continue/continue.ts",
+      "agy": "core/review/continue/continue.ts",
+      "sha256": "1484a21f7e731c6ba22af409952485bdae9bd151fb697d008afcdeec5c3aef81"
+    },
+    {
+      "id": "core-review-jev-difficulty",
+      "kind": "same",
+      "pi": "extensions/xiegent-review/jev/difficulty.ts",
+      "agy": "core/review/jev/difficulty.ts",
+      "sha256": "2f4b21165053a4607367e4dc914e119e3328f1baaedee7fcdc913d85591e6402"
+    },
+    {
+      "id": "core-review-replycheck-replycheck",
+      "kind": "same",
+      "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
+      "agy": "core/review/replycheck/replycheck.ts",
+      "sha256": "c8143a9ddf8448a7ed7f8f9fa066728f7f4dc5756350ddea4629378e855a6898"
+    },
+    {
+      "id": "core-review-warden-rules",
+      "kind": "same",
+      "pi": "extensions/xiegent-review/warden/rules.ts",
+      "agy": "core/review/warden/rules.ts",
+      "sha256": "b3137dbb87880bdce9608daf13098a672cb9e66fd0a4f88bc467aae194ebfac9"
+    },
+    {
+      "id": "core-shared-bash-analyze",
+      "kind": "same",
+      "pi": "extensions/shared/bash-analyze.ts",
+      "agy": "core/shared/bash-analyze.ts",
+      "sha256": "deea53e9a112188cd23ddad0b8d361711c356fa7ddf68020ccb4070c877dfe64"
+    },
+    {
+      "id": "core-shared-bash-parse",
+      "kind": "same",
+      "pi": "extensions/shared/bash-parse.ts",
+      "agy": "core/shared/bash-parse.ts",
+      "sha256": "be25b798b6452310c35be9463a5362db75d1d24718a028a1c1f2cf3585f9b48f"
+    },
+    {
+      "id": "core-shared-colab-client",
+      "kind": "same",
+      "pi": "extensions/shared/colab-client.ts",
+      "agy": "core/shared/colab-client.ts",
+      "sha256": "929b0203c5c71d63d643654714f1f2f6e0c15a8c3d03cc3f4ce593f8c59fe10f"
+    },
+    {
+      "id": "core-shared-csearch-script",
+      "kind": "same",
+      "pi": "extensions/shared/csearch-script.ts",
+      "agy": "core/shared/csearch-script.ts",
+      "sha256": "1a8f958430b751ea4caed3a99980c7f2b295f34f92478170c33c73657d26c865"
+    },
+    {
+      "id": "core-shared-flags",
+      "kind": "same",
+      "pi": "extensions/shared/flags.ts",
+      "agy": "core/shared/flags.ts",
+      "sha256": "1e073ecdd94297041797c5b3f3c1743cb6ced60f25583390aa4e77947781561f"
+    },
+    {
+      "id": "core-shared-git-invocation",
+      "kind": "same",
+      "pi": "extensions/shared/git-invocation.ts",
+      "agy": "core/shared/git-invocation.ts",
+      "sha256": "1d97532baf96c31c406091227d358d22e41616881df7fa397e9dbfe1f5b20181"
+    },
+    {
+      "id": "core-shared-glob",
+      "kind": "same",
+      "pi": "extensions/shared/glob.ts",
+      "agy": "core/shared/glob.ts",
+      "sha256": "1acb0f7273cc49b2c4c069d132ead39bb882b5c774b5765b96e29b433c8e2e7f"
+    },
+    {
+      "id": "core-shared-invisible",
+      "kind": "same",
+      "pi": "extensions/shared/invisible.ts",
+      "agy": "core/shared/invisible.ts",
+      "sha256": "581b1cda921d017ad8e8fea2283b3ed2b8f98b7221989cf66c1baf58bb3f0be0"
+    },
+    {
+      "id": "core-shared-jev-fallback",
+      "kind": "same",
+      "pi": "extensions/shared/jev-fallback.ts",
+      "agy": "core/shared/jev-fallback.ts",
+      "sha256": "202c0567a936e4a17a35cc88122da55be38a4d34e86be86f4b292c639bf9d631"
+    },
+    {
+      "id": "core-shared-jev-wire",
+      "kind": "same",
+      "pi": "extensions/shared/jev-wire.ts",
+      "agy": "core/shared/jev-wire.ts",
+      "sha256": "d2507513742ceb9af4a1d015ddcfcdf00d693a3b850a2f1cde6f2e3ae5a94472"
+    },
+    {
+      "id": "core-shared-kill-tree",
+      "kind": "same",
+      "pi": "extensions/shared/kill-tree.ts",
+      "agy": "core/shared/kill-tree.ts",
+      "sha256": "49d2d7d5ad6e7120e3f4a3244c83b7cf72ff51be9df88b0cb773c15542ec451d"
+    },
+    {
+      "id": "core-shared-orca-delegation",
+      "kind": "same",
+      "pi": "extensions/shared/orca-delegation.ts",
+      "agy": "core/shared/orca-delegation.ts",
+      "sha256": "efbd77daf436bc9f9733555ee5a7651fc3b23ee9f85f89c15146e31c8bf066dc"
+    },
+    {
+      "id": "core-shared-orca-worker",
+      "kind": "same",
+      "pi": "extensions/shared/orca-worker.ts",
+      "agy": "core/shared/orca-worker.ts",
+      "sha256": "38806e6bd6dac61f83b84de829c858ae06a913834c2c1ee2a2d52d671f15a26d"
+    },
+    {
+      "id": "core-shared-platform",
+      "kind": "adapted",
+      "pi": "extensions/shared/platform.ts",
+      "agy": "core/shared/platform.ts",
+      "piSha256": "51f3d247d5b9df2287e2aee706e99ee90e9ee905a06915f254097e46d26c87fb",
+      "agySha256": "58ef37ed0b30b1e2c696683f2cd074e2efd6139703352dff8c63b8ec5137a9dc"
+    },
+    {
+      "id": "core-shared-portable-env",
+      "kind": "same",
+      "pi": "extensions/shared/portable-env.ts",
+      "agy": "core/shared/portable-env.ts",
+      "sha256": "f9f2a98321a29630568d671abfdd05281cb4795493a184f3316edca3298e32c1"
+    },
+    {
+      "id": "core-shared-reads",
+      "kind": "same",
+      "pi": "extensions/shared/reads.ts",
+      "agy": "core/shared/reads.ts",
+      "sha256": "587e05c59ace2acaf73801455f84187a069792b976d12acf3cb7926ed501a615"
+    },
+    {
+      "id": "core-shared-redact",
+      "kind": "same",
+      "pi": "extensions/shared/redact.ts",
+      "agy": "core/shared/redact.ts",
+      "sha256": "d002da43a43d4da518461b69e769b25ed5cda13d6f14a0d271b9e8d5fe3ef2c2"
+    },
+    {
+      "id": "core-shared-secret-scan",
+      "kind": "same",
+      "pi": "extensions/shared/secret-scan.ts",
+      "agy": "core/shared/secret-scan.ts",
+      "sha256": "a4e7f655ef63a8c2a55da8255c1dd2967925ec0f5d5fd799702c0410fb6337b3"
+    },
+    {
+      "id": "core-shared-short-answer",
+      "kind": "same",
+      "pi": "extensions/shared/short-answer.ts",
+      "agy": "core/shared/short-answer.ts",
+      "sha256": "3a7fc436f9a9aa29bd46fafb89d67d7669049e188e83077b025d6340b92a6313"
+    },
+    {
+      "id": "core-shared-task-env",
+      "kind": "same",
+      "pi": "extensions/shared/task-env.ts",
+      "agy": "core/shared/task-env.ts",
+      "sha256": "0c236e587c1d92d0a92c71385a544f4c8766bc0ba671991fdb2402dbe6900918"
+    },
+    {
+      "id": "core-task-check-validate",
+      "kind": "same",
+      "pi": {
+        "path": "extensions/xiegent-task/checks.ts",
+        "from": "export type ValidateResult",
+        "to": "// ------------------------------------------------------------------ full-suite guard"
+      },
+      "agy": {
+        "path": "core/task/check-validate.ts",
+        "from": "export type ValidateResult"
+      },
+      "sha256": "990c4943a690d699dbabc0599a9ae314c60c89c8bf6a6ddb99524036cc4e52bf",
+      "note": "pure block of pi checks.ts copied for agy run_checks (D34)"
+    },
+    {
+      "id": "core-task-codegraph-mcp",
+      "kind": "adapted",
+      "pi": "extensions/xiegent-task/codegraph-mcp.ts",
+      "agy": "core/task/codegraph-mcp.ts",
+      "piSha256": "9c5f5d860ea5b4d44822de51f6c52c93874603f31e2baba593daf828f697174c",
+      "agySha256": "e62fe4238277585fa526a653f20e17e6164122a485a261035f26ed36e647687f"
+    },
+    {
+      "id": "core-task-csearch-mcp",
+      "kind": "adapted",
+      "pi": "extensions/xiegent-task/csearch-mcp.ts",
+      "agy": "core/task/csearch-mcp.ts",
+      "piSha256": "5335c784ad8b3f63c1b667efde35f811fe146d61e3aafc001f36245efbd9d262",
+      "agySha256": "ea876987221345c5ed90c6d546ac32d79d80e09a75e1a0bb2eaa84ecf280635f"
+    },
+    {
+      "id": "core-task-docs-mcp",
+      "kind": "independent",
+      "pi": "extensions/xiegent-task/docs-mcp.ts",
+      "agy": "core/task/docs-mcp.ts",
+      "reason": "agy keeps three endpoint constants under the name of pi's 1,063-line docs/code-search guard module; the two are different programs"
+    },
+    {
+      "id": "core-task-pre-guards",
+      "kind": "same",
+      "pi": "extensions/xiegent-task/pre-guards.ts",
+      "agy": "core/task/pre-guards.ts",
+      "sha256": "6266caef40286fe7ae49b1b2d14ebabbd5a7289b2c7c2457e3493218bd58c3c8"
+    },
+    {
+      "id": "core-task-web-search",
+      "kind": "same",
+      "pi": "extensions/xiegent-task/web-search.ts",
+      "agy": "core/task/web-search.ts",
+      "sha256": "4eb82fb79286f6524d221787d3dc85642b35979752cae8e635ee3e4c177a8e80"
+    },
+    {
+      "id": "core-ux-env-sync-sync",
+      "kind": "adapted",
+      "pi": "extensions/xiegent-ux/env-sync/sync.ts",
+      "agy": "core/ux/env-sync/sync.ts",
+      "piSha256": "971f0458924d9804fd3e0c4fbbeca0d23a4f4ef6844eb41d6cd6b2c08f34a95a",
+      "agySha256": "946a15b13fd4d4ef1703d9ab401183e2487587218fc3eb233ae3f9f66e1dc3a5"
+    },
+    {
+      "id": "core-ux-model-notes-index",
+      "kind": "same",
+      "pi": "extensions/xiegent-ux/model-notes/index.ts",
+      "agy": "core/ux/model-notes/index.ts",
+      "sha256": "6d99b33d5cff2487b4437b5cd3072d01b805b2f368c998a3d04c56b66ece676b"
+    },
+    {
+      "id": "core-ux-notify-notify",
+      "kind": "same",
+      "pi": "extensions/xiegent-ux/notify/notify.ts",
+      "agy": "core/ux/notify/notify.ts",
+      "sha256": "b07d5e9c557a55b79d0a579565cf28291d449d36dabf7841d2df4e6b31cebe6a"
+    },
+    {
+      "id": "core-ux-portable-env-lock",
+      "kind": "same",
+      "pi": "extensions/xiegent-ux/portable-env/lock.ts",
+      "agy": "core/ux/portable-env/lock.ts",
+      "sha256": "69fee94da14b67818a5fae7d0701f21bc1788023b8db6f8a69e706b7d3a616d2"
+    },
+    {
+      "id": "config-append-system",
+      "kind": "same",
+      "pi": "config/APPEND_SYSTEM.md",
+      "agy": "config/APPEND_SYSTEM.md",
+      "sha256": "8f0ac2fbfafae15fcf1b5c849bb46994ea378c109afefb7495c800de7a746d5f"
+    },
+    {
+      "id": "config-completion-gate",
+      "kind": "same",
+      "pi": "config/completion-gate.md",
+      "agy": "config/completion-gate.md",
+      "sha256": "2f88c2d873dfa85ba7d4543a3725486e54c3449c9e17ed0a6098a6f15dca8ea7"
+    },
+    {
+      "id": "config-model-prompts",
+      "kind": "adapted",
+      "pi": "config/model-prompts.md",
+      "agy": "config/model-prompts.md",
+      "piSha256": "2302734071a47d0f37471503122ba00a697b640f3389dd6c9cbafe0d725bf691",
+      "agySha256": "a7963b5e2523444b8bb9c4954894639f5b4c67d150ae6bfc59e9289eccaced45"
+    },
+    {
+      "id": "config-three-tier-rule",
+      "kind": "independent",
+      "pi": "config/three-tier.md",
+      "agy": "config/orca-worker-rule.md",
+      "reason": "the 3-tier delegation rule is written per platform: the pi text names the pi lead and its task children; the agy text names the agy lead, invoke_subagent and its Orca worker rows (D4, feature three-tier-rule)"
+    },
+    {
+      "id": "config-role-models",
+      "kind": "independent",
+      "pi": "config/xiegent-task.json",
+      "agy": "config/role-models.json",
+      "reason": "pi maps each role to a model and thinking level; agy's invoke_subagent takes only a tier (pro or flash), so its file maps each role to a tier (spec section 5)"
+    },
+    {
+      "id": "shared-git-timeout-cleanup",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/git-timeout-cleanup.ts",
+      "reason": "cleanup after a memory or guard git call killed on its timeout (pi #150 items 1-2, agy #353 and #355, fixed in pi only); xiegent-agy is frozen and keeps its old cleanup"
+    },
+    {
+      "id": "config-models-example",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/models.example.json",
+      "reason": "an example of the pi model provider file that pi reads; agy has no such file"
+    },
+    {
+      "id": "config-role-model-table",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/role-model-table.json",
+      "reason": "the role-to-model table of the orca-xiegent spec section 1, read by pi alone and by Orca workers; agy's config/role-models.json is a different file (role to tier)"
+    },
+    {
+      "id": "config-packages",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/packages.json",
+      "reason": "the pi packages the installer adds with pi's package manager; agy installs through its plugin install"
+    },
+    {
+      "id": "config-xiegent-clarify",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/xiegent-clarify.json",
+      "reason": "settings of the pi xiegent-clarify extension; agy's clarify is a skill with no settings file"
+    },
+    {
+      "id": "config-xiegent-memory",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/xiegent-memory.json",
+      "reason": "settings of the pi xiegent-memory extension (reflection model, recall switch); agy has no file of this name"
+    },
+    {
+      "id": "docs-model-prompts-evidence",
+      "kind": "same",
+      "pi": "docs/model-prompts-evidence.md",
+      "agy": "docs/model-prompts-evidence.md",
+      "sha256": "e922ed04aa42790b4a2c8af3d4c1ac36338d6f9547fedfd313a5c2e36a6be72c"
+    },
+    {
+      "id": "skill-accessibility",
+      "kind": "same",
+      "pi": "skills/accessibility",
+      "agy": "skills/accessibility",
+      "sha256": "08e0f7f0a998fb4b6e4e8676b51238d6f8a7e4b75c500204d7404a7713e621bf"
+    },
+    {
+      "id": "skill-caveman-explore",
+      "kind": "same",
+      "pi": "skills/caveman-explore",
+      "agy": "skills/caveman-explore",
+      "sha256": "6250a5168402eb16c5311ac65aeea55205fd6285def62dd7998e678e30c8ffec"
+    },
+    {
+      "id": "skill-device-qa",
+      "kind": "same",
+      "pi": "skills/device-qa",
+      "agy": "skills/device-qa",
+      "sha256": "41e8dd40dd95c476d0b22ac0d58c826cf933fdd2809b45aa8e08fdc25a82d6bf"
+    },
+    {
+      "id": "skill-diagnosing-bugs",
+      "kind": "same",
+      "pi": "skills/diagnosing-bugs",
+      "agy": "skills/diagnosing-bugs",
+      "sha256": "3d01e48657157f9b1fb0cccd84b95fc64668fb1ea9fd480afa4b4be6d060af4d"
+    },
+    {
+      "id": "skill-focus-lens",
+      "kind": "same",
+      "pi": "skills/focus-lens",
+      "agy": "skills/focus-lens",
+      "sha256": "52efb1ecbde7e7c0ae4d9398d7c3c49737f318668fafcb67192719eee3bd90ac"
+    },
+    {
+      "id": "skill-pr",
+      "kind": "same",
+      "pi": "skills/pr",
+      "agy": "skills/pr",
+      "sha256": "b4ddcada4d7d881bfc74718cb30826dcbe253275ca4e67ef48a0bf24dbbab993"
+    },
+    {
+      "id": "skill-prototype",
+      "kind": "same",
+      "pi": "skills/prototype",
+      "agy": "skills/prototype",
+      "sha256": "0d3658e05dbee43dd0c9780688635e9be884169d13bb7a27d0a8e5091d57b615"
+    },
+    {
+      "id": "skill-source-driven-development",
+      "kind": "same",
+      "pi": "skills/source-driven-development",
+      "agy": "skills/source-driven-development",
+      "sha256": "1d49977426ae7ff058910a5d24dfd77b197ebdbdeeb3611372ae62e8184242af"
+    },
+    {
+      "id": "skill-tdd",
+      "kind": "same",
+      "pi": "skills/tdd",
+      "agy": "skills/tdd",
+      "sha256": "87abef1a18fc762b2507dff75174bf309b97913b489478aa442feb332b5d7c54"
+    },
+    {
+      "id": "skill-to-questionnaire",
+      "kind": "same",
+      "pi": "skills/to-questionnaire",
+      "agy": "skills/to-questionnaire",
+      "sha256": "ce6079febe3d511092b629150beda3cc52bf871251a7f27021080a9aa1609a4d"
+    },
+    {
+      "id": "skill-visualize",
+      "kind": "same",
+      "pi": "skills/visualize",
+      "agy": "skills/visualize",
+      "sha256": "2eaa46965e8d553ff2b696530ec57b416ae3d805e3de76a92527a23dea132fb5"
+    },
+    {
+      "id": "skill-worklog",
+      "kind": "same",
+      "pi": "skills/worklog",
+      "agy": "skills/worklog",
+      "sha256": "7e32da8e0cf24b9c88422314e7a79e0dc236223ce305c6bf3c0cf7e7fbe1bf2f"
+    },
+    {
+      "id": "skill-writing-for-agents",
+      "kind": "same",
+      "pi": "skills/writing-for-agents",
+      "agy": "skills/writing-for-agents",
+      "sha256": "4c8b9243b7813245527b925af808cbfb720fe5e3f2804997f03d5f2c8e79fceb"
+    },
+    {
+      "id": "skill-clarify",
+      "kind": "independent",
+      "pi": "skills/clarify",
+      "agy": "skills/clarify",
+      "reason": "the pi text tells the model to submit `clarify_verdict` and names clarify-gate, which only pi has; the agy text asks for the verdict line as visible text only (xiegent-agy issue 75); the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-delegation-brief",
+      "kind": "independent",
+      "pi": "skills/delegation-brief",
+      "agy": "skills/delegation-brief",
+      "reason": "D21 adapted skill: pi delegates with task_send/subagent_type, agy with invoke_subagent and Orca workers; the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-retro",
+      "kind": "independent",
+      "pi": "skills/retro",
+      "agy": "skills/retro",
+      "reason": "D21 adapted skill: the pi text names /skill:retro and the xiegent-retro extension, the agy text its own hooks; the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-dev-team",
+      "kind": "independent",
+      "pi": "skills/dev-team",
+      "agy": "skills/dev-team",
+      "reason": "D21 adapted skill: the pi text names task and subagent_type, the agy text invoke_subagent and Orca workers; the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-guard-runtime-input-review",
+      "kind": "independent",
+      "pi": "skills/guard-runtime-input-review",
+      "agy": "skills/guard-runtime-input-review",
+      "reason": "D21 adapted skill: the pi text names bg_run, the agy text names hooks/git-safety.mjs, hooks/reads.mjs and PowerShell; the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-xiegent-setup",
+      "kind": "independent",
+      "pi": "skills/xiegent-setup",
+      "agy": "skills/xiegent-setup",
+      "reason": "D21 adapted skill: pi installs through ~/.pi and /reload, agy through its plugin install; each platform has its own text; the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-colab-gpu",
+      "kind": "independent",
+      "pi": "skills/colab-gpu",
+      "agy": "skills/colab-gpu",
+      "reason": "D21 adapted skill: pi has the click/confirm-dialog flow, agy calls its colab_gpu_* MCP tools (F13); the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+    },
+    {
+      "id": "skill-memory",
+      "kind": "platform-only",
+      "platform": "agy",
+      "path": "skills/memory",
+      "reason": "/memory is an extension command in pi (extensions/xiegent-memory/index.ts); on agy the same command is this skill"
+    },
+    {
+      "id": "skill-remember",
+      "kind": "platform-only",
+      "platform": "agy",
+      "path": "skills/remember",
+      "reason": "/remember is an extension command in pi (extensions/xiegent-memory/index.ts); on agy the same command is this skill, saving with the memory MCP tool"
+    },
+    {
+      "id": "skill-skill-drafts",
+      "kind": "platform-only",
+      "platform": "agy",
+      "path": "skills/skill-drafts",
+      "reason": "/skill-drafts is an extension command in pi (extensions/xiegent-memory/skilldraft/index.ts); on agy the same command is this skill, with the user-typed approval hook in hooks/skill-drafts.mjs"
+    },
+    {
+      "id": "role-prompts",
+      "kind": "independent",
+      "pi": "extensions/xiegent-task/agents",
+      "agy": "agents",
+      "reason": "role prompts are written per platform (D8); the lines both must carry are in parity/role-contracts.json, held by tests/role-contracts.test.mjs (pi) and tests/agy-role-contracts.test.mjs (agy)"
+    },
+    {
+      "id": "scripts-parity-check",
+      "kind": "same",
+      "pi": "scripts/parity-check.mjs",
+      "agy": "scripts/parity-check.mjs",
+      "sha256": "309443471048a9744867639ca9790adb26f50a38325a07453f77a6c475134c0e"
+    },
+    {
+      "id": "tests-parity-check-test",
+      "kind": "same",
+      "pi": "tests/parity-check.test.mjs",
+      "agy": "tests/parity-check.test.mjs",
+      "sha256": "bb507d43ede4cc9a86bc67b29cb62064255b0004ecee84f854da19504b03a68b"
+    },
+    {
+      "id": "tests-parity-skills-test",
+      "kind": "same",
+      "pi": "tests/parity-skills.test.mjs",
+      "agy": "tests/parity-skills.test.mjs",
+      "sha256": "a1bacc35b1e1dcc84026ee0acbc60ad65a32b30dae055b6e7ec7fa0dbff24118"
+    },
+    {
+      "id": "tests-platform-guard-text-test",
+      "kind": "same",
+      "pi": "tests/platform-guard-text.test.mjs",
+      "agy": "tests/platform-guard-text.test.mjs",
+      "sha256": "d5e903ba391286c729934cd7856954648462004bff1206634161065ec4528e49"
+    },
+    {
+      "id": "tests-skill-contracts-test",
+      "kind": "same",
+      "pi": "tests/skill-contracts.test.mjs",
+      "agy": "tests/skill-contracts.test.mjs",
+      "sha256": "5b2ace616a359ea52617786a930337a8b4302ca12be2dafe32b9d38e2224e751"
+    },
+    {
+      "id": "tests-parity-features-test",
+      "kind": "same",
+      "pi": "tests/parity-features.test.mjs",
+      "agy": "tests/parity-features.test.mjs",
+      "sha256": "89122675a1a77282595540038767862ccfb4374aec976afb0d7802fbdf2448bf"
+    },
+    {
+      "id": "tests-guard-corpus-cases",
+      "kind": "same",
+      "pi": "tests/guard-corpus/cases.jsonl",
+      "agy": "tests/guard-corpus/cases.jsonl",
+      "sha256": "514507e2f0732797fb3fba601865d8afc77a1d74d96ee5f9280c71508921b881"
+    },
+    {
+      "id": "scripts-lib-guard-corpus-core",
+      "kind": "same",
+      "pi": "scripts/lib/guard-corpus-core.mjs",
+      "agy": "scripts/lib/guard-corpus-core.mjs",
+      "sha256": "c87499006140cc75fa61e38566387a50a4eb705e448bfc10d6534a597ea9e143"
+    },
+    {
+      "id": "scripts-guard-diff",
+      "kind": "same",
+      "pi": "scripts/guard-diff.mjs",
+      "agy": "scripts/guard-diff.mjs",
+      "sha256": "99be7df7d20b94d112c5159e6a7c78dbf309f0dcafbae41232a81e201ea37ff3"
+    },
+    {
+      "id": "scripts-live-cutover",
+      "kind": "same",
+      "pi": "scripts/live-cutover.mjs",
+      "agy": "scripts/live-cutover.mjs",
+      "sha256": "e57be02719146bdb4b11223646625749914eeefbc79b3b416def6042432e1b0f"
+    },
+    {
+      "id": "tests-live-cutover-test",
+      "kind": "same",
+      "pi": "tests/live-cutover.test.mjs",
+      "agy": "tests/live-cutover.test.mjs",
+      "sha256": "f3868b79c3210665bb468a1e456eaf99d423a302cfc90f2bf00046b99e3bba89"
+    },
+    {
+      "id": "parity-readme",
+      "kind": "same",
+      "pi": "parity/README.md",
+      "agy": "parity/README.md",
+      "sha256": "37d33135d7100685fab761ad5e96026f102b8e893cd40d23a71a3ad859ee08ba"
+    },
+    {
+      "id": "license",
+      "kind": "same",
+      "pi": "LICENSE",
+      "agy": "LICENSE",
+      "sha256": "532a517b1c1c0de5dde575922dd7922784dcc5f5e8b646237b6c44fe04f57d1c"
+    },
+    {
+      "id": "shared-followup-claim",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/followup-claim.ts",
+      "reason": "the claim that lets replycheck and continue send one follow-up per settle, shared across pi's separate extension loaders on globalThis; agy has no module of this name and nothing in agy imports one"
+    },
+    {
+      "id": "shared-git-lifecycle",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/git-lifecycle.ts",
+      "reason": "pi's safe reaper and worktree drift core (1,600 lines); agy has a read-only SessionStart notice written as its own code in hooks/lib/git-lifecycle-core.mjs (feature git-lifecycle, X9)"
+    },
+    {
+      "id": "shared-group",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/group.ts",
+      "reason": "loads several sub-extensions as one pi extension; agy has no extensions to group"
+    },
+    {
+      "id": "shared-handoff-state",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/handoff-state.ts",
+      "reason": "handoff state that pi's xiegent-task, bg and handoff extensions share on globalThis; agy has no module of this name and nothing in agy imports one"
+    },
+    {
+      "id": "shared-readonly-state",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/readonly-state.ts",
+      "reason": "the read-only mode flag that pi's guardrails extension publishes for its xiegent-task extension through globalThis; agy has no module of this name"
+    },
+    {
+      "id": "shared-shell-call",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/shell-call.ts",
+      "reason": "how the guards see the pi bg_run tool as a bash command; agy has no bg_run tool (feature background-long-command)"
+    },
+    {
+      "id": "shared-task-mailbox",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/task-mailbox.ts",
+      "reason": "the on-disk mailbox between a pi lead and its background child process; agy has no module of this name and nothing in agy imports one (its lead delegates to Orca workers, feature role-delegation)"
+    },
+    {
+      "id": "shared-wake-state",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/wake-state.ts",
+      "reason": "how many background jobs will wake the pi lead when they finish, shared on globalThis; agy has no module of this name and nothing in agy imports one"
+    }
+  ]
+}

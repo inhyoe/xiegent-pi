@@ -1,0 +1,302 @@
+{
+  "version": 1,
+  "features": {
+    "plan-gate": {
+      "title": "계획 게이트(parallel_plan 전 편집 차단)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/gate/gate.ts", "extensions/xiegent-guard/gate/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/gate.mjs", "hooks/plan-record.mjs", "core/guard/gate/gate.ts", "mcp/server.mjs"] }
+    },
+    "delegation-form-check": {
+      "title": "위임 양식 검사",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/pre-guards.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/delegation.mjs", "core/task/pre-guards.ts"] }
+    },
+    "role-delegation": {
+      "title": "역할별 하위 에이전트 위임",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/index.ts", "config/xiegent-task.json"] },
+      "agy": { "status": "partial", "files": ["hooks/delegation.mjs", "config/role-models.json"], "x": "X7", "todo": "서브에이전트는 pro·flash 등급만 고를 수 있어 정확한 모델이 필요한 일은 Orca 워커로 보낸다" }
+    },
+    "auto-review-loop": {
+      "title": "자동 리뷰 루프",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/auto-review.ts", "extensions/xiegent-task/review-rounds.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/ux.mjs"], "x": "X8", "todo": "훅은 서브에이전트를 직접 띄우지 못해, 리뷰 없이 끝내려 하면 Stop 이어가기로 리드에게 reviewer 호출을 요구한다(P9)" }
+    },
+    "deterministic-checks": {
+      "title": "결정적 검사 실행(checks: PASS/FAIL)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/checks.ts"] },
+      "agy": { "status": "yes", "files": ["mcp/run-checks.mjs", "hooks/run-checks-gate.mjs", "core/task/check-validate.ts"] }
+    },
+    "child-lead-question": {
+      "title": "자식에서 리드로 질문·보고",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/child-comm.ts", "extensions/xiegent-task/ask-timeout.ts"] },
+      "agy": { "status": "yes", "files": ["scripts/lib/role-rules.mjs"] }
+    },
+    "agent-list-view": {
+      "title": "에이전트 목록·전체 화면 보기",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/agent-navigator.ts", "extensions/xiegent-task/session-view.ts"] },
+      "agy": { "status": "substitute", "files": [] }
+    },
+    "running-agent-lines": {
+      "title": "실행 중 에이전트 줄(아래 줄)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/render.ts", "extensions/xiegent-task/index.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/colab-statusline.mjs"], "x": "X11", "todo": "역할·상태만, 고정 아이콘(상태 줄 입력에 모델·id·도구 수가 없다)" }
+    },
+    "three-tier-rule": {
+      "title": "3계층 규칙",
+      "pi": { "status": "yes", "files": ["config/three-tier.md", "extensions/xiegent-ux/three-tier/index.ts"] },
+      "agy": { "status": "yes", "files": ["config/orca-worker-rule.md", "scripts/build.mjs"] }
+    },
+    "orca-worker-guard": {
+      "title": "Orca 워커가 Orca 작업을 띄우거나 넘기지 못하게 하는 위임 가드",
+      "pi": { "status": "yes", "files": ["extensions/shared/orca-delegation.ts", "extensions/shared/orca-worker.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/orca-worker-guard.mjs", "core/shared/orca-delegation.ts", "core/shared/orca-worker.ts"] }
+    },
+    "t2-claude-guard": {
+      "title": "T2 Claude 가드·동기화",
+      "pi": { "status": "n/a", "files": [] },
+      "agy": { "status": "yes", "files": ["hooks/claude-guard.mjs", "scripts/sync-claude.mjs"] }
+    },
+    "completion-gate": {
+      "title": "완료 게이트(실경로·프록시 표)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-review/completion-gate/completion-gate.ts", "config/completion-gate.md"] },
+      "agy": { "status": "yes", "files": ["core/review/completion-gate/completion-gate.ts", "config/completion-gate.md", "hooks/ux.mjs"] }
+    },
+    "replycheck": {
+      "title": "답 형식 교정(replycheck)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-review/replycheck/replycheck.ts"] },
+      "agy": { "status": "yes", "files": ["core/review/replycheck/replycheck.ts", "hooks/ux.mjs"] }
+    },
+    "clarify": {
+      "title": "요청 명확화(clarify)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/clarify/index.ts", "skills/clarify/SKILL.md"] },
+      "agy": { "status": "yes", "files": ["hooks/ux.mjs", "skills/clarify/SKILL.md"] }
+    },
+    "retro": {
+      "title": "지적 뒤 회고(retro), 저장 전 도구 차단",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/retro/index.ts", "extensions/xiegent-memory/retro/retro.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/retro-gate.mjs", "hooks/ux.mjs", "core/memory/retro/retro.ts"] }
+    },
+    "os-notify": {
+      "title": "OS 알림",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/notify/notify.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/notify.mjs", "core/ux/notify/notify.ts"], "todo": "Windows 토스트와 macOS 알림만 보낸다. 토스트를 눌러도 창으로 돌아가는 포커스 실행기는 옮기지 않았고, 터미널이 직접 그리는 OSC 알림은 훅이 터미널에 쓸 수 없어 보내지 못한다" }
+    },
+    "model-notes": {
+      "title": "모델별 주의 문구",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/model-notes/index.ts", "config/model-prompts.md"] },
+      "agy": { "status": "yes", "files": ["hooks/model-notes.mjs", "core/ux/model-notes/index.ts", "config/model-prompts.md"] }
+    },
+    "design-gate": {
+      "title": "디자인 승인 게이트",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/design-gate/gate.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/design-gate.mjs", "core/guard/design-gate/gate.ts"] }
+    },
+    "read-write-guard": {
+      "title": "읽기 강제·덮어쓰기 막기·bash 쓰기 막기",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/reads/bash-guard.ts", "extensions/xiegent-guard/write-guard/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/reads.mjs", "hooks/write-guard.mjs", "core/guard/reads/bash-guard.ts"] }
+    },
+    "live-checkout-guard": {
+      "title": "live 체크아웃 보호",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/guardrails/gate.ts", "extensions/xiegent-guard/guardrails/repo.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/guardrails.mjs", "core/guard/guardrails/gate.ts", "core/guard/guardrails/repo.ts"] }
+    },
+    "guard-toggles": {
+      "title": "읽기 전용 모드·push 전 검증·live 편집 허용(사용자만 치는 문구)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/guardrails/index.ts", "extensions/xiegent-guard/guardrails/verify.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/guardrails.mjs", "hooks/lib/guard-toggles.mjs", "hooks/lib/push-verify.mjs", "core/guard/guardrails/verify.ts"], "todo": "agy 화면이 모르는 슬래시 명령(/readonly 등)을 훅에 넘기는지는 확인하지 못했다(스펙 14장 미확인). 평문 \"읽기만 해\"·\"수정해도 돼\"는 같은 동작이지만 /skip-verify-once는 슬래시뿐이다" }
+    },
+    "git-safety": {
+      "title": "git 안전(force push·amend·별칭 우회·병합 버킷)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/gate/gate.ts", "extensions/xiegent-guard/guardrails/gate.ts", "extensions/shared/git-invocation.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/git-safety.mjs", "hooks/check-pr-buckets.mjs", "core/shared/git-invocation.ts"] }
+    },
+    "git-noninteractive-env": {
+      "title": "git 비대화 환경변수(GIT_EDITOR 등)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/noninteractive/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/git-env.mjs"], "todo": "환경변수 대신 PreToolUse가 명령에 git -c 인자를 끼워 넣는다. 그 덮어쓰기가 Windows 셸에서 실제로 먹는지 실제 agy 창에서 확인한 기록이 이 저장소에 없다(스펙 14장 미확인)" }
+    },
+    "background-long-command": {
+      "title": "긴 명령 백그라운드",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/bg/index.ts", "extensions/xiegent-guard/longcall/gate.ts"] },
+      "agy": { "status": "substitute", "files": [] }
+    },
+    "rewind": {
+      "title": "턴별 되돌리기(/rewind)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-checkpoint/index.ts"] },
+      "agy": { "status": "substitute", "files": [], "x": "X6", "todo": "agy 기본 /rewind를 쓴다. 편집·생성한 파일만 되돌리는 범위는 같지만(스펙 X6 실측) 대화도 되감고 확인 창 없이 바로 실행하며, agy 1.5.20에서 첫 턴을 고르면 파일이 돌아오지 않는다" }
+    },
+    "structured-compaction": {
+      "title": "구조화 압축·핸드오프",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/handoff/handoff.ts"] },
+      "agy": { "status": "impossible", "files": [], "x": "X1" }
+    },
+    "narration": {
+      "title": "진행 메모(narration) 승격",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/narration.ts"] },
+      "agy": { "status": "impossible", "files": [], "x": "X2" }
+    },
+    "tool-output-masking": {
+      "title": "도구 출력 비밀값 가림",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-review/redact/index.ts", "extensions/shared/redact.ts"] },
+      "agy": { "status": "partial", "files": ["core/shared/redact.ts", "mcp/server.mjs", "mcp/run-checks.mjs", "core/task/web-search.ts", "core/memory/session-search.ts"], "x": "X3", "todo": "가리는 것은 xiegent MCP 중 문서 프록시·웹 검색·세션 검색·run_checks 출력뿐이다(grep·find·ls 같은 나머지 MCP 출력은 가리지 않는다). 일반 도구 출력은 PostToolUse 출력이 {}뿐이라 못 바꾼다" }
+    },
+    "docs-search-untrusted-wrap": {
+      "title": "외부 문서 검색 결과 비신뢰 포장",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/docs-mcp.ts"] },
+      "agy": { "status": "yes", "files": ["mcp/server.mjs", "core/task/web-search.ts", "scripts/build.mjs"] }
+    },
+    "jev-classifier": {
+      "title": "Jev 분류(가벼운 요청 판정·지적 판정)",
+      "pi": { "status": "yes", "files": ["extensions/shared/jev-fallback.ts", "extensions/xiegent-review/jev/difficulty.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/lib/jev.mjs", "hooks/gate.mjs", "hooks/warden.mjs", "core/shared/jev-fallback.ts", "core/review/jev/difficulty.ts"], "todo": "Jev는 계획 게이트의 가벼운 요청·별개 작업 판정과 warden에만 쓴다. retro가 지적인지 가리는 판정은 Jev 없이 키워드로만 한다(hooks/ux.mjs가 retro의 jevVerdict를 부르지 않는다)" }
+    },
+    "warden": {
+      "title": "warden(쓰기를 pi-warden.md 규칙과 대조)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-review/warden/rules.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/warden.mjs", "core/review/warden/rules.ts"] }
+    },
+    "continue": {
+      "title": "continue(남은 할 일 이어가기)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-review/continue/continue.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/lib/continue-todos.mjs", "core/review/continue/continue.ts"], "x": "X12", "todo": "기본 모드는 구조화된 할 일 상태를 남기지 않아 task.md 체크리스트만 읽는다(P14)" }
+    },
+    "skilldraft": {
+      "title": "skilldraft(스킬 초안)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/skilldraft/draft.ts"] },
+      "agy": { "status": "yes", "files": ["mcp/skill-draft.mjs", "hooks/skill-drafts.mjs", "core/memory/skilldraft/draft.ts"] }
+    },
+    "git-lifecycle": {
+      "title": "git-lifecycle(worktree 드리프트·목록·정리)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/git-lifecycle/index.ts", "extensions/shared/git-lifecycle.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/git-lifecycle.mjs"], "x": "X9", "todo": "드리프트와 병합된 worktree 목록만 알린다. 세션 끝 이벤트가 없어 정리는 하지 않는다(P16)" }
+    },
+    "stall-notice": {
+      "title": "정체 알림(5분 넘게 도는 자식)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-task/stall.ts"] },
+      "agy": { "status": "partial", "files": ["hooks/stall-notice.mjs"], "x": "X10", "todo": "리드가 다음 모델 호출을 할 때만 알린다. 쉬는 리드는 깨우지 못한다(P17)" }
+    },
+    "memory-rules-injection": {
+      "title": "기억 규칙 주입(세션마다 최신, 노트는 memory-recall이 고른다)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/memory-pull.mjs"] }
+    },
+    "memory-tools": {
+      "title": "memory·session_search 도구",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/index.ts", "extensions/xiegent-memory/session-search.ts"] },
+      "agy": { "status": "yes", "files": ["mcp/server.mjs", "core/memory/store.ts", "core/memory/session-search.ts"] }
+    },
+    "memory-recall": {
+      "title": "기억 회상",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/recall.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/memory-recall.mjs", "core/memory/bm25.ts"] }
+    },
+    "memory-reflection": {
+      "title": "기억 반성·정리",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/reflect.ts", "extensions/xiegent-memory/reflect-run.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/reflect-start.mjs", "hooks/reflect-run.mjs", "core/memory/reflect.ts", "core/memory/reflect-run.ts"] }
+    },
+    "memory-change-notice": {
+      "title": "반성·정리가 기억을 바꾸면 다음 턴에 한 줄 알림(변경당 한 번, Orca 워커 제외)과 마지막 변경 보기",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/change-notice.ts", "extensions/xiegent-memory/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/memory-notice.mjs", "hooks/lib/memory-notice.mjs", "hooks/lib/memory-change.mjs"] }
+    },
+    "memory-consent": {
+      "title": "기억 동의 확인(근거 없는 사용자 동의 문구 고침)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/consent.ts"] },
+      "agy": { "status": "yes", "files": ["core/memory/consent.ts", "hooks/lib/memory-consent.mjs"] }
+    },
+    "memory-sync": {
+      "title": "기억 저장소 pull/push와 원격 가드",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/sync-push.ts", "extensions/xiegent-memory/remote-guard.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/lib/memory-push.mjs", "core/memory/sync-push.ts", "core/memory/remote-guard.ts"] }
+    },
+    "worklog": {
+      "title": "worklog 자동 기록",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-memory/worklog.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/worklog.mjs", "hooks/lib/worklog-turn.mjs"] }
+    },
+    "visual-search-code-index": {
+      "title": "HTML 시각 출력·웹 검색 3종·codegraph·csearch",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/visual/index.ts", "extensions/xiegent-task/web-search.ts", "extensions/xiegent-task/codegraph-mcp.ts", "extensions/xiegent-task/csearch-mcp.ts"] },
+      "agy": { "status": "yes", "files": ["mcp/server.mjs", "core/task/web-search.ts", "core/task/codegraph-mcp.ts", "core/task/csearch-mcp.ts", "hooks/index-sync.mjs"] }
+    },
+    "gpu-status-line": {
+      "title": "GPU 상태 아래 줄",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/colab-status/index.ts", "extensions/shared/colab-client.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/colab-statusline.mjs", "core/shared/colab-client.ts"] }
+    },
+    "gpu-first-answer-banner": {
+      "title": "GPU 첫 답 배너",
+      "pi": { "status": "none", "files": [], "todo": "상태 줄이 늘 보이므로 두지 않는다(D11)" },
+      "agy": { "status": "yes", "files": ["hooks/colab-status.mjs"] }
+    },
+    "gpu-turn-on": {
+      "title": "GPU 켜기(사용자 확인 뒤)",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/colab-status/index.ts"] },
+      "agy": { "status": "yes", "files": ["hooks/colab-command.mjs", "scripts/colab-gpu-ctl.mjs", "scripts/colab-tray.mjs"], "x": "X5", "todo": "상태 줄을 눌러 켜는 길은 없다(상태 줄에 클릭 API가 없음). /colab-gpu(에이전트 턴 없이)와 Windows 트레이로 켠다" }
+    },
+    "plan-step-ui": {
+      "title": "계획·단계 UI",
+      "pi": { "status": "substitute", "files": [] },
+      "agy": { "status": "substitute", "files": [] }
+    },
+    "skills": {
+      "title": "스킬(본문이 플랫폼마다 다른 것은 parity/skill-contracts.json)",
+      "pi": { "status": "yes", "files": ["skills/clarify/SKILL.md", "skills/delegation-brief/SKILL.md", "skills/retro/SKILL.md"] },
+      "agy": { "status": "yes", "files": ["skills/clarify/SKILL.md", "skills/delegation-brief/SKILL.md", "skills/retro/SKILL.md", "skills/memory/SKILL.md", "skills/remember/SKILL.md", "skills/skill-drafts/SKILL.md"] }
+    },
+    "package-sync-reload": {
+      "title": "자동 다시 로드·패키지 동기화·thinking 복원",
+      "pi": { "status": "yes", "files": ["extensions/xiegent-ux/auto-reload/index.ts", "extensions/xiegent-ux/env-sync/index.ts", "extensions/xiegent-ux/thinking-pin/index.ts"] },
+      "agy": { "status": "n/a", "files": [] }
+    }
+  },
+  "commands": {
+    "clarify": {
+      "title": "요청 명확화",
+      "pi": { "name": "/clarify", "files": ["extensions/xiegent-ux/clarify/index.ts"] },
+      "agy": { "name": "/clarify", "files": ["skills/clarify/SKILL.md"] }
+    },
+    "colab-gpu": {
+      "title": "GPU 상태·켜기",
+      "pi": { "name": "/colab-gpu", "files": ["extensions/xiegent-ux/colab-status/index.ts"] },
+      "agy": { "name": "/colab-gpu", "files": ["hooks/colab-command.mjs", "skills/colab-gpu/SKILL.md"] }
+    },
+    "retro": {
+      "title": "회고",
+      "pi": { "name": "/retro", "files": ["extensions/xiegent-ux/skill-commands/index.ts"] },
+      "agy": { "name": "/retro", "files": ["skills/retro/SKILL.md"] }
+    },
+    "guard-toggles": {
+      "title": "읽기 전용·live 편집 허용·검증 한 번 건너뛰기",
+      "pi": { "name": "/readonly, /allow-live-edit, /skip-verify-once", "files": ["extensions/xiegent-guard/guardrails/index.ts"] },
+      "agy": { "name": "/readonly, /allow-live-edit, /skip-verify-once", "files": ["hooks/lib/guard-toggles.mjs", "hooks/guardrails.mjs"] }
+    },
+    "rewind": {
+      "title": "되돌리기",
+      "pi": { "name": "/rewind", "files": ["extensions/xiegent-checkpoint/index.ts"] },
+      "agy": { "name": "/rewind", "files": [] }
+    },
+    "tasks": {
+      "title": "백그라운드 작업 목록",
+      "pi": { "name": "/tasks", "files": ["extensions/xiegent-task/index.ts"] },
+      "agy": { "name": "/tasks", "files": [] }
+    },
+    "memory": {
+      "title": "기억",
+      "pi": { "name": "/memory, /remember, /reflect, /memory-merge", "files": ["extensions/xiegent-memory/index.ts"] },
+      "agy": { "name": "/memory, /remember", "files": ["skills/memory/SKILL.md", "skills/remember/SKILL.md"] }
+    },
+    "skill-drafts": {
+      "title": "스킬 초안",
+      "pi": { "name": "/skill-drafts", "files": ["extensions/xiegent-memory/skilldraft/index.ts"] },
+      "agy": { "name": "/skill-drafts", "files": ["skills/skill-drafts/SKILL.md", "hooks/skill-drafts.mjs"] }
+    },
+    "skill-prefix": {
+      "title": "그 밖의 스킬 호출 이름",
+      "pi": { "name": "/<이름> (확장 명령), /skill:<이름>", "files": ["extensions/xiegent-ux/skill-commands/index.ts"] },
+      "agy": { "name": "/<이름>", "files": [] }
+    }
+  }
+}

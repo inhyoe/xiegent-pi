@@ -1,0 +1,423 @@
+// Auto-review loop driver: round progression, tier decision, review handling, /reload
+// adoption, lead intervention and controller install (the createLoopDriver interface of
+// auto-review.ts), driven entirely with fake tasks/sessions/git/classifiers.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+	AUTO_REVIEW_STATE_KEY,
+	createLoopDriver,
+	createLoopLifecycle,
+	createTreeFingerprintRetry,
+	getAutoReviewState,
+	groupBatch,
+	openLoop,
+} from "../extensions/xiegent-task/auto-review.ts";
+
+const reset = () => {
+	delete globalThis[AUTO_REVIEW_STATE_KEY];
+};
+const flush = async () => {
+	for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+const FP_A = "a".repeat(40);
+const FP_B = "b".repeat(40);
+const usage = (tok = 10, cost = 0.01) => ({ input: tok, output: 0, cacheRead: 0, cacheWrite: 0, cost, turns: 1, toolCalls: 0, genMs: 0, dups: 0 });
+const fields = (implId) => ({
+	implId,
+	implTarget: "agent:backend",
+	cwd: "/repo",
+	cwdReal: "/repo",
+	worktree: undefined,
+	effectiveContract: "contract",
+	allowedFiles: ["a.ts"],
+	scope: undefined,
+	checks: undefined,
+	startFingerprint: FP_A,
+	routeClassified: false,
+	routeDecision: null,
+	implResumeKey: `${implId}@12345678`,
+	implSpec: undefined,
+});
+const lightDecision = { thinking: "low", tier: "mechanical", confidence: 0.9, risky: false, tierProbs: { mechanical: 0.8, ordinary: 0.1, hard: 0.1 }, hardReported: true, log: "" };
+
+function makeWorld(opts = {}) {
+	reset();
+	const now = 1_000_000;
+	const timers = [];
+	const setTimer = (fn, ms) => {
+		const t = { fn, ms, cleared: false };
+		timers.push(t);
+		return t;
+	};
+	const clearTimer = (h) => {
+		if (h && typeof h === "object") h.cleared = true;
+	};
+
+	const taskMap = new Map();
+	const makeTask = (id, over = {}) => {
+		const t = {
+			id,
+			state: {
+				label: `task ${id}`,
+				target: "agent:backend",
+				status: "completed",
+				output: "impl output",
+				usage: usage(),
+				cwd: "/repo",
+				...over.state,
+			},
+			controller: new AbortController(),
+			finish() {},
+			delivered: false,
+			run: 0,
+			checksCollected: 0,
+			checksResult: { status: "pass", commands: [] },
+			...over.task,
+		};
+		taskMap.set(id, t);
+		return t;
+	};
+	const calls = { checks: 0, abortChecks: [], impl: [], rev: [], difficulty: 0, jev: 0, fingerprint: 0 };
+	const tasks = {
+		get: (id) => taskMap.get(id),
+		abortChecksStage: (t) => {
+			calls.abortChecks.push(t.id);
+		},
+		collectMeta: async () => {},
+		finishDelivery: () => true,
+		runChecksStage: async (t) => {
+			calls.checks += 1;
+			if (opts.onRunChecks) opts.onRunChecks(t, calls.checks);
+			else t.checksResult = { status: "pass", commands: [] };
+		},
+	};
+	const sessions = new Map();
+	const makeSession = (id, over = {}) => {
+		const s = {
+			askLeadActive: false,
+			alive: true,
+			idle: true,
+			aborted: 0,
+			abortRun() {
+				this.aborted += 1;
+			},
+			close() {},
+			killTree() {},
+			releaseIdle() {},
+			...over,
+		};
+		sessions.set(id, s);
+		return s;
+	};
+	const idleCloser = { closed() {}, resume() {} };
+	const lifecycle = createLoopLifecycle({ tasks, sessions: () => sessions, idleCloser, now: () => now, setTimer, clearTimer });
+	lifecycle.claimOwnership();
+
+	const revOutputs = [...(opts.revOutputs ?? [])];
+	const jevChoices = [...(opts.jevChoices ?? [])];
+	const driver = createLoopDriver({
+		lifecycle,
+		tasks,
+		sessions: () => sessions,
+		now: () => now,
+		sendToImplementer: async (loop, prompt) => {
+			calls.impl.push(prompt);
+			if (opts.onSendImpl) return opts.onSendImpl(loop, prompt, taskMap);
+			// End the drive loop at its next iteration instead of running another round.
+			const t = taskMap.get(loop.implId);
+			if (t) t.state.status = "cancelled";
+			return "ok";
+		},
+		sendToReviewer: async (loop, prompt) => {
+			calls.rev.push(prompt);
+			if (!loop.revId) loop.revId = "t-rev";
+			const rev = taskMap.get(loop.revId) ?? makeTask(loop.revId);
+			rev.state.status = "completed";
+			rev.state.output = revOutputs.length ? revOutputs.shift() : "PASS\na.ts:1 evidence";
+			rev.state.usage = usage();
+			return true;
+		},
+		git: {
+			computeTreeFingerprintRetry:
+				opts.fingerprint ??
+				(async () => {
+					calls.fingerprint += 1;
+					return FP_A;
+				}),
+			runGitSummary: async () => "## main",
+			diffTreeNames: opts.diffTreeNames ?? (async () => "a.ts\n"),
+			diffTreeNumstat: async () => "1\t1\ta.ts\n",
+		},
+		classifiers: {
+			classifyJev: async () => {
+				calls.jev += 1;
+				const choice = jevChoices.length ? jevChoices.shift() : "pass_with_evidence";
+				return { answers: { verdict: { choice, confidence: 1 }, grounded: { probability: 1 } } };
+			},
+			hasTestClassifyJev: true,
+			classifyDifficulty: async (...args) => {
+				calls.difficulty += 1;
+				return opts.classifyDifficulty ? opts.classifyDifficulty(...args) : null;
+			},
+			getRegistry: () => ({}),
+		},
+	});
+	return { driver, lifecycle, tasks, taskMap, makeTask, sessions, makeSession, calls, now };
+}
+
+test("createTreeFingerprintRetry: one retry recovers, a second failure resolves unknown", async () => {
+	let n = 0;
+	const flaky = createTreeFingerprintRetry(async () => {
+		n += 1;
+		if (n === 1) throw new Error("git boom");
+		return FP_A;
+	});
+	assert.equal(await flaky("/repo"), FP_A);
+	assert.equal(n, 2, "a throw is retried exactly once");
+
+	n = 0;
+	const unknownFirst = createTreeFingerprintRetry(async () => {
+		n += 1;
+		return n === 1 ? "unknown" : FP_B;
+	});
+	assert.equal(await unknownFirst("/repo"), FP_B);
+	assert.equal(n, 2, "an unknown result is retried exactly once");
+
+	n = 0;
+	const alwaysBad = createTreeFingerprintRetry(async () => {
+		n += 1;
+		if (n === 1) return "unknown";
+		throw new Error("still boom");
+	});
+	assert.equal(await alwaysBad("/repo"), "unknown", "never rejects");
+	assert.equal(n, 2, "no third attempt");
+
+	n = 0;
+	const good = createTreeFingerprintRetry(async () => {
+		n += 1;
+		return FP_A;
+	});
+	assert.equal(await good("/repo"), FP_A);
+	assert.equal(n, 1, "a known fingerprint is not recomputed");
+});
+
+test("tier decision: a generation change during the fingerprint await stops the drive", async () => {
+	let loop;
+	const w = makeWorld({
+		fingerprint: async () => {
+			loop.gen += 1; // an intervention lands while the tier decision waits
+			return FP_B;
+		},
+	});
+	w.makeTask("t1", { task: { checks: ["npm test"] } });
+	loop = openLoop(fields("t1"), w.now);
+	await w.driver.drive(loop, loop.gen, "after-checks");
+	assert.equal(loop.tierDecided, true, "tierDecided is set before the first await");
+	assert.equal(loop.outcome, undefined, "no finalize after going stale");
+	assert.equal(w.calls.checks, 0, "checks never run");
+	assert.equal(w.calls.rev.length, 0, "the reviewer is never sent");
+});
+
+test("tier decision: stale during classifyDifficulty, and a later drive does not decide again", async () => {
+	let loop;
+	let fingerprints = 0;
+	const w = makeWorld({
+		fingerprint: async () => {
+			fingerprints += 1;
+			return FP_B;
+		},
+		classifyDifficulty: async () => {
+			loop.gen += 1; // ownership/generation moves on while Jev answers
+			return lightDecision;
+		},
+	});
+	w.makeTask("t1", { task: { checks: ["npm test"] } });
+	loop = openLoop(fields("t1"), w.now);
+	await w.driver.drive(loop, loop.gen, "after-checks");
+	assert.equal(loop.tierDecided, true);
+	assert.equal(loop.checksOnly, undefined, "the provisional tier-1 finish is not stashed after going stale");
+	assert.equal(loop.outcome, undefined);
+	assert.equal(w.calls.difficulty, 1);
+
+	// A re-drive at the new generation keeps the tier-2 flow: checks, fingerprint, review, PASS.
+	loop.revId = "t-rev";
+	w.makeTask("t-rev");
+	await w.driver.drive(loop, loop.gen, "after-checks");
+	assert.equal(w.calls.difficulty, 1, "the tier is decided once per loop");
+	assert.equal(loop.phase, "done");
+	assert.equal(loop.outcome.status, "pass");
+	assert.ok(fingerprints >= 2);
+});
+
+test("tree changed after PASS: first change re-checks and re-reviews, second escalates", async () => {
+	const fps = [FP_B, FP_B];
+	const w = makeWorld({ fingerprint: async () => fps.shift() ?? FP_B, revOutputs: ["PASS\na.ts:2 still fine"] });
+	w.makeTask("t1", { task: { checks: ["npm test"] } });
+	w.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "reviewing";
+	loop.revId = "t-rev";
+	loop.treeFingerprint = FP_A;
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(loop.relookUsed, true);
+	assert.equal(w.calls.checks, 1, "checks re-run before the relook");
+	assert.equal(w.calls.rev.length, 1);
+	assert.match(w.calls.rev[0], /working tree changed during review/i);
+	assert.equal(loop.treeFingerprint, FP_B);
+	assert.equal(loop.outcome.status, "pass", "a clean relook still passes");
+
+	const w2 = makeWorld({ fingerprint: async () => "unknown" });
+	w2.makeTask("t1");
+	w2.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
+	const loop2 = openLoop(fields("t1"), w2.now);
+	loop2.tierDecided = true;
+	loop2.phase = "reviewing";
+	loop2.revId = "t-rev";
+	loop2.treeFingerprint = FP_A;
+	loop2.relookUsed = true;
+	await w2.driver.drive(loop2, loop2.gen, "after-review");
+	assert.deepEqual([loop2.outcome.status, loop2.outcome.reason], ["escalated", "tree-changed"]);
+	assert.equal(w2.calls.rev.length, 0, "no second relook is sent");
+});
+
+test("invalid verdict: one format retry, then invalid-verdict escalation", async () => {
+	const w = makeWorld({ revOutputs: ["still not a verdict"] });
+	w.makeTask("t1");
+	w.makeTask("t-rev", { state: { output: "no verdict here" } });
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "reviewing";
+	loop.revId = "t-rev";
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(loop.verdictRetryUsed, true);
+	assert.equal(w.calls.rev.length, 1, "exactly one retry is sent");
+	assert.match(w.calls.rev[0], /did not start with PASS or FAIL/);
+	assert.deepEqual([loop.outcome.status, loop.outcome.reason], ["escalated", "invalid-verdict"]);
+});
+
+test("Jev fail on a PASS verdict counts as invalid and takes the retry path", async () => {
+	const w = makeWorld({ jevChoices: ["fail", "pass_with_evidence"], revOutputs: ["PASS\na.ts:9 evidence"] });
+	w.makeTask("t1");
+	w.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "reviewing";
+	loop.revId = "t-rev";
+	loop.treeFingerprint = FP_A; // the fake fingerprint returns FP_A: the tree did not move
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(loop.verdictRetryUsed, true);
+	assert.match(w.calls.rev[0], /did not start with PASS or FAIL/);
+	assert.equal(loop.outcome.status, "pass", "the retried PASS with Jev evidence passes");
+});
+
+test("intervene: a batched loop waiting its turn stores the (remapped) prompt and aborts checks + reviewer", async () => {
+	const repoRoot = process.platform === "win32" ? "C:/repo" : "/repo";
+	const wtPath = process.platform === "win32" ? "C:/wt/t1" : "/wt/t1";
+	const w = makeWorld();
+	w.driver.installController();
+	assert.equal(typeof getAutoReviewState().controller.intervene, "function", "installController wires the shared controller");
+	w.makeTask("t1");
+	w.makeTask("t2");
+	w.makeTask("t-rev", { state: { status: "running" } });
+	const revSess = w.makeSession("t-rev");
+	const first = openLoop(fields("t2"), w.now);
+	const loop = openLoop({ ...fields("t1"), worktree: { repoRoot, path: wtPath, branch: "b", base: "x", cwd: wtPath } }, w.now);
+	loop.revId = "t-rev";
+	groupBatch([first, loop]);
+	const batch = getAutoReviewState().batches.get(loop.batchId);
+	batch.activeImplId = "t2";
+	batch.barrierLifted = true;
+	first.batchArrived = true;
+
+	assert.equal(w.driver.intervene("t1", `look at ${repoRoot}/a.ts again`), true);
+	assert.equal(w.calls.impl.length, 0, "not its turn: nothing is sent to the implementer yet");
+	assert.equal(loop.phase, "waiting-batch");
+	assert.match(loop.intervenedPrompt, new RegExp(wtPath.replace(/\//g, "[/\\\\]")), "the prompt is remapped into the worktree");
+	assert.ok(!loop.intervenedPrompt.includes(`${repoRoot}/a.ts`), "the shared-tree path is gone");
+	assert.deepEqual(w.calls.abortChecks, ["t1"], "running checks are aborted");
+	assert.equal(revSess.aborted, 1, "the hidden reviewer run is aborted");
+
+	// Finishing the active member releases the batch turn to this loop.
+	await w.lifecycle.finalize(first, { status: "blocked", round: 1 });
+	await flush();
+	assert.equal(w.calls.impl.length, 1, "the stored prompt is sent once its turn comes");
+	assert.equal(w.calls.impl[0], loop.leadAdditions[0]);
+});
+
+test("resumeAdopted: finalizing loops resume finalization to done", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	const loop = openLoop(fields("t1"), w.now);
+	loop.gen += 1;
+	loop.phase = "finalizing";
+	loop.finalizing = { outcome: { status: "blocked", round: 1 }, retryCount: 0, retryPending: false };
+	await w.driver.resumeAdopted(loop);
+	assert.equal(loop.phase, "done");
+});
+
+test("resumeAdopted: checks loops continue through review to PASS", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	w.makeTask("t-rev");
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "checks";
+	loop.revId = "t-rev";
+	await w.driver.resumeAdopted(loop);
+	assert.equal(w.calls.rev.length, 1, "a fresh review stage starts");
+	assert.equal(loop.outcome.status, "pass");
+	assert.equal(loop.phase, "done");
+});
+
+test("resumeAdopted: reviewing loops handle the finished review without resending it", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	w.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "reviewing";
+	loop.revId = "t-rev";
+	loop.treeFingerprint = FP_A;
+	await w.driver.resumeAdopted(loop);
+	assert.equal(w.calls.rev.length, 0, "the running review is adopted, not restarted");
+	assert.equal(loop.outcome.status, "pass");
+});
+
+test("resumeAdopted: waiting-batch loops take their turn, then review", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	w.makeTask("t2");
+	w.makeTask("t-rev");
+	const doneFirst = openLoop(fields("t2"), w.now);
+	const loop = openLoop(fields("t1"), w.now);
+	groupBatch([doneFirst, loop]);
+	doneFirst.phase = "done";
+	loop.tierDecided = true;
+	loop.phase = "waiting-batch";
+	loop.batchArrived = true;
+	loop.revId = "t-rev";
+	loop.treeFingerprint = FP_A;
+	await w.driver.resumeAdopted(loop);
+	// Proceeding past the batch wait at all proves the turn was taken; finalization
+	// releases it again, so activeImplId is clear by the time resumeAdopted returns.
+	assert.equal(w.calls.rev.length, 1);
+	assert.equal(loop.outcome.status, "pass");
+});
+
+test("resumeAdopted: a waiting-batch loop with a stored intervention sends it first", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	w.makeTask("t2");
+	const doneFirst = openLoop(fields("t2"), w.now);
+	const loop = openLoop(fields("t1"), w.now);
+	groupBatch([doneFirst, loop]);
+	doneFirst.phase = "done";
+	loop.phase = "waiting-batch";
+	loop.batchArrived = true;
+	loop.intervenedPrompt = "lead says redo it";
+	await w.driver.resumeAdopted(loop);
+	assert.deepEqual(w.calls.impl, ["lead says redo it"]);
+	assert.equal(loop.intervenedPrompt, undefined, "the stored prompt is consumed");
+});

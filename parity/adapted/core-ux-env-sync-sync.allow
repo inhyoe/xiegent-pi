@@ -1,0 +1,16 @@
+{
+  "reason": "the folder that env-sync reads is the platform's own state folder",
+  "hunks": [
+    {
+      "pi": [
+        "\tconst agentDir = opts.agentDir ?? (env.PI_CODING_AGENT_DIR?.trim() || path.join(home, \".pi\", \"agent\"));"
+      ],
+      "agy": [
+        "\tconst agentDir = opts.agentDir ?? (env.XIEGENT_STATE_DIR?.trim() || path.join(home, \".xiegent\"));"
+      ],
+      "before": "\tconst home = env.HOME || env.USERPROFILE || os.homedir();",
+      "after": "\tconst repoDir = opts.repoDir ?? DEFAULT_REPO_DIR;",
+      "why": "agent state folder: pi PI_CODING_AGENT_DIR / ~/.pi/agent, agy XIEGENT_STATE_DIR / ~/.xiegent"
+    }
+  ]
+}

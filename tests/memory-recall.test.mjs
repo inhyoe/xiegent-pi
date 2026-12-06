@@ -1,0 +1,544 @@
+// Recall tests: createRecaller(deps, opts) per spec. Fakes only; no store.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createRecaller } from "../extensions/xiegent-memory/recall.ts";
+import { maskMemory } from "../extensions/xiegent-memory/screen.ts";
+
+function deferred() {
+	let resolve;
+	let reject;
+	const promise = new Promise((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+async function waitFor(fn, timeout = 2000) {
+	const t0 = Date.now();
+	for (;;) {
+		if (fn()) return;
+		if (Date.now() - t0 > timeout) throw new Error("waitFor timed out");
+		await new Promise((r) => setTimeout(r, 5));
+	}
+}
+
+function makeFake(overrides = {}) {
+	let now = overrides.now ?? 0;
+	const calls = { listNotes: 0, rank: [], judge: [], notify: [] };
+	const deps = {
+		listNotes() {
+			calls.listNotes += 1;
+			if (overrides.listNotes) return overrides.listNotes();
+			return overrides.notes ?? [];
+		},
+		rank(docs, query, k) {
+			calls.rank.push({ docs, query, k });
+			if (overrides.rank) return overrides.rank(docs, query, k);
+			return [];
+		},
+		async judge(note, context, signal) {
+			calls.judge.push({ note, context, signal });
+			if (overrides.judge) return overrides.judge(note, context, signal);
+			return 0;
+		},
+		notify(lines) {
+			calls.notify.push([...lines]);
+			if (overrides.notify) return overrides.notify(lines);
+		},
+		mask: overrides.mask ?? ((t) => t),
+		now: () => now,
+	};
+	return {
+		deps,
+		calls,
+		setNow(v) {
+			now = v;
+		},
+		advance(ms) {
+			now += ms;
+		},
+		getNow() {
+			return now;
+		},
+	};
+}
+
+const note = (name, description, body, scope = "global") => ({ scope, name, description, body });
+const idOf = (n) => `${n.scope}/notes/${n.name}`;
+
+test("prompt query notifies with line format and exact context string", async () => {
+	const n = note("a.md", "Use vitest", "Run tests with vitest.");
+	const fake = makeFake({
+		notes: [n],
+		rank: () => [{ id: "global/notes/a.md", score: 5 }],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	assert.equal(r.disabled, false);
+	await r.onPrompt("how to test?");
+	assert.equal(fake.calls.listNotes, 1);
+	assert.equal(fake.calls.rank.length, 1);
+	assert.deepEqual(fake.calls.rank[0].docs, [{ id: "global/notes/a.md", text: "Use vitest\nRun tests with vitest." }]);
+	assert.equal(fake.calls.rank[0].query, "how to test?");
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.judge[0].context, "user prompt: how to test?\nrecent calls:\n(none)");
+	assert.deepEqual(fake.calls.notify, [["recalled memory: Use vitest (global/notes/a.md)"]]);
+});
+
+test("threshold boundary: p equal to threshold is announced, below is not", async () => {
+	const a = note("a.md", "Alpha", "body a");
+	const b = note("b.md", "Beta", "body b");
+	const fake = makeFake({
+		notes: [a, b],
+		rank: () => [
+			{ id: "global/notes/a.md", score: 2 },
+			{ id: "global/notes/b.md", score: 1 },
+		],
+		judge: (n) => (n.name === "a.md" ? 0.5 : 0.49),
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("q");
+	assert.equal(fake.calls.notify.length, 1);
+	assert.deepEqual(fake.calls.notify[0], ["recalled memory: Alpha (global/notes/a.md)"]);
+});
+
+test("once-per-session judging: second identical prompt calls judge 0 times", async () => {
+	const n = note("a.md", "Use vitest", "body");
+	const fake = makeFake({
+		notes: [n],
+		rank: () => [{ id: "global/notes/a.md", score: 1 }],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("hello");
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.notify.length, 1);
+	await r.onPrompt("hello");
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.rank.length, 2);
+	assert.equal(fake.calls.notify.length, 1);
+});
+
+test("tool filtering: read ignored; edit uses path; write uses path; bash uses first line", async () => {
+	const n = note("a.md", "Desc", "body");
+	const fake = makeFake({ notes: [n], rank: () => [] });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onToolCall("read", { path: "x.ts" });
+	assert.equal(fake.calls.rank.length, 0);
+	await r.onToolCall("edit", { path: "src/a.ts" });
+	assert.equal(fake.calls.rank.length, 1);
+	assert.equal(fake.calls.rank[0].query, "src/a.ts");
+	fake.advance(11_000);
+	await r.onToolCall("write", { path: "out.txt" });
+	assert.equal(fake.calls.rank.length, 2);
+	assert.equal(fake.calls.rank[1].query, "out.txt");
+	fake.advance(11_000);
+	await r.onToolCall("bash", { command: "npm test\nsecond line" });
+	assert.equal(fake.calls.rank.length, 3);
+	assert.equal(fake.calls.rank[2].query, "npm test");
+	await r.onToolCall("edit", {});
+	assert.equal(fake.calls.rank.length, 3);
+	await r.onToolCall("bash", { command: "" });
+	assert.equal(fake.calls.rank.length, 3);
+	await r.onToolCall("bash", {});
+	assert.equal(fake.calls.rank.length, 3);
+	await r.onToolCall("glob", { pattern: "**/*.ts" });
+	assert.equal(fake.calls.rank.length, 3);
+	assert.equal(fake.calls.judge.length, 0);
+	assert.equal(fake.calls.notify.length, 0);
+});
+
+test("throttle: second tool call within 10s ignored, after 10s accepted; prompt not throttled", async () => {
+	const fake = makeFake({ notes: [], rank: () => [] });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	fake.setNow(0);
+	await r.onToolCall("edit", { path: "a.ts" });
+	assert.equal(fake.calls.rank.length, 1);
+	fake.setNow(5_000);
+	await r.onToolCall("edit", { path: "b.ts" });
+	assert.equal(fake.calls.rank.length, 1);
+	fake.setNow(10_000);
+	await r.onToolCall("edit", { path: "c.ts" });
+	assert.equal(fake.calls.rank.length, 2);
+	assert.equal(fake.calls.rank[1].query, "c.ts");
+	// Prompt right after a tool call still queries.
+	await r.onPrompt("hello");
+	assert.equal(fake.calls.rank.length, 3);
+	assert.equal(fake.calls.rank[2].query, "hello");
+});
+
+test("recent-calls lines appear in the judge context", async () => {
+	const a = note("a.md", "DA", "ba");
+	const b = note("b.md", "DB", "bb");
+	const c = note("c.md", "DC", "bc");
+	const d = note("d.md", "DD", "bd");
+	const byQuery = {
+		"src/a.ts": [{ id: idOf(a), score: 3 }],
+		"out.txt": [{ id: idOf(b), score: 3 }],
+		"npm test": [{ id: idOf(c), score: 3 }],
+		hello: [{ id: idOf(d), score: 3 }],
+	};
+	const fake = makeFake({
+		notes: [a, b, c, d],
+		rank: (docs, query) => byQuery[query] ?? [],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	fake.setNow(0);
+	await r.onToolCall("edit", { path: "src/a.ts" });
+	fake.setNow(11_000);
+	await r.onToolCall("write", { path: "out.txt" });
+	fake.setNow(22_000);
+	await r.onToolCall("bash", { command: "npm test\nsecond line" });
+	await r.onPrompt("hello");
+	const last = fake.calls.judge.at(-1);
+	assert.equal(last.context, "user prompt: hello\nrecent calls:\nedit src/a.ts\nwrite out.txt\nbash npm test");
+});
+
+test("only the last 5 tool calls are kept in the context", async () => {
+	const n = note("z.md", "DZ", "bz");
+	const fake = makeFake({
+		notes: [n],
+		rank: (docs, query) => (query === "hello" ? [{ id: idOf(n), score: 1 }] : []),
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	for (let i = 1; i <= 6; i++) {
+		fake.setNow((i - 1) * 11_000);
+		await r.onToolCall("edit", { path: `p${i}.ts` });
+	}
+	await r.onPrompt("hello");
+	const last = fake.calls.judge.at(-1);
+	assert.equal(
+		last.context,
+		"user prompt: hello\nrecent calls:\nedit p2.ts\nedit p3.ts\nedit p4.ts\nedit p5.ts\nedit p6.ts",
+	);
+});
+
+test("perQuery limit: 2 of 3 passing notes in rank order", async () => {
+	const a = note("a.md", "DA", "ba");
+	const b = note("b.md", "DB", "bb");
+	const cc = note("c.md", "DC", "bc");
+	const fake = makeFake({
+		notes: [a, b, cc],
+		rank: () => [
+			{ id: idOf(a), score: 3 },
+			{ id: idOf(b), score: 2 },
+			{ id: idOf(cc), score: 1 },
+		],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("q");
+	assert.equal(fake.calls.notify.length, 1);
+	assert.deepEqual(fake.calls.notify[0], [
+		`recalled memory: DA (${idOf(a)})`,
+		`recalled memory: DB (${idOf(b)})`,
+	]);
+});
+
+test("window limit: 4 in 10 minutes, then allowed again after the window", async () => {
+	const notes = Array.from({ length: 6 }, (_, i) => note(`n${i + 1}.md`, `D${i + 1}`, `b${i + 1}`));
+	const byQuery = Object.fromEntries(notes.map((n, i) => [`q${i + 1}`, [{ id: idOf(n), score: 1 }]]));
+	const fake = makeFake({
+		notes,
+		rank: (docs, query) => byQuery[query] ?? [],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	fake.setNow(0);
+	await r.onPrompt("q1");
+	await r.onPrompt("q2");
+	await r.onPrompt("q3");
+	await r.onPrompt("q4");
+	assert.equal(fake.calls.notify.length, 4);
+	fake.setNow(1_000);
+	await r.onPrompt("q5");
+	assert.equal(fake.calls.notify.length, 4);
+	fake.setNow(600_001);
+	await r.onPrompt("q6");
+	assert.equal(fake.calls.notify.length, 5);
+	assert.deepEqual(fake.calls.notify[4], [`recalled memory: D6 (${idOf(notes[5])})`]);
+});
+
+test("three failures in a row disable recall and later queries call nothing", async () => {
+	const f1 = note("f1.md", "DF1", "b1");
+	const f2 = note("f2.md", "DF2", "b2");
+	const f3 = note("f3.md", "DF3", "b3");
+	const later = note("later.md", "DL", "bl");
+	const byQuery = {
+		f1: [{ id: idOf(f1), score: 1 }],
+		f2: [{ id: idOf(f2), score: 1 }],
+		f3: [{ id: idOf(f3), score: 1 }],
+		later: [{ id: idOf(later), score: 1 }],
+	};
+	const fake = makeFake({
+		notes: [f1, f2, f3, later],
+		rank: (docs, query) => byQuery[query] ?? [],
+		judge: (n) => {
+			if (n.name === "f1.md") return undefined;
+			if (n.name === "f2.md") throw new Error("judge boom");
+			if (n.name === "f3.md") return 1.5;
+			return 0.9;
+		},
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("f1");
+	assert.equal(r.disabled, false);
+	await r.onPrompt("f2");
+	assert.equal(r.disabled, false);
+	await r.onPrompt("f3");
+	assert.equal(r.disabled, true);
+	assert.equal(fake.calls.notify.length, 0);
+	const rankBefore = fake.calls.rank.length;
+	const judgeBefore = fake.calls.judge.length;
+	const listBefore = fake.calls.listNotes;
+	const notifyBefore = fake.calls.notify.length;
+	await r.onPrompt("later");
+	await r.onToolCall("edit", { path: "x.ts" });
+	assert.equal(fake.calls.rank.length, rankBefore);
+	assert.equal(fake.calls.judge.length, judgeBefore);
+	assert.equal(fake.calls.listNotes, listBefore);
+	assert.equal(fake.calls.notify.length, notifyBefore);
+});
+
+test("a valid result between failures resets the consecutive counter", async () => {
+	const mk = (i) => note(`g${i}.md`, `DG${i}`, `b${i}`);
+	const notes = [1, 2, 3, 4, 5].map(mk);
+	const byQuery = Object.fromEntries(notes.map((n, i) => [`g${i + 1}`, [{ id: idOf(n), score: 1 }]]));
+	const fake = makeFake({
+		notes,
+		rank: (docs, query) => byQuery[query] ?? [],
+		judge: (n) => {
+			if (n.name === "g1.md") return undefined;
+			if (n.name === "g2.md") return 0.9;
+			if (n.name === "g3.md") return undefined;
+			if (n.name === "g4.md") return undefined;
+			return 0.9;
+		},
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("g1");
+	await r.onPrompt("g2");
+	await r.onPrompt("g3");
+	await r.onPrompt("g4");
+	assert.equal(r.disabled, false);
+	assert.equal(fake.calls.notify.length, 1);
+	await r.onPrompt("g5");
+	assert.equal(r.disabled, false);
+	assert.equal(fake.calls.rank.length, 5);
+	assert.equal(fake.calls.notify.length, 2);
+});
+
+test("results are still announced even when its failures disable recall", async () => {
+	const a = note("a.md", "DA", "ba");
+	const b = note("b.md", "DB", "bb");
+	const fake = makeFake({
+		notes: [a, b],
+		rank: () => [
+			{ id: idOf(a), score: 2 },
+			{ id: idOf(b), score: 1 },
+		],
+		judge: (n) => (n.name === "a.md" ? 0.9 : undefined),
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5, maxFailures: 1 });
+	await r.onPrompt("q");
+	assert.equal(r.disabled, true);
+	assert.equal(fake.calls.notify.length, 1);
+	assert.deepEqual(fake.calls.notify[0], [`recalled memory: DA (${idOf(a)})`]);
+});
+
+test("all candidates of one query share the same AbortSignal", async () => {
+	const a = note("a.md", "DA", "ba");
+	const b = note("b.md", "DB", "bb");
+	const fake = makeFake({
+		notes: [a, b],
+		rank: () => [
+			{ id: idOf(a), score: 2 },
+			{ id: idOf(b), score: 1 },
+		],
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("q");
+	assert.equal(fake.calls.judge.length, 2);
+	assert.ok(fake.calls.judge[0].signal instanceof AbortSignal);
+	assert.equal(fake.calls.judge[0].signal, fake.calls.judge[1].signal);
+});
+
+test("concurrent queries do not judge a note that is already being judged", async () => {
+	const n = note("a.md", "DA", "ba");
+	const gate = deferred();
+	const fake = makeFake({
+		notes: [n],
+		rank: () => [{ id: idOf(n), score: 1 }],
+		judge: () => gate.promise,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const p1 = r.onPrompt("q1");
+	const p2 = r.onPrompt("q2");
+	await waitFor(() => fake.calls.judge.length >= 1);
+	await new Promise((res) => setTimeout(res, 20));
+	assert.equal(fake.calls.judge.length, 1);
+	gate.resolve(0.9);
+	await p1;
+	await p2;
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.notify.length, 1);
+});
+
+test("shutdown during a pending judge aborts the signal and notifies nothing", async () => {
+	const n = note("a.md", "DA", "ba");
+	const gate = deferred();
+	const fake = makeFake({
+		notes: [n],
+		rank: () => [{ id: idOf(n), score: 1 }],
+		judge: () => gate.promise,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const pending = r.onPrompt("hello");
+	await waitFor(() => fake.calls.judge.length === 1);
+	const signal = fake.calls.judge[0].signal;
+	assert.equal(signal.aborted, false);
+	r.shutdown();
+	assert.equal(signal.aborted, true);
+	gate.resolve(0.9);
+	await pending;
+	assert.equal(fake.calls.notify.length, 0);
+	const rankBefore = fake.calls.rank.length;
+	const listBefore = fake.calls.listNotes;
+	const judgeBefore = fake.calls.judge.length;
+	await r.onPrompt("later");
+	await r.onToolCall("edit", { path: "x.ts" });
+	assert.equal(fake.calls.rank.length, rankBefore);
+	assert.equal(fake.calls.listNotes, listBefore);
+	assert.equal(fake.calls.judge.length, judgeBefore);
+	assert.equal(fake.calls.notify.length, 0);
+});
+
+test("listNotes throwing resolves and does not disable", async () => {
+	const n = note("a.md", "DA", "ba");
+	let shouldThrow = true;
+	const fake = makeFake({
+		rank: () => [{ id: idOf(n), score: 1 }],
+		judge: () => 0.9,
+		listNotes: () => {
+			if (shouldThrow) throw new Error("store gone");
+			return [n];
+		},
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await assert.doesNotReject(r.onPrompt("q1"));
+	assert.equal(r.disabled, false);
+	assert.equal(fake.calls.notify.length, 0);
+	shouldThrow = false;
+	await r.onPrompt("q2");
+	assert.equal(r.disabled, false);
+	assert.equal(fake.calls.notify.length, 1);
+});
+
+test("throws from rank or notify are swallowed and are not judge failures", async () => {
+	const n = note("a.md", "DA", "ba");
+	let rankThrows = true;
+	let notifyThrows = false;
+	const fake = makeFake({
+		notes: [n],
+		rank: () => {
+			if (rankThrows) throw new Error("rank gone");
+			return [{ id: idOf(n), score: 1 }];
+		},
+		judge: () => 0.9,
+		notify: () => {
+			if (notifyThrows) throw new Error("notify gone");
+		},
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await assert.doesNotReject(r.onPrompt("q1"));
+	assert.equal(r.disabled, false);
+	assert.equal(fake.calls.judge.length, 0);
+	rankThrows = false;
+	notifyThrows = true;
+	await assert.doesNotReject(r.onPrompt("q2"));
+	assert.equal(r.disabled, false);
+	notifyThrows = false;
+	await r.onPrompt("q3");
+	assert.equal(r.disabled, false);
+});
+
+test("topK passed to rank is 3 by default", async () => {
+	const fake = makeFake({ notes: [], rank: () => [] });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("hello");
+	assert.equal(fake.calls.rank.length, 1);
+	assert.equal(fake.calls.rank[0].k, 3);
+});
+
+test("empty prompt and missing tool queries call nothing", async () => {
+	const fake = makeFake({ notes: [], rank: () => [] });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("");
+	await r.onPrompt("   ");
+	assert.equal(fake.calls.listNotes, 0);
+	assert.equal(fake.calls.rank.length, 0);
+	assert.equal(fake.calls.judge.length, 0);
+	assert.equal(fake.calls.notify.length, 0);
+});
+
+test("NaN and out-of-range judge values are failures", async () => {
+	const mk = (name) => note(name, `D-${name}`, "b");
+	const n1 = mk("n1.md");
+	const n2 = mk("n2.md");
+	const n3 = mk("n3.md");
+	const byQuery = {
+		q1: [{ id: idOf(n1), score: 1 }],
+		q2: [{ id: idOf(n2), score: 1 }],
+		q3: [{ id: idOf(n3), score: 1 }],
+	};
+	const fake = makeFake({
+		notes: [n1, n2, n3],
+		rank: (docs, query) => byQuery[query] ?? [],
+		judge: (n) => {
+			if (n.name === "n1.md") return NaN;
+			if (n.name === "n2.md") return -0.1;
+			return Infinity;
+		},
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("q1");
+	await r.onPrompt("q2");
+	await r.onPrompt("q3");
+	assert.equal(fake.calls.notify.length, 0);
+	assert.equal(r.disabled, true);
+});
+
+test("a note declined for one query is judged again for another; an announced note is never judged again", async () => {
+	const n = note("a.md", "DA", "ba");
+	const answers = [0.1, 0.9];
+	const fake = makeFake({ notes: [n], rank: () => [{ id: idOf(n), score: 1 }], judge: () => answers.shift() ?? 0.9 });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("README typo");
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.notify.length, 0);
+	await r.onPrompt("README typo"); // same query: the "no" stands
+	assert.equal(fake.calls.judge.length, 1);
+	await r.onPrompt("docker build is slow"); // new query: asked again, now announced
+	assert.equal(fake.calls.judge.length, 2);
+	assert.equal(fake.calls.notify.length, 1);
+	await r.onPrompt("another docker question");
+	assert.equal(fake.calls.judge.length, 2);
+});
+
+test("a bash command is masked whole before its first line is kept: a key split across lines never reaches the judge", async () => {
+	const n = note("a.md", "keys", "pem body");
+	const fake = makeFake({ notes: [n], rank: () => [{ id: idOf(n), score: 1 }], judge: () => 0.1, mask: maskMemory });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const payload = "Q".repeat(600);
+	const command = `printf '%s' '-----BEGIN ${"PRIVATE"} KEY-----${payload}\n-----END ${"PRIVATE"} KEY-----' > k.pem`;
+	await r.onToolCall("bash", { command });
+	assert.equal(fake.calls.rank.length, 1);
+	assert.equal(fake.calls.rank[0].query.includes("QQQQQQQQQQ"), false);
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.judge[0].context.includes("QQQQQQQQQQ"), false);
+	assert.match(fake.calls.judge[0].context, /REDACTED/);
+});

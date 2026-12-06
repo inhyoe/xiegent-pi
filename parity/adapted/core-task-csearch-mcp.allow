@@ -1,0 +1,40 @@
+{
+  "reason": "MCP server settings live in each platform's own files (pi mcp.json, agy mcp_config.json)",
+  "hunks": [
+    {
+      "pi": [
+        "\t\tfiles.push(path.join(opts.agentDir!, \"mcp.json\"));"
+      ],
+      "agy": [
+        "\t\tfiles.push(path.join(opts.agentDir!, \"mcp_config.json\"));"
+      ],
+      "before": "\tif (hasAgentDir) {",
+      "after": "\t} else if (hasCwd || opts.baseEnv || opts.homeDir) {",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\t\tconst resolvedAgentDir = baseEnv.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, \".pi\", \"agent\");",
+        "\t\tfiles.push(path.join(resolvedAgentDir, \"mcp.json\"));"
+      ],
+      "agy": [
+        "\t\tconst resolvedDir = baseEnv.XIEGENT_STATE_DIR?.trim() || path.join(homeDir, \".gemini\", \"config\");",
+        "\t\tfiles.push(path.join(resolvedDir, \"mcp_config.json\"));"
+      ],
+      "before": "\t\tconst homeDir = opts.homeDir ?? os.homedir();",
+      "after": "\t}",
+      "why": "platform MCP config file names and folders"
+    },
+    {
+      "pi": [
+        "\t\tfiles.push(path.join(opts.cwd!, \".pi\", \"mcp.json\"));"
+      ],
+      "agy": [
+        "\t\tfiles.push(path.join(opts.cwd!, \".agents\", \"mcp_config.json\"));"
+      ],
+      "before": "\tif (hasCwd) {",
+      "after": "\t}",
+      "why": "platform MCP config file names and folders"
+    }
+  ]
+}

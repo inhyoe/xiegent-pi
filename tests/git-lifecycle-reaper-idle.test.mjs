@@ -1,0 +1,309 @@
+// #95: the Safe Reaper keeps a worktree another agent may be using. A worktree with recent
+// activity is not a candidate, and a branch with no commit of its own is "not started" (longer
+// idle limit) rather than "merged". Real temp git repositories; the clock and the activity time
+// are injected through options (`now`, `readActivityMs`, `fsOps`), never environment variables,
+// and real activity is aged with utimes (tests/worktree-idle.mjs).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+// Namespace import: on main (before #95) the new exports are absent, and the first test still
+// runs and fails for the real reason (the fresh worktree is reaped) instead of a link error.
+import * as gl from "../extensions/shared/git-lifecycle.ts";
+import { tmpDir } from "./tmp.mjs";
+import { DAY, HOUR, ageWorktree, ageWorktrees } from "./worktree-idle.mjs";
+
+const tmp = tmpDir("xg-git-lifecycle-idle-");
+let seq = 0;
+const HANDOFF = Symbol.for("xiegent.task.handoff");
+
+const norm = (p) => String(p).split("\\").join("/").toLowerCase();
+const hasPath = (list, p) => list.some((x) => norm(x) === norm(p));
+const reasonFor = (report, p) => report.skipped.find((s) => norm(s.target) === norm(p))?.reason;
+const insideOrEqual = (p, dir) => norm(p) === norm(dir) || norm(p).startsWith(`${norm(dir)}/`);
+
+function resetShared() {
+	const st = gl.getGitLifecycleState();
+	st.taskProvider = undefined;
+	st.mergedPrCache = undefined;
+	delete globalThis[HANDOFF];
+}
+
+function git(cwd, ...args) {
+	return execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+}
+
+function branchSha(repo, branch) {
+	try {
+		return git(repo.root, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`);
+	} catch {
+		return undefined;
+	}
+}
+
+function makeRepo() {
+	const dir = path.join(tmp, `repo${++seq}`);
+	fs.mkdirSync(dir, { recursive: true });
+	const root = fs.realpathSync.native(dir);
+	git(root, "init", "-q", "-b", "main");
+	git(root, "config", "user.email", "t@example.com");
+	git(root, "config", "user.name", "t");
+	git(root, "config", "commit.gpgsign", "false");
+	fs.writeFileSync(path.join(root, ".gitignore"), "node_modules/\n");
+	fs.writeFileSync(path.join(root, "readme.txt"), "base\n");
+	git(root, "add", "-A");
+	git(root, "commit", "-q", "-m", "base");
+	const baseSha = git(root, "rev-parse", "HEAD");
+	git(root, "update-ref", "refs/remotes/origin/main", baseSha);
+	return { root, baseSha };
+}
+
+function addWt(repo, name, branch, start = "HEAD") {
+	const wt = path.join(tmp, `wt${++seq}-${name}`);
+	git(repo.root, "worktree", "add", "-q", "-b", branch, wt, start);
+	return fs.realpathSync.native(wt);
+}
+
+/** A worktree whose branch has one commit of its own, already in origin/main (a merged, started branch). */
+function addMergedStartedWt(repo, name, branch) {
+	const wt = addWt(repo, name, branch);
+	fs.writeFileSync(path.join(wt, `${name}.txt`), `${name}\n`);
+	git(wt, "add", "-A");
+	git(wt, "commit", "-q", "-m", `${name} work`);
+	const tip = git(wt, "rev-parse", "HEAD");
+	git(repo.root, "update-ref", "refs/remotes/origin/main", tip);
+	return { wt, tip };
+}
+
+/** gh is offline: merge proof is origin/main ancestry only. */
+const exec = async (bin, args, opts) => {
+	if (bin === "gh") return { code: 1, stdout: "", stderr: "offline", errorCode: "ENOENT" };
+	return gl.defaultExecRunner(bin, args, opts);
+};
+
+const worktreeGitDir = (wt) => git(wt, "rev-parse", "--path-format=absolute", "--git-dir");
+
+test("#95: a clean worktree just cut from main HEAD (no commits) is not reaped", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const wt = addWt(repo, "fresh", "feat/fresh-worker");
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.equal(fs.existsSync(wt), true, `a working agent's fresh folder must survive: ${JSON.stringify(report)}`);
+	assert.equal(branchSha(repo, "feat/fresh-worker"), repo.baseSha);
+	assert.deepEqual(report.reapedWorktrees, []);
+	assert.equal(reasonFor(report, wt), "not-started", JSON.stringify(report.skipped));
+});
+
+test("#95: a merged clean worktree with activity an hour ago is kept (recent-activity)", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const { wt, tip } = addMergedStartedWt(repo, "hour", "feat/hour");
+	ageWorktree(wt, 1 * HOUR);
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.equal(fs.existsSync(wt), true, JSON.stringify(report));
+	assert.equal(branchSha(repo, "feat/hour"), tip);
+	assert.equal(reasonFor(report, wt), "recent-activity", JSON.stringify(report.skipped));
+});
+
+test("#95: a merged clean worktree idle for 25 hours is reaped as before", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const { wt } = addMergedStartedWt(repo, "idle25", "feat/idle25");
+	ageWorktree(wt, 25 * HOUR);
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.equal(fs.existsSync(wt), false, JSON.stringify(report));
+	assert.ok(hasPath(report.reapedWorktrees, wt));
+	assert.equal(branchSha(repo, "feat/idle25"), undefined);
+	assert.ok(report.reapedBranches.includes("feat/idle25"));
+});
+
+test("#95: a never-moved branch is reaped after 8 idle days, kept after 2 (not-started); a started one goes after 2", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const wtOld = addWt(repo, "unstarted8", "feat/unstarted8");
+	const wtYoung = addWt(repo, "unstarted2", "feat/unstarted2");
+	const { wt: wtStarted } = addMergedStartedWt(repo, "started2", "feat/started2");
+	ageWorktree(wtOld, 8 * DAY);
+	ageWorktree(wtYoung, 2 * DAY);
+	ageWorktree(wtStarted, 2 * DAY);
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.equal(fs.existsSync(wtOld), false, JSON.stringify(report));
+	assert.equal(branchSha(repo, "feat/unstarted8"), undefined);
+	assert.equal(fs.existsSync(wtYoung), true, JSON.stringify(report));
+	assert.ok(branchSha(repo, "feat/unstarted2"));
+	assert.equal(reasonFor(report, wtYoung), "not-started", JSON.stringify(report.skipped));
+	assert.equal(fs.existsSync(wtStarted), false, "a started, merged branch only needs the 24h limit");
+});
+
+test("#95 boundary (pure): age equal to the limit is kept, limit + 1 ms is reaped", () => {
+	const T = 1_800_000_000_000;
+	assert.equal(gl.REAP_MIN_IDLE_MS, 24 * HOUR);
+	assert.equal(gl.REAP_UNSTARTED_MIN_IDLE_MS, 7 * DAY);
+	assert.equal(gl.reapIdleVerdict(T + gl.REAP_MIN_IDLE_MS, T, false), "recent-activity");
+	assert.equal(gl.reapIdleVerdict(T + gl.REAP_MIN_IDLE_MS + 1, T, false), "ok");
+	assert.equal(gl.reapIdleVerdict(T + gl.REAP_UNSTARTED_MIN_IDLE_MS, T, true), "not-started");
+	assert.equal(gl.reapIdleVerdict(T + gl.REAP_UNSTARTED_MIN_IDLE_MS + 1, T, true), "ok");
+	// A started branch past 24h but a never-moved one under 7 days.
+	assert.equal(gl.reapIdleVerdict(T + 2 * DAY, T, true), "not-started");
+	// Activity in the future (clock skew) is recent; unknown inputs preserve.
+	assert.equal(gl.reapIdleVerdict(T, T + HOUR, false), "recent-activity");
+	assert.equal(gl.reapIdleVerdict(T, undefined, false), "activity-unreadable");
+	assert.equal(gl.reapIdleVerdict(T, Number.NaN, false), "activity-unreadable");
+	assert.equal(gl.reapIdleVerdict(Number.NaN, T, false), "activity-unreadable");
+	assert.equal(gl.reapIdleVerdict(T, Number.POSITIVE_INFINITY, true), "activity-unreadable");
+});
+
+test("#95 boundary (runSafeReaper): injected now and activity at exactly the limit and limit + 1 ms", async () => {
+	const T = Date.now();
+	for (const [unstarted, limit] of [[false, gl.REAP_MIN_IDLE_MS], [true, gl.REAP_UNSTARTED_MIN_IDLE_MS]]) {
+		for (const [extra, reaped] of [[0, false], [1, true]]) {
+			resetShared();
+			const repo = makeRepo();
+			const name = `b${unstarted ? "u" : "s"}${extra}`;
+			const wt = unstarted ? addWt(repo, name, `feat/${name}`) : addMergedStartedWt(repo, name, `feat/${name}`).wt;
+			const gitDir = worktreeGitDir(wt);
+			const probes = [];
+			const report = await gl.runSafeReaper({
+				cwd: repo.root,
+				exec,
+				now: () => T + limit + extra,
+				readActivityMs: (probe) => {
+					probes.push(probe);
+					return T;
+				},
+			});
+			assert.equal(fs.existsSync(wt), !reaped, `${name}: ${JSON.stringify(report)}`);
+			if (!reaped) assert.equal(reasonFor(report, wt), unstarted ? "not-started" : "recent-activity", JSON.stringify(report.skipped));
+			assert.equal(probes.length, 1);
+			assert.equal(norm(probes[0].path), norm(wt));
+			assert.equal(probes[0].branch, `feat/${name}`);
+			assert.equal(norm(probes[0].gitDir), norm(gitDir));
+		}
+	}
+});
+
+test("#95 fail-closed: unreadable activity (seam undefined/throws, EACCES, missing HEAD, readdir EPERM, NaN mtime) keeps the worktree", async () => {
+	const fsErr = (code) => Object.assign(new Error(`${code}: injected`), { code });
+	const cases = [
+		["seam returns undefined", () => ({ readActivityMs: () => undefined })],
+		["seam throws", () => ({ readActivityMs: () => { throw new Error("boom"); } })],
+		[
+			"EACCES on the git dir HEAD",
+			(gitDir) => ({ fsOps: { statSync: (p, o) => (norm(p) === norm(path.join(gitDir, "HEAD")) ? (() => { throw fsErr("EACCES"); })() : fs.statSync(p, o)) } }),
+		],
+		[
+			"ENOENT on the git dir HEAD (required file)",
+			(gitDir) => ({ fsOps: { statSync: (p, o) => (norm(p) === norm(path.join(gitDir, "HEAD")) ? (() => { throw fsErr("ENOENT"); })() : fs.statSync(p, o)) } }),
+		],
+		[
+			"EPERM on the optional logs/HEAD",
+			(gitDir) => ({ fsOps: { statSync: (p, o) => (norm(p) === norm(path.join(gitDir, "logs", "HEAD")) ? (() => { throw fsErr("EPERM"); })() : fs.statSync(p, o)) } }),
+		],
+		[
+			"EPERM listing the git dir",
+			(gitDir) => ({ fsOps: { readdirSync: (p, o) => (norm(p) === norm(gitDir) ? (() => { throw fsErr("EPERM"); })() : fs.readdirSync(p, o)) } }),
+		],
+		[
+			"NaN mtime inside the git dir",
+			(gitDir) => ({
+				fsOps: {
+					statSync: (p, o) => {
+						const st = fs.statSync(p, o);
+						return insideOrEqual(p, gitDir) && norm(p).endsWith("/index") ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { mtimeMs: Number.NaN }) : st;
+					},
+				},
+			}),
+		],
+	];
+	for (const [label, make] of cases) {
+		resetShared();
+		const repo = makeRepo();
+		const { wt, tip } = addMergedStartedWt(repo, "fc", "feat/fc");
+		ageWorktrees(repo.root);
+		const report = await gl.runSafeReaper({ cwd: repo.root, exec, ...make(worktreeGitDir(wt)) });
+		assert.equal(fs.existsSync(wt), true, `${label}: ${JSON.stringify(report)}`);
+		assert.equal(branchSha(repo, "feat/fc"), tip, label);
+		assert.equal(reasonFor(report, wt), "activity-unreadable", `${label}: ${JSON.stringify(report.skipped)}`);
+	}
+});
+
+test("#95: a missing optional signal (ENOENT on logs/HEAD) is not a read failure; the idle worktree is reaped", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const { wt } = addMergedStartedWt(repo, "optional", "feat/optional");
+	ageWorktrees(repo.root);
+	const logsHead = norm(path.join(worktreeGitDir(wt), "logs", "HEAD"));
+	const enoent = Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+	const report = await gl.runSafeReaper({
+		cwd: repo.root,
+		exec,
+		fsOps: { statSync: (p, o) => { if (norm(p) === logsHead) throw enoent; return fs.statSync(p, o); } },
+	});
+	assert.equal(fs.existsSync(wt), false, JSON.stringify(report));
+});
+
+test("#95 readWorktreeLastActivityMs: latest mtime among the git dir, its entries, logs/HEAD, branch reflog, and the folder", () => {
+	const repo = makeRepo();
+	const { wt } = addMergedStartedWt(repo, "probe", "feat/probe");
+	ageWorktree(wt, 10 * DAY);
+	const gitDir = worktreeGitDir(wt);
+	const probe = { path: wt, gitDir, commonGitDir: path.join(repo.root, ".git"), branch: "feat/probe" };
+	const old = gl.readWorktreeLastActivityMs(probe);
+	assert.ok(old !== undefined && Date.now() - old > 9 * DAY, String(old));
+	const bump = (p, ageMs) => {
+		const t = new Date(Date.now() - ageMs);
+		fs.utimesSync(p, t, t);
+	};
+	// Each signal on its own moves the result.
+	for (const [label, p, ageMs] of [
+		["index", path.join(gitDir, "index"), 5 * DAY],
+		["logs/HEAD", path.join(gitDir, "logs", "HEAD"), 4 * DAY],
+		["branch reflog", path.join(repo.root, ".git", "logs", "refs", "heads", "feat", "probe"), 3 * DAY],
+		["worktree folder", wt, 2 * DAY],
+	]) {
+		bump(p, ageMs);
+		const got = gl.readWorktreeLastActivityMs(probe);
+		assert.ok(got !== undefined && Math.abs(Date.now() - ageMs - got) < 5_000, `${label}: ${got}`);
+	}
+	// A branch name that would leave logs/refs/heads is never turned into a path.
+	const statted = [];
+	const F = { ...fs, statSync: (p, o) => { statted.push(norm(p)); return fs.statSync(p, o); } };
+	gl.readWorktreeLastActivityMs({ ...probe, branch: "../../escape" }, F);
+	assert.ok(!statted.some((p) => p.includes("escape")), statted.join("\n"));
+});
+
+test("#95: existing reasons keep their precedence on idle worktrees (locked, detached, active, dirty, unmerged, tip mismatch)", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const wtLocked = addWt(repo, "locked", "feat/locked");
+	git(repo.root, "worktree", "lock", "--reason", "test", wtLocked);
+	const wtDetached = path.join(tmp, `wt${++seq}-detached`);
+	git(repo.root, "worktree", "add", "-q", "--detach", wtDetached, "HEAD");
+	const wtActive = addWt(repo, "active", "feat/active");
+	const wtDirty = addWt(repo, "dirty", "feat/dirty");
+	fs.writeFileSync(path.join(wtDirty, "wip.txt"), "uncommitted\n");
+	const wtUnmerged = addWt(repo, "unmerged", "feat/unmerged");
+	fs.writeFileSync(path.join(wtUnmerged, "u.txt"), "u\n");
+	git(wtUnmerged, "add", "-A");
+	git(wtUnmerged, "commit", "-q", "-m", "not in main");
+	const wtTip = addWt(repo, "tip", "feat/tip");
+	gl.getGitLifecycleState().taskProvider = { snapshot: () => ({ paths: [wtActive], branches: [] }) };
+	ageWorktrees(repo.root);
+	const other = git(repo.root, "commit-tree", git(repo.root, "rev-parse", "HEAD^{tree}"), "-p", repo.baseSha, "-m", "x");
+	const tipExec = async (bin, args, opts) => {
+		if (bin === "git" && args[0] === "rev-parse" && args.includes("refs/heads/feat/tip^{commit}")) return { code: 0, stdout: `${other}\n`, stderr: "" };
+		return exec(bin, args, opts);
+	};
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec: tipExec });
+	for (const wt of [wtLocked, wtDetached, wtActive, wtDirty, wtUnmerged, wtTip]) assert.equal(fs.existsSync(wt), true, `${wt}: ${JSON.stringify(report)}`);
+	assert.equal(reasonFor(report, wtLocked), "locked");
+	assert.equal(reasonFor(report, wtDetached), "detached");
+	assert.equal(reasonFor(report, wtActive), "active");
+	assert.equal(reasonFor(report, wtDirty), "dirty");
+	assert.equal(reasonFor(report, wtUnmerged), "unmerged");
+	assert.equal(reasonFor(report, wtTip), "tip-mismatch");
+	assert.equal(fs.existsSync(repo.root), true, "main worktree preserved");
+	assert.equal(report.skipped.some((s) => norm(s.target) === norm(repo.root) && s.reason !== "not-a-repo"), false, "main worktree is never even a candidate");
+	resetShared();
+});
