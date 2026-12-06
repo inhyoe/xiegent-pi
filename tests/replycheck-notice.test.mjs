@@ -361,7 +361,51 @@ test("drift: drift detected after the run's notice still gets a drift notice on 
 	emit(handlers, "message_end", assistantEnd([text(ENGLISH)]), ctxFor("요약해 줘"));
 	const again = emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
 	assert.ok(again, "a newly detected drift must be noticed again in the same run");
-	assert.equal(again.content[again.content.length - 1].text, KOREAN_DRIFT_NOTICE);
+	// 같은 실행의 두 번째 drift는 끝이 아니라 결과 맨 앞에, 직전 영어 글을 인용해 붙는다.
+	assert.equal(again.content.length, 2);
+	assert.equal(again.content[0].text, SECOND_DRIFT_HEAD);
+	assert.deepEqual(again.content[1], text(KOREAN));
+});
+
+// ENGLISH의 첫 60자와 말줄임표. 함수로 계산하지 않고 계약 문자열을 그대로 적는다.
+const SECOND_DRIFT_HEAD =
+	'[xiegent-replycheck] 이번 실행에서 영어 글이 2번째다. 직전 글: "Here is a summary of the work done in this session. All exis…". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n';
+
+test("repeatedDriftNotice is the contracted line: newlines and control characters become one space, 60 characters then an ellipsis", () => {
+	assert.equal(logic.repeatedDriftNotice(2, ENGLISH), SECOND_DRIFT_HEAD);
+	assert.equal(
+		logic.repeatedDriftNotice(3, "Retro saved.\n\tNow\u0007 auditing"),
+		'[xiegent-replycheck] 이번 실행에서 영어 글이 3번째다. 직전 글: "Retro saved. Now auditing". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n',
+	);
+	for (const bad of [undefined, null, 42, { text: ENGLISH }]) {
+		assert.doesNotThrow(() => logic.repeatedDriftNotice(2, bad));
+		assert.match(logic.repeatedDriftNotice(2, bad), /직전 글: ""\./);
+	}
+	assert.match(logic.repeatedDriftNotice(0, "x"), /영어 글이 2번째다/, "a count that is not a positive integer reads as the second");
+});
+
+test("repeated drift: the first drift of a run is appended, the second goes to the head with a quote across turn_start, agent_start counts again", () => {
+	const SHORT = "Retro saved. Now auditing the five missing pull requests.";
+	const handlers = wire({});
+	emit(handlers, "agent_start", { type: "agent_start" }, undefined);
+	emit(handlers, "turn_start", { type: "turn_start" }, undefined);
+	emit(handlers, "message_end", assistantEnd([text(ENGLISH)]), ctxFor("요약해 줘"));
+	const first = emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
+	assert.deepEqual(first.content, [text(KOREAN), text(KOREAN_DRIFT_NOTICE)], "the first drift keeps the tail notice");
+	// 다음 모델 요청(turn_start)이 와도 개수는 실행 동안 이어진다.
+	emit(handlers, "turn_start", { type: "turn_start" }, undefined);
+	emit(handlers, "message_end", assistantEnd([text(SHORT)]), ctxFor("요약해 줘"));
+	const second = emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
+	assert.deepEqual(second.content, [
+		text('[xiegent-replycheck] 이번 실행에서 영어 글이 2번째다. 직전 글: "Retro saved. Now auditing the five missing pull requests.". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n'),
+		text(KOREAN),
+	]);
+	// 새 실행은 다시 첫 drift부터 센다.
+	emit(handlers, "agent_start", { type: "agent_start" }, undefined);
+	emit(handlers, "turn_start", { type: "turn_start" }, undefined);
+	emit(handlers, "message_end", assistantEnd([text(SHORT)]), ctxFor("요약해 줘"));
+	const fresh = emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
+	assert.deepEqual(fresh.content, [text(KOREAN), text(KOREAN_DRIFT_NOTICE)]);
 });
 
 test("drift: without a usable ctx the drift notice is still appended and nothing throws", () => {

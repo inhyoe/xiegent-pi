@@ -233,7 +233,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "c8143a9ddf8448a7ed7f8f9fa066728f7f4dc5756350ddea4629378e855a6898"
+      "sha256": "c8d23c0b37d5a700eb12e147489199186efed03c21d1f6811c0084b462d6236f"
     },
     {
       "id": "core-review-warden-rules",
