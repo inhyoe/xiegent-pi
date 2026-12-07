@@ -39,6 +39,10 @@ import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { tmpDir } from "./tmp.mjs";
 import { usageJson, usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 
+// Other test files make and remove folders in the system temp dir while they run beside this one; keep this process's own.
+const privateTmp = tmpDir("xg-child-");
+for (const key of ["TEMP", "TMP", "TMPDIR"]) process.env[key] = privateTmp;
+
 const real = (p) => fs.realpathSync(p);
 const MODEL = "agy/gemini-4-hydrogen-medium";
 const EXPECTED_ARGV = (timeoutSeconds) => [
