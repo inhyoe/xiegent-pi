@@ -16,7 +16,7 @@
  * reads files (config, hooks, info) are held unchanged; a concurrent commit elsewhere does not abort the acceptance.
  */
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -416,6 +416,7 @@ export async function checkAfterAgy(
 	snap: AgySnapshot,
 	opts: { files: readonly unknown[]; allowNewCodegraph?: boolean; runGit?: RunGit; platform?: string },
 ): Promise<CheckResult> {
+	checkedWork.delete(snap);
 	const runGit = opts.runGit ?? runControlledGit;
 	const files: { path: string; dir: boolean }[] = [];
 	for (const f of opts.files) {
@@ -483,5 +484,187 @@ export async function checkAfterAgy(
 	}
 	const outside = [...changed].filter((p) => !pathAllowed(p, files, false)).sort();
 	if (outside.length) return { ok: false, reason: "changes outside files", paths: outside };
-	return { ok: true, changed: [...changed].sort(), disposable: disposable.sort() };
+	const result = { ok: true as const, changed: [...changed].sort(), disposable: disposable.sort() };
+	checkedWork.set(snap, { result, work, paths: [...result.changed] });
+	return result;
+}
+
+// ---------------------------------------------------------------- Step 4: adoption (W4b)
+
+/** The work tree a passed check saw, per snapshot: adoption commits exactly this, never a later state. */
+const checkedWork = new WeakMap<AgySnapshot, { result: CheckResult & { ok: true }; work: Tree; paths: string[] }>();
+
+/** Copy first, then verify the private copy against the check. Git's path filters must see exactly these bytes. */
+async function copyCheckedFile(abs: string, dest: string, was: Entry | undefined): Promise<void> {
+	const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+	if (!st && !was) return undefined;
+	if (st && was?.type === "dir" && st.isDirectory() && st.mode === was.mode) return undefined;
+	if (!st?.isFile() || st.nlink !== 1 || was?.type !== "file" || was.size !== st.size || was.mode !== st.mode) throw new Error("entry changed");
+	fs.mkdirSync(path.dirname(dest), { recursive: true });
+	fs.copyFileSync(abs, dest, fs.constants.COPYFILE_EXCL);
+	const digest = createHash("sha256");
+	for await (const chunk of fs.createReadStream(dest)) digest.update(chunk);
+	if (digest.digest("hex") !== was.hash) throw new Error("content changed");
+}
+
+export type AdoptResult =
+	| { ok: true; changed: false }
+	| { ok: true; changed: true; ref: string; oid: string; paths: string[] }
+	| { ok: false; reason: string; paths?: string[] };
+
+/** A task id usable as the last segment of `refs/xiegent/agy/<id>` (git check-ref-format, plus no leading `-`). */
+export function validAgyTaskId(id: unknown): id is string {
+	return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..") && !id.endsWith(".") && !/\.lock$/i.test(id);
+}
+
+const ADOPT_IDENTITY = ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+
+/**
+ * Step 4: after a passed checkAfterAgy on the same snapshot, the host commits exactly the checked changes on the pinned
+ * base inside the clone and fetches that commit into the source as `refs/xiegent/agy/<taskId>` (never a live branch;
+ * an existing ref only fast-forwards). Refuses when the check failed or was not this snapshot's, when the clone's git
+ * metadata or any checked path changed since the check, or when the commit is not exactly base + the checked paths with
+ * the work tree's content. Every git runs through `runGit` (controlled: no hooks, no parent GIT_*, no global config).
+ */
+export async function adoptAgyChanges(
+	snap: AgySnapshot,
+	check: CheckResult,
+	opts: { taskId: string; message?: string; runGit?: RunGit },
+): Promise<AdoptResult> {
+	const runGit = opts.runGit ?? runControlledGit;
+	if (!check.ok) return { ok: false, reason: `check failed: ${check.reason}`, ...(check.paths ? { paths: check.paths } : {}) };
+	if (!validAgyTaskId(opts.taskId)) return { ok: false, reason: "invalid task id" };
+	const seen = checkedWork.get(snap);
+	if (!seen || seen.result !== check) return { ok: false, reason: "not checked: run checkAfterAgy on this snapshot first" };
+	const paths = seen.paths.slice();
+	const blobs = new Map<string, string | undefined>();
+	if (paths.length === 0) return { ok: true, changed: false };
+	const ref = `refs/xiegent/agy/${opts.taskId}`;
+	let specDir: string | undefined;
+	try {
+		specDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-adopt-"));
+		const verified = path.join(specDir, "work");
+		fs.mkdirSync(verified);
+		// Host file API before any git: verify changed files and preserve their inherited attribute rules.
+		for (const [i, dir] of [snap.cloneDir, snap.gitDir].entries()) {
+			if (realDir(dir, "snapshot root") !== dir || identity(dir) !== snap.roots[i]) return { ok: false, reason: "snapshot root changed", paths: [dir] };
+		}
+		const gitNow = diffTrees(snap.git, walkTree(snap.gitDir));
+		if (gitNow.length) return { ok: false, reason: "git metadata changed after the check", paths: gitNow.map((p) => `.git/${p}`) };
+		const inputs = new Set(paths);
+		const ancestors = new Set<string>();
+		for (const p of paths) {
+			for (let dir = path.posix.dirname(p); !ancestors.has(dir); dir = path.posix.dirname(dir)) ancestors.add(dir);
+		}
+		for (const [p, entry] of seen.work) {
+			if (entry.type === "file" && path.posix.basename(p).toLowerCase() === ".gitattributes" && ancestors.has(path.posix.dirname(p))) inputs.add(p);
+		}
+		for (const p of inputs) {
+			try {
+				await copyCheckedFile(path.join(snap.cloneDir, p), path.join(verified, p), seen.work.get(p));
+			} catch {
+				return { ok: false, reason: "work tree changed after the check", paths: [p] };
+			}
+		}
+		const specFile = path.join(specDir, "paths");
+		fs.writeFileSync(specFile, paths.map((p) => `${p}\0`).join(""));
+		let oid: string;
+		try {
+			await runGit(snap.cloneDir, ["read-tree", snap.baseOid]);
+			// hash-object applies each named file's attributes, just as add does; only private, verified inputs are read.
+			// Batch names to stay below Windows' command-line limit even after quoting.
+			let batch: string[] = [], chars = 0;
+			const flush = async (): Promise<void> => {
+				if (!batch.length) return;
+				const hashes = stripEol(await runGit(verified, [`--git-dir=${snap.gitDir}`, `--work-tree=${verified}`, "hash-object", "--", ...batch])).split(/\r?\n/);
+				if (hashes.length !== batch.length || hashes.some((h) => !OID.test(h))) throw new Error("unreadable blob OIDs");
+				batch.forEach((p, i) => blobs.set(p, hashes[i]));
+				batch = []; chars = 0;
+			};
+			for (const p of paths) {
+				if (seen.work.get(p)?.type !== "file") { blobs.set(p, undefined); continue; }
+				if (chars + p.length + 1 > 8192) await flush();
+				batch.push(p); chars += p.length + 1;
+			}
+			await flush();
+			await runGit(snap.cloneDir, ["--literal-pathspecs", "add", "-f", "-A", `--pathspec-from-file=${specFile}`, "--pathspec-file-nul"]);
+			// Compare immutable tree entries, not a filtered work-tree diff (eol, ident and encodings can change bytes).
+			const tree = stripEol(await runGit(snap.cloneDir, ["write-tree"]));
+			if (!OID.test(tree)) return { ok: false, reason: "unreadable tree OID" };
+			const raw = await runGit(snap.cloneDir, ["diff-tree", "-r", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none", snap.baseOid, tree, "--"]);
+			const fields = raw.split("\0");
+			if (fields.pop() !== "" || fields.length !== 2 * paths.length) return { ok: false, reason: "commit paths differ from the checked changes" };
+			for (let i = 0; i < fields.length; i += 2) {
+				const m = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [ADMT]$/.exec(fields[i]), p = gitPath(fields[i + 1]);
+				if (!m || !blobs.has(p)) return { ok: false, reason: "unexpected tree entry", paths: [p] };
+				const blob = blobs.get(p), entry = seen.work.get(p);
+				// Windows does not expose Git's executable bit: preserve the base mode of existing regular files.
+				const executable = process.platform === "win32" ? m[1] === "100755" : !!((entry?.mode ?? 0) & 0o100);
+				const mode = blob ? (executable ? "100755" : "100644") : "000000";
+				if (m[2] !== mode || m[3] !== (blob ?? "0".repeat(snap.baseOid.length))) return { ok: false, reason: "commit content differs from the checked work tree", paths: [p] };
+				blobs.delete(p);
+			}
+			await runGit(snap.cloneDir, [...ADOPT_IDENTITY, "commit", "-q", "--no-verify", "-m", opts.message?.trim() || `agy: ${opts.taskId}`]);
+			oid = stripEol(await runGit(snap.cloneDir, ["rev-parse", "--verify", "HEAD^{commit}"]));
+			if (!OID.test(oid)) return { ok: false, reason: "unreadable commit OID" };
+			if (stripEol(await runGit(snap.cloneDir, ["rev-list", "--parents", "-n", "1", oid])) !== `${oid} ${snap.baseOid}`) {
+				return { ok: false, reason: "commit parent is not the pinned base" };
+			}
+			if (stripEol(await runGit(snap.cloneDir, ["rev-parse", "--verify", `${oid}^{tree}`])) !== tree) return { ok: false, reason: "commit tree differs from the checked tree" };
+		} catch (e) {
+			return { ok: false, reason: `commit failed: ${(e as Error).message.split("\n")[0]}` };
+		}
+		try {
+			const sourceDir = snap.sourceGitDir;
+			if (realDir(sourceDir, "source git directory") !== sourceDir || identity(sourceDir) !== snap.roots[2]) return { ok: false, reason: "source git directory changed" };
+			for (const [p, prior] of snap.sourcePointers) {
+				const now = pointer(p);
+				if ((prior || now) && !same(prior, now)) return { ok: false, reason: "source git directory pointer changed", paths: [p] };
+			}
+			const surface = sourceSurface(sourceDir), drift = sourceChanges(snap.source, surface, sourceDir);
+			if (drift.length) return { ok: false, reason: "source git config or hooks changed", paths: drift };
+			checkLinkTargets(sourceDir, surface);
+			// Fetch advertised HEAD, but verify it before publishing. Never dereference a task ref into a live branch.
+			const incoming = `refs/xiegent/incoming/${randomUUID()}`;
+			await runGit(sourceDir, ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", "--no-prune", "--refmap=", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--", snap.cloneDir, `HEAD:${incoming}`]);
+			let fetched: string;
+			try {
+				fetched = stripEol(await runGit(sourceDir, ["rev-parse", "--verify", incoming]));
+			} finally {
+				await runGit(sourceDir, ["update-ref", "--no-deref", "-d", incoming]);
+			}
+			if (fetched !== oid) return { ok: false, reason: "fetch did not return the checked commit" };
+			const old = stripEol(await runGit(sourceDir, ["for-each-ref", "--format=%(objectname)", ref]));
+			if (old && old !== snap.baseOid) return { ok: false, reason: "fetch refused: task ref is not the pinned base" };
+			await runGit(sourceDir, ["update-ref", "--no-deref", ref, oid, old || "0".repeat(oid.length)]);
+		} catch (e) {
+			return { ok: false, reason: `fetch into the source refused: ${(e as Error).message.split("\n").find((l) => /rejected|fatal|error/i.test(l)) ?? (e as Error).name}` };
+		}
+		return { ok: true, changed: true, ref, oid, paths };
+	} catch (e) {
+		return { ok: false, reason: `adoption check failed: ${(e as Error).message.split("\n")[0]}` };
+	} finally {
+		try {
+			if (specDir) fs.rmSync(specDir, { recursive: true, force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+/** The lines the task result reports for an adoption (Korean, like the other task report lines). */
+export function agyAdoptionReport(r: AdoptResult, cleanupCommand?: string): string {
+	const lines: string[] = [];
+	if (!r.ok) {
+		lines.push(`agy 변경 인수 0건: ${r.reason}`);
+		if (r.paths?.length) lines.push(`관련 경로: ${r.paths.map((p) => JSON.stringify(p)).join(", ")}`);
+	} else if (!r.changed) {
+		lines.push("agy 변경 없음: 인수할 커밋이 없다.");
+	} else {
+		lines.push(`agy 변경 인수: ${r.ref} = ${r.oid}`);
+		lines.push(`변경 파일: ${r.paths.map((p) => JSON.stringify(p)).join(", ")}`);
+		lines.push("라이브 브랜치는 그대로다. 리드가 이 ref를 검토해 병합한다.");
+	}
+	if (cleanupCommand) lines.push(`격리 사본 정리: ${cleanupCommand}`);
+	return lines.join("\n");
 }
