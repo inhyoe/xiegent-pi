@@ -113,6 +113,12 @@ export interface ChildState {
 	resumeKey?: string;
 	/** The agy conversation id its init event reported (validated, agy-child.ts); a resume passes it as `--conversation`. */
 	agyConversation?: string;
+	/**
+	 * The host's adoption of this child's last successful agy write round (agy-write-task.ts): the source repository, the
+	 * round's base, the commit it ended at (`baseOid` when nothing changed) and, for a change, its `refs/xiegent/agy/<task>`.
+	 * The auto review reviews `headOid` in a worktree of `source` (balanced spec R4-b).
+	 */
+	agyAdopted?: { source: string; baseOid: string; headOid: string; changed: boolean; ref?: string };
 	/** `small`: this child may edit files in a limited way, so task_send must not reach it while RO mode is on (spec §R4). Absent means no edit. */
 	editLimit?: "small";
 	/** Auto-review FAIL rounds an escalated loop recorded on its implementer (review-rounds.ts sums it per part). */

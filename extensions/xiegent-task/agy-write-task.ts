@@ -126,6 +126,9 @@ export async function runAgyWriteTask(
 		const report = agyAdoptionReport(adopt, clone.cleanupCommand);
 		if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
 		Object.assign(state, turn, { endedAt: nowFn() });
+		state.agyAdopted = adopt.changed
+			? { source: target.source, baseOid, headOid: adopt.oid, changed: true, ref: adopt.ref }
+			: { source: target.source, baseOid, headOid: baseOid, changed: false };
 		state.output = redactText(`${turn.output}\n\n${report}`);
 		state.items.push({ type: "text", text: redactText(report) });
 		try {

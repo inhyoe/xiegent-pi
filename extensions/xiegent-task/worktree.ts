@@ -3,10 +3,10 @@
  * Hermes Agent's `delegation.worktree_isolation`.
  *
  * The child runs in its own checkout — `<repoParent>/.xiegent-worktrees/<repoName>/<taskId>` on
- * branch `xiegent/task-<taskId>` created at HEAD — so its edits never land in the parent's
+ * branch `xiegent/task-<taskId>` created at HEAD or an explicit commit — so its edits never land in the parent's
  * working tree. The parent's `node_modules` is linked in (a junction on Windows) when it exists.
  *
- * Everything here fails closed: a cwd outside a git repository, a detached HEAD, an existing
+ * Everything here fails closed: a cwd outside a git repository, a detached HEAD (with no start commit given), an existing
  * branch or worktree path, or a failed `git worktree add` returns an error and the caller starts
  * no child in the shared tree. The parent's uncommitted changes are NOT carried over; the caller
  * reports that in the start message.
@@ -176,6 +176,11 @@ export function worktreePrompt(prompt: string, info: WorktreeInfo): string {
 export async function createWorktree(opts: {
 	cwd: string;
 	taskId: string;
+	/**
+	 * The commit the branch starts at instead of HEAD (balanced spec R4-b: an agy write's review worktree starts at the
+	 * commit the host adopted). It names the commit itself, so a detached HEAD in the repository is no reason to refuse.
+	 */
+	startOid?: string;
 	/** Lease-barrier seams (tests only): how long activation may wait for the lifecycle lock, and how liveness is judged. */
 	lockTimeoutMs?: number;
 	lockPollMs?: number;
@@ -189,12 +194,19 @@ export async function createWorktree(opts: {
 	const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
 	if (top.code !== 0) return { ok: false, error: `${cwd} is not inside a git repository (git rev-parse --show-toplevel failed)` };
 	const repoRoot = path.resolve(top.stdout.trim());
-	const head = await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-	if (head.code !== 0) return { ok: false, error: `cannot read HEAD in ${repoRoot}: ${oneLine(head.stderr) || "git failed"}` };
-	if (head.stdout.trim() === "HEAD") return { ok: false, error: `${repoRoot} is at a detached HEAD; check out a branch before requesting a worktree` };
-	const sha = await git(repoRoot, ["rev-parse", "HEAD"]);
-	if (sha.code !== 0 || !sha.stdout.trim()) return { ok: false, error: `cannot resolve HEAD in ${repoRoot}: ${oneLine(sha.stderr) || "git failed"}` };
-	const base = sha.stdout.trim();
+	let base: string;
+	if (opts.startOid !== undefined) {
+		const start = await git(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${opts.startOid}^{commit}`]);
+		if (start.code !== 0 || !start.stdout.trim()) return { ok: false, error: `commit ${opts.startOid} is not in ${repoRoot}` };
+		base = start.stdout.trim();
+	} else {
+		const head = await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+		if (head.code !== 0) return { ok: false, error: `cannot read HEAD in ${repoRoot}: ${oneLine(head.stderr) || "git failed"}` };
+		if (head.stdout.trim() === "HEAD") return { ok: false, error: `${repoRoot} is at a detached HEAD; check out a branch before requesting a worktree` };
+		const sha = await git(repoRoot, ["rev-parse", "HEAD"]);
+		if (sha.code !== 0 || !sha.stdout.trim()) return { ok: false, error: `cannot resolve HEAD in ${repoRoot}: ${oneLine(sha.stderr) || "git failed"}` };
+		base = sha.stdout.trim();
+	}
 	const branch = `xiegent/task-${opts.taskId}`;
 	if ((await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0)
 		return { ok: false, error: `branch ${branch} already exists in ${repoRoot}; delete it (git branch -D ${branch}) or start a task with another id` };
@@ -222,7 +234,7 @@ export async function createWorktree(opts: {
 	} catch (e) {
 		return { ok: false, error: `cannot create ${parent}: ${message(e)}` };
 	}
-	const add = await git(repoRoot, ["worktree", "add", "-b", branch, wtPath, "HEAD"], 180_000);
+	const add = await git(repoRoot, ["worktree", "add", "-b", branch, wtPath, opts.startOid === undefined ? "HEAD" : base], 180_000);
 	if (add.code !== 0) return { ok: false, error: `git worktree add failed: ${oneLine(add.stderr || add.stdout) || `exit code ${add.code}`}` };
 	const relEarly = path.relative(repoRoot, cwd);
 	const leaseCwd = relEarly && relEarly !== "." ? path.join(wtPath, relEarly) : wtPath;
