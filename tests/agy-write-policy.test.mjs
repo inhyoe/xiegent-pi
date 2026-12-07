@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { tmpDir } from "./tmp.mjs";
 import { agyWriteArgs } from "../extensions/xiegent-task/agy-child.ts";
-import { agyWriteCombo, agyWriteDecision, computeAgyWriteKey, matchPassList } from "../extensions/xiegent-task/agy-write-policy.ts";
+import { agyWriteCombo, agyWriteDecision, computeAgyWriteKey, logAgyWriteDisabled, matchPassList } from "../extensions/xiegent-task/agy-write-policy.ts";
 
 const key = {
 	platform: { os: "win32", arch: "x64", build: "26100.9974" }, agyVersion: "1.5.21",
@@ -60,12 +60,35 @@ test("factory routes normal backend to Neon only with a matching deployed tuple 
 		return logs.find(l => l.startsWith("role-model backend (other):"));
 	}
 	assert.match(await route(pass, ["src.ts"]), /^role-model backend \(other\): agy\/gemini-4-neon-medium$/);
+	// The lead's briefs name absolute paths: one strictly inside the child's cwd is the same scope as its relative form.
+	const inside = path.join(cwd, "src.ts");
+	assert.match(await route(pass, [inside, path.join(cwd, "lib") + path.sep]), /^role-model backend \(other\): agy\/gemini-4-neon-medium$/);
 	const fallback = /^role-model backend \(other\): anthropic\/claude-sonnet-5-5; skipped gemini-4-neon: agy-write-not-enabled/;
-	for (const files of [[], [""], ["./"], ["../outside"], [cwd]]) assert.match(await route(pass, files), fallback);
+	const sep = path.sep;
+	for (const files of [[], [""], ["./"], ["../outside"], [cwd], [cwd + sep], [path.join(path.dirname(cwd), "other.ts")],
+		[`${cwd}${sep}..${sep}${path.basename(cwd)}${sep}src.ts`], [inside, "../outside"], [inside, path.join(path.dirname(cwd), "other.ts")]]) {
+		assert.match(await route(pass, files), fallback, JSON.stringify(files));
+	}
 	assert.match(await route(undefined, ["src.ts"]), fallback); // shipped empty list, not the agent dir, cwd, env or prompt
 	assert.match(await route({ version: 1, entries: [] }, ["src.ts"]), fallback);
 	assert.match(await route(pass, ["src.ts"], { ...deps, platform: () => ({ ...key.platform, arch: "arm64" }) }), fallback);
-	assert.equal(disabled.length, 1, "one disabled route-log line across factory instances");
+	// Once per distinct reason across factory instances: the scope reason repeats ten times above and is logged once.
+	assert.deepEqual(disabled, [...new Set(disabled)], disabled.join("\n"));
+	for (const reason of ["no write scope", "empty pass list", "tuple mismatch"]) assert.ok(disabled.includes(`agy-write: disabled (${reason})`), disabled.join("\n"));
+});
+
+test("a state left by an earlier module copy (no reasons set) still explains a new reason once", () => {
+	const state = globalThis[Symbol.for("xiegent.agyWritePolicy.v1")];
+	const saved = { reasons: state.reasons, logged: state.logged };
+	try {
+		delete state.reasons;
+		state.logged = true;
+		const logs = [];
+		for (let i = 0; i < 2; i++) logAgyWriteDisabled("old-copy reason", (l) => logs.push(l));
+		assert.deepEqual(logs, ["agy-write: disabled (old-copy reason)"]);
+	} finally {
+		Object.assign(state, saved);
+	}
 });
 
 test("the canonical tuple pins the exact build and write profile; manifest, nested hook bytes and names are live inputs", async () => {
