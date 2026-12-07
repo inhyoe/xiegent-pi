@@ -102,6 +102,16 @@ for (const [name, arrange, reason] of [
 		fs.linkSync(path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`), path.join(path.dirname(f.root), "alias"));
 		return { headOid: h1 };
 	}, /verification record is not a private file/],
+	["a directory verification record", async (f, cloneDir, h1) => {
+		const record = path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`);
+		fs.rmSync(record, { force: true });
+		fs.mkdirSync(record);
+		return { headOid: h1 };
+	}, /verification record is not a private file/],
+	["a missing verification record", async (f, cloneDir, h1) => {
+		fs.rmSync(path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`), { force: true });
+		return { headOid: h1 };
+	}, /clone git metadata changed since the last verified round/],
 	["a bad head", async () => ({ headOid: "HEAD" }), /이어 갈 기준 커밋이 잘못됨/],
 ]) {
 	test(`reopen refused without a spawn: ${name}`, async () => {
@@ -121,6 +131,34 @@ for (const [name, arrange, reason] of [
 		assert.ok(fs.existsSync(cloneDir), "a refused reopen never removes the clone");
 	});
 }
+
+test("reopen refused without a spawn: a symlinked verification record", async (t) => {
+	const f = fixture();
+	f.fake.setPlan({ actions: [{ write: { path: "a.txt", content: "one\n" } }] });
+	await f.run();
+	const h1 = refOf(f.source, f.taskId);
+	const cloneDir = f.fake.readLog()[0].cwd;
+	const record = path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`);
+	const target = path.join(path.dirname(f.root), "verified-target.txt");
+	fs.renameSync(record, target);
+	try {
+		fs.symlinkSync(target, record);
+	} catch (err) {
+		if (err && (err.code === "EPERM" || err.code === "EACCES")) {
+			t.skip("symlink creation not permitted");
+			return;
+		}
+		throw err;
+	}
+	const state = await f.run({ continueFrom: { headOid: h1 } });
+	assert.equal(state.status, "error");
+	assert.match(state.error, /^agy 쓰기 준비 실패: /);
+	assert.match(state.error, /verification record is not a private file/);
+	assert.deepEqual(f.results, [{ taskId: f.taskId, headOid: h1 }], "no result for a refused round");
+	assert.equal(f.fake.readLog().length, 1, "no second spawn");
+	assert.equal(refOf(f.source, f.taskId), h1, "the task ref did not move");
+	assert.ok(fs.existsSync(cloneDir), "a refused reopen never removes the clone");
+});
 
 // A round that ends unverified (failed turn, refused check or adoption) keeps its binding, and could leave core.fsmonitor
 // in the clone's .git/config: real git runs it on any index read, rev-parse --shared-index-path included (git 2.56.1).
