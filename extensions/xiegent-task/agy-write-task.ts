@@ -13,8 +13,9 @@
  * adopted change, and the retrier moves to its next candidate. Nothing here retries without isolation.
  */
 import { redactText } from "../shared/redact.ts";
-import { type RunGit, adoptAgyChanges, agyAdoptionReport, checkAfterAgy, runControlledGit, snapshotForAgy, validAgyTaskId } from "./agy-acceptance.ts";
-import { type AgyRunOpts, runAgyChild } from "./agy-child.ts";
+import { type RunGit, adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, runControlledGit, snapshotForAgy, validAgyTaskId } from "./agy-acceptance.ts";
+import { type AgyRunOpts, resolveAgyBin, runAgyChild } from "./agy-child.ts";
+import { type AgyWriteDeps, agyWriteDecision } from "./agy-write-policy.ts";
 import { prepareAgyClone } from "./agy-clone.ts";
 import type { ChildSpec, ChildState } from "./child-run.ts";
 
@@ -41,21 +42,33 @@ export async function runAgyWriteTask(
 	maxConcurrent: number,
 	signal: AbortSignal | undefined,
 	onChange: () => void,
-	opts: AgyRunOpts | undefined,
+	opts: (AgyRunOpts & { writePolicy?: { deps?: Omit<AgyWriteDeps, "resolveBin">; list?: unknown } }) | undefined,
 	target: AgyWriteTarget,
 	runAgy: typeof runAgyChild = runAgyChild,
 ): Promise<ChildState> {
 	const nowFn = opts?.now ?? (() => Date.now());
 	const runGit = target.runGit ?? runControlledGit;
+	const notify = (): void => {
+		try { onChange(); } catch { /* A display callback cannot undo a published ref or turn it into a failed adoption. */ }
+	};
 	const fail = (error: string, line?: string): ChildState => {
 		Object.assign(state, { status: "error", error: redactText(error), limit: undefined, endedAt: nowFn() });
 		if (line) state.items.push({ type: "text", text: redactText(line) });
-		if (!state.output) state.output = "(no output)";
-		onChange();
+		state.output = redactText(line ? `${error}\n${line}` : error);
+		notify();
 		return state;
 	};
 	if (!validAgyTaskId(target.taskId)) return fail("agy 쓰기 준비 실패: 잘못된 task id");
 	if (!Array.isArray(target.files) || target.files.length === 0) return fail("agy 쓰기 준비 실패: files가 비어 있음");
+	const files = [...target.files];
+	if (files.some(f => !normalizeFilesEntry(f, target.platform))) return fail("agy 쓰기 준비 실패: 잘못된 files 경로");
+	const { writePolicy, ...childOpts } = opts ?? {};
+	// Routing selects the model. Recheck the deployed tuple for this attempt, using the child's binary selection.
+	const decision = agyWriteDecision(undefined, {
+		...writePolicy?.deps,
+		resolveBin: () => resolveAgyBin({ env: childOpts.codegraphOpts?.baseEnv ?? process.env, platform: childOpts.platform }),
+	}, writePolicy?.list);
+	if (decision.reason) return fail(`agy 쓰기 준비 실패: ${decision.reason}`);
 	let baseOid: string;
 	try {
 		baseOid = (await runGit(target.source, ["rev-parse", "--verify", "HEAD^{commit}"])).trim().toLowerCase();
@@ -76,20 +89,30 @@ export async function runAgyWriteTask(
 			return fail(`agy 쓰기 준비 실패: 스냅샷 (${firstLine(e)})`, cleanup);
 		}
 		if (snap.baseOid !== baseOid) return fail("agy 쓰기 준비 실패: 클론 HEAD가 고정한 OID와 다름", cleanup);
-		await runAgy(spec, state, maxConcurrent, signal, onChange, { ...opts, write: { cloneDir: clone.dir } });
-		if (state.status !== "completed") {
+		// A successful child response is provisional until the host publishes the ref. Keep it out of live progress too.
+		const turn: ChildState = { ...state, items: [...state.items] };
+		await runAgy(spec, turn, maxConcurrent, signal, () => {
+			if (turn.status === "completed") return;
+			Object.assign(state, turn, { items: [...turn.items] });
+			notify();
+		}, { ...childOpts, write: { cloneDir: clone.dir } });
+		state.runStartedAt = turn.runStartedAt;
+		state.runDeadlineAt = turn.runDeadlineAt;
+		if (turn.status !== "completed") {
+			Object.assign(state, turn);
 			// The turn's own error and limit stay as they are: the retrier acts on them.
 			state.items.push({ type: "text", text: redactText(`agy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n${cleanup}`) });
-			onChange();
+			notify();
 			return state;
 		}
-		const check = await checkAfterAgy(snap, { files: target.files, runGit, ...(target.platform ? { platform: target.platform } : {}) });
+		const check = await checkAfterAgy(snap, { files, runGit, ...(target.platform ? { platform: target.platform } : {}) });
 		const adopt = await adoptAgyChanges(snap, check, { taskId: target.taskId, runGit });
 		const report = agyAdoptionReport(adopt, clone.cleanupCommand);
 		if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
-		state.output = redactText(`${state.output}\n\n${report}`);
+		Object.assign(state, turn, { endedAt: nowFn() });
+		state.output = redactText(`${turn.output}\n\n${report}`);
 		state.items.push({ type: "text", text: redactText(report) });
-		onChange();
+		notify();
 		return state;
 	} catch (e) {
 		return fail(`agy 쓰기 인수 실패: ${firstLine(e)}`, cleanup);
