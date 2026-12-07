@@ -201,5 +201,6 @@ test("a binding fits only its role, agy model and source; the follow-up keeps th
 	assert.equal(f.model, "agy/gemini-4-neon-medium");
 	assert.deepEqual(f.fallback, []);
 	assert.deepEqual(f.limitRoute, { role: "backend", candidates: [{ model: "agy/gemini-4-neon-medium" }], fallback: [] });
-	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { model: "agy/" }, { target: "agent:reviewer" }, { cloneTaskId: "" }]) assert.equal(makeAgyBinding({ ...b, ...bad }), undefined, JSON.stringify(bad));
+	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { model: "agy/" }, { target: "agent:reviewer" }, { cloneTaskId: "" },
+		{ target: "agent:reviewer", spec: { ...spec, target: "agent:reviewer", limitRoute: { ...spec.limitRoute, role: "reviewer" } } }]) assert.equal(makeAgyBinding({ ...b, ...bad }), undefined, JSON.stringify(bad));
 });
