@@ -476,6 +476,13 @@ const NOT_DEFERRED_LINES = [
 	"다음턴널 구간을 점검했습니다.",
 	"다음 턴에서 다시 계산되는 값인가요?",
 	"상태: 완료",
+	"상태: 완료 — 다음 턴에 쓸 자료를 정리했습니다.",
+	"진행 중: 다음 턴에 쓸 자료를 수집하고 있습니다.",
+	"나중에 로그를 확인하시면 됩니다.",
+	"나중에 로그를 확인해 주세요.",
+	"| 안내 | 다음 턴에 표시합니다.",
+	"항목 | 동작\n--- | ---\n캐시 | 다음 턴에 표시합니다.",
+	"I will check in the next session.",
 ];
 
 test("R7 constants: deferred body and follow-up", () => {
@@ -505,6 +512,14 @@ test("a deferring last line triggers the follow-up at agent_settled", () => {
 	const { ctx } = settled([user("진행해"), asst(`${KOREAN}\n\n${DEFERRED_LINES[0]}`)]);
 	emit("agent_settled", {}, ctx);
 	assert.deepEqual(sent, [DEFERRED_FOLLOWUP]);
+});
+
+test("R7: overlapping verdicts send one message, but not on Telegram", () => {
+	const reply = `${ENGLISH.repeat(6)}\n에이전트가 이어서 할 수 있는 것\n승인하면 다음 턴에 진행합니다.`;
+	const { sent, emit } = wire({});
+	emit("agent_settled", {}, settled([user("진행해"), asst(reply)]).ctx);
+	assert.deepEqual(sent, [`${COMBINED_FOLLOWUP} ${UNSTARTED_BODY} ${DEFERRED_BODY}`]);
+	assert.equal(decideFollowup(reply, "[telegram] 진행해"), undefined);
 });
 
 // R3: listing agent-doable work without starting it (no `진행 중:` line).

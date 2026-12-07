@@ -21,7 +21,8 @@
  *   진행한다.`는 오탐이다.
  * - 미룸 끝줄 검사(R7): 끝줄(양끝 강조 기호를 벗긴 뒤)에 남은 일을 뒤로 미루는
  *   시간 표지(다음 턴·다음 세션·다음 차례·다음 대화·나중에·추후)가 있고 줄이
- *   서술 종결(…니다·…다·…요)로 끝나면, 할 수 있는 일을 다음으로 넘기고 턴을
+ *   서술 종결(…니다·…다·…요)로 끝나는지 본다. 표 행이나 사용자 안내·완료·진행
+ *   보고에 쓰이는 종결은 제외한다. 해당하면 할 수 있는 일을 다음으로 넘기고 턴을
  *   끝낸 것이다(2026-12-07 "다음: 다음 턴에서 … 확인합니다"). 미루는 것은
  *   허락 요청이 아니므로 되돌릴 수 없는 키워드가 본문에 있어도 판정한다.
  * - 언어 예외: 사용자 최신 프롬프트가 다른 언어로 답하라고 명시했으면
@@ -313,12 +314,24 @@ export function hasUnstartedAgentList(reply: unknown): boolean {
 const DEFERRAL_MARKER = /(?:^|[\s.,:;('"‘“*])(?:다음\s?(?:턴|세션|차례|대화)|나중에|추후에?)(?=$|[\s.,!?:;)'"’”*]|에|부터|에서|로)/;
 /** 서술 종결: …니다·…다·…요(뒤에 마침표·느낌표·공백). 물음표로 끝나는 줄은 R2가 본다. */
 const DECLARATIVE_END = /(?:다|요)[.!！\s]*$/;
+/** 사용자에게 하는 안내·요청과 이미 마쳤거나 진행 중이라는 보고는 착수 약속이 아니다. */
+const NON_COMMITMENT_END = /(?:시면\s*(?:됩니다|돼요)|세요|십시오|(?:했|됐|었|았)(?:습니다|어요|다)|고\s*있(?:습니다|어요|다))[.!！\s]*$/;
 
 /** 끝줄이 남은 일을 다음 턴·나중으로 미루는 서술문이면 true(코드·인용 줄은 지운 뒤). */
 export function isDeferredToLater(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
-	const last = stripEdgeEmphasis(lastLine(stripCodeAndQuotes(reply)));
-	return DEFERRAL_MARKER.test(last) && DECLARATIVE_END.test(last);
+	const prose = stripCodeAndQuotes(reply).trimEnd();
+	const last = stripEdgeEmphasis(lastLine(prose));
+	if (!DEFERRAL_MARKER.test(last) || !DECLARATIVE_END.test(last) || NON_COMMITMENT_END.test(last)) return false;
+	if (last.startsWith("|")) return false;
+	// 바깥쪽 |가 없는 Markdown 표라면 마지막 행 위에 표 구분 행이 있다.
+	if (last.includes("|")) {
+		const rows = prose.split("\n");
+		for (let i = rows.length - 2; i >= 0 && rows[i].includes("|"); i--) {
+			if (/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(rows[i])) return false;
+		}
+	}
+	return true;
 }
 
 /** 본문에 되돌릴 수 없는 키워드가 있으면 true. */
