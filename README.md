@@ -57,6 +57,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
 | Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`) | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
+| 세션 대화·자료 자동 위키(ai-docs) 반영 | `XIEGENT_WIKI=off` |
 
 환경변수는 pi를 시작하기 전에 정합니다. macOS·Linux는 셸 설정 파일에 `export XIEGENT_NOTIFY=off`를 넣고, Windows는 `setx XIEGENT_NOTIFY off`를 실행한 뒤 pi를 다시 시작합니다. 나머지 기능의 끄는 법은 [docs/features.md](docs/features.md)에 있습니다.
 
@@ -64,7 +65,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 - 일을 나눠 하위 에이전트(설계, 구현, 리뷰, 조사)에게 맡기고, 실패하면 다른 모델로 다시 시도합니다.
 - 구현 작업에 검사 명령(`checks`)을 붙이면, 자식이 끝날 때 하네스가 허용 목록 안의 명령을 직접 실행해 완료 알림에 `checks: PASS/FAIL`을 넣습니다.
-- `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 열린 `reviewer` 세션과 최대 3라운드 자동 검증한 뒤 `PASS` 요약을 리드에 전달하고, 첫 줄 `BLOCKED`는 즉시 리드로 보내며 루프 중간 보고는 리드를 깨우지 않습니다(`XIEGENT_AUTO_REVIEW=off`로 비활성화).
+- `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 `reviewer`가 1라운드 자동 검증하며 찾은 결함을 직접 고치고(고쳤으면 `checks` 재실행과 다른 리뷰어의 읽기 전용 재확인 1회, `FAIL`은 리드로) `PASS` 요약을 리드에 전달하고, 첫 줄 `BLOCKED`는 즉시 리드로 보내며 루프 중간 보고는 리드를 깨우지 않습니다(`XIEGENT_AUTO_REVIEW=off`로 비활성화).
 - 파일을 바꾸기 전에 계획을 세우고, 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
 - 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
 - 기억 저장소에 비공개 원격이 있으면 세션 시작 때 받아 오고 Pi-Bolt·패키지 버전을 다른 PC와 맞추며, 기억을 저장한 뒤 올립니다. 공개 저장소나 비공개로 확인되지 않은 원격으로는 올리지 않고, 로그인 정보는 PC마다 `/login`합니다.
@@ -74,6 +75,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 - 5분 넘게 출력이 없는 하위 에이전트가 있으면 리드에게 한 번 알립니다.
 - `codegraph`가 `PATH`에 설치되어 있으면 git 저장소의 로컬 그래프 인덱스를 백그라운드에서 준비하고(텔레메트리 끔), `explore`·`debugger`·`planner`·`reviewer`가 호출 흐름 탐색에 먼저 쓴 뒤 부족하면 `grep`/`read`로 이어갑니다.
 - 하위 `librarian`은 웹 검색 `keenable_search`(Keenable)를 씁니다. `KEENABLE_API_KEY`(환경변수 또는 `~/.xiegent/secrets/web-search.env`)가 있으면 키로(월 10만 건 무료), 없으면 키 없는 엔드포인트로(IP당 시간당 1,000건) 부르고, 검색어가 Keenable로 나갑니다.
+- Reflection 직후 세션 대화와 사용자가 넣은 자료(`raw/`)를 기억 저장소 `wiki/` 페이지로 자동 정리하고, Recall과 `memory` 도구로 찾아 씁니다(`XIEGENT_WIKI=off`로 끔).
 
 기능별 동작, 설정, 끄는 법은 [docs/features.md](docs/features.md)에 있습니다.
 

@@ -55,6 +55,7 @@ const smallDir = agentDir("agent-small", (dir) => {
 	writeAgent(dir, { name: "smallfix", tools: ["read", "bash", "edit", "write"], editLimit: "small" });
 	writeAgent(dir, { name: "bigfix", tools: ["read", "bash", "edit", "write"], editLimit: "big" });
 	writeAgent(dir, { name: "emptyfix", tools: ["read", "bash", "edit"], editLimit: "" });
+	writeAgent(dir, { name: "writeonly", tools: ["read", "bash", "write"], editLimit: "small" });
 });
 // R4: a reviewer defined without `edit-limit` (the pre-change definition) keeps today's behaviour.
 const noLimitDir = agentDir("agent-no-limit", (dir) => {
@@ -221,15 +222,16 @@ const notifications = (sent, id, tag = "<task-notification") =>
 
 // ---------------------------------------------------------------- R2 (frontmatter `edit-limit`)
 
-test("R2: edit-limit small keeps edit, drops write, and marks the definition", async () => {
-	// Catches: `small` reaching a child with write, or the editLimit marker never set (R4 would then not block).
+test("R2: edit-limit small keeps edit and write, and marks the definition", async () => {
+	// 2026-12-07 user decision: the reviewer fixes any file itself, so `small` keeps write too (it used to drop it).
+	// Catches: `small` losing edit or write, or the editLimit marker never set (R4 would then not block).
 	// Misses: any guard behaviour inside the child (R6 owns that).
 	clearRo();
 	roOff();
 	try {
 		const { spawn, state } = await runOnce(smallDir, { description: "small fix", prompt: "small fix", subagent_type: "smallfix" });
 		assert.ok(toolsOf(spawn).includes("edit"), `edit stays: ${spawn.tools}`);
-		assert.ok(!toolsOf(spawn).includes("write"), `write is dropped: ${spawn.tools}`);
+		assert.ok(toolsOf(spawn).includes("write"), `write stays: ${spawn.tools}`);
 		assert.equal(state.editLimit, "small");
 	} finally {
 		clearRo();
@@ -272,15 +274,16 @@ test("R2: no edit-limit key keeps today's tools (no regression for the built-in 
 
 // ---------------------------------------------------------------- R3 (RO check when a spec is built)
 
-test("R3: with RO mode off the limited-edit reviewer child is built with edit and editLimit", async () => {
-	// Catches: dropping edit even when RO mode is off, or losing the spec marker the task_send block reads.
-	// Misses: the guard inside the child (tests/limited-edit-guard.test.mjs covers R6).
+test("R3: with RO mode off the limited-edit reviewer child is built with edit, write and editLimit", async () => {
+	// 2026-12-07 user decision: reviewer edits any file itself (write included); the R6 guard is gone.
+	// Catches: dropping edit or write even when RO mode is off, or losing the spec marker the task_send block reads.
+	// Misses: the child-side guard no longer exists (tests/reviewer-direct-edit-guard.test.mjs covers that it blocks nothing).
 	clearRo();
 	roOff();
 	try {
 		const { spawn, state } = await runOnce(smallDir, { description: "review", prompt: "review the change", subagent_type: "reviewer" });
 		assert.ok(toolsOf(spawn).includes("edit"), `edit stays when RO is off: ${spawn.tools}`);
-		assert.ok(!toolsOf(spawn).includes("write"), `write never reaches a limited-edit child: ${spawn.tools}`);
+		assert.ok(toolsOf(spawn).includes("write"), `write reaches the reviewer child when RO is off: ${spawn.tools}`);
 		assert.equal(state.editLimit, "small");
 		assert.equal(spawn.editLimit, "small", "the child env carries PI_TASK_EDIT_LIMIT=small");
 	} finally {
@@ -288,7 +291,8 @@ test("R3: with RO mode off the limited-edit reviewer child is built with edit an
 	}
 });
 
-test("R3: with RO mode on the limited-edit reviewer child is built without edit", async () => {
+test("R3: with RO mode on the limited-edit reviewer child is built without edit and write", async () => {
+	// 2026-12-07 user decision: write is gated by RO mode together with edit.
 	// Catches: a spec built under RO mode that still carries edit.
 	// Misses: an already running child when the user flips RO on (spec section 8, out of scope).
 	clearRo();
@@ -296,8 +300,26 @@ test("R3: with RO mode on the limited-edit reviewer child is built without edit"
 	try {
 		const { spawn, state } = await runOnce(smallDir, { description: "review", prompt: "review the change", subagent_type: "reviewer" });
 		assert.ok(!toolsOf(spawn).includes("edit"), `no edit when RO is on: ${spawn.tools}`);
+		assert.ok(!toolsOf(spawn).includes("write"), `no write when RO is on: ${spawn.tools}`);
 		assert.equal(state.editLimit, undefined);
 		assert.equal(spawn.editLimit, "", "the child env carries an empty PI_TASK_EDIT_LIMIT");
+	} finally {
+		clearRo();
+	}
+});
+
+test("R3: an edit-limit small definition with write but no edit loses write under RO mode and keeps it when RO is off", async () => {
+	// 2026-12-07 security review: the RO gate covers write-only definitions too (it used to look at edit only).
+	clearRo();
+	roOn();
+	try {
+		const on = await runOnce(smallDir, { description: "write only", prompt: "write only", subagent_type: "writeonly" });
+		assert.ok(!toolsOf(on.spawn).includes("write"), `no write under RO mode: ${on.spawn.tools}`);
+		assert.equal(on.state.editLimit, undefined);
+		roOff();
+		const off = await runOnce(smallDir, { description: "write only", prompt: "write only", subagent_type: "writeonly" });
+		assert.ok(toolsOf(off.spawn).includes("write"), `write stays when RO is off: ${off.spawn.tools}`);
+		assert.equal(off.state.editLimit, "small");
 	} finally {
 		clearRo();
 	}
@@ -310,6 +332,7 @@ test("R3: with no shared RO state the limited-edit reviewer child is built witho
 	try {
 		const { spawn, state } = await runOnce(smallDir, { description: "review", prompt: "review the change", subagent_type: "reviewer" });
 		assert.ok(!toolsOf(spawn).includes("edit"), `no edit without shared state: ${spawn.tools}`);
+		assert.ok(!toolsOf(spawn).includes("write"), `no write without shared state: ${spawn.tools}`);
 		assert.equal(state.editLimit, undefined);
 		assert.equal(spawn.editLimit, "", "the child env carries an empty PI_TASK_EDIT_LIMIT");
 	} finally {
@@ -402,15 +425,16 @@ test("R3: a scheduled firing reads the RO state when it starts, not when it was 
 
 // ---------------------------------------------------------------- R8 (the built-in reviewer, real load path)
 
-test("R8: the built-in reviewer loaded through loadAgents has edit, no write, and editLimit small", async () => {
-	// Catches: agents/reviewer.md losing `edit-limit: small` or write creeping back into its tools.
+test("R8: the built-in reviewer loaded through loadAgents has edit, write, and editLimit small", async () => {
+	// 2026-12-07 user decision: reviewer.md lists write (reviewer fixes any file itself).
+	// Catches: agents/reviewer.md losing `edit-limit: small`, edit or write.
 	// Misses: the prompt text of <direct_fixes> (the lead owns R8's wording).
 	clearRo();
 	roOff();
 	try {
 		const { spawn, state } = await runOnce(smallDir, { description: "review", prompt: "review the change", subagent_type: "reviewer" });
 		assert.ok(toolsOf(spawn).includes("edit"), `the reviewer definition grants edit: ${spawn.tools}`);
-		assert.ok(!toolsOf(spawn).includes("write"), `the reviewer definition has no write: ${spawn.tools}`);
+		assert.ok(toolsOf(spawn).includes("write"), `the reviewer definition grants write: ${spawn.tools}`);
 		assert.equal(state.editLimit, "small");
 	} finally {
 		clearRo();

@@ -78,7 +78,7 @@ function makeWorld(opts = {}) {
 		taskMap.set(id, t);
 		return t;
 	};
-	const calls = { checks: 0, abortChecks: [], impl: [], rev: [], difficulty: 0, jev: 0, fingerprint: 0 };
+	const calls = { checks: 0, abortChecks: [], impl: [], rev: [], revSends: [], difficulty: 0, jev: 0, fingerprint: 0 };
 	const tasks = {
 		get: (id) => taskMap.get(id),
 		abortChecksStage: (t) => {
@@ -131,7 +131,10 @@ function makeWorld(opts = {}) {
 		},
 		sendToReviewer: async (loop, prompt) => {
 			calls.rev.push(prompt);
-			if (!loop.revId) loop.revId = "t-rev";
+			// 2026-12-07 user decision: one review round, the reviewer fixes it itself. A retired reviewer's task stays in the
+			// map (closed), so the second reviewer gets a fresh task id.
+			if (!loop.revId) loop.revId = taskMap.has("t-rev") ? `t-rev-${calls.rev.length}` : "t-rev";
+			calls.revSends.push({ revId: loop.revId, recheckOf: loop.recheckOf });
 			const rev = taskMap.get(loop.revId) ?? makeTask(loop.revId);
 			rev.state.status = "completed";
 			rev.state.output = revOutputs.length ? revOutputs.shift() : "PASS\na.ts:1 evidence";
@@ -250,24 +253,84 @@ test("tier decision: stale during classifyDifficulty, and a later drive does not
 	assert.ok(fingerprints >= 2);
 });
 
-test("tree changed after PASS: first change re-checks and re-reviews, second escalates", async () => {
-	const fps = [FP_B, FP_B];
-	const w = makeWorld({ fingerprint: async () => fps.shift() ?? FP_B, revOutputs: ["PASS\na.ts:2 still fine"] });
+// 2026-12-07 user decision: one review round, the reviewer fixes defects itself. A tree change after the reviewer's PASS
+// is the reviewer's own fix: checks re-run, a fresh read-only second reviewer re-checks once.
+function reviewedWorld(opts = {}) {
+	const w = makeWorld(opts);
 	w.makeTask("t1", { task: { checks: ["npm test"] } });
-	w.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
+	w.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence", model: "openai/first-model" } });
+	const loop = openLoop(fields("t1"), w.now);
+	loop.tierDecided = true;
+	loop.phase = "reviewing";
+	loop.revId = "t-rev";
+	loop.treeFingerprint = FP_A;
+	return { w, loop };
+}
+
+test("tree changed after PASS: checks re-run, the first reviewer is closed, a fresh second reviewer re-checks on the first model", async () => {
+	const fps = [FP_B, FP_B];
+	const { w, loop } = reviewedWorld({ fingerprint: async () => fps.shift() ?? FP_B, revOutputs: ["PASS\na.ts:2 still fine"] });
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(w.calls.checks, 1, "checks re-run before the second reviewer");
+	assert.equal(w.calls.rev.length, 1);
+	assert.match(w.calls.rev[0], /Second reviewer re-check/);
+	assert.match(w.calls.rev[0], /read-only/);
+	assert.equal(w.calls.revSends[0].recheckOf, "openai/first-model", "the second reviewer is asked for the first reviewer's model");
+	assert.notEqual(w.calls.revSends[0].revId, "t-rev", "a new reviewer task, not the old session");
+	assert.equal(w.taskMap.get("t-rev").controller.signal.aborted, true, "the first reviewer task is closed");
+	assert.equal(w.taskMap.get("t-rev").settled, true);
+	assert.equal(w.calls.impl.length, 0, "no implementer round");
+	assert.equal(loop.treeFingerprint, FP_B);
+	assert.equal(loop.outcome.status, "pass");
+});
+
+test("tree changed after PASS: a FAIL from the second reviewer escalates with no implementer round", async () => {
+	const { w, loop } = reviewedWorld({ fingerprint: async () => FP_B, revOutputs: ["FAIL\na.ts:2 still broken"] });
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.deepEqual([loop.outcome.status, loop.outcome.reason], ["escalated", "max-rounds"]);
+	assert.equal(w.calls.impl.length, 0);
+	assert.equal(w.calls.rev.length, 1);
+});
+
+test("tree changed after PASS: the tree changing again during the second review escalates tree-changed", async () => {
+	const FP_C = "c".repeat(40);
+	const fps = [FP_B, FP_C];
+	const { w, loop } = reviewedWorld({ fingerprint: async () => fps.shift() ?? FP_C, revOutputs: ["PASS\na.ts:2 still fine"] });
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.deepEqual([loop.outcome.status, loop.outcome.reason], ["escalated", "tree-changed"]);
+	assert.equal(w.calls.rev.length, 1, "no third reviewer");
+	assert.equal(w.calls.impl.length, 0);
+});
+
+test("tree changed after PASS: checks failing after the reviewer's fix end checks-failed, no reviewer, no implementer", async () => {
+	const { w, loop } = reviewedWorld({
+		fingerprint: async () => FP_B,
+		onRunChecks: (t) => {
+			t.checksResult = { status: "fail", commands: [{ cmd: "npm test", exit: 1, output: "boom" }] };
+		},
+	});
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(loop.outcome.status, "checks-failed");
+	assert.equal(w.calls.checks, 1);
+	assert.equal(w.calls.rev.length, 0, "no second reviewer after failing checks");
+	assert.equal(w.calls.impl.length, 0, "the failure goes to the lead, not the implementer");
+});
+
+test("reviewer FAIL at round 1 escalates max-rounds without a followUp to the implementer", async () => {
+	const w = makeWorld();
+	w.makeTask("t1");
+	w.makeTask("t-rev", { state: { output: "FAIL\na.ts:1 broken" } });
 	const loop = openLoop(fields("t1"), w.now);
 	loop.tierDecided = true;
 	loop.phase = "reviewing";
 	loop.revId = "t-rev";
 	loop.treeFingerprint = FP_A;
 	await w.driver.drive(loop, loop.gen, "after-review");
-	assert.equal(loop.relookUsed, true);
-	assert.equal(w.calls.checks, 1, "checks re-run before the relook");
-	assert.equal(w.calls.rev.length, 1);
-	assert.match(w.calls.rev[0], /working tree changed during review/i);
-	assert.equal(loop.treeFingerprint, FP_B);
-	assert.equal(loop.outcome.status, "pass", "a clean relook still passes");
+	assert.deepEqual([loop.outcome.status, loop.outcome.reason, loop.outcome.round], ["escalated", "max-rounds", 1]);
+	assert.equal(w.calls.impl.length, 0);
+});
 
+test("tree changed with the second reviewer already running escalates tree-changed (unknown fingerprint)", async () => {
 	const w2 = makeWorld({ fingerprint: async () => "unknown" });
 	w2.makeTask("t1");
 	w2.makeTask("t-rev", { state: { output: "PASS\na.ts:1 evidence" } });
@@ -276,10 +339,10 @@ test("tree changed after PASS: first change re-checks and re-reviews, second esc
 	loop2.phase = "reviewing";
 	loop2.revId = "t-rev";
 	loop2.treeFingerprint = FP_A;
-	loop2.relookUsed = true;
+	loop2.recheckOf = "openai/first-model";
 	await w2.driver.drive(loop2, loop2.gen, "after-review");
 	assert.deepEqual([loop2.outcome.status, loop2.outcome.reason], ["escalated", "tree-changed"]);
-	assert.equal(w2.calls.rev.length, 0, "no second relook is sent");
+	assert.equal(w2.calls.rev.length, 0, "no further reviewer is sent");
 });
 
 test("invalid verdict: one format retry, then invalid-verdict escalation", async () => {

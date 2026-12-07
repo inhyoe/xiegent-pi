@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 import { tmpDir, tmpHome } from "./tmp.mjs";
+import { usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 
 process.env.XIEGENT_DIFFICULTY = "off"; // no Jev routing: these tests read the child's model and effort only
 tmpHome("xg-role-routing-home-");
@@ -66,11 +67,13 @@ fs.writeFileSync(
 	fakeAgy,
 	[
 		'import fs from "node:fs";',
+		usageStart(path.join(tmp, "usage.json")),
 		"const argv = process.argv;",
 		"const at = (flag) => { const i = argv.indexOf(flag); return i < 0 ? null : argv[i + 1]; };",
 		'fs.appendFileSync(process.env.XG_AGY_SPAWN_LOG, JSON.stringify({ model: at("--model") }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["view_file"], permission_mode: "request-review" } }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
+		USAGE_END,
 		"",
 	].join("\n"),
 );
@@ -211,6 +214,7 @@ async function run(args) {
 			await until(() => spawns().length + agySpawns().length >= totalBefore + expected, 20000, `${expected} spawn(s) of ${job.role ?? job.category}`);
 			await sleep(job.waitSettleMs ?? 700); // a stop must stay a stop: no extra spawn may show up after the expected ones
 		}
+		if (args.settleLog) await until(() => logs.some((l) => args.settleLog.test(l)), 20000, `a log line ${args.settleLog}`);
 		await Promise.all((handlers.session_shutdown ?? []).map((h) => h({ reason: "quit" }, ctx)));
 		return { spawned: spawns().slice(before), agySpawned: agySpawns().slice(beforeAgy), logs, results, cwd };
 	} finally {
@@ -249,25 +253,25 @@ const tableWithSecondAnthropic = () => {
 // ---------------------------------------------------------------- 429 in a running child (mode A)
 
 test("X1: 429 before any commit hands over to the next role-table candidate, with a one-line reason", async () => {
-	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [OPUS]: { error: E429 } } });
-	assert.deepEqual(models(r), [OPUS, ASTRA], "Opus hit the limit, the table's next candidate is Astra (not the config fallback Sonnet)");
+	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 } } });
+	assert.deepEqual(models(r), [ASTRA, OPUS], "Astra hit the limit, the table's next candidate is Opus (not the config fallback Sonnet)");
 	const reasons = r.logs.filter((l) => /usage limit/.test(l));
 	assert.equal(reasons.length, 1, r.logs.join("\n"));
 	assert.match(reasons[0], /before any commit/);
-	assert.match(reasons[0], /openai\/gpt-6\.2-astra/);
+	assert.match(reasons[0], /anthropic\/claude-opus-5-5/);
 	assert.equal(commitCount(r.cwd), 1, "the fake child made no commit");
 });
 
 test("X1b: 429 wording variants all hand over", async () => {
 	for (const e of ["HTTP 429", "RATE LIMIT reached", "Rate-limited", "error 429: try later", "too many requests", "You have hit your usage limit"]) {
-		const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [OPUS]: { error: e } } });
-		assert.deepEqual(models(r), [OPUS, ASTRA], e);
+		const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: e } } });
+		assert.deepEqual(models(r), [ASTRA, OPUS], e);
 	}
 });
 
 test("X2: 429 after the child made a commit: the company stays; no same-company candidate -> stop and tell a human (decided from spec 1-3)", async () => {
-	const stop = await run({ jobs: [{ role: "backend", hard: true }], providers: WITH_OPENAI, plan: { [OPUS]: { commit: true, error: E429 } } });
-	assert.deepEqual(models(stop), [OPUS], "Astra is another company: not started after a commit");
+	const stop = await run({ jobs: [{ role: "backend", hard: true }], providers: WITH_OPENAI, plan: { [ASTRA]: { commit: true, error: E429 } }, settleLog: /already made a commit/ });
+	assert.deepEqual(models(stop), [ASTRA], "Opus is another company: not started after a commit");
 	assert.equal(commitCount(stop.cwd), 2, "the commit exists");
 	assert.match(stop.logs.join("\n"), /already made a commit/);
 	assert.match(text(stop), /human/);
@@ -280,7 +284,7 @@ test("X2: 429 after the child made a commit: the company stays; no same-company 
 
 test("X3: every candidate (table + configured fallback) at its limit: each is tried once, then stop; no loop", async () => {
 	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 3 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 }, [OPUS]: { error: E429 }, [SONNET]: { error: E429 } }, waitSettleMs: 1800 });
-	assert.deepEqual(models(r), [OPUS, ASTRA, SONNET]);
+	assert.deepEqual(models(r), [ASTRA, OPUS, SONNET]);
 });
 
 test("X4: single-candidate role (planner hard without an openai login) falls back to config before commit, stops after commit; frontend (no fallback) stops", async () => {
@@ -293,9 +297,9 @@ test("X4: single-candidate role (planner hard without an openai login) falls bac
 	assert.deepEqual(models(noFallback), [SONNET], "a role with no configured fallback stops on 429");
 });
 
-test("X5: hard backend retries a non-limit Opus failure on Astra before its configured fallback", async () => {
-	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [OPUS]: { error: "boom: backend exploded" } }, waitSettleMs: 2200 });
-	assert.deepEqual(models(r), [OPUS, ASTRA]);
+test("X5: hard backend retries a non-limit Astra failure on Opus before its configured fallback", async () => {
+	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: "boom: backend exploded" } }, waitSettleMs: 2200 });
+	assert.deepEqual(models(r), [ASTRA, OPUS]);
 });
 
 test("X6: modes C and D keep the old 429 behavior (next config fallback, no table)", async () => {
@@ -312,10 +316,12 @@ const review = (extra) => ({ role: "reviewer", hard: true, ...extra });
 
 test("Y1: reviewer for an implementation on another company: spec 2-1 pairs", async () => {
 	assert.deepEqual(models(await run({ jobs: [review({ impl_model: OPUS })], providers: WITH_OPENAI })), [ASTRA], "Anthropic implementation -> OpenAI reviewer");
-	assert.deepEqual(models(await run({ jobs: [review({ impl_model: ASTRA })], providers: WITH_OPENAI })), [OPUS], "OpenAI implementation -> Opus");
+	const openai = await run({ jobs: [review({ impl_model: ASTRA })], providers: WITH_OPENAI });
+	assert.deepEqual(openai.spawned, [], "OpenAI implementation: no pi child, Neon (agy, read-only) comes before Opus");
+	assert.deepEqual(openai.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "OpenAI implementation -> Neon");
 	assert.deepEqual(models(await run({ jobs: [review({ impl_model: "anthropic/claude-sonnet-5-5" })], providers: WITH_OPENAI })), [ASTRA], "frontend (Sonnet) -> Astra");
 	const google = await run({ jobs: [review({ impl_model: "agy/gemini-4-neon-xhigh" })], providers: WITH_OPENAI });
-	assert.deepEqual(models(google), [OPUS], "Google implementation -> Opus");
+	assert.deepEqual(models(google), [ASTRA], "Google implementation -> Astra");
 });
 
 test("Y2: verifier is the third company: OpenAI implementation + Opus reviewer -> Neon (agy headless, read-only)", async () => {
@@ -328,14 +334,15 @@ test("Y2: verifier is the third company: OpenAI implementation + Opus reviewer -
 	assert.deepEqual(models(easy), [SOL], "not hard -> Sol");
 });
 
-test("Y3: no impl_model: the reviewer routes Opus -> Astra -> Fable and logs 구현 모델 모름 (quality-first Requirement 4)", async () => {
+test("Y3: no impl_model: the reviewer routes Opus (Max, then agy) -> Astra -> Fable and logs 구현 모델 모름 (quality-first Requirement 4)", async () => {
 	const r = await run({ jobs: [review({})], providers: WITH_OPENAI });
 	assert.deepEqual(models(r), [OPUS]);
 	assert.deepEqual(r.logs, ["role-model reviewer (hard): anthropic/claude-opus-5-5; reviewer anthropic; 구현 모델 모름: implementation model not given"]);
 	const blank = await run({ jobs: [review({ impl_model: "   " })], providers: WITH_OPENAI });
 	assert.deepEqual(models(blank), [OPUS]);
 	const unknown = await run({ jobs: [review({ impl_model: "mystery/model-1" })], providers: NO_OPENAI.filter((p) => p !== "anthropic").concat("openai") });
-	assert.deepEqual(models(unknown), [ASTRA], "unknown implementation model, no anthropic login: the next of Opus -> Astra -> Fable");
+	assert.deepEqual(unknown.spawned, [], "unknown implementation model, no Max login: the Opus slot's second path (agy Opus) comes before Astra");
+	assert.deepEqual(unknown.agySpawned.map((s) => s.model), ["claude-opus-5-5-high"]);
 	assert.match(unknown.logs.join("\n"), /구현 모델 모름: implementation model mystery\/model-1 is not in the table/);
 });
 
@@ -351,8 +358,8 @@ test("Y5: a 429 on the reviewer hands over inside the independent upper models f
 	const r = await run({ jobs: [review({ impl_model: OPUS, expect: 2 })], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 }, [SOL]: { error: E429 } } });
 	assert.deepEqual(models(r), [ASTRA]);
 	assert.deepEqual(r.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "after OpenAI, Neon: still another company than Anthropic");
-	const g = await run({ jobs: [review({ impl_model: "agy/gemini-4-neon-xhigh", expect: 2 })], providers: WITH_OPENAI, plan: { [OPUS]: { error: E429 } } });
-	assert.deepEqual(models(g), [OPUS, ASTRA], "Google implementation: Opus limited -> Astra (spec 2-1 alternate)");
+	const g = await run({ jobs: [review({ impl_model: "agy/gemini-4-neon-xhigh", expect: 2 })], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 } } });
+	assert.deepEqual(models(g), [ASTRA, OPUS], "Google implementation: Astra limited -> Max Opus (balanced spec R1 pair)");
 });
 
 test("Y6: the owner's own reviewer setting wins over the pair", async () => {

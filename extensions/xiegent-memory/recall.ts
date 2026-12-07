@@ -1,13 +1,20 @@
 import type { Rank, RankDoc } from "./bm25.ts";
+import { sanitizeSingleLine, wrapWikiText } from "./wiki.ts";
 
-/** A note as Recall sees it: both scopes, read fresh for every query. */
+/** A note or wiki page as Recall sees it: both scopes, read fresh for every query. */
 export interface RecallNote {
 	scope: "global" | "project";
-	/** File name, e.g. "jest-esm.md". */
+	/** File name, e.g. "jest-esm.md", or "<folder>/<slug>.md" for wiki pages. */
 	name: string;
 	description: string;
 	/** The note's body without the description line. */
 	body: string;
+	/** "note" (default when omitted) or "wiki". */
+	kind?: "note" | "wiki";
+	/** One-line summary for wiki pages, included in BM25 ranking. */
+	summary?: string;
+	/** For wiki pages: true when trust is external (derived from store, not model fields). */
+	external?: boolean;
 }
 
 export interface RecallDeps {
@@ -115,11 +122,25 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		let byId: Map<string, RecallNote>;
 		let hits: { id: string }[];
 		try {
-			const sig = JSON.stringify(notes.map((n) => [n.scope, n.name, n.description, n.body]));
+			const sig = JSON.stringify(
+				notes.map((n) => [n.kind ?? "note", n.scope, n.name, n.description, n.summary ?? "", Boolean(n.external), n.body]),
+			);
 			if (sig !== cachedSig) {
 				const m = new Map<string, RecallNote>();
-				for (const n of notes) m.set(`${n.scope}/notes/${n.name}`, n);
-				cachedDocs = notes.map((n) => ({ id: `${n.scope}/notes/${n.name}`, text: `${n.description}\n${n.body}` }));
+				const nextDocs: RankDoc[] = [];
+				for (const n of notes) {
+					const id =
+						n.kind === "wiki"
+							? `${n.scope}/wiki/${n.name.replace(/\.md$/, "")}`
+							: `${n.scope}/notes/${n.name}`;
+					const text =
+						n.kind === "wiki"
+							? `${n.description}\n${n.summary ?? ""}\n${n.body}`
+							: `${n.description}\n${n.body}`;
+					m.set(id, n);
+					nextDocs.push({ id, text });
+				}
+				cachedDocs = nextDocs;
 				cachedById = m;
 				cachedSig = sig;
 			}
@@ -195,7 +216,17 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 				announcedAt.push(now);
 				announced.add(c.id);
 			}
-			const lines = chosen.map((c) => `recalled memory: ${c.note.description} (${c.id})`);
+			const lines = chosen.map((c) => {
+				if (c.note.kind === "wiki") {
+					const rel = `${c.id}.md`;
+					const safeTitle = sanitizeSingleLine(c.note.description);
+					return wrapWikiText(`recalled wiki: ${safeTitle} (${rel})`, {
+						path: rel,
+						external: Boolean(c.note.external),
+					});
+				}
+				return `recalled memory: ${c.note.description} (${c.id})`;
+			});
 			try {
 				deps.notify(lines);
 			} catch {

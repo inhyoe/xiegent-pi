@@ -515,7 +515,8 @@ test("Scenario 1-2: XIEGENT_AUTO_REVIEW=off disables loop; missing, true, disabl
 
 test("Scenario 1-3: same-cwd batch barrier and sequential review (plus cancel unblock & worktree parallelism)", SLOW, async () => {
 	// Case A: t1 finishes checks first while t2 still runs; t1 waits in waiting-batch until t2 finishes,
-	// then t1 reviews/fixes to completion before t2 starts reviewing (max 1 active reviewer at a time).
+	// then t1 reviews to completion before t2 starts reviewing (max 1 active reviewer at a time).
+	// 2026-12-07 user decision: one review round; t1's FAIL escalates at once (no fix round), then t2 reviews.
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
@@ -537,15 +538,13 @@ test("Scenario 1-3: same-cwd batch barrier and sequential review (plus cancel un
 				maxConcurrentReviewers = Math.max(maxConcurrentReviewers, activeReviewers);
 				const who = message.includes("task one") ? "t1" : "t2";
 				reviewOrder.push(`${who}:start:r${rec.prompts.length}`);
-				if (who === "t1" && rec.prompts.length === 1) {
+				if (who === "t1") {
 					activeReviewers--;
 					rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix needed");
 					return;
 				}
 				activeReviewers--;
 				rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
-			} else if (message.includes("Fix all blocking findings")) {
-				rec.emitTextAndSettle("Done: fixed a.ts\nVerified: ok\nOpen: none");
 			} else if (message.includes("task two")) {
 				held.set("t2", rec);
 			} else {
@@ -583,11 +582,11 @@ test("Scenario 1-3: same-cwd batch barrier and sequential review (plus cancel un
 
 		held.get("t2").emitTextAndSettle("Done: feat-two\nVerified: ok\nOpen: none");
 		await clock.advance(1000);
-		if (maxConcurrentReviewers !== 1 || reviewOrder.length !== 3) {
+		if (maxConcurrentReviewers !== 1 || reviewOrder.length !== 2) {
 			await inst.fire("session_shutdown", { reason: "exit" });
 		}
 		assert.equal(maxConcurrentReviewers, 1, "at most one active reviewer at a time");
-		assert.deepEqual(reviewOrder, ["t1:start:r1", "t1:start:r2", "t2:start:r1"], "t1 completes full review/fix loop before t2 starts reviewing");
+		assert.deepEqual(reviewOrder, ["t1:start:r1", "t2:start:r1"], "t1 completes its review before t2 starts reviewing");
 		assert.ok(inst.sent.some((m) => m.content.includes(`task_id="${t1}"`)));
 		assert.ok(inst.sent.some((m) => m.content.includes(`task_id="${t2}"`)));
 		await inst.fire("session_shutdown", { reason: "exit" });
@@ -689,7 +688,8 @@ test("Scenario 1-3: same-cwd batch barrier and sequential review (plus cancel un
 
 // ---------------------------------------------------------------- Requirement 2
 
-test("Scenario 2-1: dual 10-minute idle timers are held during 13m impl wait and 12m reviewer wait, then restored on PASS", async () => {
+test("Scenario 2-1: the impl idle timer is held during the 4m checks + 9m reviewer wait, then restored on PASS", async () => {
+	// 2026-12-07 user decision: one review round, no implementer round 2; the reviewer's PASS ends the loop.
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const implSpawns = [];
@@ -697,18 +697,11 @@ test("Scenario 2-1: dual 10-minute idle timers are held during 13m impl wait and
 	const { spawnFn } = createFakeSpawn(({ rec, message, runIndex }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			revSpawns.push(rec);
-			if (runIndex === 1) {
-				// Reviewer takes 9 minutes (with 4m checks = 13m total > 10m keepAliveMs)
-				clock.setTimer(() => rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix"), 9 * 60_000);
-			} else {
-				rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
-			}
-		} else if (runIndex === 1) {
+			// Reviewer takes 9 minutes (with 4m checks = 13m total > 10m keepAliveMs)
+			clock.setTimer(() => rec.emitTextAndSettle("PASS\nVerified src/a.ts:1"), 9 * 60_000);
+		} else {
 			implSpawns.push(rec);
 			rec.emitTextAndSettle("Done: r1\nVerified: ok\nOpen: none");
-		} else {
-			// Fix takes 12 minutes (> 10m keepAliveMs while reviewer waits)
-			clock.setTimer(() => rec.emitTextAndSettle("Done: r2 fix\nVerified: ok\nOpen: none"), 12 * 60_000);
 		}
 	});
 	const inst = await createInstance({
@@ -740,13 +733,13 @@ test("Scenario 2-1: dual 10-minute idle timers are held during 13m impl wait and
 	await clock.advance(13 * 60_000);
 	assert.equal(implSpawns.length, 1, "impl RPC process survived 13m wait (same process)");
 	assert.equal(implSpawns[0].closed, false, "impl process was not closed during 13m wait");
-	assert.equal(implSpawns[0].prompts.length, 2, "impl received round 2 followUp on the same process");
+	assert.equal(implSpawns[0].prompts.length, 1, "impl received no followUp (a reviewer FAIL or PASS never goes back to it)");
 
-	// Advance 12m (impl fix) + 4m (checks) + 500ms (notify)
-	await clock.advance(12 * 60_000 + 4 * 60_000 + 1000);
+	// Advance the notify delay
+	await clock.advance(1000);
 	assert.equal(new Set(implSpawns).size, 1, "impl RPC process was only spawned once");
-	assert.equal(new Set(revSpawns).size, 1, "reviewer RPC process survived 12m+ wait (same process)");
-	assert.equal(revSpawns[0].prompts.length, 2, "reviewer received round 2 followUp on the same process");
+	assert.equal(new Set(revSpawns).size, 1, "reviewer RPC process ran once");
+	assert.equal(revSpawns[0].prompts.length, 1, "reviewer got exactly one prompt");
 	assert.equal(revSpawns[0].closed, true, "paired reviewer is closed immediately on PASS");
 	assert.ok(inst.sent.some((m) => m.content.includes(`task_id="${t1}"`) && m.content.includes('auto_review="pass"')));
 
@@ -800,33 +793,54 @@ test("Scenario 2-2: lead turn_start -> turn_end -> agent_end twice during review
 });
 
 test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id), missing rev file recreates, missing impl file escalates", async () => {
-	// (a) Impl process dies after R1 FAIL with .jsonl present -> restored with --session <file>
+	// 2026-12-07 user decision: a reviewer FAIL no longer goes back to the implementer, so the implementer is restored by a
+	// checks-failure followUp (a, c) and the reviewer by the invalid-verdict retry (b).
+	// (a) Impl process dies after the first run with .jsonl present; a checks failure followUp restores it with --session <file>
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
 		const sessionRoot = path.join(tmpRoot, "s23-a");
 		const implSpawns = [];
+		let checksCall = 0;
 		const { spawnFn, spawns } = createFakeSpawn(({ rec, message }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
-				clock.setTimer(() => {
-					rec.emitTextAndSettle(rec.prompts.length === 1 ? "FAIL\nsrc/a.ts:5 fix" : "PASS\nVerified src/a.ts:5");
-				}, 20);
+				clock.setTimer(() => rec.emitTextAndSettle("PASS\nVerified src/a.ts:5"), 20);
 			} else {
 				implSpawns.push(rec);
 				rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
 				if (new Set(implSpawns).size === 1) {
-					// Simulate unexpected crash/exit while idle after R1 so R2 must restore via --session <file>
+					// Simulate unexpected crash/exit while idle so the followUp must restore via --session <file>
 					clock.setTimer(() => rec.exitNow(0), 5);
 				}
 			}
 		});
 		const inst = await createInstance({
 			sessionRoot,
-			deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
+			deps: {
+				now: clock.now,
+				setTimer: clock.setTimer,
+				clearTimer: clock.clearTimer,
+				spawnFn,
+				runTaskChecks: () =>
+					new Promise((resolve) => {
+						checksCall++;
+						const first = checksCall === 1;
+						clock.setTimer(
+							() =>
+								resolve(
+									first
+										? { status: "fail", commands: [{ command: "npm test", ok: false, reason: "exit 1", code: 1, output: "failed test" }] }
+										: { status: "pass", commands: [{ command: "npm test", ok: true, reason: "exit 0" }] },
+								),
+							20,
+						);
+					}),
+				loadCheckRoots: async (cwd) => ({ ok: true, roots: [fs.realpathSync.native(cwd)] }),
+			},
 		});
 		const res = await inst.tools.task.execute(
 			"call",
-			{ description: "restore-a", prompt: "do a", subagent_type: "backend" },
+			{ description: "restore-a", prompt: "do a", subagent_type: "backend", checks: ["npm test"] },
 			undefined,
 			undefined,
 			inst.ctx,
@@ -845,7 +859,7 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 
-	// (b) Reviewer dies and its .jsonl is deleted before R2 -> fresh reviewer session created and finishes PASS
+	// (b) Reviewer answers without a verdict, dies and its .jsonl is deleted before the retry -> fresh reviewer session created and finishes PASS
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
@@ -855,7 +869,9 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 			if (message.includes("[Effective Requirement Contract]")) {
 				revSpawns.push(rec);
 				if (revSpawns.length === 1) {
-					rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
+					// Partial answer without a verdict, then the process dies with its .jsonl deleted before agent_settled
+					rec.emitLine({ type: "turn_start" });
+					rec.emitLine({ type: "message_end", message: assistantMsg("no verdict here") });
 					clock.setTimer(() => {
 						if (rec.sessionFile && fs.existsSync(rec.sessionFile)) fs.unlinkSync(rec.sessionFile);
 						rec.exitNow(1);
@@ -886,7 +902,7 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 
-	// (c) Impl dies and its .jsonl is deleted before R2 -> no second impl spawn, ESCALATED (session restore failed)
+	// (c) Impl dies and its .jsonl is deleted before the checks-failure followUp -> no second impl spawn, ESCALATED (session restore failed)
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
@@ -894,7 +910,7 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 		const implSpawns = [];
 		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
-				clock.setTimer(() => rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix"), 20);
+				clock.setTimer(() => rec.emitTextAndSettle("PASS\nsrc/a.ts:1 ok"), 20);
 			} else {
 				implSpawns.push(rec);
 				rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
@@ -906,11 +922,21 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 		});
 		const inst = await createInstance({
 			sessionRoot,
-			deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
+			deps: {
+				now: clock.now,
+				setTimer: clock.setTimer,
+				clearTimer: clock.clearTimer,
+				spawnFn,
+				runTaskChecks: () =>
+					new Promise((resolve) => {
+						clock.setTimer(() => resolve({ status: "fail", commands: [{ command: "npm test", ok: false, reason: "exit 1", code: 1, output: "failed test" }] }), 20);
+					}),
+				loadCheckRoots: async (cwd) => ({ ok: true, roots: [fs.realpathSync.native(cwd)] }),
+			},
 		});
 		const res = await inst.tools.task.execute(
 			"call",
-			{ description: "restore-c", prompt: "do c", subagent_type: "backend" },
+			{ description: "restore-c", prompt: "do c", subagent_type: "backend", checks: ["npm test"] },
 			undefined,
 			undefined,
 			inst.ctx,
@@ -920,7 +946,7 @@ test("Scenario 2-3: dead RPC restore uses --session <file> (never --session-id),
 		assert.equal(implSpawns.length, 1, "no new impl spawned without session file");
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: ESCALATED \(session restore failed at round 1\/3\)/);
+		assert.match(note.content, /auto-review: ESCALATED \(session restore failed at round 1\/1\)/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 });
@@ -1097,7 +1123,8 @@ test("Scenario 3-1: checks failure recovery, 2/2 cap, cwd-outside immediate abor
 	}
 });
 
-test("Scenario 3-2: paired reviewer is read-only (no edit/write), reuses session, wraps git-summary & impl-report with distinct nonces", async () => {
+test("Scenario 3-2: paired reviewer without RO state has no edit/write, gets one prompt, wraps git-summary & impl-report with distinct nonces", async () => {
+	// 2026-12-07 user decision: one review round, so the reviewer session gets one prompt (no second round).
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const revPrompts = [];
@@ -1106,7 +1133,7 @@ test("Scenario 3-2: paired reviewer is read-only (no edit/write), reuses session
 		if (message.includes("[Effective Requirement Contract]")) {
 			revSpawns.push(rec);
 			revPrompts.push(message);
-			rec.emitTextAndSettle(revPrompts.length === 1 ? "FAIL\nsrc/a.ts:2 fix" : "PASS\nVerified src/a.ts:2");
+			rec.emitTextAndSettle("PASS\nVerified src/a.ts:2");
 		} else {
 			rec.emitTextAndSettle("Done: round " + rec.prompts.length + "\nVerified: ok\nOpen: none");
 		}
@@ -1124,13 +1151,13 @@ test("Scenario 3-2: paired reviewer is read-only (no edit/write), reuses session
 		inst.ctx,
 	);
 	await clock.advance(1000);
-	assert.equal(new Set(revSpawns).size, 1, "reviewer session reused across rounds");
-	assert.equal(revPrompts.length, 2);
+	assert.equal(new Set(revSpawns).size, 1, "one reviewer session");
+	assert.equal(revPrompts.length, 1, "one round: the reviewer is prompted once");
 	const toolsIdx = revSpawns[0].args.indexOf("--tools");
 	assert.ok(toolsIdx >= 0);
 	const toolsList = revSpawns[0].args[toolsIdx + 1].split(",");
-	assert.equal(toolsList.includes("edit"), false, "paired reviewer must not have edit tool");
-	assert.equal(toolsList.includes("write"), false, "paired reviewer must not have write tool");
+	assert.equal(toolsList.includes("edit"), false, "no shared RO state: fail closed, no edit tool");
+	assert.equal(toolsList.includes("write"), false, "no shared RO state: fail closed, no write tool");
 
 	const r1Prompt = revPrompts[0];
 	const gitMatch = /<git-summary nonce="([0-9a-f]{16})">([\s\S]*?)<\/git-summary nonce="\1">/.exec(r1Prompt);
@@ -1143,7 +1170,47 @@ test("Scenario 3-2: paired reviewer is read-only (no edit/write), reuses session
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim at impl with 0 intermediate lead notifications", async () => {
+test("Scenario 3-2b: with RO mode off the first reviewer keeps edit, write and editLimit; the second (re-check) reviewer has none", async () => {
+	// 2026-12-07 user decision: the first reviewer fixes any file itself; the re-check of its fixes is read-only.
+	resetSharedGlobals();
+	publishReadOnly(false);
+	try {
+		const clock = createFakeClock();
+		let tree = "2222222222222222222222222222222222222222";
+		let fpCalls = 0;
+		const revs = [];
+		const { spawnFn } = createFakeSpawn(({ rec, message, env }) => {
+			if (message.includes("[Effective Requirement Contract]")) {
+				revs.push({ tools: rec.args[rec.args.indexOf("--tools") + 1].split(","), editLimit: env.PI_TASK_EDIT_LIMIT, prompt: message });
+				if (revs.length === 1) tree = "3333333333333333333333333333333333333333"; // the first reviewer fixed a file
+				rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
+			} else {
+				rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
+			}
+		});
+		const inst = await createInstance({
+			computeTreeFingerprint: async () => (++fpCalls <= 1 ? "1111111111111111111111111111111111111111" : tree),
+			deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
+		});
+		const res = await inst.tools.task.execute("call", { description: "ro-off-recheck", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		const t1 = res.details.background[0];
+		await clock.advance(1000);
+		assert.equal(revs.length, 2, "first reviewer plus one re-check reviewer");
+		assert.ok(revs[0].tools.includes("edit") && revs[0].tools.includes("write"), `first reviewer has edit and write: ${revs[0].tools}`);
+		assert.equal(revs[0].editLimit, "small");
+		assert.ok(revs[1].prompt.includes("Second reviewer re-check"));
+		assert.equal(revs[1].tools.includes("edit"), false, "re-check reviewer has no edit");
+		assert.equal(revs[1].tools.includes("write"), false, "re-check reviewer has no write");
+		assert.ok(!revs[1].editLimit, "re-check reviewer carries no edit limit marker");
+		assert.match(inst.sent.find((m) => m.content.includes(`task_id="${t1}"`)).content, /auto_review="pass"/);
+		await inst.fire("session_shutdown", { reason: "exit" });
+	} finally {
+		delete globalThis[READONLY_STATE_KEY];
+	}
+});
+
+test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim in the lead's one ESCALATED notification, never at the implementer", async () => {
+	// 2026-12-07 user decision: a reviewer FAIL at round 1 escalates to the lead; the implementer gets no followUp.
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const markers = [
@@ -1157,15 +1224,9 @@ test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim at impl wit
 	const failBody = `FAIL\n${markers.join("\n")}\n${padding}`;
 	assert.ok(Buffer.byteLength(failBody, "utf8") >= 8000);
 	const implPrompts = [];
-	let sentBeforePass = -1;
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
-			if (rec.prompts.length === 1) {
-				rec.emitTextAndSettle(failBody);
-			} else {
-				sentBeforePass = instRef.sent.length;
-				rec.emitTextAndSettle("PASS\nVerified all 5 findings");
-			}
+			rec.emitTextAndSettle(failBody);
 		} else {
 			implPrompts.push(message);
 			rec.emitTextAndSettle("Done: fixed all\nVerified: ok\nOpen: none");
@@ -1182,13 +1243,14 @@ test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim at impl wit
 		instRef.ctx,
 	);
 	await clock.advance(1000);
-	assert.equal(sentBeforePass, 0, "0 lead notifications before final PASS");
-	assert.equal(instRef.sent.length, 1, "exactly 1 lead notification on final PASS");
-	assert.equal(implPrompts.length, 2);
-	const r2Prompt = implPrompts[1];
-	const m = /<reviewer-findings nonce="([0-9a-f]{16})"[^>]*>([\s\S]*?)<\/reviewer-findings nonce="\1">/.exec(r2Prompt);
-	assert.ok(m, "reviewer-findings nonce block present");
+	assert.equal(instRef.sent.length, 1, "exactly 1 lead notification, the escalation");
+	assert.equal(implPrompts.length, 1, "the implementer got no followUp with the findings");
+	const note = instRef.sent[0].content;
+	assert.ok(note.includes("auto-review: ESCALATED (round 1/1 FAIL)"));
+	const m = /<reviewer-fail-full nonce="([0-9a-f]{16})">([\s\S]*?)<\/reviewer-fail-full nonce="\1">/.exec(note);
+	assert.ok(m, "reviewer-fail-full nonce block present");
 	for (const mk of markers) assert.ok(m[2].includes(mk), `missing finding: ${mk}`);
+	assert.ok(m[2].includes(padding), "the full report is delivered untruncated");
 	await instRef.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -1249,7 +1311,8 @@ test("Scenario 3-4: parseReviewVerdict strict valid/negative inputs and Jev verd
 	assert.equal(revPrompts, 2, "retried once before escalating invalid-verdict");
 	const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 	assert.ok(note);
-	assert.match(note.content, /auto-review: ESCALATED \(invalid reviewer verdict at round 1\/3\)/);
+	// 2026-12-07 user decision: one review round, so the denominator is 1.
+	assert.match(note.content, /auto-review: ESCALATED \(invalid reviewer verdict at round 1\/1\)/);
 	assert.equal(note.content.includes('auto_review="pass"'), false);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
@@ -1293,7 +1356,8 @@ test("Scenario 4-1: jev:check triggers 1 evidence request and markVerify preserv
 		assert.equal(jevCalls, 2);
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\) · jev:ok/);
+		// 2026-12-07 user decision: one review round, so the denominator is 1 (here and below).
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\) · jev:ok/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 
@@ -1320,7 +1384,7 @@ test("Scenario 4-1: jev:check triggers 1 evidence request and markVerify preserv
 		assert.equal(revPrompts, 2, "only 1 retry even if 2nd verdict is still jev:check");
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\) · jev:check/);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\) · jev:check/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 });
@@ -1349,7 +1413,8 @@ test("loop reviewer PASS asks Jev exactly once and the notification still shows 
 	assert.equal(jevCalls, 1, "the loop reviewer verdict is classified once, not by both settle paths");
 	const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 	assert.ok(note);
-	assert.match(note.content, /auto-review: PASS \(round 1\/3\) · jev:ok/);
+	// 2026-12-07 user decision: one review round, so the denominator is 1.
+	assert.match(note.content, /auto-review: PASS \(round 1\/1\) · jev:ok/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -1360,7 +1425,8 @@ test("loop reviewer PASS asks Jev exactly once and the notification still shows 
 // 90 s is a stall detector only (>20x standalone, >2x estimated peak wait) with no cumulative budget.
 const REAL_GIT_WAIT_TIMEOUT_MS = 90_000;
 
-test("Scenario 4-2 (a): jev:check flip to FAIL -> sent to impl -> 2R PASS", async () => {
+test("Scenario 4-2 (a): jev:check flip to FAIL -> escalated at round 1, nothing sent to impl", async () => {
+	// 2026-12-07 user decision: one review round; a FAIL (here after the jev:check evidence request) goes to the lead, not the implementer.
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	let revPrompts = 0;
@@ -1389,11 +1455,12 @@ test("Scenario 4-2 (a): jev:check flip to FAIL -> sent to impl -> 2R PASS", asyn
 		const res = await inst.tools.task.execute("call", { description: "jev-flip", prompt: "do flip", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 		const t1 = res.details.background[0];
 		await clock.advance(1000);
-		assert.equal(implPrompts, 2);
-		assert.equal(revPrompts, 3);
+		assert.equal(implPrompts, 1, "no followUp to the implementer");
+		assert.equal(revPrompts, 2, "the evidence request is the only extra reviewer prompt");
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto_review="pass" rounds="2"/);
+		assert.match(note.content, /auto_review="escalated" rounds="1"/);
+		assert.match(note.content, /auto-review: ESCALATED \(round 1\/1 FAIL\)/);
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
@@ -1490,14 +1557,18 @@ for (const tc of S42_TREE_CASES) {
 			const t1 = res.details.background[0];
 			await until(() => inst.sent.some((m) => m.content.includes(`task_id="${t1}"`)), REAL_GIT_WAIT_TIMEOUT_MS, tc.name);
 			const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
-			assert.match(note.content, /auto-review: PASS \(round 1\/3\)/, `${tc.name}: PASS stays at round 1`);
+			// 2026-12-07 user decision: the reviewer's own fix (tree change) re-runs the checks; a failure goes to the lead
+			// (checks-failed, no implementer round), a pass is re-checked once by a fresh read-only second reviewer.
 			if (tc.recheckFails) {
-				assert.equal(checksCount, 3, `${tc.name}: initial + recheck fail + post-fix pass`);
-				assert.equal(implPrompts.length, 2, `${tc.name}: impl received checks-failure`);
-				assert.ok(implPrompts[1].includes("<checks-failure"));
+				assert.match(note.content, /auto-review: FAIL \(checks failed 1\/2\)/, `${tc.name}: checks-failed after the reviewer's fix`);
+				assert.equal(checksCount, 2, `${tc.name}: initial + recheck fail`);
+				assert.equal(implPrompts.length, 1, `${tc.name}: impl received no followUp`);
+				assert.equal(revPrompts.length, 1, `${tc.name}: no second reviewer after failing checks`);
 			} else {
-				assert.equal(revPrompts.length, 2, `${tc.name}: same revId received relook request`);
-				assert.ok(revPrompts[1].includes("working tree changed during review"));
+				assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, `${tc.name}: PASS stays at round 1`);
+				assert.equal(implPrompts.length, 1, `${tc.name}: impl received no followUp`);
+				assert.equal(revPrompts.length, 2, `${tc.name}: a second reviewer re-checked`);
+				assert.ok(revPrompts[1].includes("Second reviewer re-check"));
 			}
 			assert.equal(Buffer.compare(idxBefore, fs.readFileSync(realIdx)), 0, `${tc.name}: real git index bytes unchanged`);
 		} finally {
@@ -1533,7 +1604,7 @@ test("Scenario 4-2 (e): 2nd tree mismatch in same round ESCALATED", async () => 
 		const t1 = res.details.background[0];
 		await until(() => inst.sent.some((m) => m.content.includes(`task_id="${t1}"`)), REAL_GIT_WAIT_TIMEOUT_MS, "2nd mismatch");
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
-		assert.match(note.content, /auto-review: ESCALATED \(tree changed during review at round 1\/3\)/);
+		assert.match(note.content, /auto-review: ESCALATED \(tree changed during review at round 1\/1\)/);
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
@@ -1578,7 +1649,8 @@ test("Scenario 4-2 (f): subdir cwd detects /repo/config.json change and preserve
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.equal(revPrompts.length, 2, "change in /repo/config.json outside subdir triggered relook");
 		assert.ok(revPrompts[1].includes("config.json"));
-		assert.match(note.content, /auto-review: PASS \(round 1\/3\)/);
+		// 2026-12-07 user decision: the second reviewer re-checks the first reviewer's change; one round, denominator 1.
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(Buffer.compare(idxBefore, fs.readFileSync(realIdx)), 0, "real .git/index bytes unchanged");
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
@@ -1598,7 +1670,8 @@ test("Scenario 4-3: final PASS notification carries nonce-wrapped sections, meta
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			revSpawns.push(rec);
-			rec.emitTextAndSettle(rec.prompts.length === 1 ? "FAIL\nsrc/a.ts:10 fix" : "PASS\nVerified src/a.ts:10");
+			// 2026-12-07 user decision: one review round; the reviewer's PASS finishes the loop at round 1.
+			rec.emitTextAndSettle("PASS\nVerified src/a.ts:10");
 		} else {
 			if (rec.prompts.length === 1) fs.writeFileSync(path.join(rec.cwd, "README.md"), "impl\n"); // tracked-file change in its worktree cwd, so the pre-spawn start fingerprint differs
 			rec.emitTextAndSettle("Done: round " + rec.prompts.length + "\nVerified: node --test\nOpen: none");
@@ -1631,9 +1704,9 @@ test("Scenario 4-3: final PASS notification carries nonce-wrapped sections, meta
 	await until(() => inst.sent.some((m) => m.content.includes(`task_id="${t1}"`)), 10_000, "s43 finish");
 	const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 	const c = note.content;
-	assert.match(c, /^<task-notification task_id="t1" status="completed" target="agent:backend" checks="pass" auto_review="pass" rounds="2">/);
+	assert.match(c, /^<task-notification task_id="t1" status="completed" target="agent:backend" checks="pass" auto_review="pass" rounds="1">/);
 	assert.ok(c.includes("loop usage:"));
-	assert.ok(c.includes("auto-review: PASS (round 2/3) · jev:ok"));
+	assert.ok(c.includes("auto-review: PASS (round 1/1) · jev:ok"));
 	assert.ok(c.includes("checks: PASS (1/1)"));
 	const mImpl = /<implementer-summary nonce="([0-9a-f]{16})">([\s\S]*?)<\/implementer-summary nonce="\1">/.exec(c);
 	const mRev = /<reviewer-evidence nonce="([0-9a-f]{16})">([\s\S]*?)<\/reviewer-evidence nonce="\1">/.exec(c);
@@ -1650,7 +1723,8 @@ test("Scenario 4-3: final PASS notification carries nonce-wrapped sections, meta
 
 // ---------------------------------------------------------------- Requirement 5
 
-test("Scenario 5-1: 3 consecutive reviewer FAIL rounds escalate without round 4 and deliver full 12KB report", async () => {
+test("Scenario 5-1: a reviewer FAIL at round 1 escalates with no implementer round 2 and delivers the full 12KB report", async () => {
+	// 2026-12-07 user decision: one review round (MAX_AUTO_REVIEW_ROUNDS = 1); a FAIL goes to the lead, never back to the implementer.
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const revSpawns = [];
@@ -1659,8 +1733,7 @@ test("Scenario 5-1: 3 consecutive reviewer FAIL rounds escalate without round 4 
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			revSpawns.push(rec);
-			if (rec.prompts.length < 3) rec.emitTextAndSettle(`FAIL\nsrc/core.ts:${rec.prompts.length} blocker`);
-			else rec.emitTextAndSettle(round3Report);
+			rec.emitTextAndSettle(round3Report);
 		} else {
 			implRuns++;
 			rec.emitTextAndSettle(`Done: attempt ${implRuns}\nVerified: ok\nOpen: none`);
@@ -1685,21 +1758,22 @@ test("Scenario 5-1: 3 consecutive reviewer FAIL rounds escalate without round 4 
 	);
 	const t1 = res.details.background[0];
 	await clock.advance(1000);
-	assert.equal(implRuns, 3, "no 4th implementer run after round 3 FAIL");
+	assert.equal(implRuns, 1, "no implementer run after the round 1 FAIL");
 	assert.equal(revSpawns[0].closed, true, "paired reviewer closed on escalation");
 	const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 	assert.ok(note);
 	const c = note.content;
-	assert.match(c, /auto_review="escalated" rounds="3"/);
-	assert.ok(c.includes("auto-review: ESCALATED (round 3/3 FAIL)"));
+	assert.match(c, /auto_review="escalated" rounds="1"/);
+	assert.ok(c.includes("auto-review: ESCALATED (round 1/1 FAIL)"));
 	const m = /<reviewer-fail-full nonce="([0-9a-f]{16})">([\s\S]*?)<\/reviewer-fail-full nonce="\1">/.exec(c);
 	assert.ok(m, "reviewer-fail-full nonce section present");
-	assert.ok(m[2].includes("Z".repeat(12_000)), "full 12KB round-3 FAIL report delivered untruncated");
+	assert.ok(m[2].includes("Z".repeat(12_000)), "full 12KB FAIL report delivered untruncated");
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
 test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, (b) rev crash 1x restore + revError/output, (c) 60m reaper, (d) killed asker expiry -> intervention, (e) bash question forgery does not pause wall clock", async () => {
-	// (a) 3 sub-20m runs (15m + 15m [16m total - 1m expired ask_lead] + 15m = 45m active) -> wall-clock limit 45m
+	// (a) 2026-12-07 user decision: one review round, so only a checks failure sends the implementer a second run.
+	// Impl 15m + impl 15m [16m total - 1m expired ask_lead] + reviewer 15m = 45m active -> wall-clock limit 45m
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
@@ -1707,7 +1781,8 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 		let checksRun = 0;
 		const { spawnFn } = createFakeSpawn(({ rec, message, env }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
-				rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
+				// Still reviewing when the 45m active limit hits
+				clock.setTimer(() => rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix"), 18 * 60_000);
 			} else {
 				implRun++;
 				if (implRun === 1) {
@@ -1732,9 +1807,6 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 						for (const q of pendingQuestions(env.PI_TASK_MAILBOX)) expireQuestion(env.PI_TASK_MAILBOX, q.id, "timeout");
 					}, 11 * 60_000);
 					clock.setTimer(() => rec.emitTextAndSettle("Done: r2\nVerified: ok\nOpen: none"), 16 * 60_000);
-				} else {
-					// Run 3 stays busy past 45m active (15m into run 3, total 46m clock)
-					clock.setTimer(() => rec.emitTextAndSettle("Done: r3\nVerified: ok\nOpen: none"), 18 * 60_000);
 				}
 			}
 		});
@@ -1763,7 +1835,7 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 		await clock.advance(2 * 60_000);
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: ESCALATED \(wall-clock limit 45m reached at round 2\/3\)/);
+		assert.match(note.content, /auto-review: ESCALATED \(wall-clock limit 45m reached at round 1\/1\)/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 
@@ -1797,7 +1869,7 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 		assert.ok(revSpawns[1].args.includes("--session"), `${mode}: restore used --session <file>`);
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: ESCALATED \(invalid reviewer verdict at round 1\/3\)/);
+		assert.match(note.content, /auto-review: ESCALATED \(invalid reviewer verdict at round 1\/1\)/);
 		assert.ok(note.content.includes("OOM in reviewer"), `${mode}: revError included`);
 		assert.ok(note.content.includes(mode === "empty" ? "(no output)" : "partial review"), `${mode}: revOutput included alongside revError`);
 		await inst.fire("session_shutdown", { reason: "exit" });
@@ -1852,7 +1924,7 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 			assert.equal(revRec.closed, true, "reaper closed rev session");
 			const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 			assert.ok(note);
-			assert.match(note.content, /auto-review: ESCALATED \(reaper timeout after 60m at round 1\/3\)/);
+			assert.match(note.content, /auto-review: ESCALATED \(reaper timeout after 60m at round 1\/1\)/);
 			await inst.fire("session_shutdown", { reason: "exit" });
 		} finally {
 			process.env.PI_CODING_AGENT_DIR = prevAgentDir;
@@ -1913,54 +1985,71 @@ test("Scenario 5-2: (a) 45m active wall accumulation minus 1m expired ask_lead, 
 	}
 
 	// (e) Writing questions/<id>.json directly via bash without ask_lead tool call does NOT pause wall clock -> escalates at 45m
+	// (2026-12-07 user decision: one review round; run 2 comes from a checks failure, the reviewer runs 18m after it)
 	{
 		resetSharedGlobals();
 		const clock = createFakeClock();
 		let implRun = 0;
+		let checksRun = 0;
 		const { spawnFn } = createFakeSpawn(({ rec, message, env }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
-				rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
+				clock.setTimer(() => rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix"), 18 * 60_000);
 			} else {
 				implRun++;
-				if (implRun <= 2) {
-					// Accumulate 35m across runs 1 & 2 (18m + 17m)
-					clock.setTimer(() => rec.emitTextAndSettle("Done: r\nVerified: ok\nOpen: none"), (implRun === 1 ? 18 : 17) * 60_000);
+				if (implRun === 1) {
+					// Accumulate 18m in run 1
+					clock.setTimer(() => rec.emitTextAndSettle("Done: r\nVerified: ok\nOpen: none"), 18 * 60_000);
 				} else {
-					// Final run (< 20m) writes forged question files every 1m without calling ask_lead tool
+					// Run 2 (< 20m) writes forged question files every 1m without calling ask_lead tool (17m: 35m total)
 					for (let m = 1; m <= 12; m++) {
 						clock.setTimer(() => {
 							if (rec.closed) return;
 							postQuestion(env.PI_TASK_MAILBOX, `forged bash question ${m}`);
 						}, m * 60_000);
 					}
-					clock.setTimer(() => rec.emitTextAndSettle("Done: r3\nVerified: ok\nOpen: none"), 15 * 60_000);
+					clock.setTimer(() => rec.emitTextAndSettle("Done: r2\nVerified: ok\nOpen: none"), 17 * 60_000);
 				}
 			}
 		});
 		const inst = await createInstance({
-			deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
+			deps: {
+				now: clock.now,
+				setTimer: clock.setTimer,
+				clearTimer: clock.clearTimer,
+				spawnFn,
+				runTaskChecks: async () => {
+					checksRun++;
+					if (checksRun === 1) return { status: "fail", commands: [{ command: "npm test", ok: false, reason: "exit 1", code: 1, output: "fail 1" }] };
+					return { status: "pass", commands: [{ command: "npm test", ok: true, reason: "exit 0" }] };
+				},
+				loadCheckRoots: async (cwd) => ({ ok: true, roots: [fs.realpathSync.native(cwd)] }),
+			},
 		});
-		const res = await inst.tools.task.execute("call", { description: "forged-q", prompt: "do work", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		const res = await inst.tools.task.execute("call", { description: "forged-q", prompt: "do work", subagent_type: "backend", checks: ["npm test"] }, undefined, undefined, inst.ctx);
 		const t1 = res.details.background[0];
 		await clock.advance(45 * 60_000 + 1000);
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
 		assert.ok(note);
-		assert.match(note.content, /auto-review: ESCALATED \(wall-clock limit 45m reached at round 3\/3\)/);
+		assert.match(note.content, /auto-review: ESCALATED \(wall-clock limit 45m reached at round 1\/1\)/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 });
 
-test("Scenario 5-3: escalated 3-round loop contributes autoReviewFailCount=3 to reviewRoundNotice on same part re-delegation", async () => {
+test("Scenario 5-3: two escalated 1-round loops contribute autoReviewFailCount=1 each to reviewRoundNotice on the same part re-delegation", async () => {
+	// 2026-12-07 user decision: one review round, so one escalated loop counts 1 and the notice (needs 2) comes after two of them.
 	resetSharedGlobals();
 	const clock = createFakeClock();
+	const fp = flippingFingerprint();
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			rec.emitTextAndSettle("FAIL\nsrc/auth.ts:1 missing check");
 		} else {
+			fp.change(); // each implementer run changes the tree, so the loop reviews instead of skipping
 			rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
 		}
 	});
 	const inst = await createInstance({
+		computeTreeFingerprint: fp.computeTreeFingerprint,
 		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
 	});
 	await inst.tools.task.execute(
@@ -1972,7 +2061,7 @@ test("Scenario 5-3: escalated 3-round loop contributes autoReviewFailCount=3 to 
 	);
 	await clock.advance(1000);
 	assert.equal(inst.sent.length, 1);
-	assert.match(inst.sent[0].content, /auto-review: ESCALATED \(round 3\/3 FAIL\)/);
+	assert.match(inst.sent[0].content, /auto-review: ESCALATED \(round 1\/1 FAIL\)/);
 
 	const res2 = await inst.tools.task.execute(
 		"call2",
@@ -1981,7 +2070,19 @@ test("Scenario 5-3: escalated 3-round loop contributes autoReviewFailCount=3 to 
 		undefined,
 		inst.ctx,
 	);
-	assert.match(res2.content[0].text, /notice: P2 already failed review 3 times/);
+	assert.doesNotMatch(res2.content[0].text, /already failed review/, "one failed loop is below the notice threshold");
+	await clock.advance(1000);
+	assert.equal(inst.sent.length, 2);
+	assert.match(inst.sent[1].content, /auto-review: ESCALATED \(round 1\/1 FAIL\)/);
+
+	const res3 = await inst.tools.task.execute(
+		"call3",
+		{ description: "[P2] third try auth middleware", prompt: "third auth", subagent_type: "backend" },
+		undefined,
+		undefined,
+		inst.ctx,
+	);
+	assert.match(res3.content[0].text, /notice: P2 already failed review 2 times/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -2217,25 +2318,22 @@ test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev a
 		let revRec;
 		let checksAborted = false;
 		let t2Arrived = false;
-		let revCount = 0;
+		// 2026-12-07 user decision: one review round. t1's reviewer PASSes after changing the tree itself, so the checks re-run
+		// (hanging) while the first paired reviewer is still alive/idle (it is retired only after the checks pass).
+		let tree = "2222222222222222222222222222222222222222";
+		let fpCalls = 0;
 		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
 				if (message.includes("task one")) {
 					revRec = rec;
-					revCount++;
-					if (revCount === 1) {
-						// Return FAIL on round 1 so revId is created, then R2 enters checks!
-						rec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
-					}
+					tree = "3333333333333333333333333333333333333333";
+					rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 				} else {
 					rec.emitTextAndSettle("PASS\nVerified t2");
 				}
 			} else if (message.includes("task two")) {
 				t2Arrived = true;
 				rec.emitTextAndSettle("Done: t2\nVerified: ok\nOpen: none");
-			} else if (message.includes("Fix all blocking findings")) {
-				// Round 2 impl finishes so t1 enters R2 checks (hanging) while paired revRec is alive/idle
-				rec.emitTextAndSettle("Done: t1 fix\nVerified: ok\nOpen: none");
 			} else {
 				rec.emitTextAndSettle("Done: t1\nVerified: ok\nOpen: none");
 			}
@@ -2244,7 +2342,7 @@ test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev a
 		const killCalls = [];
 		const inst = await createInstance({
 			cwd: repo,
-			computeTreeFingerprint: batchFingerprint(2),
+			computeTreeFingerprint: async () => (++fpCalls <= 2 ? "1111111111111111111111111111111111111111" : tree),
 			deps: {
 				now: clock.now,
 				setTimer: clock.setTimer,
@@ -2285,7 +2383,8 @@ test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev a
 		assert.equal(t2Arrived, true);
 		const ar = getAutoReviewState();
 		const loop1 = ar.loops.get(t1);
-		assert.equal(loop1.phase, "checks", "t1 is in R2 checks with paired reviewer already created");
+		assert.equal(loop1.phase, "reviewing", "t1 re-runs checks after the reviewer's fix (the phase stays reviewing), paired reviewer already created");
+		assert.equal(checkCall, 2, "the second checks run (after the reviewer's fix) is the hanging one");
 		const revId = loop1.revId;
 		assert.ok(revId && revRec && !revRec.closed, "paired reviewer exists and is open before cancel");
 
@@ -2642,19 +2741,20 @@ test("Scenario 6-4: TUI/statusBlock/task_output phase labels, hidden reviewer ex
 
 	// Phase 1: implementing
 	await clock.advance(10);
-	assert.ok((await statusText()).includes("auto-review r1/3: implementing"));
-	assert.ok(widgetText().includes("auto-review r1/3: implementing"));
+	// 2026-12-07 user decision: one review round, so the phase label denominator is 1 and there is no reviewer-driven fixing phase.
+	assert.ok((await statusText()).includes("auto-review r1/1: implementing"));
+	assert.ok(widgetText().includes("auto-review r1/1: implementing"));
 
 	// Phase 2: checks
 	implRec.emitTextAndSettle("Done: impl 1\nVerified: ok\nOpen: none");
 	await clock.advance(10);
-	assert.ok((await statusText()).includes("auto-review r1/3: checks"));
-	assert.ok((await inst.tools.task_output.execute("o1", { task_id: t1 })).content[0].text.includes("auto-review r1/3: checks"));
+	assert.ok((await statusText()).includes("auto-review r1/1: checks"));
+	assert.ok((await inst.tools.task_output.execute("o1", { task_id: t1 })).content[0].text.includes("auto-review r1/1: checks"));
 
 	// Phase 3: reviewing
 	resolveChecks({ status: "pass", commands: [{ command: "npm test", ok: true, reason: "exit 0" }] });
 	await clock.advance(10);
-	assert.ok((await statusText()).includes("auto-review r1/3: reviewing"));
+	assert.ok((await statusText()).includes("auto-review r1/1: reviewing"));
 	// Hidden paired reviewer must NOT appear in /tasks or statusBlock
 	await inst.commands.tasks.handler("", inst.ctx);
 	const tasksNotify = inst.notifications.at(-1)?.msg ?? "";
@@ -2668,23 +2768,16 @@ test("Scenario 6-4: TUI/statusBlock/task_output phase labels, hidden reviewer ex
 	postQuestion(revMailbox, "Confirm X?");
 	revRec.emitLine({ type: "tool_execution_start", toolCallId: "tc-64", toolName: "ask_lead", args: { question: "Confirm X?" } });
 	await clock.advance(10);
-	assert.ok((await statusText()).includes("auto-review r1/3: awaiting-lead"));
+	assert.ok((await statusText()).includes("auto-review r1/1: awaiting-lead"));
 	await inst.tools.task_send.execute("ans", { task_id: t1, message: "yes" });
 	revRec.emitLine({ type: "tool_execution_end", toolCallId: "tc-64", toolName: "ask_lead", isError: false, result: { content: [] } });
 
-	// Phase 5: fixing (round 2)
-	revRec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
-	await clock.advance(10);
-	assert.ok((await statusText()).includes("auto-review r2/3: fixing"));
-	// Call task_output again during fixing
+	// Phase 5: the reviewer answers PASS (no implementer round 2)
 	await inst.tools.task_output.execute("o3", { task_id: t1 });
-
-	implRec.emitTextAndSettle("Done: impl 2\nVerified: ok\nOpen: none");
-	await clock.advance(10);
 	revRec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 	await clock.advance(1000);
 	assert.equal(inst.sent.length, 1, "final <task-notification> still delivered despite mid-loop task_output calls");
-	assert.match(inst.sent[0].content, /auto_review="pass" rounds="2"/);
+	assert.match(inst.sent[0].content, /auto_review="pass" rounds="1"/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -3103,7 +3196,8 @@ test("Finding 1 regression: ESCALATED finalization interrupted by /reload during
 	assert.equal(inst1.sent.length, 0, "retired inst1 must send nothing");
 	const t1Notes = inst2.sent.filter((m) => m.content.includes(`task_id="${t1}"`));
 	assert.equal(t1Notes.length, 1, "t1 escalated notification delivered exactly once via inst2");
-	assert.match(t1Notes[0].content, /auto_review="escalated" rounds="3"/);
+	// 2026-12-07 user decision: one review round, so t1's FAIL escalates at round 1.
+	assert.match(t1Notes[0].content, /auto_review="escalated" rounds="1"/);
 	assert.equal(getAutoReviewState().pausedIds.has(t1), false);
 	assert.equal(getAutoReviewState().loops.get(t1)?.phase, "done");
 
@@ -3916,13 +4010,14 @@ test("S9: aborted-error strips NUL/C0/C1 controls, caps at 300 code points befor
 });
 
 test("S10: pass, escalated, and checks-failed keep status=completed and exact heads", () => {
-	const passOut = renderAutoReviewNotification(makeNotificationArgs({ status: "pass", round: 2, jev: "ok" }));
-	assert.match(passOut, /^<task-notification task_id="t1" status="completed" .* auto_review="pass" rounds="2">/);
-	assert.equal(passOut.split("\n")[4], "auto-review: PASS (round 2/3) · jev:ok");
+	// 2026-12-07 user decision: one review round (MAX_AUTO_REVIEW_ROUNDS = 1), so a loop ends at round 1 of 1.
+	const passOut = renderAutoReviewNotification(makeNotificationArgs({ status: "pass", round: 1, jev: "ok" }));
+	assert.match(passOut, /^<task-notification task_id="t1" status="completed" .* auto_review="pass" rounds="1">/);
+	assert.equal(passOut.split("\n")[4], "auto-review: PASS (round 1/1) · jev:ok");
 
-	const escOut = renderAutoReviewNotification(makeNotificationArgs({ status: "escalated", round: 3, reason: "max-rounds" }));
-	assert.match(escOut, /^<task-notification task_id="t1" status="completed" .* auto_review="escalated" rounds="3">/);
-	assert.equal(escOut.split("\n")[4], "auto-review: ESCALATED (round 3/3 FAIL)");
+	const escOut = renderAutoReviewNotification(makeNotificationArgs({ status: "escalated", round: 1, reason: "max-rounds" }));
+	assert.match(escOut, /^<task-notification task_id="t1" status="completed" .* auto_review="escalated" rounds="1">/);
+	assert.equal(escOut.split("\n")[4], "auto-review: ESCALATED (round 1/1 FAIL)");
 
 	const chkOut = renderAutoReviewNotification(makeNotificationArgs({ status: "checks-failed", round: 1, attempts: 2 }));
 	assert.match(chkOut, /^<task-notification task_id="t1" status="completed" .* auto_review="checks-failed" rounds="1">/);
@@ -4006,18 +4101,12 @@ test("PF Scenario 1-2: reviewer question answer preserves loop gen, treeFingerpr
 	const clock = createFakeClock();
 	let revMailbox;
 	let revRec;
-	let round2Prompt = "";
 	const { spawnFn } = createFakeSpawn(({ rec, message, env }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
-			if (rec.prompts.length === 1) {
-				revRec = rec;
-				revMailbox = env.PI_TASK_MAILBOX;
-				postQuestion(revMailbox, "승인했나요?");
-				rec.emitLine({ type: "tool_execution_start", toolCallId: "tc-pf12", toolName: "ask_lead", args: { question: "승인했나요?" } });
-			} else {
-				round2Prompt = message;
-				rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
-			}
+			revRec = rec;
+			revMailbox = env.PI_TASK_MAILBOX;
+			postQuestion(revMailbox, "승인했나요?");
+			rec.emitLine({ type: "tool_execution_start", toolCallId: "tc-pf12", toolName: "ask_lead", args: { question: "승인했나요?" } });
 		} else {
 			rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
 		}
@@ -4048,14 +4137,14 @@ test("PF Scenario 1-2: reviewer question answer preserves loop gen, treeFingerpr
 	assert.ok(loop.effectiveContract.includes("[lead answer 1 to a question from the reviewer]"));
 	assert.ok(loop.effectiveContract.includes("lead answer:\n예, 승인했다"));
 
-	// Same reviewer run settles with FAIL -> round 2 prompt carries the recorded reviewer answer, then PASS
+	// 2026-12-07 user decision: one review round (no round 2 prompt); the same reviewer run settles with PASS at round 1
 	revRec.emitLine({ type: "tool_execution_end", toolCallId: "tc-pf12", toolName: "ask_lead", isError: false, result: { content: [] } });
-	revRec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix");
+	revRec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 	await clock.advance(1000);
 
-	assert.ok(round2Prompt.includes("[lead answer 1 to a question from the reviewer]"));
+	assert.ok(loop.effectiveContract.includes("[lead answer 1 to a question from the reviewer]"));
 	const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
-	assert.match(note.content, /auto_review="pass" rounds="2"/);
+	assert.match(note.content, /auto_review="pass" rounds="1"/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -4280,21 +4369,16 @@ test("PF Scenario 4-2: paired reviewer ask_lead and out-of-loop explore report s
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("PF Scenario 5-1: planner enters auto-review loop with spec-review instruction, R1 FAIL -> R2 PASS", async () => {
+test("PF Scenario 5-1: planner enters auto-review loop with spec-review instruction, R1 FAIL -> escalated to the lead, planner gets no followUp", async () => {
+	// 2026-12-07 user decision: one review round; a reviewer FAIL goes to the lead, not back to the planner.
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const revPrompts = [];
 	const plannerPrompts = [];
-	let notificationsBeforePass = -1;
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			revPrompts.push(message);
-			if (revPrompts.length === 1) {
-				rec.emitTextAndSettle("FAIL\ndocs/specs/x.md:3 missing scenario");
-			} else {
-				notificationsBeforePass = inst.sent.length;
-				rec.emitTextAndSettle("PASS\nVerified docs/specs/x.md:1-10");
-			}
+			rec.emitTextAndSettle("FAIL\ndocs/specs/x.md:3 missing scenario");
 		} else {
 			plannerPrompts.push(message);
 			rec.emitTextAndSettle("WROTE\nWrote: docs/specs/x.md");
@@ -4313,13 +4397,12 @@ test("PF Scenario 5-1: planner enters auto-review loop with spec-review instruct
 	const t1 = res.details.background[0];
 	await clock.advance(1000);
 
-	assert.equal(notificationsBeforePass, 0, "0 completion notifications before final PASS");
-	assert.equal(revPrompts.length, 2);
+	assert.equal(revPrompts.length, 1);
 	assert.ok(revPrompts[0].includes("review kind: design document (spec review)"), "paired reviewer receives spec-review instruction");
-	assert.equal(plannerPrompts.length, 2);
-	assert.match(plannerPrompts[1], /<reviewer-findings nonce="[0-9a-f]{16}"[^>]*>[\s\S]*docs\/specs\/x\.md:3 missing scenario/);
+	assert.equal(plannerPrompts.length, 1, "the planner got no followUp with the findings");
 	assert.equal(inst.sent.length, 1);
-	assert.match(inst.sent[0].content, new RegExp(`<task-notification task_id="${t1}" status="completed" target="agent:planner"[^>]*auto_review="pass" rounds="2"`));
+	assert.match(inst.sent[0].content, new RegExp(`<task-notification task_id="${t1}" status="completed" target="agent:planner"[^>]*auto_review="escalated" rounds="1"`));
+	assert.match(inst.sent[0].content, /docs\/specs\/x\.md:3 missing scenario/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -4348,7 +4431,8 @@ test("PF Scenario 5-2: BLOCKED first line ends loop immediately without checks/r
 		assert.equal(revCount, 0, "paired reviewer never spawned on BLOCKED");
 		assert.equal(inst.sent.length, 1);
 		assert.match(inst.sent[0].content, /auto_review="blocked"/);
-		assert.match(inst.sent[0].content, /auto-review: BLOCKED \(needs a lead decision at round 1\/3\)/);
+		// 2026-12-07 user decision: one review round, so the denominator is 1 (here and in (b)).
+		assert.match(inst.sent[0].content, /auto-review: BLOCKED \(needs a lead decision at round 1\/1\)/);
 		assert.equal(getAutoReviewState().loops.get(t1).phase, "done");
 
 		// Lead answers via task_send -> normal out-of-loop follow-up (no new auto-review loop opened)
@@ -4392,7 +4476,7 @@ test("PF Scenario 5-2: BLOCKED first line ends loop immediately without checks/r
 		assert.equal(revCount, 0, "reviewer never spawned on BLOCKED");
 		assert.equal(inst.sent.length, 1);
 		assert.match(inst.sent[0].content, /auto_review="blocked"/);
-		assert.match(inst.sent[0].content, /auto-review: BLOCKED \(needs a lead decision at round 1\/3\)/);
+		assert.match(inst.sent[0].content, /auto-review: BLOCKED \(needs a lead decision at round 1\/1\)/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 

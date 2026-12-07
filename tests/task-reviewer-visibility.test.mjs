@@ -396,7 +396,8 @@ test("Req 1 Scenario (리뷰 중 별도 행 + 리뷰어 값 분리 + 끝난 뒤 
 	assert.ok(revLine.trimStart().startsWith("↳"), `next line must start with ↳: ${JSON.stringify(revLine)}`);
 	assert.ok(revLine.includes("t2"), `reviewer row must contain t2: ${revLine}`);
 	assert.ok(revLine.includes("rev-prov/rev-model"), `reviewer row must show reviewer model: ${revLine}`);
-	assert.ok(revLine.includes("r1/3"), `reviewer row must show round: ${revLine}`);
+	// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 r1/1)
+	assert.ok(revLine.includes("r1/1"), `reviewer row must show round: ${revLine}`);
 
 	// Scenario 2: 리뷰어 값 분리 (impl 5 tools vs rev 2 tools)
 	assert.ok(revLine.includes("2 tools"), `reviewer row must show its own 2 tools: ${revLine}`);
@@ -849,7 +850,7 @@ test("Defect 3 regression: hidden reviewer report_lead delivers once under implI
 
 // ================================================================== Issue #163: waiting reviewer stays visible
 
-test("Issue #163: loop active 동안 리뷰어 행이 waiting r2/3로 남고 (위젯+네비게이터), finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
+test("Issue #163: loop active 동안 리뷰어 행이 waiting r1/1로 남고 (위젯+네비게이터), finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
 	let implRec;
@@ -874,22 +875,24 @@ test("Issue #163: loop active 동안 리뷰어 행이 waiting r2/3로 남고 (�
 		revRec.emitToolCall("read", { path: "a.ts" }, { provider: "rev-prov", model: "rev-model" });
 		await clock.advance(10);
 		const runningRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		assert.ok(runningRow.includes("r1/3") && runningRow.includes("1 tools"), `running reviewer row as today: ${runningRow}`);
+		// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 r1/1)
+		assert.ok(runningRow.includes("r1/1") && runningRow.includes("1 tools"), `running reviewer row as today: ${runningRow}`);
 		assert.equal(runningRow.includes("waiting"), false, `running reviewer row must not say waiting: ${runningRow}`);
 
-		// Round-1 review FAILs -> loop enters fixing at round 2; reviewer turn is done
-		revRec.emitTextAndSettle("FAIL\nsrc/a.ts:1 fix needed", undefined, { provider: "rev-prov", model: "rev-model" });
-		await clock.advance(1000);
+		// 2026-12-07 사용자 결정: 리뷰 1라운드. 리뷰어 FAIL은 바로 escalated로 끝나 fixing 라운드가 없다.
+		// 리뷰어가 쉬는 동안 loop가 살아 있는 장면은 리드 개입(task_send)으로 구현자가 다시 도는 때다.
 		const loop = getAutoReviewState().loops.get(t1);
 		assert.ok(loop, "loop record must exist");
-		assert.equal(loop.phase, "fixing", `loop must be fixing after FAIL, got ${loop.phase}`);
-		assert.equal(loop.round, 2, `loop round must be 2 during fixing, got ${loop.round}`);
+		await inst.tools.task_send.execute("send", { task_id: t1, message: "also support Y" });
+		await clock.advance(1000);
+		assert.equal(loop.phase, "fixing", `loop must be alive (fixing) after intervention, got ${loop.phase}`);
+		assert.equal(loop.round, 1, `loop round stays 1, got ${loop.round}`);
 
-		// 9 s after the reviewer turn ended (past RECENT_MS): row stays as waiting r2/3, navigator still lists it
+		// 9 s after the reviewer turn ended (past RECENT_MS): row stays as waiting r1/1 (2026-12-07 사용자 결정: 리뷰 1라운드), navigator still lists it
 		await clock.advance(9000);
 		const waitingRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
 		assert.ok(waitingRow, "reviewer row must stay visible while the loop is fixing");
-		assert.ok(waitingRow.includes("waiting r2/3"), `waiting row must show 'waiting r2/3': ${waitingRow}`);
+		assert.ok(waitingRow.includes("waiting r1/1"), `waiting row must show 'waiting r1/1': ${waitingRow}`);
 		assert.ok(waitingRow.includes("○"), `waiting row must use the muted idle icon: ${waitingRow}`);
 		assert.equal(waitingRow.includes("done"), false, `waiting row must not say done: ${waitingRow}`);
 
@@ -900,22 +903,24 @@ test("Issue #163: loop active 동안 리뷰어 행이 waiting r2/3로 남고 (�
 		const navRendered = listEntry.comp.render(200).join("\n");
 		assert.ok(navRendered.includes("t2") && navRendered.includes("reviewer"), `navigator must list the waiting reviewer: ${navRendered}`);
 		const navRevRow = navRendered.split("\n").find((l) => l.includes("t2")) ?? "";
-		assert.ok(navRevRow.includes("waiting r2/3"), `navigator reviewer row must show 'waiting r2/3': ${navRevRow}`);
+		assert.ok(navRevRow.includes("waiting r1/1"), `navigator reviewer row must show 'waiting r1/1': ${navRevRow}`);
 		assert.equal(navRevRow.includes("done"), false, `navigator reviewer row must not say done: ${navRevRow}`);
 		listEntry.comp.handleInput("\x1b");
 		await listEntry.donePromise;
 
 		// finalizing: still visible 9 s later
+		// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 waiting r1/1)
 		setLoopPhase(loop, "finalizing", clock.now());
 		await clock.advance(9000);
 		const finalizingRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		assert.ok(finalizingRow.includes("waiting r2/3"), `reviewer row must stay during finalizing: ${finalizingRow}`);
+		assert.ok(finalizingRow.includes("waiting r1/1"), `reviewer row must stay during finalizing: ${finalizingRow}`);
 
 		// done at T: shown at T+1000 (8 s runs from loop end, later than reviewer end), gone at T+9000
 		setLoopPhase(loop, "done", clock.now());
 		await clock.advance(1000);
 		const doneRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		assert.ok(doneRow.includes("✓") && doneRow.includes("done"), `reviewer row shown as done just after loop end: ${doneRow}`);
+		// 2026-12-07 사용자 결정: 리뷰 1라운드. 리드 개입으로 리뷰어 세션이 취소되므로 끝 행은 done이 아니라 cancelled다.
+		assert.ok(doneRow.includes("⊘") && doneRow.includes("cancelled"), `reviewer row shown as cancelled just after loop end: ${doneRow}`);
 		await clock.advance(8000);
 		assert.equal(renderWidgetLines(inst, 240).some((l) => l.includes("t2")), false, "reviewer row must vanish 8 s after the loop ended");
 	} finally {

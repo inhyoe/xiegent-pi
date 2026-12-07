@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { tmpDir, tmpHome } from "./tmp.mjs";
+import { usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 
 process.env.XIEGENT_DIFFICULTY = "off"; // no Jev routing: these tests read the child's model and effort only
 tmpHome("xg-role-routing-home-");
@@ -60,11 +61,13 @@ fs.writeFileSync(
 	fakeAgy,
 	[
 		'import fs from "node:fs";',
+		usageStart(path.join(tmp, "usage.json")),
 		"const argv = process.argv;",
 		"const at = (flag) => { const i = argv.indexOf(flag); return i < 0 ? null : argv[i + 1]; };",
 		'fs.appendFileSync(process.env.XG_AGY_SPAWN_LOG, JSON.stringify({ model: at("--model") }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["view_file"], permission_mode: "request-review" } }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
+		USAGE_END,
 		"",
 	].join("\n"),
 );
@@ -217,21 +220,22 @@ const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
 // ---------------------------------------------------------------- mode A scenarios
 
-test("T1: mode A, backend hard without an anthropic login starts the child on Astra and says why Opus was skipped; the config's xhigh thinking stays", async () => {
+test("T1: mode A, backend hard without an anthropic login starts the child on Astra (the first hard candidate, nothing skipped); the config's xhigh thinking stays", async () => {
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }], providers: NO_ANTHROPIC });
 	assert.deepEqual(spawned, [{ model: ASTRA, thinking: "xhigh" }]);
-	assert.equal(logs.length, 1);
-	assert.match(logs[0], /backend \(hard\): openai\/gpt-6\.2-astra; skipped claude-opus-5-5: no-login/);
+	assert.deepEqual(logs, ["role-model backend (hard): openai/gpt-6.2-astra"]);
 });
 
-test("T2: mode A, backend hard with every login starts Opus and skips nothing", async () => {
+test("T2: mode A, backend hard with every login starts Astra and skips nothing (balanced spec R1)", async () => {
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }], providers: WITH_OPENAI });
-	assert.deepEqual(spawned, [{ model: OPUS, thinking: "xhigh" }]);
-	assert.deepEqual(logs, ["role-model backend (hard): anthropic/claude-opus-5-5"]);
+	assert.deepEqual(spawned, [{ model: ASTRA, thinking: "xhigh" }]);
+	assert.deepEqual(logs, ["role-model backend (hard): openai/gpt-6.2-astra"]);
 });
 
 test("T3: mode A, backend without `hard`: Sonnet with anthropic, Sol without", async () => {
-	assert.deepEqual((await run({ jobs: [{ role: "backend" }], providers: WITH_OPENAI })).spawned.map((s) => s.model), [SONNET]);
+	const plain = await run({ jobs: [{ role: "backend" }], providers: WITH_OPENAI });
+	assert.deepEqual(plain.spawned.map((s) => s.model), [SONNET]);
+	assert.match(plain.logs.join("\n"), /skipped [^;]*gemini-4-neon[^;]*: agy-write-not-enabled/);
 	assert.deepEqual((await run({ jobs: [{ role: "backend" }], providers: NO_ANTHROPIC })).spawned.map((s) => s.model), [SOL]);
 });
 
@@ -252,7 +256,7 @@ test("T4: mode A, every role of the shipped config gets the table's model (opena
 	const { spawned } = await run({ jobs, providers: WITH_OPENAI });
 	assert.deepEqual(
 		spawned.map((s) => s.model),
-		[SONNET, OPUS, OPUS, OPUS, FABLE, SONNET, SONNET, DEEPSEEK, DEEPSEEK, TERRA, DEEPSEEK],
+		[SONNET, ASTRA, ASTRA, OPUS, FABLE, SONNET, SONNET, DEEPSEEK, DEEPSEEK, TERRA, DEEPSEEK],
 	);
 	// reviewer is a company-pair role: it keeps the config mapping (Opus xhigh)
 	assert.equal(spawned[3].thinking, "xhigh");
@@ -264,7 +268,7 @@ test("T4: mode A, every role of the shipped config gets the table's model (opena
 
 test("T5: an explicit per-task `thinking` still beats the table's fixed effort", async () => {
 	const { spawned } = await run({ jobs: [{ role: "planner", thinking: "low" }, { role: "backend", hard: true, thinking: "medium" }], providers: WITH_OPENAI });
-	assert.deepEqual(spawned, [{ model: SONNET, thinking: "low" }, { model: OPUS, thinking: "medium" }]);
+	assert.deepEqual(spawned, [{ model: SONNET, thinking: "low" }, { model: ASTRA, thinking: "medium" }]);
 });
 
 // ---------------------------------------------------------------- the current mapping stays
@@ -410,7 +414,7 @@ test("T13: mode A resume keeps the initial table model (even without repeating h
 			providers: WITH_OPENAI,
 			jobs: [{ role: "backend", hard: true, resume: key, waitSettleMs: 250 }],
 		});
-		assert.equal(res.spawned[0].model, OPUS, `recorded ${badModel} must be rejected`);
+		assert.equal(res.spawned[0].model, ASTRA, `recorded ${badModel} must be rejected`);
 	}
 
 	// Without OpenAI OAuth subscription, resuming a previously-Astra session must fall back to Opus (not bill an API key).
@@ -469,7 +473,7 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 		{ model: SONNET, thinking: "xhigh" },
 		{ model: FABLE, thinking: "xhigh" },
 		{ model: SONNET, thinking: "low" },
-		{ model: OPUS, thinking: "low" },
+		{ model: ASTRA, thinking: "low" },
 	]);
 });
 
@@ -539,13 +543,85 @@ test("the route log goes to a file, never to stderr (the TUI painted it red over
 	const stderr = await withRouteLogEnv(file, undefined, () =>
 		run({ jobs: [{ role: "backend", hard: true }], providers: NO_ANTHROPIC, defaultLog: true }),
 	);
-	const routeOnStderr = stderr.filter((s) => /backend \(hard\)|skipped claude-opus|^account /m.test(s));
+	const routeOnStderr = stderr.filter((s) => /backend \(hard\)|skipped |^account /m.test(s));
 	assert.deepEqual(routeOnStderr, [], "no route line reaches stderr");
 	const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-	assert.match(lines.map((l) => l.line).join("\n"), /backend \(hard\): openai\/gpt-6\.2-astra; skipped claude-opus-5-5: no-login/);
+	assert.match(lines.map((l) => l.line).join("\n"), /backend \(hard\): openai\/gpt-6\.2-astra/);
 	for (const l of lines) assert.match(l.t, /^\d{4}-\d{2}-\d{2}T/);
 });
 
+test("account rotation: four children over three accounts log four account lines, the fourth repeating the first", async () => {
+	// The account rotation design wants one line per spread; a session-wide dedupe once dropped the fourth. The account hooks (extensions/xiegent-task/account-hooks.ts) are a fixed-order stand-in for the
+	// private overlay's: the first spread starts on `anthropic`, every next one a step later.
+	const accounts = ["anthropic-2", "anthropic-3"];
+	let turn = 0;
+	globalThis[Symbol.for("xiegent.task.accountHooks.v1")] = {
+		readAccounts: () => new Map(accounts.map((a) => [a, "anthropic"])),
+		accountsOf: (base) => (base === "anthropic" ? ["anthropic", ...accounts] : [base]),
+		spreadChain(spec, o) {
+			let start;
+			const variants = (ref) => {
+				const id = ref.slice(ref.indexOf("/") + 1);
+				const list = ref.startsWith("anthropic/") ? ["anthropic", ...accounts].filter((a) => o.usable(`${a}/${id}`)) : [];
+				if (list.length < 2) return [ref];
+				if (start === undefined) {
+					start = turn++ % list.length;
+					o.note?.(`account ${ref}: ${list[start]} (${start + 1}/${list.length}, new)`);
+				}
+				return [...list.slice(start), ...list.slice(0, start)].map((a) => `${a}/${id}`);
+			};
+			const chain = [...new Set([spec.model, ...(spec.fallback ?? [])].filter(Boolean).flatMap(variants))];
+			return { model: chain[0], fallback: chain.slice(1) };
+		},
+	};
+	try {
+		const { spawned, logs } = await run({
+			jobs: [1, 2, 3, 4].map(() => ({ role: "backend" })),
+			registry: registryFor([...WITH_OPENAI, ...accounts], { extraKnown: accounts }),
+		});
+		const accountLines = logs.filter((l) => l.startsWith("account "));
+		assert.equal(accountLines.length, 4, accountLines.join("\n"));
+		for (const l of accountLines) assert.match(l, /^account anthropic\/claude-sonnet-5-5: anthropic(-[23])? \([123]\/3, new\)$/);
+		assert.equal(accountLines[3], accountLines[0], "the rotation came round");
+		assert.equal(new Set(spawned.slice(0, 3).map((s) => s.model)).size, 3, "three children on three accounts");
+	} finally {
+		delete globalThis[Symbol.for("xiegent.task.accountHooks.v1")];
+	}
+});
+
+test("account skip reason: a candidate whose every subscription account is unusable names each account's reason; one usable account runs it", async () => {
+	// A route log once showed a candidate skipped as plain `unknown-model`, which hid the account check that failed.
+	// Fixture: the bare `openai` provider is unknown to pi, openai-3 has no login, openai-4 lacks the model, and
+	// openai-5 has an API key rather than a subscription.
+	const KEY = Symbol.for("xiegent.task.accountHooks.v1");
+	const accounts = ["openai-3", "openai-4", "openai-5"];
+	const registry = (fourUsable) => ({
+		find: (provider, id) =>
+			id && ["anthropic", "commandcode", "openai-3", "openai-5", ...(fourUsable ? ["openai-4"] : [])].includes(provider) ? { provider, id } : undefined,
+		hasConfiguredAuth: (m) => m.provider !== "openai-3",
+		isUsingOAuth: (m) => m.provider !== "openai-5",
+	});
+	globalThis[KEY] = {
+		readAccounts: () => new Map(accounts.map((a) => [a, "openai"])),
+		accountsOf: (base) => (base === "openai" ? ["openai", ...accounts] : [base]),
+		// The private overlay moves each ref onto a usable account (index.ts followLead passes `move`); no rotation here.
+		spreadChain: (spec, o) => ({ model: o.move(spec.model), fallback: (spec.fallback ?? []).map((m) => o.move(m)) }),
+	};
+	try {
+		const none = await run({ jobs: [{ role: "backend", hard: true }], registry: registry(false) });
+		assert.deepEqual(none.spawned.map((s) => s.model), [OPUS], "the assignment is unchanged: Astra is skipped, Max Opus runs");
+		assert.match(
+			none.logs.join("\n"),
+			/skipped gpt-6\.2-astra: unknown-model \(no usable account: openai unknown-model, openai-3 no-login, openai-4 unknown-model, openai-5 no-subscription\)/,
+		);
+
+		const four = await run({ jobs: [{ role: "backend", hard: true }], registry: registry(true) });
+		assert.match(four.logs.join("\n"), /^role-model backend \(hard\): openai\/gpt-6\.2-astra$/m, "the table check passes Astra on its usable account");
+		assert.deepEqual(four.spawned.map((s) => s.model), ["openai-4/gpt-6.2-astra"], `the one usable account runs Astra\n${four.logs.join("\n")}`);
+	} finally {
+		delete globalThis[KEY];
+	}
+});
 
 test("XIEGENT_ROUTE_LOG=0 writes no route log file and nothing to stderr", async () => {
 	const file = path.join(tmpDir("xg-route-log-off-"), "route-log.jsonl");

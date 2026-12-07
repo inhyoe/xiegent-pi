@@ -1,6 +1,8 @@
 /**
  * xiegent-notify: OS 알림을 보낸다. agent_settled면 마지막 응답을, ask_user tool_call이면
  * 그 질문을 알린다(리드가 답을 기다리는 동안 멈춰 있어도 사용자가 알아채도록).
+ * Orca 패널 안이면 ask_user가 답을 기다리는 동안 Orca에 OSC 7501 `blocked/question`을 보내 Orca 알림이 뜨게 하고,
+ * 답이 오면 되돌린다(2026-12-07 사용자 요청: Orca에서 바로 확인).
  * XIEGENT_NOTIFY=off면 등록하지 않고, 자식 에이전트(PI_TASK_DEPTH >= 1)에서도 등록하지 않는다.
  * 알림 실패는 작업을 막으면 안 되므로 모든 경로를 try/catch로 감싼다.
  */
@@ -20,6 +22,8 @@ import {
 	buildWindowsToastScript,
 	encodeOsc777,
 	encodeOsc99,
+	encodeProgramStatus,
+	insideOrca,
 	FOCUS_LAUNCHER_SOURCE,
 	findTerminalNotifier,
 	focusLauncherCompileArgs,
@@ -86,6 +90,13 @@ export interface NotifyOptions {
 	home?: string;
 	/** 런처 사본용 파일 기능 (기본 node:fs). */
 	fs?: NotifyFs;
+	/** Orca 상태 신호 쓰기 (기본 process.stdout.write: pi TUI의 출력과 같은 줄에 서서 섪이지 않는다). */
+	writeStatus?: (text: string) => unknown;
+	/**
+	 * pi가 스스로 Orca 상태를 보고하는가(pi-bolt는 working·done을 직접 보낸다, pi 1.4.0은 보내지 않는다).
+	 * 참이면 답 뒤 working으로, 거짓이면 clear로 되돌린다. 기본: 실행 파일 이름이 pi-bolt로 시작하는가.
+	 */
+	builtinProgramStatus?: boolean;
 }
 
 export function notifyExtension(opts: NotifyOptions = {}) {
@@ -212,6 +223,28 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 			quiet(winBin.reg, call.args);
 		}
 	};
+	const writeStatus = opts.writeStatus ?? ((text: string) => process.stdout.write(text));
+	const builtinStatus = opts.builtinProgramStatus ?? path.basename(process.execPath).toLowerCase().startsWith("pi-bolt");
+	/** 지금 Orca에 blocked를 보낸 상태인가: 시작·끝 신호를 한 번씩만 보낸다(ask_user는 tool_call과 herdr:blocked를 둘 다 낸다). */
+	let orcaBlocked = false;
+	const statusOut = (text: string): void => {
+		try {
+			writeStatus(text);
+		} catch {
+			// 상태 신호 실패가 작업을 막으면 안 된다.
+		}
+	};
+	const orcaBlock = (message: string): void => {
+		if (orcaBlocked || !insideOrca(env)) return;
+		orcaBlocked = true;
+		statusOut(encodeProgramStatus("blocked", { kind: "question", message }));
+	};
+	/** 답이 왔다: pi-bolt면 돌던 상태(working)로, 아니면 우리가 만든 기록을 지운다(clear). */
+	const orcaUnblock = (): void => {
+		if (!orcaBlocked) return;
+		orcaBlocked = false;
+		statusOut(encodeProgramStatus(builtinStatus ? "working" : "clear"));
+	};
 	/** 알림 한 번 발송: 채널 선택부터 발송까지의 예외를 모두 삼킨다. */
 	const send = (title: string, body: string): void => {
 		try {
@@ -246,19 +279,54 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 		if (platform === "darwin") checkTerminalNotifier();
 		pi.on("agent_settled", (_event, ctx) => {
 			try {
+				// 턴이 끝났는데 대기가 남았다(중단 등): pi-bolt는 이 순간 done을 스스로 보내므로 working을 덧쓰지 않는다.
+				if (orcaBlocked) {
+					orcaBlocked = false;
+					if (!builtinStatus) statusOut(encodeProgramStatus("clear"));
+				}
 				send(TITLE, notificationBody(lastAssistantText(ctx)));
 			} catch {
 				// 알림 실패가 작업을 막으면 안 된다.
 			}
 		});
+		let askCallId: string | undefined;
 		pi.on("tool_call", (event) => {
 			try {
 				if (event.toolName !== "ask_user") return;
-				send(ASK_TITLE, notificationBody(taskQuestionText(event.input) ?? ASK_DEFAULT_BODY));
+				const question = taskQuestionText(event.input) ?? ASK_DEFAULT_BODY;
+				askCallId = event.toolCallId;
+				orcaBlock(question);
+				send(ASK_TITLE, notificationBody(question));
 			} catch {
 				// 알림 실패가 작업을 막으면 안 된다.
 			}
 		});
+		const askEnded = (event: { toolCallId?: string }): void => {
+			try {
+				if (askCallId === undefined || event?.toolCallId !== askCallId) return;
+				askCallId = undefined;
+				orcaUnblock();
+			} catch {
+				// 상태 신호 실패가 작업을 막으면 안 된다.
+			}
+		};
+		pi.on("tool_result", askEnded);
+		pi.on("tool_execution_end", askEnded);
+		// pi-ask-user와 다른 확장이 답을 기다리는 동안 내는 공용 이벤트(pi-ask-user index.ts `herdr:blocked`).
+		try {
+			const bus = (pi as { events?: { on?: (name: string, fn: (data: unknown) => void) => unknown } }).events;
+			bus?.on?.("herdr:blocked", (data: unknown) => {
+				try {
+					const d = (data ?? {}) as { active?: unknown; label?: unknown };
+					if (d.active === true) orcaBlock(typeof d.label === "string" && d.label ? d.label : ASK_DEFAULT_BODY);
+					else if (d.active === false) orcaUnblock();
+				} catch {
+					// 상태 신호 실패가 작업을 막으면 안 된다.
+				}
+			});
+		} catch {
+			// 이벤트 버스가 없는 pi는 tool_call·tool_result만 쓴다.
+		}
 	};
 }
 

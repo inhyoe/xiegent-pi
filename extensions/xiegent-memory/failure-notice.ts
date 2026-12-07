@@ -24,7 +24,7 @@ const MAX_SEEN_KEYS = 20;
 
 export const FAILURE_NOTICE_SEEN_FILE = "memory-failure-notice-seen.json";
 
-export type FailureLogLabel = "reflection" | "tidy";
+export type FailureLogLabel = "reflection" | "tidy" | "wiki ingest";
 
 export interface FailureLog {
 	label: FailureLogLabel;

@@ -131,6 +131,19 @@ test("a pre-eol=lf repo migrates once: attributes, one commit, LF bytes stable a
 	assert.equal(fs.readFileSync(rules, "utf8"), written);
 });
 
+test("the eol migration never commits a staged .obsidian/ or .trash/ entry (R1)", async () => {
+	const home = oldAttrsHome();
+	const cwd = freshWork();
+	for (const rel of [".obsidian/workspace.json", ".trash/old.md"]) {
+		fs.mkdirSync(path.join(home, path.dirname(rel)), { recursive: true });
+		fs.writeFileSync(path.join(home, rel), "{}\n");
+		git(home, "add", "-f", "--", rel);
+	}
+	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "beside staged obsidian", cwd });
+	assert.equal(git(home, "log", "--format=", "--name-only", "--", ".obsidian", ".trash"), "");
+	assert.equal(git(home, "diff", "--cached", "--name-only", "--", ".obsidian", ".trash"), ".obsidian/workspace.json\n.trash/old.md");
+});
+
 test("a file edited beside the eol migration survives its failed commit", async () => {
 	const home = oldAttrsHome();
 	// A tracked file the migration leaves alone (its bytes already normalize to the same blob).

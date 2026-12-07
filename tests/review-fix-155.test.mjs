@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 import { tmpDir, tmpHome } from "./tmp.mjs";
+import { usageJson, usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 import { nextOnLimit, tableRoleModels } from "../extensions/xiegent-task/role-routing.ts";
 import * as retryMod from "../extensions/xiegent-task/retry.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
@@ -81,15 +82,18 @@ fs.writeFileSync(
 	fakeAgy,
 	[
 		'import fs from "node:fs";',
+		usageStart(path.join(tmp, "usage.json")),
 		"const argv = process.argv;",
 		"const at = (f) => { const i = argv.indexOf(f); return i < 0 ? null : argv[i + 1]; };",
 		'const model = "agy/" + at("--model");',
-		'fs.appendFileSync(process.env.XG_RF_AGY_LOG, JSON.stringify({ kind: "agy", model, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()) }) + "\\n");',
+		'fs.appendFileSync(process.env.XG_RF_AGY_LOG, JSON.stringify({ kind: "agy", model, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()), argv: argv.slice(2) }) + "\\n");',
 		'const plan = (process.env.XG_RF_PLAN && fs.existsSync(process.env.XG_RF_PLAN) ? JSON.parse(fs.readFileSync(process.env.XG_RF_PLAN, "utf8")) : {})[model] ?? {};',
 		'const result = plan.error ? { status: "ERROR", error: plan.error, duration_seconds: 1, num_turns: 1 } : { status: "SUCCESS", response: plan.text ?? "ok", duration_seconds: 1, num_turns: 1 };',
 		'process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");',
+		USAGE_END,
 	].join("\n"),
 );
+const usageFile = path.join(tmp, "usage.json");
 
 const readSpawns = () =>
 	fs.existsSync(spawnLog)
@@ -250,18 +254,20 @@ test("RF1a: runWithRetry picks the next role-table candidate (not config fallbac
 	assert.equal(state.status, "completed");
 });
 
-test("RF1b: 2nd mode A backend hard task after Opus 429 picks table next candidate Astra, not config fallback Sonnet", async () => {
+// Balanced spec 2026-12-06 R1: a hard backend starts on Astra (no Opus:Astra turn for backend), then Max Opus, then agy Opus.
+test("RF1b: 2nd mode A backend hard task after Astra 429 picks table next candidate Opus, not config fallback Sonnet", async () => {
 	const ext = await makeExt();
 	try {
-		ext.setPlan({ [OPUS]: { error: E429 } });
+		ext.setPlan({ [ASTRA]: { error: E429 } });
 		const b0 = readSpawns().length;
 		await ext.tools.task.execute("c1", { description: "b1", prompt: "t1", subagent_type: "backend", hard: true, single_reason: "single task for RF1b" }, undefined, undefined, ext.ctx);
-		assert.deepEqual(readSpawns().slice(b0).map((s) => s.model), [OPUS, ASTRA]);
+		assert.deepEqual(readSpawns().slice(b0).map((s) => s.model), [ASTRA, OPUS]);
 
 		const b1 = readSpawns().length;
 		await ext.tools.task.execute("c2", { description: "b2", prompt: "t2", subagent_type: "backend", hard: true, single_reason: "single task for RF1b" }, undefined, undefined, ext.ctx);
-		assert.deepEqual(readSpawns().slice(b1).map((s) => s.model), [ASTRA], "2nd task must pick Astra from the role table while Opus rests");
-		assert.match(ext.logs.join("\n"), /claude-opus-5-5: limit-rest/);
+		assert.deepEqual(readSpawns().slice(b1).map((s) => s.model), [OPUS], "2nd task must pick Opus from the role table while Astra rests");
+		assert.match(ext.logs.join("\n"), /gpt-6\.2-astra: limit-rest/);
+		assert.doesNotMatch(readSpawns().slice(b0).map((s) => s.model).join(","), /claude-sonnet/, "never the configured fallback Sonnet");
 	} finally {
 		await ext.cleanup();
 	}
@@ -525,7 +531,8 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 
 // ---------------------------------------------------------------- Finding 3: auto-review uses repo-capable pi reviewer (never blind agy)
 
-test("RF3: auto-review loop never picks blind empty-dir agy; uses cross-company pi when available or repo pi with 독립성 낮음", async () => {
+// Balanced spec 2026-12-06 R4: an agy reviewer reads the repository it reviews (cwd = repo, read-only deny), never an empty folder.
+test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra cannot run; uses cross-company pi Astra when available", async () => {
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 	const waitUntil = async (fn, ms = 15000) => {
 		const end = Date.now() + ms;
@@ -535,7 +542,7 @@ test("RF3: auto-review loop never picks blind empty-dir agy; uses cross-company 
 		}
 	};
 
-	// Without OpenAI login: frontend (Sonnet) -> auto-review skips agy (agy-no-repo-access) and runs repo-cwd pi reviewer (Opus) with 독립성 낮음
+	// Without OpenAI login: frontend (Sonnet) -> Astra has no login, so the next independent reviewer, agy Neon, reviews in the repo cwd
 	{
 		const ext = await makeExt({ providers: ["anthropic", "commandcode"], autoReview: true, hasUI: true });
 		try {
@@ -544,10 +551,11 @@ test("RF3: auto-review loop never picks blind empty-dir agy; uses cross-company 
 			git(ext.cwd, "commit", "-q", "-m", "add app");
 			ext.setPlan({
 				[SONNET]: { editApp: true, text: "Updated app.ts." },
-				[OPUS]: { text: "PASS\napp.ts:1 verified" },
+				[NEON]: { text: "PASS\napp.ts:1 verified" },
 			});
 			const p0 = readSpawns().length;
 			const a0 = readAgySpawns().length;
+			const before = fs.readFileSync(path.join(ext.cwd, "app.ts"), "utf8");
 			await ext.tools.task.execute("ar1", {
 				description: "frontend edit",
 				prompt: "Edit app.ts",
@@ -555,15 +563,23 @@ test("RF3: auto-review loop never picks blind empty-dir agy; uses cross-company 
 				files: ["app.ts"],
 				single_reason: "RF3 auto-review without openai",
 			}, undefined, undefined, ext.ctx);
-			await waitUntil(() => readSpawns().length >= p0 + 2);
+			await waitUntil(() => readAgySpawns().length >= a0 + 1);
 			await sleep(200);
 			const spawned = readSpawns().slice(p0);
-			assert.equal(readAgySpawns().slice(a0).length, 0, "auto-review must not spawn blind empty-dir agy");
-			assert.equal(spawned[0].model, SONNET);
-			assert.equal(spawned[1].model, OPUS);
-			assert.equal(path.resolve(spawned[1].cwd), path.resolve(ext.cwd), "auto-review pi reviewer runs in the real repo cwd");
-			assert.match(ext.logs.join("\n"), /agy-no-repo-access/);
-			assert.match(ext.logs.join("\n"), /독립성 낮음/);
+			const agy = readAgySpawns().slice(a0);
+			assert.deepEqual(spawned.map((s) => s.model), [SONNET], "only the implementer is a pi child; no Opus or Sonnet reviewer");
+			assert.equal(agy.length, 1);
+			assert.equal(agy[0].model, NEON);
+			assert.equal(fs.realpathSync(agy[0].cwd), fs.realpathSync(ext.cwd), "agy reviewer runs in the real repo cwd, not an empty folder");
+			assert.ok(agy[0].entries.includes("app.ts"), "the reviewer sees the file it reviews");
+			const settings = agy[0].argv[agy[0].argv.indexOf("--settings") + 1];
+			assert.match(settings, /"write_file\(\*\)"/);
+			assert.match(settings, /"command\(\*\)"/);
+			assert.ok(!agy[0].argv.includes("--dangerously-skip-permissions"));
+			assert.ok(!agy[0].argv.includes("--mode"), "no accept-edits for a reviewer");
+			assert.equal(fs.readFileSync(path.join(ext.cwd, "app.ts"), "utf8") === before, false, "the implementer edited app.ts");
+			assert.doesNotMatch(ext.logs.join("\n"), /agy-no-repo-access/);
+			assert.doesNotMatch(ext.logs.join("\n"), /독립성 낮음/, "Neon is an independent company for a Sonnet implementation");
 		} finally {
 			await ext.cleanup();
 		}
@@ -599,6 +615,28 @@ test("RF3: auto-review loop never picks blind empty-dir agy; uses cross-company 
 		} finally {
 			await ext.cleanup();
 		}
+	}
+});
+
+// Balanced spec 2026-12-06 R1 (Scenario 1-7) before R2: a personal `writing` category edits files, so its agy fallback is a write
+// child. With no host write pass-list yet it never starts; the route log says why.
+test("RF3b: a writing category's agy fallback is skipped as agy-write-not-enabled before R2; Max Sonnet's 429 starts no agy", async () => {
+	const AGY_SONNET = "agy/claude-sonnet-5-5-high";
+	const writing = { description: "User-facing copy.", model: SONNET, fallback: [AGY_SONNET], tools: ["read", "grep", "find", "ls", "write"] };
+	// makeExt writes `config` as the user's xiegent-task.json text (SHIPPED_CONFIG is that text).
+	const shipped = JSON.parse(SHIPPED_CONFIG);
+	const config = JSON.stringify({ ...shipped, categories: { ...(shipped.categories ?? {}), writing } });
+	const ext = await makeExt({ config });
+	try {
+		ext.setPlan({ [SONNET]: { error: E429 } });
+		const p0 = readSpawns().length;
+		const a0 = readAgySpawns().length;
+		await ext.tools.task.execute("w1", { description: "copy", prompt: "write notes", category: "writing" }, undefined, undefined, ext.ctx).catch(() => undefined);
+		assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [SONNET]);
+		assert.equal(readAgySpawns().slice(a0).length, 0, "no agy write child before R2");
+		assert.match(ext.logs.join("\n"), /category:writing: skipped agy\/claude-sonnet-5-5-high: agy-write-not-enabled/);
+	} finally {
+		await ext.cleanup();
 	}
 });
 

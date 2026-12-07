@@ -391,6 +391,43 @@ function stripControls(s: string): string {
 	return s.replace(/[\x00-\x1f\x7f]/g, "");
 }
 
+/**
+ * Orca Program Status Protocol(OSC 7501) 보고. Orca는 `blocked`를 받으면 패널을 '입력 필요'로 표시하고
+ * 데스크톱 알림을 보낸다(설정 agentNeedsInput). 문법은 Orca `out/shared/program-status/protocol.js`와
+ * pi-bolt `formatProgramStatus`를 따른다: `state=..:app=..:kind=..:msg=<base64 UTF-8>`. msg에 제어 문자가 있으면 Orca가
+ * 보고 전체를 버리므로 공백으로 바꾸고, 풀어서 2048바이트를 넘지 않게 글자 경계에서 자른다.
+ */
+export const PROGRAM_STATUS_APP = "pi";
+export const PROGRAM_STATUS_MAX_MSG_BYTES = 2048;
+export type ProgramStatusState = "blocked" | "working" | "clear";
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+	let bytes = 0;
+	let out = "";
+	for (const ch of text) {
+		const size = Buffer.byteLength(ch, "utf8");
+		if (bytes + size > maxBytes) break;
+		bytes += size;
+		out += ch;
+	}
+	return out;
+}
+
+export function encodeProgramStatus(state: ProgramStatusState, opts: { kind?: "question"; message?: string } = {}): string {
+	const pairs = [`state=${state}`, `app=${PROGRAM_STATUS_APP}`];
+	if (state === "blocked" && opts.kind) pairs.push(`kind=${opts.kind}`);
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: Orca가 풀어 본 msg에 C0·DEL·C1이 있으면 보고를 버린다
+	const cleaned = (opts.message ?? "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim();
+	const message = truncateUtf8Bytes(cleaned, PROGRAM_STATUS_MAX_MSG_BYTES);
+	if (state === "blocked" && message) pairs.push(`msg=${Buffer.from(message, "utf8").toString("base64")}`);
+	return `\x1b]7501;${pairs.join(":")}\x1b\\`;
+}
+
+/** Orca 패널 안에서 도는가: Orca가 패널·터미널에 넣는 환경변수(orca-worker.ts 주석 참고). */
+export function insideOrca(env: Record<string, string | undefined>): boolean {
+	return Boolean(env.ORCA_PANE_KEY || env.ORCA_TERMINAL_HANDLE);
+}
+
 /** 공식 예제와 같은 OSC 777 알림 시퀀스 문자열. */
 export function encodeOsc777(title: string, body: string): string {
 	return `\x1b]777;notify;${stripControls(title)};${stripControls(body)}\x07`;

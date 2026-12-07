@@ -134,6 +134,22 @@ export const KOREAN_NOTICE =
 
 export const KOREAN_DRIFT_NOTICE = "\n[xiegent-replycheck] 방금 보이는 글이 영어였다. 다음 글부터 한국어로 쓴다(도구 결과가 영어여도).";
 
+/** 반복 drift 알림에 인용하는 직전 영어 글의 길이(글자 수). */
+export const DRIFT_QUOTE_CHARS = 60;
+
+/**
+ * 같은 에이전트 실행에서 두 번째 이후 drift의 알림. 도구 결과 끝 알림은 기억 recall 줄 뒤에 묻혀 읽히지
+ * 않았으므로(2026-12-07 회고 23·24회차) 결과 맨 앞에 붙이고, 직전 영어 글 첫 DRIFT_QUOTE_CHARS자를 한 줄로 인용한다.
+ * 차단은 하지 않는다. 줄바꿈·제어 문자는 공백 하나로 바꾼다. 절대 던지지 않는다.
+ */
+export function repeatedDriftNotice(count: number, englishText: unknown): string {
+	const flat = (typeof englishText === "string" ? englishText : "").replace(/[\s\u0000-\u001F\u007F]+/g, " ").trim();
+	const chars = [...flat];
+	const quote = chars.slice(0, DRIFT_QUOTE_CHARS).join("") + (chars.length > DRIFT_QUOTE_CHARS ? "…" : "");
+	const nth = Number.isInteger(count) && count > 0 ? count : 2;
+	return `[xiegent-replycheck] 이번 실행에서 영어 글이 ${nth}번째다. 직전 글: "${quote}". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n`;
+}
+
 /** 남은 글자가 40자 이상인데 한글 비중이 0.3 미만이면 true. */
 export function needsKoreanRewrite(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;

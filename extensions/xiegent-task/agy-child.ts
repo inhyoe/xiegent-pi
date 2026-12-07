@@ -26,6 +26,7 @@ import { TASK_DEPTH_ENV, taskDepth } from "../shared/task-env.ts";
 import { redactText } from "../shared/redact.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
 import { limitKind } from "./retry.ts";
+import { probeAgyUsage } from "./agy-usage.ts";
 import {
 	type ChildSpec,
 	type ChildState,
@@ -115,11 +116,12 @@ export function agyModelName(model: string | undefined): string | undefined {
 
 /**
  * The fixed argument list of one agy child. Only the validated model name and the timeout are data. A `-max` effort at the
- * end of the name runs as `-xhigh`: no child thinks at max (quality-first spec, Requirement 5).
+ * end of the name runs as `-xhigh`: no child thinks at max (quality-first spec, Requirement 5). agy's Claude models stop at
+ * `-high` (`agy models`), so a Claude `-xhigh` or `-max` runs as `-high` (balanced spec 2026-12-06, Scenario 1-6).
  */
 export function agyArgs(modelName: string, timeoutMs: number): string[] {
 	const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-	const capped = modelName.replace(/-max$/i, "-xhigh");
+	const capped = /^claude-/i.test(modelName) ? modelName.replace(/-(?:xhigh|max)$/i, "-high") : modelName.replace(/-max$/i, "-xhigh");
 	return ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", AGY_SETTINGS_JSON, "--model", capped, "--print-timeout", `${seconds}s`];
 }
 
@@ -421,6 +423,8 @@ function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs:
 export interface AgyRunOpts extends RunChildOpts {
 	/** Kill the tree this long after the task timeout (default AGY_KILL_GRACE_MS). A test seam, by argument. */
 	agyGraceMs?: number;
+	/** Where a candidate skipped by its /usage check says why (the route log, never stderr). */
+	agyNote?: (line: string) => void;
 }
 
 /** One agy attempt to its end, mutating `state` like runChild does for a pi child. Never throws for a child failure. */
@@ -483,10 +487,34 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		onChange();
 		const inv = resolveAgyBin({ env: baseEnv, platform });
 		if (!inv) return fail(AGY_NOT_FOUND, AGY_NOT_FOUND);
-		workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-")));
-		let inputs: AgyInput[];
+		const depth = opts?.codegraphOpts?.baseEnv ? taskDepth(baseEnv) : taskDepth();
+		const spawnFn = opts?.spawnFn ?? spawn;
+		// Requirement 4: a reviewer reads the repository it reviews, with the same read-only deny settings.
+		const repoRead = spec.target === "agent:reviewer";
+		// Requirement 5: every agy candidate checks its /usage group first; a skip never calls the model.
+		// The probe starts the resolved binary itself: `spawnFn` is the seam of the model process only.
+		const skip = await probeAgyUsage({ command: inv.command, prefix: inv.prefix, bin: inv.bin, modelName: name, settingsJson: AGY_SETTINGS_JSON, env: baseEnv, depth, platform });
+		if (skip !== undefined) {
+			const line = `agy ${name} skipped before it ran: ${skip}`;
+			try { opts?.agyNote?.(line); } catch { /* ignore */ }
+			return fail(line, line);
+		}
+		let runDir: string;
+		if (repoRead) {
+			try {
+				runDir = fs.realpathSync(spec.cwd);
+				if (!fs.statSync(runDir).isDirectory()) throw new Error("not a folder");
+				fs.readdirSync(runDir);
+			} catch {
+				return fail("agy reviewer cannot read the repository folder it reviews; not run in an empty folder instead");
+			}
+		} else {
+			workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-")));
+			runDir = workDir;
+		}
+		let inputs: AgyInput[] = [];
 		try {
-			inputs = copyAgyInputs(spec.mustRead ?? [], workDir, {
+			if (!repoRead) inputs = copyAgyInputs(spec.mustRead ?? [], runDir, {
 				baseCwd: spec.cwd,
 				env: baseEnv,
 				platform,
@@ -500,8 +528,6 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 					: `agy input copy failed: ${msg}`,
 			);
 		}
-		const depth = opts?.codegraphOpts?.baseEnv ? taskDepth(baseEnv) : taskDepth();
-		const spawnFn = opts?.spawnFn ?? spawn;
 		const args = [...inv.prefix, ...agyArgs(name, spec.timeoutMs)];
 		const startedAt = nowFn();
 		runStarted = true;
@@ -511,7 +537,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		let proc: ChildProcess;
 		try {
 			proc = spawnFn(inv.command, args, {
-				cwd: workDir,
+				cwd: runDir,
 				shell: false,
 				stdio: ["pipe", "pipe", "pipe"],
 				detached: platform !== "win32",

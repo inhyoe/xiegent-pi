@@ -4,6 +4,21 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 
 **pi 단독 모드(모드 A)와 Orca 창 리드(모드 B)에서 이 표로 역할 자식의 모델을 고릅니다**(`extensions/xiegent-task/role-routing.ts`, 아래 "읽는 쪽이 지킬 것"; 모드 B는 `docs/specs/2026-12-05-quality-first-model-mapping-design.md` Requirement 3). 모드 C(Orca 워커)·D(봇)와 표가 라우팅하지 못하는 역할은 지금처럼 `config/xiegent-task.json`의 `agents`를 읽습니다. 사용자 덮어쓰기(`overlayDecidesRole`)가 역할을 정하면 모드 A·B 모두 그것이 이깁니다. 역할별 순서는 같은 사양서 Requirement 1의 표입니다(성능 우선, `taskTypes` 행은 고치지 않음). 모드 A 연결 PR은 모드 B·C·D의 자식 시작 인자(command, argv, cwd, env)를 바꾸지 않았고 main과 같음을 보였습니다.
 
+## 2026-12-06 균형형 배치가 바꾼 것 (이 문서의 아래 설명보다 우선)
+
+설계: `docs/specs/2026-12-06-balanced-model-mapping-agy-write-design.md`(사용자 승인). 아래 절들의 옛 순서·짝은 기록으로 두고, 지금 동작은 이 절이 정합니다.
+
+| 항목 | 지금 |
+|---|---|
+| backend·debugger 어려운 일 | Astra → Max Opus → agy Opus. Opus:Astra 4:1 순번은 planner에만 남습니다 |
+| backend·debugger 그 밖의 일 | agy Neon(쓰기) → Max Sonnet → agy Sonnet → Sol. agy 쓰기 자식(R2) 전에는 agy 후보를 `agy-write-not-enabled`로 건너뛰므로 실제 첫 모델은 Max Sonnet입니다 |
+| frontend·designer | Max Sonnet → agy Sonnet(R2 전에는 건너뜀) |
+| 리뷰 회사 짝 | Anthropic 구현 → Astra → agy Neon / OpenAI 구현 → agy Neon → Max Opus → agy Opus / Google 구현 → Astra → Max Opus → agy Opus. 다음 라운드도 실제 구현 모델의 회사로 다시 고릅니다. 구현과 같은 모델은 Max·agy 두 경로 모두 빠집니다(`canonicalModel`) |
+| agy 리뷰어 | 빈 폴더가 아니라 리뷰할 저장소를 cwd로 읽기 전용 deny 설정으로 띄웁니다. 자동 리뷰의 `agy-no-repo-access` 제외는 없어졌습니다 |
+| agy 한도 확인 | 모든 agy 후보는 실행 직전 `agy -p /usage --output-format json`을 빈 폴더·읽기 deny로 조회합니다. 그 모델 그룹의 5시간·주간 중 하나라도 25% 미만이면 `agy-usage-low`, 조회 실패면 `agy-usage-unavailable`로 건너뛰고 다음 후보로 갑니다(`extensions/xiegent-task/agy-usage.ts`) |
+| 모델 표 | `agy-claude-opus-5-5`·`agy-claude-sonnet-5-5` 항목 추가, 각 항목에 `canonicalModel`·`pi.effortByUse`. Neon은 `pi.canEdit: true`(능력이지 쓰기 허가가 아님, 쓰기는 R2의 통과 목록이 정함) |
+| 개인 `writing` category | 파일을 쓰는 category의 agy 대체 모델도 R2 전에는 `agy-write-not-enabled`로 건너뜁니다 |
+
 ## 들어 있는 것
 
 | 칸 | 사양서 | 내용 |

@@ -136,7 +136,8 @@ function failingHook(home) {
 
 const isPorcelain = (argv) => {
 	const i = argv.indexOf("status");
-	return i >= 0 && argv[i + 1] === "--porcelain" && argv.slice(i + 2).join("\0") === "--\0.\0:(exclude,icase)overlay";
+	// The memory scope pathspec (store.ts MEMORY_SCOPE_PATHSPEC; ai-docs 2026-12-06 added the .obsidian and .trash excludes).
+	return i >= 0 && argv[i + 1] === "--porcelain" && argv.slice(i + 2).join("\0") === "--\0.\0:(exclude,icase)overlay\0:(exclude,icase).obsidian\0:(exclude,icase).trash";
 };
 /** The Nth `status --porcelain`: 1 is migrateProvenLegacyProjects' pre-lock check, 2 its re-check under the lock. */
 const nthPorcelain = (n) => {

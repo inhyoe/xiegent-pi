@@ -29,7 +29,13 @@ import { remapText, type WorktreeInfo } from "./worktree.ts";
 export const AUTO_REVIEW_STATE_KEY = Symbol.for("xiegent.auto-review.v1");
 export type AutoReviewTarget = "agent:backend" | "agent:frontend" | "agent:planner";
 export const AUTO_REVIEW_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:planner"]);
-export const MAX_AUTO_REVIEW_ROUNDS = 3;
+/**
+ * One review round (2026-12-07 owner decision): the reviewer fixes what it finds itself, any file in the repository,
+ * and a FAIL (a defect the reviewer could not fix) goes to the lead instead of back to the implementer. When the reviewer
+ * changed files, the checks run again and a second reviewer (a fresh, read-only session on another company when the
+ * table has one) re-checks the result once.
+ */
+export const MAX_AUTO_REVIEW_ROUNDS = 1;
 export const MAX_CONSECUTIVE_CHECKS_FAILS = 2;
 export const AUTO_REVIEW_WALL_LIMIT_MS = 2_700_000;
 export const AUTO_REVIEW_REAPER_MS = 3_600_000;
@@ -94,6 +100,8 @@ export interface AutoReviewLoopRecord {
 	routeClassified?: boolean;
 	routeDecision?: RouteDecision | null;
 	relookUsed: boolean;
+	/** Set while the second, read-only reviewer re-checks the first reviewer's fixes: the model the first reviewer ran on. */
+	recheckOf?: string;
 	phase: AutoReviewActivePhase;
 	lastPhaseChangeAt: number;
 	round: number;
@@ -209,6 +217,7 @@ export function applyIntervention(loop: AutoReviewLoopRecord, text: string, at: 
 	loop.jevRetryUsed = false;
 	loop.verdictRetryUsed = false;
 	loop.relookUsed = false;
+	loop.recheckOf = undefined;
 	loop.treeFingerprint = undefined;
 	loop.checksOnly = undefined;
 }
@@ -579,11 +588,12 @@ export function buildReviewerPrompt(args: {
 		"\n[출력 계약] 첫 비어 있지 않은 줄은 PASS 또는 FAIL 하나, 그다음 file:line 증거";
 }
 
-export function excludeImplementerModel(chain: string[], implModel: string | undefined): string[] {
+/** `sameMaker` also drops an entry that runs the implementation's maker model on another path (Max Opus and agy Opus, balanced spec R1). */
+export function excludeImplementerModel(chain: string[], implModel: string | undefined, sameMaker?: (entry: string) => boolean): string[] {
 	if (!implModel) return chain;
 	const modelKey = (id: string): string => id.slice(id.lastIndexOf("/") + 1).toLowerCase();
 	const implKey = modelKey(implModel);
-	const filtered = chain.filter((entry) => !entry || modelKey(entry) !== implKey);
+	const filtered = chain.filter((entry) => !entry || (modelKey(entry) !== implKey && !sameMaker?.(entry)));
 	return filtered.some(Boolean) ? filtered : chain;
 }
 
@@ -606,6 +616,17 @@ export function buildTreeChangedPrompt(changed: string, args: { allowedFiles?: s
 	return "The working tree changed during review. Re-verify the change and respond with PASS or FAIL alone on the first line followed by file:line evidence.\n" +
 		sanitizeRelay(changed, "git-summary").wrapped +
 		briefFollowupFields("리뷰 중 작업 트리가 바뀌어 바뀐 내용을 다시 본다.", args.allowedFiles, args.scope);
+}
+
+/**
+ * The second reviewer's re-check after the first reviewer fixed defects itself (MAX_AUTO_REVIEW_ROUNDS = 1). Appended to
+ * the full reviewer prompt: the files the first reviewer changed and its report travel as untrusted relays.
+ */
+export function buildRecheckPrompt(changed: string, firstReport: string, args: { allowedFiles?: string[]; scope?: string } = {}): string {
+	return "[Second reviewer re-check] The first reviewer found defects and fixed them itself. You are a second, read-only reviewer: do not edit any file. Judge the whole change as it is now, including those fixes, against the Effective Requirement Contract. Respond with PASS or FAIL alone on the first line followed by file:line evidence. A FAIL goes to the lead.\n" +
+		"[Files the first reviewer changed]\n" + sanitizeRelay(changed, "git-summary").wrapped +
+		"\n[First reviewer report]\n" + sanitizeRelay(firstReport, { kind: "reviewer-evidence" }).wrapped +
+		briefFollowupFields("첫 리뷰어가 직접 고친 결과를 두 번째 리뷰어가 읽기 전용으로 한 번 다시 본다.", args.allowedFiles, args.scope);
 }
 
 export function buildInvalidVerdictRetryPrompt(args: { allowedFiles?: string[]; scope?: string } = {}): string {
@@ -1096,6 +1117,8 @@ export interface LoopLifecycle {
 	terminateAndEscalate(loop: AutoReviewLoopRecord, reason: "wall-timeout" | "reaper-timeout"): Promise<void>;
 	resumeFinalization(loop: AutoReviewLoopRecord, g: number): Promise<void>;
 	cancel(implId: string): void;
+	/** Closes the paired reviewer's task and session and clears it from the loop, so the next send starts a fresh reviewer. */
+	retireReviewer(loop: AutoReviewLoopRecord): void;
 }
 
 export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
@@ -1534,6 +1557,34 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 		await beginFinalization(loop, { status: "escalated", round: loop.round, reason }, { killImpl: true, abortChecks: true });
 	}
 
+	/** Aborts one hidden reviewer task: tree-kill, idleCloser.closed, pausedIds.delete (also step 3 of cancel). */
+	function abortReviewerTask(revId: string): void {
+		arState.pausedIds.delete(revId);
+		const revTask = tasks.get(revId);
+		const sessions = deps.sessions();
+		const revSess = sessions.get(revId);
+		sessions.delete(revId);
+		idleCloser.closed(revId);
+		if (revTask) {
+			if (!isDone(revTask.state)) Object.assign(revTask.state, { status: "cancelled", error: "cancelled", endedAt: nowFn() });
+			try { revTask.controller.abort(); } catch { /* ignore */ }
+			revTask.settled = true;
+			revTask.finish();
+			expireAllPending(revTask.state.mailbox, "aborted");
+		}
+		resolveRunWaiters(revId);
+		revSess?.killTree();
+	}
+
+	function retireReviewer(loop: AutoReviewLoopRecord): void {
+		const revId = loop.revId;
+		loop.revId = undefined;
+		loop.revResumeKey = undefined;
+		loop.revSpec = undefined;
+		if (!revId) return;
+		try { abortReviewerTask(revId); } catch { /* isolated: the loop goes on with a fresh reviewer */ }
+	}
+
 	function cancel(implId: string): void {
 		const loop = arState.loops.get(implId);
 		if (!loop || loop.phase === "done") return;
@@ -1568,24 +1619,7 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 		} catch { /* step 2 isolated */ }
 		// Step 3: abort hidden paired reviewer, tree-kill, idleCloser.closed, pausedIds.delete
 		try {
-			if (loop.revId) {
-				const revId = loop.revId;
-				arState.pausedIds.delete(revId);
-				const revTask = tasks.get(revId);
-				const sessions = deps.sessions();
-				const revSess = sessions.get(revId);
-				sessions.delete(revId);
-				idleCloser.closed(revId);
-				if (revTask) {
-					if (!isDone(revTask.state)) Object.assign(revTask.state, { status: "cancelled", error: "cancelled", endedAt: nowFn() });
-					try { revTask.controller.abort(); } catch { /* ignore */ }
-					revTask.settled = true;
-					revTask.finish();
-					expireAllPending(revTask.state.mailbox, "aborted");
-				}
-				resolveRunWaiters(revId);
-				revSess?.killTree();
-			}
+			if (loop.revId) abortReviewerTask(loop.revId);
 		} catch { /* step 3 isolated */ }
 		// Step 4: abortChecksForTask(implId)
 		try {
@@ -1622,6 +1656,7 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 		terminateAndEscalate,
 		resumeFinalization: runFinalizationWithRetry,
 		cancel,
+		retireReviewer,
 	};
 }
 
@@ -1651,6 +1686,8 @@ export interface LoopDriverDeps {
 	now: () => number;
 	sendToImplementer: (loop: AutoReviewLoopRecord, prompt: string) => Promise<"ok" | "steered" | "session-restore-failed">;
 	sendToReviewer: (loop: AutoReviewLoopRecord, prompt: string, g: number, opts?: { isFullRoundPrompt?: boolean }) => Promise<boolean>;
+	/** Writes one line to the route log (never stderr). */
+	note?: (line: string) => void;
 	git: {
 		computeTreeFingerprintRetry: (cwd: string) => Promise<string>;
 		runGitSummary: (cwd: string) => Promise<string>;
@@ -1910,50 +1947,59 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 				}
 				const nowFp = await computeTreeFingerprintRetryFn(loop.cwd);
 				if (isStaleLoop(loop, g)) return false;
-				if (loop.treeFingerprint === "unknown" || nowFp === "unknown" || nowFp !== loop.treeFingerprint) {
-					if (loop.relookUsed) {
-						await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
-						return false;
-					}
-					loop.relookUsed = true;
+				const treeChanged = loop.treeFingerprint === "unknown" || nowFp === "unknown" || nowFp !== loop.treeFingerprint;
+				if (treeChanged && loop.recheckOf !== undefined) {
+					// The second reviewer is read-only: a change during its run came from somewhere else, so nobody reviewed it.
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
+					return false;
+				}
+				if (treeChanged) {
+					// The reviewer fixed what it found. The checks run again; a failure goes to the lead with the tree as it is
+					// (no implementer round). Then a second, read-only reviewer re-checks the result once.
 					if (implTask.checks?.length) {
 						await tasks.runChecksStage(implTask);
 						if (isStaleLoop(loop, g)) return false;
 						const res = implTask.checksResult;
 						const outside = Boolean(res?.commands?.some((c) => c.reason === "cwd outside the repository"));
-						if (outside || res?.reason === "cancelled") {
+						if (outside || res?.reason === "cancelled" || res?.status !== "pass") {
 							await finalizeLoop(loop, {
 								status: "checks-failed",
 								round: loop.round,
 								attempts: loop.checksFailStreak + 1,
-								fatalReason: outside ? "cwd outside the repository" : "cancelled",
+								...(outside || res?.reason === "cancelled" ? { fatalReason: outside ? "cwd outside the repository" : "cancelled" } : {}),
 							});
 							return false;
-						}
-						if (res?.status !== "pass") {
-							loop.checksFailStreak += 1;
-							if (loop.checksFailStreak >= MAX_CONSECUTIVE_CHECKS_FAILS) {
-								await finalizeLoop(loop, { status: "checks-failed", round: loop.round, attempts: loop.checksFailStreak });
-								return false;
-							}
-							const failPrompt = buildChecksFailurePrompt(res?.commands ?? [], loop.round, loop.checksFailStreak);
-							setLoopPhase(loop, "fixing", nowFn());
-							syncLoopClockAndTimer(loop);
-							if ((await sendToImplementer(loop, failPrompt)) === "session-restore-failed") {
-								await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "session-restore-failed" });
-							}
-							return true;
 						}
 					}
 					const changed = await diffTreeNamesFn(loop.cwd, loop.treeFingerprint ?? "unknown", nowFp);
 					if (isStaleLoop(loop, g)) return false;
 					loop.treeFingerprint = nowFp;
-					const sentRelook = await sendToReviewer(
-						loop,
-						buildTreeChangedPrompt(changed, { allowedFiles: loop.allowedFiles, scope: loop.scope }),
-						g,
-					);
-					if (!sentRelook || isStaleLoop(loop, g)) return false;
+					const firstReport = loop.revOutput ?? "";
+					const firstModel = revTask.state.model ?? "";
+					lifecycle.retireReviewer(loop);
+					loop.recheckOf = firstModel;
+					loop.relookUsed = true;
+					loop.verdictRetryUsed = false;
+					loop.jevRetryUsed = false;
+					loop.revJev = undefined;
+					const gitRaw = await runGitSummaryFn(loop.cwd);
+					if (isStaleLoop(loop, g)) return false;
+					const checksSummary = implTask.checks?.length ? formatChecksSummary(implTask.checksResult, true, true) : "checks: none";
+					const recheckPrompt =
+						buildReviewerPrompt({
+							effectiveContract: loop.effectiveContract,
+							round: loop.round,
+							implTarget: loop.implTarget,
+							allowedFiles: loop.allowedFiles,
+							scope: loop.scope,
+							checksSummary,
+							gitRaw,
+							implOutput: implTask.state.output,
+						}) +
+						"\n\n" +
+						buildRecheckPrompt(changed, firstReport, { allowedFiles: loop.allowedFiles, scope: loop.scope });
+					const sentRecheck = await sendToReviewer(loop, recheckPrompt, g, { isFullRoundPrompt: true });
+					if (!sentRecheck || isStaleLoop(loop, g)) return false;
 					return await waitAndHandleReview(loop, g);
 				}
 				await finalizeLoop(loop, { status: "pass", round: loop.round, jev: loop.revJev ?? "skip" });
@@ -1981,6 +2027,12 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 			return true;
 		}
 		// verdict === "invalid"
+		// The last reviewer candidate was skipped by its /usage check (balanced spec R5) and none is left: a retry would end the same way.
+		if (revTask.state.status === "error" && /^agy \S+ skipped before it ran: agy-usage-/.test(revTask.state.error ?? "")) {
+			deps.note?.("auto-review: No usable reviewer: every agy candidate left was skipped by its /usage check when it ran");
+			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+			return false;
+		}
 		if (!loop.verdictRetryUsed) {
 			loop.verdictRetryUsed = true;
 			const sentRetry = await sendToReviewer(
