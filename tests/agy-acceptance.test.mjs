@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, pathAllowed, snapshotForAgy } from "../extensions/xiegent-task/agy-acceptance.ts";
+import { adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, pathAllowed, runControlledGit, snapshotForAgy } from "../extensions/xiegent-task/agy-acceptance.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const git = (cwd, ...a) =>
@@ -501,4 +501,46 @@ test("W4b-6 the source's hooks never run during adoption (reference-transaction,
 	const r = await adoptAgyChanges(before, check, { taskId: "t10", message: "m" });
 	assert.equal(r.ok, true, JSON.stringify(r));
 	assert.equal(fs.existsSync(marker), false, "no hook ran");
+});
+
+test("W4b-7 checked bytes use Git's path attributes; binary data and literal names survive, and dirty source files stay put", async () => {
+	const s = setup(), binary = process.platform === "win32" ? "-[a] data.bin" : "-[a]\n data.bin";
+	write(s.source, "src/a.ts", "uncommitted\n");
+	const files = [".gitattributes", "src/a.ts", "src/.gitattributes", "src/language.txt", binary];
+	const { before, check } = await childRun(s, files, () => {
+		write(s.clone, ".gitattributes", "* text=auto\n*.ts eol=lf filter=unconfigured\n");
+		write(s.clone, "src/a.ts", "one\r\ntwo\r\n");
+		write(s.clone, "src/.gitattributes", "language.txt working-tree-encoding=UTF-16LE\n");
+		write(s.clone, "src/language.txt", Buffer.from("한글\n", "utf16le"));
+		write(s.clone, binary, Buffer.alloc(2 * 1024 * 1024 + 1));
+	});
+	const r = await adoptAgyChanges(before, check, { taskId: "attr" });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(git(s.source, "show", `${r.oid}:src/a.ts`), "one\ntwo\n");
+	assert.equal(git(s.source, "show", `${r.oid}:src/language.txt`), "한글\n");
+	assert.equal(git(s.source, "rev-parse", `${r.oid}:${binary}`).trim(), git(s.clone, "hash-object", "--no-filters", "--", binary).trim());
+	assert.ok(agyAdoptionReport(r).includes(JSON.stringify(binary)));
+	assert.equal(fs.readFileSync(path.join(s.source, "src/a.ts"), "utf8"), "uncommitted\n");
+});
+
+test("W4b-8 bytes changed after rechecking and before staging cannot enter the result ref", async () => {
+	const s = setup();
+	const { before, check } = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "checked\n"));
+	const r = await adoptAgyChanges(before, check, { taskId: "late", runGit: (cwd, args) => {
+		if (args.includes("add")) write(s.clone, "src/a.ts", "later\n");
+		return runControlledGit(cwd, args);
+	} });
+	assert.equal(r.ok, false);
+	assert.match(r.reason, /content differs/);
+	assert.equal(refOid(s.source, "late"), undefined);
+});
+
+test("W4b-9 a different fetched HEAD is discarded before the task ref is published", async () => {
+	const s = setup();
+	const { before, check } = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "checked\n"));
+	const r = await adoptAgyChanges(before, check, { taskId: "verify", runGit: (cwd, args) =>
+		runControlledGit(cwd, args.includes("fetch") ? args.map((a) => a === before.cloneDir ? s.source : a) : args) });
+	assert.equal(r.ok, false);
+	assert.match(r.reason, /fetch did not return the checked commit/);
+	assert.equal(git(s.source, "for-each-ref", "--format=%(refname)", "refs/xiegent/"), "");
 });
