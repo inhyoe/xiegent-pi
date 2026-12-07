@@ -12,7 +12,8 @@
  * - The child runs in a fresh, empty temporary folder, never the repository. Only the files the task names in
  *   `mustRead` are copied in (sha256 recorded first). After the run the folder is counted again: any new entry,
  *   or a changed or missing copy, fails the attempt. The folder is then removed.
- * - `CLOUD_CODE_URL` is dropped from the child environment; nothing here opens agy's credential files.
+ * - The child environment is built from an empty map (agyChildEnv, design R2 "환경 경계"): `CLOUD_CODE_URL`, proxies, keys
+ *   and every other parent variable stay out; nothing here opens agy's credential files.
  * - The task timeout is handed to `--print-timeout`; 30 s past it the process tree is killed (killRpcTree).
  * The result is the last `result` event of the stdout NDJSON. A failed attempt moves to the category's
  * fallback once (runAgyChain); agy not found leaves the line "agy를 찾지 못함".
@@ -22,11 +23,11 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { TASK_DEPTH_ENV, taskDepth } from "../shared/task-env.ts";
+import { taskDepth } from "../shared/task-env.ts";
 import { redactText } from "../shared/redact.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
 import { limitKind } from "./retry.ts";
-import { AGY_NO_AUTO_UPDATE_ENV, probeAgyUsage } from "./agy-usage.ts";
+import { agyAllowedEnv, agyPathDirectory, probeAgyUsage } from "./agy-usage.ts";
 import {
 	type ChildSpec,
 	type ChildState,
@@ -72,7 +73,13 @@ const AGY_DENIED_MAX = 2000;
 /** Upper bound of the input files copied into the child's folder. */
 const AGY_INPUT_MAX_BYTES = 512 * 1024 * 1024;
 /** Environment variable that would redirect agy's requests (a proxy); never passed to the child (E6). */
-const AGY_DROPPED_ENV = "CLOUD_CODE_URL";
+/**
+ * Programs the installed xiegent-agy plugin's hooks start by name: node runs every hook (`node ./hooks/*.mjs`), git and
+ * rg serve the guards, PowerShell the Windows ones. A child whose PATH lacks node fails every PreToolUse hook, so agy
+ * refuses each shell and write tool call, and silently skips the other hooks (2026-12-07 measurement, agy 1.5.21).
+ */
+const AGY_HOOK_TOOLS = ["node", "git", "rg"];
+const AGY_HOOK_TOOLS_WIN32 = ["powershell"];
 /** Home subdirectories holding credentials or local agent state that must never be copied into an agy child. */
 const AGY_CREDENTIAL_HOME_DIRS: readonly (readonly string[])[] = [
 	[".gemini"],
@@ -136,17 +143,50 @@ function agyStdinLine(text: string): string {
 	return `${JSON.stringify({ event: "user", message: { content: sanitizeAgyText(text) } })}\n`;
 }
 
-/** The parent environment without CLOUD_CODE_URL (any case), with the pi child's PI_TASK_DEPTH and agy's updater off. */
-export function agyChildEnv(base: NodeJS.ProcessEnv, depth: number): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(base)) {
-		const upper = key.toUpperCase();
-		if (upper === AGY_DROPPED_ENV || upper === AGY_NO_AUTO_UPDATE_ENV) continue;
-		env[key] = value;
+/**
+ * The hook programs (AGY_HOOK_TOOLS) as the host finds them: for each name, the first absolute PATH folder of `env` that
+ * holds it (`<name>.exe` on Windows). Relative and empty PATH entries are skipped, so a folder the child's cwd could
+ * supply never counts. Only these files' folders reach the child's PATH, never the parent's PATH as a whole.
+ */
+export function agyHookTools(env: NodeJS.ProcessEnv, platform: string = process.platform, exists?: (p: string) => boolean): string[] {
+	const win = platform === "win32";
+	const p = win ? path.win32 : path.posix;
+	const raw = (win ? envValue(env, "PATH") : env.PATH) ?? "";
+	// Keep separators inside quoted Windows entries from becoming standalone PATH entries.
+	const dirs = (win ? raw.replace(/"[^"]*(?:"|$)/g, '"') : raw).split(win ? ";" : ":");
+	const runnable = exists ?? ((file: string): boolean => {
+		if (!isFile(file)) return false;
+		if (win) return true;
+		try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
+	});
+	const remaining = new Set(win ? [...AGY_HOOK_TOOLS, ...AGY_HOOK_TOOLS_WIN32] : AGY_HOOK_TOOLS);
+	const found: string[] = [];
+	// Preserve parent directory precedence even when several of these tools share a folder.
+	for (const dir of dirs) {
+		if (!remaining.size) break;
+		if (!agyPathDirectory(dir, platform)) continue;
+		for (const name of remaining) {
+			const file = win ? p.join(dir, `${name}.exe`) : `${dir}/${name}`;
+			if (!runnable(file)) continue;
+			found.push(file);
+			remaining.delete(name);
+		}
 	}
-	env[TASK_DEPTH_ENV] = String(depth + 1);
-	env[AGY_NO_AUTO_UPDATE_ENV] = "true";
-	return env;
+	return found;
+}
+
+/**
+ * The agy child's environment (design R2 "환경 경계"): agyAllowedEnv from an empty map, with PATH made of the folders
+ * of the resolved agy executable (`exe`) and of the hook programs (agyHookTools) plus the OS folders; TMP, TEMP and TMPDIR
+ * set to the run's own folder `tmp`; the pi child's PI_TASK_DEPTH; agy's updater off. No other parent variable passes.
+ */
+export function agyChildEnv(
+	base: NodeJS.ProcessEnv,
+	depth: number,
+	opts: { exe?: readonly string[]; tmp?: string; platform?: string; exists?: (p: string) => boolean } = {},
+): NodeJS.ProcessEnv {
+	const platform = opts.platform ?? process.platform;
+	return agyAllowedEnv(base, depth, [...agyHookTools(base, platform, opts.exists), ...(opts.exe ?? [])], opts.tmp, platform);
 }
 
 export interface AgyInvocation {
@@ -469,10 +509,15 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		controller.release(held);
 	};
 	let workDir: string | undefined;
+	/** The child's own TMP/TEMP/TMPDIR folder (agyChildEnv), separate from workDir so its files never count as agy writes. */
+	let childTmp: string | undefined;
 	const removeWorkDir = (): void => {
-		if (workDir === undefined) return;
-		try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+		for (const dir of [workDir, childTmp]) {
+			if (dir === undefined) continue;
+			try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+		}
 		workDir = undefined;
+		childTmp = undefined;
 	};
 	let runStarted = false;
 	const notifyRunEnd = (): void => {
@@ -538,13 +583,14 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		try { opts?.onRunStart?.(startedAt, spec.timeoutMs); } catch { /* ignore */ }
 		let proc: ChildProcess;
 		try {
+			childTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-tmp-")));
 			proc = spawnFn(inv.command, args, {
 				cwd: runDir,
 				shell: false,
 				stdio: ["pipe", "pipe", "pipe"],
 				detached: platform !== "win32",
 				windowsHide: true,
-				env: agyChildEnv(baseEnv, depth),
+				env: agyChildEnv(baseEnv, depth, { exe: [inv.command, inv.bin], tmp: childTmp, platform }),
 			}) as ChildProcess;
 		} catch (e) {
 			notifyRunEnd();
