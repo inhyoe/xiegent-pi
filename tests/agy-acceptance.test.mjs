@@ -244,6 +244,66 @@ test("metadata: keep a linked source worktree bound to its original common direc
 	assert.equal(calls, 0);
 });
 
+test("R4-2 an out-of-scope write seen in the file snapshot stops before any git runs", async () => {
+	const s = setup();
+	const before = await snap(s);
+	write(s.clone, "src/b.ts", "outside");
+	let calls = 0;
+	const r = await checkAfterAgy(before, { files: ["src/a.ts"], runGit: async () => (calls++, "") });
+	assert.equal(r.reason, "changes outside files");
+	assert.deepEqual(r.paths, ["src/b.ts"]);
+	assert.equal(calls, 0, "git must not run on a tree that already failed the scope check");
+});
+
+test("R4-7 source surface: config.worktree, a linked worktree's pointers and a submodule's hooks are held; worktrees another session adds or removes are not", async () => {
+	const s = setup();
+	const gitDir = path.join(s.source, ".git");
+	const linked = path.join(s.root, "linked");
+	git(s.source, "worktree", "add", "-q", "--detach", linked);
+	write(gitDir, "modules/libs/sub/HEAD", "ref: refs/heads/main\n");
+	write(gitDir, "modules/libs/sub/config", "[core]\n");
+	const before = await snap(s);
+
+	const other = path.join(s.root, "other");
+	git(s.source, "worktree", "add", "-q", "--detach", other);
+	assert.equal((await checkAfterAgy(before, { files: ["src/a.ts"] })).ok, true, "a worktree added meanwhile is not a stop");
+	git(s.source, "worktree", "remove", "--force", other);
+	git(s.source, "worktree", "remove", "--force", linked);
+	assert.equal((await checkAfterAgy(before, { files: ["src/a.ts"] })).ok, true, "a worktree removed meanwhile is not a stop");
+
+	for (const [rel, text] of [["config.worktree", "[core]\n\thooksPath = x\n"], ["modules/libs/sub/hooks/post-checkout", "#!/bin/sh\n"], ["modules/libs/sub/config", "[core]\n\tfsmonitor = x\n"]]) {
+		const t = setup();
+		const tGit = path.join(t.source, ".git");
+		git(t.source, "worktree", "add", "-q", "--detach", path.join(t.root, "linked"));
+		write(tGit, "modules/libs/sub/HEAD", "ref: refs/heads/main\n");
+		write(tGit, "modules/libs/sub/config", "[core]\n");
+		const b = await snap(t);
+		write(tGit, rel, text);
+		let calls = 0;
+		const r = await checkAfterAgy(b, { files: ["src/a.ts"], runGit: async () => (calls++, "") });
+		assert.equal(r.reason, "source git config or hooks changed", rel);
+		// A hooks folder that did not exist is itself a change, like an empty directory in the clone's .git.
+		assert.ok(r.paths.includes(rel), `${rel}: ${r.paths}`);
+		assert.equal(calls, 0, rel);
+	}
+
+	const w = setup();
+	git(w.source, "worktree", "add", "-q", "--detach", path.join(w.root, "linked"));
+	const wb = await snap(w);
+	write(path.join(w.source, ".git"), "worktrees/linked/config.worktree", "[core]\n\thooksPath = x\n");
+	assert.deepEqual((await checkAfterAgy(wb, { files: ["src/a.ts"] })).paths, ["worktrees/linked/config.worktree"], "an existing worktree's config is held");
+});
+
+test("R4-3 a Kelvin sign (U+212A) in `files` never stands for the ASCII k the child wrote", async () => {
+	assert.equal("\u212A".toLowerCase(), "k", "control: plain lower-casing would fold it");
+	const s = setup();
+	const before = await snap(s);
+	write(s.clone, "src/kit.ts", "x");
+	const r = await checkAfterAgy(before, { files: ["src/\u212Ait.ts"] });
+	assert.equal(r.ok, false);
+	assert.deepEqual(r.paths, ["src/kit.ts"]);
+});
+
 test("paths: spaces and LF stay in one git record; Linux preserves backslashes and case", async () => {
 	const s = setup();
 	const before = await snap(s);

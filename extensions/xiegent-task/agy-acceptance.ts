@@ -51,7 +51,11 @@ export type CheckResult =
 
 /** A clone or git directory with more entries than this is not checked (fail closed). */
 export const MAX_ENTRIES = 200_000;
-const SOURCE_SURFACES = ["config", "hooks", "info"];
+/** Source git-directory files that run code or redirect git; never refs, objects, logs or the index, which move with work. */
+const SOURCE_SURFACES = ["config", "config.worktree", "hooks", "info"];
+/** Per linked worktree: its pointers and its own config (HEAD, index and logs move with work). */
+const WORKTREE_POINTERS = ["config.worktree", "commondir", "gitdir"];
+const MAX_MODULE_DEPTH = 8;
 const GIT_TIMEOUT_MS = 60_000;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -158,6 +162,59 @@ function checkLinkTargets(root: string, t: Tree): void {
 	}
 }
 
+const isRealDir = (p: string): boolean => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+
+/**
+ * The executable surface of the source git directory: SOURCE_SURFACES, the pointers and config of every linked worktree
+ * (`worktrees/<name>`), and SOURCE_SURFACES of every submodule git directory under `modules/` (a module name may hold
+ * `/`, and modules nest). Linked worktree folders are recorded as `worktrees/<name>` so a worktree that another session
+ * adds or removes meanwhile can be told apart from a changed one.
+ */
+export function sourceSurface(gitDir: string): Tree {
+	const tree = walkTree(gitDir, { only: SOURCE_SURFACES });
+	const put = (rel: string, abs: string): void => {
+		const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+		if (!st) return;
+		tree.set(rel, entryOf(abs, st));
+		if (tree.size > MAX_ENTRIES) throw new Error(`more than ${MAX_ENTRIES} entries under ${gitDir}`);
+	};
+	const worktrees = path.join(gitDir, "worktrees");
+	if (isRealDir(worktrees)) {
+		for (const name of namesOf(worktrees)) {
+			const dir = path.join(worktrees, name);
+			if (!isRealDir(dir)) continue;
+			put(`worktrees/${name}`, dir);
+			for (const f of WORKTREE_POINTERS) put(`worktrees/${name}/${f}`, path.join(dir, f));
+		}
+	}
+	const modules = (dir: string, rel: string, depth: number): void => {
+		if (!isRealDir(dir)) return;
+		if (depth > MAX_MODULE_DEPTH) throw new Error(`submodule git directories nest deeper than ${MAX_MODULE_DEPTH}: ${rel}`);
+		for (const name of namesOf(dir)) {
+			const abs = path.join(dir, name), r = `${rel}/${name}`;
+			if (!isRealDir(abs)) continue;
+			if (fs.lstatSync(path.join(abs, "HEAD"), { throwIfNoEntry: false })) {
+				for (const [p, e] of walkTree(abs, { only: SOURCE_SURFACES })) tree.set(`${r}/${p}`, e);
+				if (tree.size > MAX_ENTRIES) throw new Error(`more than ${MAX_ENTRIES} entries under ${gitDir}`);
+				modules(path.join(abs, "modules"), `${r}/modules`, depth + 1);
+			} else {
+				modules(abs, r, depth + 1);
+			}
+		}
+	};
+	modules(path.join(gitDir, "modules"), "modules", 0);
+	return tree;
+}
+
+/** Changed source-surface paths, leaving out linked worktrees that exist in only one of the two snapshots. */
+function sourceChanges(before: Tree, after: Tree): string[] {
+	const transient = (p: string): boolean => {
+		const m = /^worktrees\/([^/]+)(?:\/|$)/.exec(p);
+		return !!m && before.has(`worktrees/${m[1]}`) !== after.has(`worktrees/${m[1]}`);
+	};
+	return diffTrees(before, after).filter((p) => !transient(p));
+}
+
 function pointer(p: string): Entry | undefined {
 	const st = fs.lstatSync(p, { throwIfNoEntry: false });
 	if (!st) return undefined;
@@ -212,7 +269,7 @@ export async function snapshotForAgy(opts: { cloneDir: string; sourceRepo: strin
 	if (adminDir !== sourceGitDir) {
 		for (const p of [adminDir, path.join(adminDir, "commondir"), path.join(adminDir, "gitdir")]) sourcePointers.set(p, pointer(p));
 	}
-	const source = walkTree(sourceGitDir, { only: SOURCE_SURFACES });
+	const source = sourceSurface(sourceGitDir);
 	checkLinkTargets(sourceGitDir, source);
 	const gitPaths = await gitChangePaths(cloneDir, baseOid, runGit);
 	const tracked = nameList(await runGit(cloneDir, ["ls-files", "--cached", "-z"]));
@@ -349,8 +406,8 @@ export async function checkAfterAgy(
 		const gitChanged = diffTrees(snap.git, git);
 		if (gitChanged.length) return { ok: false, reason: "git metadata changed", paths: gitChanged.map((p) => `.git/${p}`) };
 		checkLinkTargets(snap.gitDir, git);
-		const source = walkTree(snap.sourceGitDir, { only: SOURCE_SURFACES });
-		const sourceChanged = diffTrees(snap.source, source);
+		const source = sourceSurface(snap.sourceGitDir);
+		const sourceChanged = sourceChanges(snap.source, source);
 		if (sourceChanged.length) return { ok: false, reason: "source git config or hooks changed", paths: sourceChanged };
 		checkLinkTargets(snap.sourceGitDir, source);
 	} catch (e) {
@@ -373,6 +430,12 @@ export async function checkAfterAgy(
 		return { ok: false, reason: (e as Error).message };
 	}
 	const changed = new Set(diffTrees(snap.work, work, true));
+	// The caller sets this attestation only for an index of known host provenance.
+	const exempt = (p: string): boolean =>
+		opts.allowNewCodegraph === true && !snap.hadCodegraph && work.get(".codegraph")?.type === "dir" && codegraphPath(p);
+	// The file snapshot already shows most out-of-scope writes: stop before any git runs on such a tree.
+	const early = [...changed].filter((p) => !exempt(p) && !pathAllowed(p, files, false)).sort();
+	if (early.length) return { ok: false, reason: "changes outside files", paths: early };
 	try {
 		const head = stripEol(await runGit(snap.cloneDir, ["rev-parse", "--verify", "HEAD^{commit}"]));
 		if (head !== snap.baseOid) return { ok: false, reason: "base changed", paths: [head] };
@@ -382,8 +445,7 @@ export async function checkAfterAgy(
 	}
 	const disposable: string[] = [];
 	for (const p of [...changed]) {
-		// The caller sets this attestation only for an index of known host provenance.
-		if (opts.allowNewCodegraph === true && !snap.hadCodegraph && work.get(".codegraph")?.type === "dir" && codegraphPath(p)) {
+		if (exempt(p)) {
 			changed.delete(p);
 			disposable.push(p);
 		}
