@@ -543,6 +543,13 @@
       "reason": "settings of the pi xiegent-memory extension (reflection model, recall switch); agy has no file of this name"
     },
     {
+      "id": "config-agy-write-pass-list",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/agy-write-pass-list.json",
+      "reason": "the stage-0 pass list that lets the pi task router send writes to an agy child (balanced spec 2026-12-06, Requirement 2); agy itself never routes writes to agy"
+    },
+    {
       "id": "docs-model-prompts-evidence",
       "kind": "same",
       "pi": "docs/model-prompts-evidence.md",
