@@ -1430,7 +1430,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (binding && freshState.cwd !== spec.cwd && freshState.worktree && freshState.status === "completed" && adopted?.changed) {
 					freshState.status = "running";
 					try {
-						await fastForwardReviewWorktree(freshState.worktree, adopted.baseOid, adopted.headOid);
+						await fastForwardReviewWorktree(freshState.worktree, adopted.headOid);
 						if (!t.controller.signal.aborted) freshState.status = "completed";
 					} catch (e) {
 						if (!t.controller.signal.aborted) Object.assign(freshState, { status: "error", error: `검토용 worktree fast-forward 실패: ${redactText(String(e))}` });
@@ -1478,7 +1478,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const s = o.sessions.get(loop.implId);
 		if (isAgyModel(implTask.state.model)) {
 			const bound = agyBindings.get(implTask.id);
-			if (!bound || !isDone(implTask.state) || await continueAgyTask(implTask, bound, prompt)) return "session-restore-failed";
+			if (!bound || !isDone(implTask.state)) return "session-restore-failed";
+			const error = await continueAgyTask(implTask, bound, prompt);
+			if (error) {
+				implTask.state.output = `${redactText(error)}\n\n${implTask.state.output}`;
+				return "session-restore-failed";
+			}
 			loop.implTokensSeen = 0;
 			loop.implCostSeen = 0;
 			return "ok";
