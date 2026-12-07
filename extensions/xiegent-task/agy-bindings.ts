@@ -49,7 +49,7 @@ export function agyBindingMismatch(binding: AgyBinding, spec: ChildSpec, source:
 	if (spec.model !== binding.model) return "결속된 agy 모델이 아님";
 	if (source !== binding.source) return "다른 저장소";
 	const previous = new Set(binding.files), current = new Set(files);
-	if (current.size !== previous.size || [...current].some((f) => !previous.has(f))) return "쓰기 범위가 결속 때와 다름";
+	if (files.length !== binding.files.length || current.size !== previous.size || [...current].some((f) => !previous.has(f))) return "쓰기 범위가 결속 때와 다름";
 	return undefined;
 }
 
