@@ -4,13 +4,42 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { type AgySnapshot, type RunGit, runControlledGit, snapshotForAgy } from "./agy-acceptance.ts";
+import { type AgySnapshot, type RunGit, runControlledGit, snapshotForAgy, walkTree } from "./agy-acceptance.ts";
 
 const exec = promisify(execFile);
 const defaultRoot = () => path.join(os.homedir(), ".xiegent", "agy-clones");
 type Failure = { ok: false; reason: string };
 type Lock = { ok: true; release(): void };
+type Verified = { recordVerified(): void };
 const failure = (err: unknown): Failure => ({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+
+/**
+ * The clone's .git as the host file API sees it, no git run. The host records it after every round it verified and
+ * adopted, outside the clone where agy cannot write, and a reopen compares it before any git: a round that ended
+ * unverified (failed turn, refused check or adoption) may have left a hook or config there for the host's next git.
+ */
+function gitDigest(dir: string): string {
+	const gitDir = path.join(dir, ".git");
+	checkDirectory(gitDir);
+	const entries = [...walkTree(gitDir)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+const verifiedFile = (dir: string): string => path.join(path.dirname(dir), `.${path.basename(dir)}.git-verified`);
+// Caller holds the task lock in the checked, host-controlled parent. Do not follow a link at the record itself.
+function readVerified(dir: string): string {
+	const file = verifiedFile(dir);
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return "";
+	if (!st.isFile() || st.nlink !== 1) throw new Error("verification record is not a private file");
+	return fs.readFileSync(file, "utf8").trim();
+}
+const verifier = (dir: string): Verified => ({
+	recordVerified() {
+		const file = verifiedFile(dir), contents = `${gitDigest(dir)}\n`;
+		fs.rmSync(file, { force: true });
+		fs.writeFileSync(file, contents, { flag: "wx", mode: 0o600 });
+	},
+});
 
 function checkTaskId(id: string) {
 	if (typeof id !== "string" || !/^[a-z\d][a-z\d._-]*$/i.test(id) || id.includes("..") || id.endsWith(".") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(id)) {
@@ -18,9 +47,13 @@ function checkTaskId(id: string) {
 	}
 }
 
+// The same overrides as runControlledGit: a reopened clone's .git/config is agy's to write, and git runs core.fsmonitor
+// on any index read (rev-parse --shared-index-path included) before the snapshot checks that config.
+const CLONE_GIT_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"];
+
 async function git(cwd: string, ...args: string[]) {
 	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^git_/i.test(key)));
-	const { stdout } = await exec("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], {
+	const { stdout } = await exec("git", ["-C", cwd, ...CLONE_GIT_CONFIG, ...args], {
 		cwd: os.homedir(), windowsHide: true, timeout: 60_000, encoding: "utf8",
 		env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "file", GIT_NO_REPLACE_OBJECTS: "1" },
 	});
@@ -128,7 +161,7 @@ export async function detachNodeModulesLink(dir: string): Promise<{ ok: true } |
  */
 export async function reopenAgyClone({ source, headOid, taskId, root = defaultRoot(), runGit = runControlledGit }: {
 	source: string; headOid: string; taskId: string; root?: string; runGit?: RunGit;
-}): Promise<(Lock & { dir: string; cleanupCommand: string; snapshot: AgySnapshot }) | Failure> {
+}): Promise<(Lock & Verified & { dir: string; cleanupCommand: string; snapshot: AgySnapshot }) | Failure> {
 	try {
 		checkTaskId(taskId);
 		if (typeof headOid !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(headOid)) throw new Error("invalid headOid");
@@ -140,6 +173,9 @@ export async function reopenAgyClone({ source, headOid, taskId, root = defaultRo
 		try {
 			const dir = path.resolve(root, repoId, taskId);
 			if (!fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error("no clone of this task to continue");
+			checkDirectory(dir);
+			const recorded = readVerified(dir);
+			if (!recorded || recorded !== gitDigest(dir)) throw new Error("clone git metadata changed since the last verified round");
 			const safe = await detachNodeModulesLink(dir);
 			if (!safe.ok) throw new Error(safe.reason);
 			// The snapshot checks local git configuration before running status, and includes ignored files.
@@ -153,7 +189,7 @@ export async function reopenAgyClone({ source, headOid, taskId, root = defaultRo
 				await runGit(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])) {
 				throw new Error("clone has changes that were not adopted");
 			}
-			return { ...lock, dir, snapshot, cleanupCommand: `rm -rf -- '${dir.replaceAll("'", "'\\''")}'` };
+			return { ...lock, ...verifier(dir), dir, snapshot, cleanupCommand: `rm -rf -- '${dir.replaceAll("'", "'\\''")}'` };
 		} catch (err) {
 			lock.release();
 			throw err;
@@ -164,7 +200,7 @@ export async function reopenAgyClone({ source, headOid, taskId, root = defaultRo
 /** baseOid is the full starting HEAD pinned by the host. Caller holds release() through adoption. */
 export async function prepareAgyClone({ source, baseOid, taskId, root = defaultRoot() }: {
 	source: string; baseOid: string; taskId: string; root?: string;
-}): Promise<(Lock & { dir: string; cleanupCommand: string }) | Failure> {
+}): Promise<(Lock & Verified & { dir: string; cleanupCommand: string }) | Failure> {
 	try {
 		checkTaskId(taskId);
 		if (typeof baseOid !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseOid)) throw new Error("invalid baseOid");
@@ -178,6 +214,7 @@ export async function prepareAgyClone({ source, baseOid, taskId, root = defaultR
 			rejectAlternates(common);
 			const dir = path.resolve(root, repoId, taskId);
 			await fs.promises.mkdir(dir, { mode: 0o700 }); // Never reuse a partial or retained checkout.
+			fs.rmSync(verifiedFile(dir), { force: true }); // A record of an earlier clone of this task never vouches for this one.
 			// POSIX shell (Git Bash on Windows), including host paths containing a single quote.
 			cleanupCommand = `rm -rf -- '${dir.replaceAll("'", "'\\''")}'`;
 			await git(path.dirname(dir), "clone", "--no-local", "--no-checkout", "--template=", "--", source, dir);
@@ -187,7 +224,7 @@ export async function prepareAgyClone({ source, baseOid, taskId, root = defaultR
 			if (await git(dir, "rev-parse", "--verify", "HEAD") !== baseOid.toLowerCase()) throw new Error("checkout differs from pinned OID");
 			const safe = await detachNodeModulesLink(dir);
 			if (!safe.ok) throw new Error(safe.reason);
-			return { ...lock, dir, cleanupCommand };
+			return { ...lock, ...verifier(dir), dir, cleanupCommand };
 		} catch (err) {
 			lock.release();
 			if (cleanupCommand) return { ok: false, reason: `${failure(err).reason}\nRetained clone; clean up with: ${cleanupCommand}` };
