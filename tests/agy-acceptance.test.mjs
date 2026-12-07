@@ -335,6 +335,20 @@ test("R5-2 case aliases are changes; distinct worktrees with case-only names are
 	assert.ok(r.paths.includes("worktrees/LINKED/config.worktree"), String(r.paths));
 });
 
+test("R5-2b a case alias replaced by a link to another worktree is a change", async (t) => {
+	const s = setup();
+	const gitDir = path.join(s.source, ".git");
+	git(s.source, "worktree", "add", "-q", "--detach", path.join(s.root, "linked"));
+	const upper = path.join(gitDir, "worktrees", "LINKED");
+	if (!fs.existsSync(upper)) return t.skip("case-sensitive file system");
+	const before = await snap(s);
+	fs.rmSync(path.join(gitDir, "worktrees", "linked"), { recursive: true });
+	write(gitDir, "worktrees/evil/config.worktree", "[core]\n\thooksPath = x\n");
+	fs.symlinkSync(path.join(gitDir, "worktrees", "evil"), upper, "junction");
+	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
+	assert.equal(r.ok, false, JSON.stringify(r));
+});
+
 test("R5-3 a nested repository the child creates in the work tree (sub/.git) is refused before git runs", async () => {
 	const s = setup();
 	const before = await snap(s);

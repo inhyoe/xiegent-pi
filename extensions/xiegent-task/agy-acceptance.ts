@@ -222,7 +222,8 @@ function sourceChanges(before: Tree, after: Tree, gitDir: string): string[] {
 	const aliases = new Set<string>(), aliasIds = new Set<string>();
 	const dirId = (p: string): string | undefined => {
 		const st = fs.lstatSync(path.join(gitDir, p), { bigint: true, throwIfNoEntry: false });
-		return st?.isDirectory() ? `${st.dev}:${st.ino}` : undefined;
+		// Any entry (also a link or junction) still at the old spelling is what Git opens there.
+		return st ? `${st.dev}:${st.ino}` : undefined;
 	};
 	for (const p of changed) {
 		if (!worktreeRoot.test(p) || after.has(p)) continue;
