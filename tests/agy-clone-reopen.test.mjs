@@ -28,6 +28,7 @@ function fixture(taskId = "t7-ab12cd34") {
 	fs.mkdirSync(source);
 	git(source, "init", "-q", "-b", "main");
 	fs.writeFileSync(path.join(source, "a.txt"), "old\n");
+	fs.writeFileSync(path.join(source, ".gitignore"), "scratch.log\n");
 	git(source, "add", "-A");
 	git(source, "commit", "-q", "-m", "base");
 	const head = git(source, "rev-parse", "HEAD");
@@ -75,7 +76,7 @@ test("a round with no change keeps the head it started from as the next base", a
 	fake.setPlan({ response: "nothing to change" });
 	const state = await run({ continueFrom: { headOid: h1 } });
 	assert.equal(state.status, "completed", state.error);
-	assert.deepEqual(results.at(-1), { taskId, headOid: h1 });
+	assert.deepEqual(results, [{ taskId, headOid: h1 }, { taskId, headOid: h1 }]);
 	assert.equal(refOf(source, taskId), h1);
 });
 
@@ -86,6 +87,15 @@ for (const [name, arrange, reason] of [
 		fs.writeFileSync(path.join(cloneDir, "a.txt"), "leftover\n");
 		return { headOid: h1 };
 	}, /clone has changes that were not adopted/],
+	["an ignored file remains", async (f, cloneDir, h1) => {
+		fs.writeFileSync(path.join(cloneDir, "scratch.log"), "previous round\n");
+		return { headOid: h1 };
+	}, /clone has changes that were not adopted/],
+	...["--skip-worktree", "--assume-unchanged"].map((flag) => [flag, async (f, cloneDir, h1) => {
+		git(cloneDir, "update-index", flag, "a.txt");
+		fs.writeFileSync(path.join(cloneDir, "a.txt"), "local edit\n");
+		return { headOid: h1 };
+	}, /clone has changes that were not adopted/]),
 	["a bad head", async () => ({ headOid: "HEAD" }), /이어 갈 기준 커밋이 잘못됨/],
 ]) {
 	test(`reopen refused without a spawn: ${name}`, async () => {
@@ -99,11 +109,20 @@ for (const [name, arrange, reason] of [
 		assert.equal(state.status, "error");
 		assert.match(state.error, /^agy 쓰기 준비 실패: /);
 		assert.match(state.error, reason);
+		assert.deepEqual(f.results, [{ taskId: f.taskId, headOid: h1 }], "no result for a refused round");
 		assert.equal(f.fake.readLog().length, 1, "no second spawn");
 		assert.equal(refOf(f.source, f.taskId), h1, "the task ref did not move");
 		assert.ok(fs.existsSync(cloneDir), "a refused reopen never removes the clone");
 	});
 }
+
+test("a recording callback failure does not undo the adopted result", async () => {
+	const { source, fake, run, taskId, results } = fixture();
+	fake.setPlan({ actions: [{ write: { path: "a.txt", content: "one\n" } }] });
+	const state = await run({ onResult: async (r) => { results.push(r); throw new Error("recording failed"); } });
+	assert.equal(state.status, "completed", state.error);
+	assert.deepEqual(results, [{ taskId, headOid: refOf(source, taskId) }]);
+});
 
 test("a reopen while the same clone is in use is refused as busy", async () => {
 	const { source, fake, run, taskId } = fixture();

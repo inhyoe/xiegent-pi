@@ -91,7 +91,8 @@ export async function runAgyWriteTask(
 		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함");
 	}
 	const where = { source: target.source, taskId: target.taskId, ...(target.root ? { root: target.root } : {}) };
-	const clone = target.continueFrom ? await reopenAgyClone({ ...where, headOid: baseOid }) : await prepareAgyClone({ ...where, baseOid });
+	const reopened = target.continueFrom ? await reopenAgyClone({ ...where, headOid: baseOid, runGit }) : undefined;
+	const clone = reopened ?? await prepareAgyClone({ ...where, baseOid });
 	if (!clone.ok) {
 		return fail(clone.reason === "busy" ? `agy 쓰기 거절: 같은 task의 클론이 사용 중 (${target.taskId})` : `agy 쓰기 준비 실패: ${clone.reason}`);
 	}
@@ -99,7 +100,7 @@ export async function runAgyWriteTask(
 	try {
 		let snap: Awaited<ReturnType<typeof snapshotForAgy>>;
 		try {
-			snap = await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.source, runGit });
+			snap = reopened?.ok ? reopened.snapshot : await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.source, runGit });
 		} catch (e) {
 			return fail(`agy 쓰기 준비 실패: 스냅샷 (${firstLine(e)})`, cleanup);
 		}
@@ -128,7 +129,7 @@ export async function runAgyWriteTask(
 		state.output = redactText(`${turn.output}\n\n${report}`);
 		state.items.push({ type: "text", text: redactText(report) });
 		try {
-			target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
+			await target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
 		} catch { /* a recording callback cannot undo a published ref */ }
 		notify();
 		return state;
