@@ -141,7 +141,11 @@ test("the next reviewer takes a review agy ended without a verdict (retrier, as 
 });
 
 test("an empty DONE or an unfinished-only stream cannot reuse an earlier verdict", async () => {
-	for (const bin of [fakeAgy(["PASS\n", ""]), fakeAgy([], { response: "PASS", steps: [{ state: "ACTIVE", text_delta: "PASS" }] })]) {
+	for (const bin of [
+		fakeAgy(["PASS\n", ""]),
+		fakeAgy(["PASS\n"], { steps: [{ state: "DONE", step_index: 3, text_delta: "" }] }),
+		fakeAgy([], { response: "PASS", steps: [{ state: "ACTIVE", text_delta: "PASS" }] }),
+	]) {
 		const st = await run(bin);
 		assert.equal(st.status, "error");
 		assert.equal(st.error, AGY_NO_VERDICT);

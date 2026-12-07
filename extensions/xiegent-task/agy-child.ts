@@ -685,6 +685,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		let badLines = 0;
 		const review = !write && REVIEW_TARGETS.has(spec.target);
 		const answers = review ? new Map<number, string>() : undefined;
+		const finishedSteps = new Set<number>();
 		let sawResponse = false;
 		let collectionOverflow = false;
 		let lastAnswer: string | undefined;
@@ -716,12 +717,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 				if (collectionOverflow) return;
 				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
 				// A repeated empty DONE of a step that already finished leaves the answer it gave.
-				if (step.state === "DONE" && !answers.has(index) && delta === "") return;
+				if (step.state === "DONE" && finishedSteps.has(index) && !answers.has(index) && delta === "") return;
 				if (!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) { collectionOverflow = true; answers.clear(); return; }
 				const prev = answers.get(index) ?? "";
 				// Raw text up to the cap and some slack: the report is redacted whole first, then capped (cap keeps the head).
 				const text = prev.length >= OUTPUT_CAP + ANSWER_SLACK ? prev : prev + delta.slice(0, OUTPUT_CAP + ANSWER_SLACK - prev.length);
-				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); }
+				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); finishedSteps.add(index); }
 				else if (step.state === "ERROR") answers.delete(index);
 				else answers.set(index, text);
 				return;
