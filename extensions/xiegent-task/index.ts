@@ -2679,7 +2679,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	/** `newChild`: a new child (not a resume) takes a planner/backend/debugger hard turn (Requirement 2). */
 	/** Above 0 while a call is only validated (scheduled-call registration): routeRole takes no Opus:Astra turn then. */
 	let hardTurnHold = 0;
-	const routeRole = (role: string, hard: boolean, newChild = true, files?: readonly string[]): Extract<RoleRoute, { ok: true }> | undefined => {
+	const routeRole = (role: string, hard: boolean, newChild = true, files?: readonly string[], scopeCwd?: string): Extract<RoleRoute, { ok: true }> | undefined => {
 		if (!routesByTable()) return undefined;
 		if (!hasRegistryAuthApi()) return undefined;
 		const t = loadTable();
@@ -2706,9 +2706,15 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// A validation-only build (a scheduled call checked when it is registered) takes no turn: the firing takes it.
 		const first = hard && newChild && hardTurnHold === 0 && HARD_TURN_ROLES.has(role) ? takeHardTurn() : undefined;
 		const scoped = Array.isArray(files) && files.length > 0 && files.every(f => {
-			if (typeof f !== "string" || !f.trim() || f.includes("\0") || path.parse(f).root) return false;
+			if (typeof f !== "string" || !f.trim() || f.includes("\0")) return false;
 			const segments = f.split(path.sep === "\\" ? /[\\/]/ : "/");
-			return !segments.includes("..") && segments.some(s => s && s !== ".");
+			if (segments.includes("..")) return false;
+			if (!path.parse(f).root) return segments.some(s => s && s !== ".");
+			// An absolute entry (the lead's briefs name absolute paths) counts only strictly inside the child's cwd;
+			// planAgyWrite still resolves it against the repository top and refuses anything outside.
+			if (!scopeCwd || !path.isAbsolute(f)) return false;
+			const rel = path.relative(scopeCwd, f);
+			return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 		});
 		const policy = testDeps?.agyWritePolicy;
 		const write = newChild && scoped
@@ -2840,7 +2846,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			}
 			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
-			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined);
+			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
 			if (routed?.thinking !== undefined) fixedEffortItems.add(item);
 			const limitRoute = (() => {
 				if (!routed) return undefined;

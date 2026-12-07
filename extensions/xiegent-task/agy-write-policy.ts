@@ -35,8 +35,11 @@ export interface AgyWriteDeps {
 }
 
 const STATE = Symbol.for("xiegent.agyWritePolicy.v1");
-const host = globalThis as typeof globalThis & { [STATE]?: { versions: Map<string, string | undefined>; logged: boolean } };
-const state = host[STATE] ??= { versions: new Map(), logged: false };
+type PolicyState = { versions: Map<string, string | undefined>; logged: boolean; reasons?: Set<string> };
+const host = globalThis as typeof globalThis & { [STATE]?: PolicyState };
+const state: PolicyState = host[STATE] ??= { versions: new Map(), logged: false };
+// A state left by an earlier module copy (before /reload) has no reasons set: add it in place, never replace the state.
+state.reasons ??= new Set();
 
 function hostPlatform(): Platform {
 	let build = os.release();
@@ -129,7 +132,10 @@ export function agyWriteDecision(models: unknown, deps: AgyWriteDeps, list?: unk
 }
 
 export function logAgyWriteDisabled(reason: string, log: (line: string) => void): void {
-	if (!state.logged) {
+	// Once per distinct reason: a later different reason (no write scope, tuple mismatch) is still explained.
+	const reasons = (state.reasons ??= new Set());
+	if (!reasons.has(reason)) {
+		reasons.add(reason);
 		state.logged = true;
 		log(`agy-write: disabled (${reason})`);
 	}
