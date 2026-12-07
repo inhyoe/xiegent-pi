@@ -51,6 +51,8 @@ import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTask
 import { taskDepth } from "../shared/task-env.ts";
 import { createRetrier, gitHasNewCommits, gitHeadOf, modelKnown, unknownConfiguredModels } from "./retry.ts";
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
+import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
+import { runAgyWriteTask } from "./agy-write-task.ts";
 import { AGY_SETTINGS_JSON, agyModelName, isAgyModel, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
@@ -580,6 +582,8 @@ export interface TaskTestDeps {
 	codegraphOpts?: RegisterCodegraphMcpOpts & InitCodegraphOpts;
 	csearchOpts?: CsearchIndexOpts;
 	agyWritePolicy?: { list?: unknown; deps: AgyWriteDeps };
+	/** Where agy write clones are made (agy-write-task.ts); default ~/.xiegent/agy-clones. */
+	agyCloneRoot?: string;
 	/** Mode A role routing seams (role-routing.ts): where the table and the shipped config are, which env decides the mode, where the log line goes. */
 	roleRouting?: { tablePath?: string; userTablePath?: string; shippedConfigPath?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void };
 }
@@ -697,10 +701,37 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// Model rests shared by all tasks; the SAME map object is handed to the next instance on /reload.
 	let rests = new Map<string, number>();
 	let unknownModelWarned = false;
+	/**
+	 * Balanced spec R2 (W5b-2): an agy attempt of a role child that may edit runs as a write child in a fresh clone pi owns
+	 * (agy-write-task.ts), only after the host pass-list admits its model again at this spawn (agy-write-route.ts). A refusal
+	 * spawns nothing and fails the attempt, so the retrier moves to its next candidate. Every other attempt runs as before.
+	 */
+	const runChildOrAgyWrite = async (spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> => {
+		if (!isAgyModel(spec.model) || !isAgyWriteAttempt(spec)) return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
+		const t = loadTable();
+		const policy = testDeps?.agyWritePolicy;
+		const decision = t.ok
+			? agyWriteDecision(t.table.models, policy?.deps ?? { resolveBin: () => resolveAgyBin({ env: baseEnv }) }, policy?.list)
+			: { allow: [], reason: "role table unreadable" };
+		const plan = await planAgyWrite({ spec, taskId: state.id, models: t.ok ? t.table.models : undefined, allow: decision.allow, ...(testDeps?.agyCloneRoot ? { root: testDeps.agyCloneRoot } : {}) });
+		if (!plan.ok) {
+			const why = plan.reason === "agy-write-not-enabled" && decision.reason ? `${plan.reason} (${decision.reason})` : plan.reason;
+			logRoute(`agy-write: ${maskModel(spec.model)} not started: ${why}`);
+			Object.assign(state, { status: "error", error: `agy 쓰기 시작 안 함: ${why}`, endedAt: nowFn() });
+			if (!state.output) state.output = "(no output)";
+			onChange();
+			return state;
+		}
+		logRoute(`agy-write: ${maskModel(spec.model)} runs in clone ${plan.target.taskId}`);
+		// The write function checks the tuple again against the binary it really starts (agy-write-task.ts).
+		const writePolicy = policy ? { deps: policy.deps, ...("list" in policy ? { list: policy.list } : {}) } : undefined;
+		return runAgyWriteTask(spec, state, maxConcurrent, signal, onChange, { ...opts, ...(writePolicy ? { writePolicy } : {}) }, plan.target);
+	};
 	const makeRetrier = () =>
 		createRetrier<ChildSpec, ChildState, RunChildOpts>({
 			// An `agy/` model (also as a fallback entry) runs the headless agy child (./agy-child.ts); any other model runs pi.
-			runChild: runTaskChild,
+			// A role child's agy attempt inside a file scope runs as a write child in a clone (runChildOrAgyWrite).
+			runChild: runChildOrAgyWrite,
 			rests,
 			maskModel,
 			isDone,
