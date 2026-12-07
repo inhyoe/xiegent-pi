@@ -523,8 +523,17 @@ function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 	const nonce = randomBytes(12).toString("hex");
 	let total = 0;
 	const sections: string[] = [];
+	// Two files with one name (two skills' SKILL.md) get their parent folder's name, then a number like the copy names; never
+	// the full local path, which the child does not need.
+	const sameName = new Map<string, number>();
+	for (const item of planned) sameName.set(item.base.toLowerCase(), (sameName.get(item.base.toLowerCase()) ?? 0) + 1);
+	const usedLabels = new Set<string>();
 	for (const item of planned) {
 		const name = oneLineInputName(item.base);
+		const wide = (sameName.get(item.base.toLowerCase()) ?? 0) > 1 ? `${oneLineInputName(safeFileName(path.dirname(item.source)))}/${name}` : name;
+		let label = wide;
+		for (let i = 2; usedLabels.has(label.toLowerCase()); i++) label = `${i}-${wide}`;
+		usedLabels.add(label.toLowerCase());
 		let raw: Buffer;
 		try {
 			raw = fs.readFileSync(item.real);
@@ -538,7 +547,7 @@ function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 		total += body.length;
 		if (total > AGY_INLINE_READ_MAX_CHARS) throw new Error(`inline read files exceed ${AGY_INLINE_READ_MAX_CHARS} characters`);
 		const sha = createHash("sha256").update(body).digest("hex").slice(0, 12);
-		sections.push(`<<<XG-FILE-${nonce} name=${JSON.stringify(name)} sha256=${sha}>>>\n${body}\n<<<XG-END-${nonce}>>>`);
+		sections.push(`<<<XG-FILE-${nonce} name=${JSON.stringify(label)} sha256=${sha}>>>\n${body}\n<<<XG-END-${nonce}>>>`);
 	}
 	return [
 		"The required-read paths of this task are outside your working folder and cannot be opened; use the file text below and do not open the paths.",

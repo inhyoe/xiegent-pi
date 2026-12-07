@@ -127,6 +127,23 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 		assert.equal(fs.existsSync(path.join(clone, "input.txt")), false);
 	});
 
+	// Two skills' SKILL.md (CodeRabbit on #50): the section names tell them apart without giving the full local path.
+	test(`${name} tells files of one name apart by their folder, then by a number`, async () => {
+		const root = tmpDir("xg-agy-same-name-");
+		const one = path.join(root, "tdd");
+		const two = path.join(root, "pr");
+		const three = path.join(root, "x", "tdd");
+		for (const [dir, text] of [[one, "tdd text"], [two, "pr text"], [three, "other tdd text"]]) {
+			fs.mkdirSync(dir, { recursive: true });
+			putFile(dir, "SKILL.md", text);
+		}
+		const { state, prompt } = await runWith(["input.txt", path.join(one, "SKILL.md"), path.join(two, "SKILL.md"), path.join(three, "SKILL.md")]);
+		assert.equal(state.status, "completed", state.error);
+		const got = sections(prompt, nonceOf(prompt)).map((s) => [s[1], s[3]]);
+		assert.deepEqual(got, [['"input.txt"', "default input"], ['"tdd/SKILL.md"', "tdd text"], ['"pr/SKILL.md"', "pr text"], ['"2-tdd/SKILL.md"', "other tdd text"]]);
+		assert.equal(prompt.includes(root), false, "no local folder path in the prompt");
+	});
+
 	test(`${name} masks secrets in the whole body and keeps ordinary whitespace`, async () => {
 		const { state, prompt } = await runWith(["a.txt", "b.txt"], { "a.txt": `key ${SECRET}\nend`, "b.txt": "xyz\ttab\r\n" });
 		assert.equal(state.status, "completed", state.error);
@@ -240,7 +257,8 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 
 	test(`${name} does not expose an absolute path when a validated file cannot be read`, async (t) => {
 		const f = fixture(over);
-		const input = fs.realpathSync(path.join(f.cwd, "input.txt"));
+		// The producer reads the native real path (8.3 names expanded): match that, or the mock misses on a short temp path.
+		const input = fs.realpathSync.native(path.join(f.cwd, "input.txt"));
 		const original = fs.readFileSync;
 		const read = t.mock.method(fs, "readFileSync", (file, ...args) => {
 			if (file === input) throw Object.assign(new Error(`EACCES: permission denied, open '${input}'`), { code: "EACCES" });
