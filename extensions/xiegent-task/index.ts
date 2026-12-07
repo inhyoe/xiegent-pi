@@ -53,7 +53,8 @@ import { createRetrier, gitHasNewCommits, gitHeadOf, modelKnown, unknownConfigur
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
 import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
-import { AGY_SETTINGS_JSON, agyModelName, isAgyModel, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, makeAgyBinding } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
@@ -706,9 +707,32 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * (agy-write-task.ts), only after the host pass-list admits its model again at this spawn (agy-write-route.ts). A refusal
 	 * spawns nothing and fails the attempt, so the retrier moves to its next candidate. Every other attempt runs as before.
 	 */
+	/**
+	 * Balanced spec R3 (W6c-1): host-only bindings of agy write conversations by task id (agy-bindings.ts). A successful round
+	 * records one; the next round of the same task (task_send, auto-review fix) continues that conversation in that clone.
+	 * Only this instance's memory holds them, and a closed task loses its binding.
+	 */
+	const agyBindings = new Map<string, AgyBinding>();
+	const agyContinuations = new WeakMap<ChildState, AgyBinding>();
+	const activeAgyWrites = new WeakSet<ChildState>();
 	const runChildOrAgyWrite = async (spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> => {
-		if (!isAgyModel(spec.model) || !isAgyWriteAttempt(spec)) return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
-		const t = loadTable();
+		const expected = agyContinuations.get(state);
+		const bound = state.id ? agyBindings.get(state.id) : undefined;
+		const refuse = (error: string, why: string): ChildState => {
+			logRoute(`agy-write: ${maskModel(spec.model)} not started: ${why}`);
+			Object.assign(state, { status: "error", error, endedAt: nowFn() });
+			if (!state.output) state.output = "(no output)";
+			onChange();
+			return state;
+		};
+		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
+		if (expected && expected !== bound) return refuseResume("닫혔거나 결속이 바뀐 작업");
+		if (!isAgyModel(spec.model) || !isAgyWriteAttempt(spec)) {
+			if (expected) return refuseResume("역할 또는 쓰기 모델이 다름");
+			return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
+		}
+		activeAgyWrites.add(state);
+		const t = bound ? readRoleTable() : loadTable();
 		const policy = testDeps?.agyWritePolicy;
 		const decision = t.ok
 			? agyWriteDecision(t.table.models, policy?.deps ?? { resolveBin: () => resolveAgyBin({ env: baseEnv }) }, policy?.list)
@@ -716,16 +740,40 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const plan = await planAgyWrite({ spec, taskId: state.id, models: t.ok ? t.table.models : undefined, allow: decision.allow, ...(testDeps?.agyCloneRoot ? { root: testDeps.agyCloneRoot } : {}) });
 		if (!plan.ok) {
 			const why = plan.reason === "agy-write-not-enabled" && decision.reason ? `${plan.reason} (${decision.reason})` : plan.reason;
-			logRoute(`agy-write: ${maskModel(spec.model)} not started: ${why}`);
-			Object.assign(state, { status: "error", error: `agy 쓰기 시작 안 함: ${why}`, endedAt: nowFn() });
-			if (!state.output) state.output = "(no output)";
-			onChange();
-			return state;
+			return bound ? refuseResume(why) : refuse(`agy 쓰기 시작 안 함: ${why}`, why);
 		}
-		logRoute(`agy-write: ${maskModel(spec.model)} runs in clone ${plan.target.taskId}`);
 		// The write function checks the tuple again against the binary it really starts (agy-write-task.ts).
 		const writePolicy = policy ? { deps: policy.deps, ...("list" in policy ? { list: policy.list } : {}) } : undefined;
-		return runAgyWriteTask(spec, state, maxConcurrent, signal, onChange, { ...opts, ...(writePolicy ? { writePolicy } : {}) }, plan.target);
+		let runOpts: Parameters<typeof runAgyWriteTask>[5] = { ...opts, ...(writePolicy ? { writePolicy } : {}) };
+		let target = plan.target;
+		if (bound) {
+			// A continuation recomputes role, model and source top now and must match its binding before anything spawns (R3).
+			const why = agyBindingMismatch(bound, spec, plan.target.source, plan.target.files);
+			if (why) return refuseResume(why);
+			const role = spec.limitRoute?.role;
+			const agent = role && loadAgents().get(role);
+			const shipped = loadShippedAgents();
+			const current = loadConfig();
+			if (!state.id || agyBindings.get(state.id) !== bound || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
+				!(agent.tools.includes("edit") || agent.tools.includes("write")) || (agent.editLimit === "small" && !readOnlyIsOff()) ||
+				!routesByTable() || !hasRegistryAuthApi() || current.error || !shipped || overlayDecidesRole(current.config.agents, shipped, role)) {
+				return refuseResume("현재 역할에는 이 쓰기 권한이 없음");
+			}
+			if ((rests.get(bound.model) ?? 0) > nowFn()) return refuseResume("결속된 agy 모델이 한도 휴식 중");
+			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow });
+			if (!allowed.ok || (!allowed.candidates.some(c => c.model === bound.model) && !roleConfig(current.config, role)?.fallback?.includes(bound.model))) return refuseResume("현재 역할에 허가된 agy 모델이 아님");
+			target = { ...plan.target, taskId: bound.cloneTaskId, continueFrom: { headOid: bound.headOid } };
+			runOpts = { ...runOpts, conversation: bound.conversation };
+		}
+		target = { ...target, onResult: ({ headOid }) => {
+			if (retired || !state.id || signal?.aborted || !activeAgyWrites.has(state) || state.status !== "completed") return;
+			const b = makeAgyBinding({ conversation: state.agyConversation ?? "", cloneTaskId: target.taskId, headOid, source: target.source, files: target.files, target: spec.target, model: spec.model ?? "", spec });
+			if (b && ![...agyBindings].some(([id, v]) => id !== state.id && v.conversation === b.conversation)) agyBindings.set(state.id, b);
+		} };
+		logRoute(`agy-write: ${maskModel(spec.model)} ${bound ? "continues its conversation" : "runs"} in clone ${target.taskId}`);
+		const result = await runAgyWriteTask(spec, state, maxConcurrent, signal, onChange, runOpts, target);
+		if (bound && result.status === "error" && !result.error?.startsWith(AGY_RESUME_FAILED)) result.error = `${AGY_RESUME_FAILED}: ${result.error ?? "쓰기 실패"}`;
+		return result;
 	};
 	const makeRetrier = () =>
 		createRetrier<ChildSpec, ChildState, RunChildOpts>({
@@ -990,6 +1038,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		clearTimer: clearTimerFn,
 		close: (id, reason) => {
 			const o = owner();
+			agyBindings.delete(id); // a closed task is never continued, agy conversations included
 			try {
 				o.sessions.get(id)?.close(reason);
 			} finally {
@@ -1010,7 +1059,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	let cancelLoopFn: (implId: string) => void = () => {};
 	const isOpenTask = (id: string): boolean => {
 		const s = owner().sessions.get(id);
-		return !!s && s.alive && s.idle;
+		if (s) return s.alive && s.idle;
+		const task = agyBindings.has(id) ? tasks.get(id) : undefined;
+		return !!task && isDone(task.state);
 	};
 	const tasks = createTaskRegistry({
 		send: ({ content, tasks: states, quiet }) =>
@@ -1031,6 +1082,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		interceptSettle: (t) => t.hidden === true || (arState.loops.has(t.id) && arState.loops.get(t.id)!.phase !== "done"),
 		onLoopSettle: (t) => resolveRunWaiters(t.id),
 		onTaskGone: (t) => {
+			agyBindings.delete(t.id);
+			activeAgyWrites.delete(t.state);
 			const ownerLoop = findLoopByAnyTaskId(t.id);
 			if (ownerLoop && ownerLoop.phase !== "done") cancelLoopFn(ownerLoop.implId);
 		},
@@ -1231,7 +1284,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		settle(t);
 		const o = owner();
 		const s = o.sessions.get(t.id);
-		if (s?.alive && s?.idle) o.closer?.settled(t.id);
+		if ((s?.alive && s?.idle) || (!s && agyBindings.has(t.id))) o.closer?.settled(t.id);
 		else if (s?.alive) { /* a follow-up may already be running: keep the session */ }
 		else {
 			o.sessions.delete(t.id);
@@ -1349,9 +1402,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			},
 		);
 	};
-	const startResumedRun = (t: BgTask, spec: ChildSpec): void => {
+	const startResumedRun = (t: BgTask, spec: ChildSpec, binding?: AgyBinding): void => {
 		const runGen = t.run ?? 0;
 		const freshState = newState(spec);
+		if (binding) agyContinuations.set(freshState, binding);
 		freshState.id = t.id;
 		freshState.resumeKey = t.state.resumeKey;
 		freshState.worktree = t.state.worktree;
@@ -2162,6 +2216,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 				idleCloser.closed(id);
 			}
+			for (const id of agyBindings.keys()) idleCloser.closed(id);
+			agyBindings.clear();
 			if (o.closer === idleCloser) o.closer = undefined;
 			if (o.drain === drainTask) o.drain = undefined;
 		} else {
@@ -2482,14 +2538,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	let roleTable: TableLoad | undefined;
 	let shippedAgents: unknown | null | undefined;
 	/** ~/.pi/agent/role-model-table.json when it is a usable table, else the package's table. */
-	const loadTable = (): TableLoad => {
-		if (roleTable) return roleTable;
+	const readRoleTable = (): TableLoad => {
 		// A test's own tablePath is not overridden by the real agent dir unless it names userTablePath too.
 		const userPath = roleRouting?.userTablePath ?? (roleRouting?.tablePath ? undefined : path.join(getAgentDir(), "role-model-table.json"));
 		const user = userPath ? loadRoleModelTable(() => fs.readFileSync(userPath, "utf8")) : undefined;
-		roleTable = user?.ok ? user : loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"));
-		return roleTable;
+		return user?.ok ? user : loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"));
 	};
+	const loadTable = (): TableLoad => roleTable ??= readRoleTable();
 	const loadShippedAgents = (): unknown | null => {
 		if (shippedAgents === undefined) {
 			try {
@@ -2737,7 +2792,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 							: false;
 						return { model: f, ...(company ? { company } : {}), ...(low ? { low: true } : {}) };
 					});
-				return { role: a.name, candidates, ...(fallback.length ? { fallback } : {}) };
+				return { role: a.name, hard: item.hard === true, candidates, ...(fallback.length ? { fallback } : {}) };
 			})();
 			// A reviewer or verifier moves along its pair candidates only (independent companies first, then the 독립성 낮음 ones).
 			const reviewFallback = review ? review.route.candidates.slice(1).map((c) => c.model) : undefined;
@@ -3852,6 +3907,20 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 			}
 			const s = owner().sessions.get(t.id);
+			// An agy write task keeps no pi session: a finished one with a binding continues its own conversation and clone
+			// (balanced spec R3), on its agy model only. Without a binding it stays closed below.
+			const agyBound = !s && isDone(t.state) ? agyBindings.get(t.id) : undefined;
+			if (agyBound) {
+				assertFollowupBrief(params.message);
+				if (t.state.target !== agyBound.target || t.state.cwd !== agyBound.spec.cwd) return hit(`${AGY_RESUME_FAILED}: 작업의 역할 또는 저장소가 다름`);
+				const lease = await leaseBarrier({ cwd: agyBound.spec.cwd, worktree: t.state.worktree }, t.id);
+				if (!lease.ok) return hit(lease.error);
+				if (agyBindings.get(t.id) !== agyBound || !isDone(t.state)) return hit(closedText(t.id));
+				owner().closer?.used(t.id);
+				if (!tasks.reopen(t.id)) return hit(closedText(t.id));
+				startResumedRun(t, agyFollowUpSpec(agyBound, message), agyBound);
+				return hit(`Follow-up started on ${t.id} (its agy conversation continues).`);
+			}
 			// A closed session gets the closed-task text whatever the message looks like (R7 step 1):
 			// only a message that can actually be steered in or followed up is held to the brief.
 			if (!((s && !isDone(t.state)) || (s?.alive && s?.idle))) return hit(closedText(t.id));
@@ -3906,6 +3975,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const hit = (text: string) => ({ content: [{ type: "text", text }], details: undefined });
 			const drop = (id: string) => {
 				const o = owner();
+				agyBindings.delete(id);
 				o.sessions.delete(id);
 				releaseLeaseForClosedTask(id);
 				// The cursor stays: onBeforeCleanup drains the mailbox dir and removes the cursor when the dir is removed.
@@ -3920,10 +3990,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					return hit(`Cancelled: ${params.task_id}`);
 				}
 				const s = owner().sessions.get(params.task_id);
-				if (s && !isDone(t.state)) {
+				// A running task is cancelled whatever this instance knows of it: an agy task adopted after /reload has no pi
+				// session and none of this instance's agy markers, but the registry holds its controller.
+				if (!isDone(t.state)) {
 					const { cancelled } = tasks.cancel(params.task_id);
 					try {
-						s.close("closed by the lead");
+						s?.close("closed by the lead");
 					} catch { /* already gone */ }
 					drop(params.task_id);
 					return hit(cancelled.length ? `Cancelled: ${cancelled.join(", ")}` : "Nothing was running.");
@@ -3935,8 +4007,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					drop(params.task_id);
 					return hit(`Closed: ${params.task_id}`);
 				}
+				const agyOpen = agyBindings.has(t.id);
+				activeAgyWrites.delete(t.state);
 				drop(params.task_id);
-				return hit("Nothing was open.");
+				return hit(agyOpen ? `Closed: ${t.id}` : "Nothing was open.");
 			}
 			const closed: string[] = [];
 			for (const [id, s] of [...owner().sessions]) {
@@ -3949,6 +4023,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				} else if (!s.alive) {
 					drop(id);
 				}
+			}
+			for (const id of agyBindings.keys()) {
+				const t = tasks.get(id);
+				if (t && isDone(t.state)) { drop(id); closed.push(id); }
 			}
 			return hit(closed.length ? `Closed: ${closed.join(", ")}` : "Nothing was open.");
 		},
