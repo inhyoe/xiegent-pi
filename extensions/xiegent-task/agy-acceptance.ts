@@ -213,27 +213,36 @@ export function sourceSurface(gitDir: string): Tree {
 }
 
 /**
- * Changed source-surface paths, leaving out linked worktrees that exist in only one of the two snapshots. On a file system
- * that folds case, a worktree name is compared folded, so renaming `linked` to `LINKED` is a change, not an add and remove.
+ * Changed source-surface paths, leaving out linked worktrees that exist in only one of the two snapshots.
+ * If a removed spelling still resolves on disk, the old worktree name is still usable by Git.
  */
-function sourceChanges(before: Tree, after: Tree, foldCase: boolean): string[] {
-	const names = (t: Tree): Set<string> => {
-		const out = new Set<string>();
-		for (const p of t.keys()) {
-			const m = /^worktrees\/([^/]+)$/.exec(p);
-			if (m) out.add(foldCase ? m[1].toUpperCase() : m[1]);
+function sourceChanges(before: Tree, after: Tree, gitDir: string): string[] {
+	const changed = diffTrees(before, after);
+	const worktreeRoot = /^worktrees\/[^/]+$/;
+	const aliases = new Set<string>(), aliasIds = new Set<string>();
+	const dirId = (p: string): string | undefined => {
+		const st = fs.lstatSync(path.join(gitDir, p), { bigint: true, throwIfNoEntry: false });
+		return st?.isDirectory() ? `${st.dev}:${st.ino}` : undefined;
+	};
+	for (const p of changed) {
+		if (!worktreeRoot.test(p) || after.has(p)) continue;
+		const id = dirId(p);
+		if (id !== undefined) {
+			aliases.add(p);
+			aliasIds.add(id);
 		}
-		return out;
-	};
-	const was = names(before), now = names(after);
-	const transient = (p: string): boolean => {
-		const m = /^worktrees\/([^/]+)(?:\/|$)/.exec(p);
-		if (!m) return false;
-		const k = foldCase ? m[1].toUpperCase() : m[1];
-		if (was.has(k) && now.has(k) && !(before.has(`worktrees/${m[1]}`) && after.has(`worktrees/${m[1]}`))) return false;
-		return was.has(k) !== now.has(k);
-	};
-	return diffTrees(before, after).filter((p) => !transient(p));
+	}
+	if (aliasIds.size) {
+		for (const p of changed) {
+			if (!worktreeRoot.test(p) || before.has(p)) continue;
+			const id = dirId(p);
+			if (id !== undefined && aliasIds.has(id)) aliases.add(p);
+		}
+	}
+	return changed.filter((p) => {
+		const root = /^worktrees\/[^/]+/.exec(p)?.[0];
+		return !root || aliases.has(root) || before.has(root) === after.has(root);
+	});
 }
 
 function pointer(p: string): Entry | undefined {
@@ -428,7 +437,7 @@ export async function checkAfterAgy(
 		if (gitChanged.length) return { ok: false, reason: "git metadata changed", paths: gitChanged.map((p) => `.git/${p}`) };
 		checkLinkTargets(snap.gitDir, git);
 		const source = sourceSurface(snap.sourceGitDir);
-		const sourceChanged = sourceChanges(snap.source, source, process.platform !== "linux");
+		const sourceChanged = sourceChanges(snap.source, source, snap.sourceGitDir);
 		if (sourceChanged.length) return { ok: false, reason: "source git config or hooks changed", paths: sourceChanged };
 		checkLinkTargets(snap.sourceGitDir, source);
 	} catch (e) {

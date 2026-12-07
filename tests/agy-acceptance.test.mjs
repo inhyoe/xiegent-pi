@@ -313,12 +313,22 @@ test("R5-1 a source worktree or modules folder turned into a link is a metadata 
 	}
 });
 
-test("R5-2 on a case-folding file system, renaming a source worktree by case only is a change of that worktree", { skip: process.platform === "linux" }, async () => {
+test("R5-2 case aliases are changes; distinct worktrees with case-only names are not", async () => {
 	const s = setup();
 	const gitDir = path.join(s.source, ".git");
-	git(s.source, "worktree", "add", "-q", "--detach", path.join(s.root, "linked"));
+	const linked = path.join(s.root, "linked");
+	git(s.source, "worktree", "add", "-q", "--detach", linked);
 	const before = await snap(s);
-	fs.renameSync(path.join(gitDir, "worktrees", "linked"), path.join(gitDir, "worktrees", "LINKED"));
+	const upper = path.join(gitDir, "worktrees", "LINKED");
+	if (!fs.existsSync(upper)) {
+		git(s.source, "worktree", "add", "-q", "--detach", path.join(s.root, "LINKED"));
+		assert.ok(fs.existsSync(upper), "Git created distinct administration directories");
+		assert.equal((await checkAfterAgy(before, { files: ["src/a.ts"] })).ok, true, "distinct names can coexist");
+		git(s.source, "worktree", "remove", linked);
+		assert.equal((await checkAfterAgy(before, { files: ["src/a.ts"] })).ok, true, "distinct names can be added and removed");
+		return;
+	}
+	fs.renameSync(path.join(gitDir, "worktrees", "linked"), upper);
 	write(gitDir, "worktrees/LINKED/config.worktree", "[core]\n\thooksPath = x\n");
 	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
 	assert.equal(r.reason, "source git config or hooks changed");
