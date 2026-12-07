@@ -90,6 +90,7 @@ import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArg
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
+	type AutoReviewOutcome,
 	autoReviewPhaseLabel,
 	buildReviewerPrompt,
 	clearFinalizeRetryTimer,
@@ -572,7 +573,7 @@ export interface TaskTestDeps {
 	execFileFn?: RunChildOpts["execFileFn"];
 	killFn?: RunChildOpts["killFn"];
 	computeTreeFingerprint?: (cwd: string) => Promise<string>;
-	runGitSummary?: (cwd: string) => Promise<string>;
+	runGitSummary?: (cwd: string, base?: string) => Promise<string>;
 	diffTreeNames?: (cwd: string, from: string, to: string) => Promise<string>;
 	diffTreeNumstat?: (cwd: string, from: string, to: string) => Promise<string | null>;
 	classifyDifficulty?: typeof classifyDifficulty;
@@ -1652,6 +1653,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		g: number,
 		opts?: { isFullRoundPrompt?: boolean },
 	): Promise<boolean> => {
+		const reviewWorktree = loop.reviewBase ? loop.worktree : undefined;
+		if (reviewWorktree) prompt = remapText(prompt, reviewWorktree);
 		const o = owner();
 		if (!loop.revId) {
 			const baseSpec = await buildReviewerSpec(loop, prompt);
@@ -1727,7 +1730,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		let nextPrompt = prompt;
 		if ((!rec || !file || !sessionStore) && !opts?.isFullRoundPrompt) {
 			const implTask = tasks.get(loop.implId);
-			const gitRaw = await runGitSummaryFn(loop.cwd);
+			const gitRaw = await runGitSummaryFn(loop.cwd, loop.reviewBase);
 			if (isStaleLoop(loop, g)) return false;
 			const checksSummary = implTask?.checks?.length ? formatChecksSummary(implTask.checksResult, true, true) : "checks: none";
 			const fullBase = buildReviewerPrompt({
@@ -1740,7 +1743,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				gitRaw,
 				implOutput: implTask?.state.output ?? "",
 			});
-			nextPrompt = `${fullBase}\n\n${prompt}`;
+			nextPrompt = `${reviewWorktree ? remapText(fullBase, reviewWorktree) : fullBase}\n\n${prompt}`;
 		}
 		if (revTask.state.status === "cancelled") revTask.state.status = "error";
 		const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
@@ -1814,6 +1817,35 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			...(lr ? { limitRoute: { ...lr, candidates: keep(lr.candidates), ...(lr.fallback ? { fallback: keep(lr.fallback) } : {}) } } : {}),
 		};
 	};
+	/**
+	 * Balanced spec R4-b (W6d): an agy write's change is only in its clone and in refs/xiegent/agy/<task>, so its auto review
+	 * moves into a linked worktree of the source made at the adopted commit (createWorktree: branch xiegent/task-<id>, lease,
+	 * node_modules link). The loop's cwd, start fingerprint (the adoption base's tree), reviewer and checks run there, and the
+	 * task reports the worktree like `worktree: true`. No adopted change ends the loop as no changes; a worktree that cannot be
+	 * made fails the loop, because the source holds none of the change and a review there would pass on nothing.
+	 */
+	const moveToReviewWorktree = async (loop: AutoReviewLoopRecord, implTask: BgTask): Promise<AutoReviewOutcome | undefined> => {
+		const adopted = implTask.state.agyAdopted;
+		if (!adopted) return undefined;
+		if (!adopted.changed) return { status: "skipped-no-changes", round: loop.round };
+		const failed = (reason: string): AutoReviewOutcome => ({ status: "aborted-error", round: loop.round, error: `검토용 worktree를 만들지 못해 리뷰하지 않음: ${reason}` });
+		try {
+			const tree = await worktreeGit(adopted.source, ["rev-parse", "--verify", `${adopted.baseOid}^{tree}`]);
+			const startFingerprint = tree.stdout.trim();
+			if (tree.code !== 0 || !startFingerprint) return failed("인수 기준 커밋의 tree를 읽지 못함");
+			const made = await createWorktree({ cwd: realNative(loop.cwd), taskId: implTask.id, startOid: adopted.headOid, ...(testDeps?.gitLifecycle ?? {}) });
+			if (!made.ok) return failed(made.error);
+			// The branch starts at the adopted head, but the completion report counts changes since the adoption base.
+			const info = { ...made.info, base: adopted.baseOid };
+			Object.assign(implTask.state, { cwd: info.cwd, worktree: info });
+			implTask.checksRoots = [realNative(info.path)];
+			implTask.checksExtraRoots = [];
+			Object.assign(loop, { cwd: info.cwd, cwdReal: canonCwd(info.cwd), worktree: info, startFingerprint, reviewBase: adopted.baseOid });
+			return undefined;
+		} catch (e) {
+			return failed(redactText(String(e)));
+		}
+	};
 	const loopDriver = createLoopDriver({
 		lifecycle: loopLifecycle,
 		tasks,
@@ -1822,6 +1854,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		sendToImplementer,
 		sendToReviewer,
 		note: (line) => logRoute(line),
+		moveToReviewWorktree,
 		git: {
 			computeTreeFingerprintRetry: computeTreeFingerprintRetryFn,
 			runGitSummary: runGitSummaryFn,

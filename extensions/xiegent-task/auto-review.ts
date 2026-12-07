@@ -92,6 +92,10 @@ export interface AutoReviewLoopRecord {
 	treeFingerprint?: string;
 	/** Tree fingerprint captured before the implementer starts; the one-time tier decision compares it with the tree after the first implementer run. */
 	startFingerprint?: string;
+	/** The adoption base of an agy write reviewed in its own worktree (R4-b): the adopted change is committed there, so the reviewer's git summary diffs against this commit. */
+	reviewBase?: string;
+	/** Shared with the next loop driver if /reload occurs during worktree setup. */
+	reviewWorktreeSetup?: Promise<AutoReviewOutcome | undefined>;
 	/** True once the loop's single tier decision (after the first implementer run) has been taken; later runs keep the tier-2 flow. */
 	tierDecided?: boolean;
 	/** A pending tier-1 (checks-only) finish: settled when the post-checks fingerprint is compared with `endFingerprint`. */
@@ -762,10 +766,11 @@ function runGit(cwd: string, gitArgs: string[], timeoutMs: number, env?: NodeJS.
 	});
 }
 
-export async function runGitSummary(cwd: string): Promise<string> {
+/** `git status` plus `git diff --stat` of the work tree, against `base` when given (else against the index). */
+export async function runGitSummary(cwd: string, base?: string): Promise<string> {
 	const status = await runGit(cwd, ["status", "--short", "--branch"], 3000);
 	if (status.code !== 0) return "(git summary unavailable)";
-	const diff = await runGit(cwd, ["diff", "--stat"], 3000);
+	const diff = await runGit(cwd, base ? ["diff", "--stat", base, "--"] : ["diff", "--stat"], 3000);
 	return diff.code === 0 && diff.stdout.trim() ? status.stdout + "\n" + diff.stdout : status.stdout;
 }
 
@@ -1688,9 +1693,15 @@ export interface LoopDriverDeps {
 	sendToReviewer: (loop: AutoReviewLoopRecord, prompt: string, g: number, opts?: { isFullRoundPrompt?: boolean }) => Promise<boolean>;
 	/** Writes one line to the route log (never stderr). */
 	note?: (line: string) => void;
+	/**
+	 * Balanced spec R4-b, first in the one-time tier decision: an implementer that ended as an adopted agy write moves the loop
+	 * (cwd, start fingerprint, reviewer, checks) into a worktree at the adopted commit. Returns the outcome that ends the loop
+	 * instead (no adopted change, or no worktree could be made), or undefined to go on.
+	 */
+	moveToReviewWorktree?: (loop: AutoReviewLoopRecord, implTask: BgTask) => Promise<AutoReviewOutcome | undefined>;
 	git: {
 		computeTreeFingerprintRetry: (cwd: string) => Promise<string>;
-		runGitSummary: (cwd: string) => Promise<string>;
+		runGitSummary: (cwd: string, base?: string) => Promise<string>;
 		diffTreeNames: (cwd: string, from: string, to: string) => Promise<string>;
 		diffTreeNumstat: (cwd: string, from: string, to: string) => Promise<string | null>;
 	};
@@ -1770,14 +1781,22 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 	/**
 	 * The one-time tier decision, at the top of the first post-implementer checks stage: the end
 	 * fingerprint is taken now, before checks run. Returns false when this drive must stop
-	 * (tier 0 finalized, or the loop went stale). `tierDecided` is set before any await that
-	 * could be interrupted, so an adopted/retried drive keeps the tier-2 flow instead of deciding
-	 * again. A provisional tier 1 is stashed in `loop.checksOnly` and settled after checks pass.
+	 * (tier 0 finalized, or the loop went stale). An agy write's setup must finish before
+	 * `tierDecided` can let an adopted drive proceed with checks. The tier decision itself
+	 * stays one-time; a provisional tier 1 is settled after checks pass.
 	 */
 	const decideTierOnce = async (loop: AutoReviewLoopRecord, implTask: BgTask, g: number): Promise<boolean> => {
+		if (deps.moveToReviewWorktree && implTask.state.agyAdopted) {
+			const ended = await (loop.reviewWorktreeSetup ??= deps.moveToReviewWorktree(loop, implTask));
+			if (isStaleLoop(loop, g)) return false;
+			loop.reviewWorktreeSetup = undefined;
+			if (ended) {
+				await finalizeLoop(loop, ended);
+				return false;
+			}
+		}
 		loop.tierDecided = true;
-		let endFingerprint: string;
-		endFingerprint = await computeTreeFingerprintRetryFn(loop.cwd);
+		const endFingerprint = await computeTreeFingerprintRetryFn(loop.cwd);
 		if (isStaleLoop(loop, g)) return false;
 		const tierInput = {
 			implTarget: loop.implTarget,
@@ -1897,7 +1916,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		if (!implTask) return false;
 		setLoopPhase(loop, "reviewing", nowFn());
 		syncLoopClockAndTimer(loop);
-		const gitRaw = await runGitSummaryFn(loop.cwd);
+		const gitRaw = await runGitSummaryFn(loop.cwd, loop.reviewBase);
 		if (isStaleLoop(loop, g)) return false;
 		const checksSummary = implTask.checks?.length ? formatChecksSummary(implTask.checksResult, true, true) : "checks: none";
 		const prompt = buildReviewerPrompt({
