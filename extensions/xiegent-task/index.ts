@@ -748,7 +748,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		let target = plan.target;
 		if (bound) {
 			// A continuation recomputes role, model and source top now and must match its binding before anything spawns (R3).
-			const why = agyBindingMismatch(bound, spec, plan.target.source);
+			const why = agyBindingMismatch(bound, spec, plan.target.source, plan.target.files);
 			if (why) return refuseResume(why);
 			const role = spec.limitRoute?.role;
 			const agent = role && loadAgents().get(role);
@@ -767,7 +767,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		target = { ...target, onResult: ({ headOid }) => {
 			if (retired || !state.id || signal?.aborted || !activeAgyWrites.has(state) || state.status !== "completed") return;
-			const b = makeAgyBinding({ conversation: state.agyConversation ?? "", cloneTaskId: target.taskId, headOid, source: target.source, target: spec.target, model: spec.model ?? "", spec });
+			const b = makeAgyBinding({ conversation: state.agyConversation ?? "", cloneTaskId: target.taskId, headOid, source: target.source, files: target.files, target: spec.target, model: spec.model ?? "", spec });
 			if (b && ![...agyBindings].some(([id, v]) => id !== state.id && v.conversation === b.conversation)) agyBindings.set(state.id, b);
 		} };
 		logRoute(`agy-write: ${maskModel(spec.model)} ${bound ? "continues its conversation" : "runs"} in clone ${target.taskId}`);
@@ -3990,7 +3990,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					return hit(`Cancelled: ${params.task_id}`);
 				}
 				const s = owner().sessions.get(params.task_id);
-				if ((s || activeAgyWrites.has(t.state) || agyContinuations.has(t.state)) && !isDone(t.state)) {
+				// A running task is cancelled whatever this instance knows of it: an agy task adopted after /reload has no pi
+				// session and none of this instance's agy markers, but the registry holds its controller.
+				if (!isDone(t.state)) {
 					const { cancelled } = tasks.cancel(params.task_id);
 					try {
 						s?.close("closed by the lead");

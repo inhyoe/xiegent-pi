@@ -76,15 +76,23 @@ async function setup() {
 	git(source, "commit", "-q", "-m", "base");
 	const head = git(source, "rev-parse", "HEAD");
 	const fake = makeFakeAgyWrite(path.join(dir, "fake-agy"));
-	const logs = [], tools = {};
-	const { default: factory } = await import("../extensions/xiegent-task/index.ts");
-	factory({ on() {}, registerCommand() {}, registerMessageRenderer() {}, registerTool(t) { tools[t.name] = t; }, sendMessage: async () => {} }, {
+	const logs = [];
+	const deps = {
 		autoReview: false,
 		codegraphOpts: { baseEnv: { ...process.env, XIEGENT_AGY_BIN: fake.bin } },
 		agyWritePolicy: { list: pass, deps: policyDeps() },
 		agyCloneRoot: path.join(dir, "clones"),
 		roleRouting: { env: {}, tablePath, userTablePath: path.join(dir, "no-owner-table.json"), log: (l) => logs.push(l) },
-	});
+	};
+	/** One extension instance; a fresh module copy stands for the new instance /reload loads. */
+	const instance = async (copy) => {
+		const tools = {}, handlers = {};
+		const { default: factory } = await import(`../extensions/xiegent-task/index.ts${copy ? `?reload=${copy}` : ""}`);
+		factory({ on: (e, h) => ((handlers[e] ??= []).push(h), () => {}), registerCommand() {}, registerMessageRenderer() {}, registerTool(t) { tools[t.name] = t; }, sendMessage: async () => {} }, deps);
+		return { tools, fire: (e, event) => Promise.all((handlers[e] ?? []).map((h) => h(event, ctx))) };
+	};
+	const first = await instance();
+	const tools = first.tools;
 	const ctx = { cwd: source, hasUI: true, mode: "tui", ui: { notify() {}, setWidget() {} }, modelRegistry: {
 		find: (p, id) => (p === "anthropic" && id ? { provider: p, id } : undefined), hasConfiguredAuth: () => true, isUsingOAuth: () => true,
 	} };
@@ -100,7 +108,14 @@ async function setup() {
 	};
 	const send = async (id, message) => text(await tools.task_send.execute("s", { task_id: id, message }, undefined, undefined, ctx));
 	const refs = () => git(source, "for-each-ref", "--format=%(objectname)", "refs/xiegent/agy").split("\n").filter(Boolean);
-	return { source, head, fake, logs, tools, ctx, start, send, settled, status, refs };
+	/** /reload: the running instance hands its tasks over and a new module copy adopts them. */
+	const reload = async () => {
+		await first.fire("session_shutdown", { reason: "reload" });
+		const next = await instance(seq);
+		await next.fire("session_start", { reason: "reload" });
+		return next.tools;
+	};
+	return { source, head, fake, logs, tools, ctx, start, send, settled, status, refs, reload };
 }
 
 test("3-1 via task_send: a finished agy write task continues its conversation in the same clone from the adopted head", async () => {
@@ -187,20 +202,56 @@ test("a failed continuation stays failed on the agy model: no other model, no ne
 	assert.deepEqual(refs(), [h1], "nothing new adopted");
 });
 
+test("a follow-up whose scope now resolves elsewhere (its folder became a junction) is refused before spawn", async () => {
+	const { source, fake, tools, ctx, send, settled, refs } = await setup();
+	for (const d of ["d", "e"]) { fs.mkdirSync(path.join(source, d)); fs.writeFileSync(path.join(source, d, "a.txt"), `${d}\n`); }
+	git(source, "add", "-A");
+	git(source, "commit", "-q", "-m", "d and e");
+	fake.setPlan({ conversationId: "c1", actions: [{ write: { path: "d/a.txt", content: "one\n" } }] });
+	const r = await tools.task.execute("call", { subagent_type: "backend", description: "edit d", prompt: "Change d/a.txt.", files: ["d/a.txt"],
+		single_reason: "One file only, no independent second part." }, undefined, undefined, ctx);
+	const id = /\b(t\d+)\b/.exec(text(r))?.[1];
+	await settled(id);
+	const before = refs();
+	assert.equal(before.length, 1, "round 1 adopted");
+	// d now leads to e: the bound spec's d/a.txt resolves to e/a.txt, a file the first round never had in scope.
+	fs.rmSync(path.join(source, "d"), { recursive: true, force: true });
+	fs.symlinkSync(path.join(source, "e"), path.join(source, "d"), "junction");
+	await send(id, brief("d/a.txt를 다시 고친다."));
+	await settled(id, "error");
+	assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy 이어 가기 실패: 쓰기 범위가 결속 때와 다름/);
+	assert.equal(fake.readLog().length, 1, "no agy spawn for the changed scope");
+	assert.deepEqual(refs(), before);
+});
+
+test("after /reload, task_close on a running agy write task the new instance adopted cancels it", async () => {
+	const { fake, tools, ctx, refs, reload } = await setup();
+	fake.setPlan({ conversationId: "c1", delayMs: 30_000, actions: [{ write: { path: "a.txt", content: "one\n" } }] });
+	const r = await tools.task.execute("call", { subagent_type: "backend", description: "edit a", prompt: "Change a.txt.", files: ["a.txt"],
+		single_reason: "One file only, no independent second part." }, undefined, undefined, ctx);
+	const id = /\b(t\d+)\b/.exec(text(r))?.[1];
+	await until(() => fake.readLog().length === 1, "agy started");
+	const next = await reload();
+	assert.match(text(await next.task_close.execute("c", { task_id: id }, undefined, undefined, ctx)), new RegExp(`^Cancelled: ${id}$`));
+	await until(async () => /status=cancelled/.test(text(await next.task_output.execute("o", { task_id: id }, undefined, undefined, ctx))), `${id} cancelled`);
+	assert.deepEqual(refs(), [], "nothing adopted from the cancelled run");
+});
+
 test("a binding fits only its role, agy model and source; the follow-up keeps that model alone", () => {
 	const spec = { label: "x", target: "agent:backend", prompt: "p", systemPrompt: "", tools: ["edit"], cwd: "/r", timeoutMs: 1, model: "agy/gemini-4-neon-medium", fallback: ["anthropic/claude-sonnet-5-5"],
 		files: ["/r/a"], limitRoute: { role: "backend", candidates: [{ model: "agy/gemini-4-neon-medium" }, { model: "anthropic/claude-sonnet-5-5" }], fallback: [{ model: "openai/gpt" }] } };
-	const b = makeAgyBinding({ conversation: "c1", cloneTaskId: "t1-0011aabb", headOid: "a".repeat(40), source: "/r", target: "agent:backend", model: spec.model, spec });
+	const b = makeAgyBinding({ conversation: "c1", cloneTaskId: "t1-0011aabb", headOid: "a".repeat(40), source: "/r", files: ["a"], target: "agent:backend", model: spec.model, spec });
 	assert.ok(b);
-	assert.equal(agyBindingMismatch(b, spec, "/r"), undefined);
-	assert.match(agyBindingMismatch(b, { ...spec, target: "agent:frontend" }, "/r"), /역할이 다름/);
-	assert.match(agyBindingMismatch(b, { ...spec, model: "agy/claude-opus-5-5-high" }, "/r"), /결속된 agy 모델이 아님/);
-	assert.match(agyBindingMismatch(b, spec, "/other"), /다른 저장소/);
+	assert.equal(agyBindingMismatch(b, spec, "/r", ["a"]), undefined);
+	assert.match(agyBindingMismatch(b, { ...spec, target: "agent:frontend" }, "/r", ["a"]), /역할이 다름/);
+	assert.match(agyBindingMismatch(b, { ...spec, model: "agy/claude-opus-5-5-high" }, "/r", ["a"]), /결속된 agy 모델이 아님/);
+	assert.match(agyBindingMismatch(b, spec, "/other", ["a"]), /다른 저장소/);
+	for (const files of [["b"], ["a", "b"], []]) assert.match(agyBindingMismatch(b, spec, "/r", files), /쓰기 범위가 결속 때와 다름/, JSON.stringify(files));
 	const f = agyFollowUpSpec(b, "next");
 	assert.equal(f.prompt, "next");
 	assert.equal(f.model, "agy/gemini-4-neon-medium");
 	assert.deepEqual(f.fallback, []);
 	assert.deepEqual(f.limitRoute, { role: "backend", candidates: [{ model: "agy/gemini-4-neon-medium" }], fallback: [] });
-	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { model: "agy/" }, { target: "agent:reviewer" }, { cloneTaskId: "" },
+	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { model: "agy/" }, { target: "agent:reviewer" }, { cloneTaskId: "" }, { files: [] }, { files: [""] }, { files: undefined },
 		{ target: "agent:reviewer", spec: { ...spec, target: "agent:reviewer", limitRoute: { ...spec.limitRoute, role: "reviewer" } } }]) assert.equal(makeAgyBinding({ ...b, ...bad }), undefined, JSON.stringify(bad));
 });
