@@ -10,8 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { AGY_ANSWER_MAX, AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
-import { createChildState, createSlots, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
+import { AGY_ANSWER_MAX, AGY_ANSWER_STEPS_MAX, AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
+import { createChildState, createSlots, MAX_ITEMS_KEPT, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { parseReviewVerdict } from "../extensions/xiegent-task/auto-review.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -79,11 +79,11 @@ function spec(over = {}) {
 	};
 }
 
-async function run(bin, over = {}) {
+async function run(bin, over = {}, conversation) {
 	const s = spec(over);
 	const state = createChildState(s);
 	const baseEnv = { ...process.env, XIEGENT_AGY_BIN: bin };
-	await runAgyChild(s, state, 4, undefined, () => {}, { slots: createSlots({ maxConcurrent: 4 }), codegraphOpts: { baseEnv } });
+	await runAgyChild(s, state, 4, undefined, () => {}, { slots: createSlots({ maxConcurrent: 4 }), codegraphOpts: { baseEnv }, conversation });
 	return state;
 }
 
@@ -150,6 +150,16 @@ test("a step left open or failed after the last answer leaves no verdict", async
 		assert.equal(st.status, "error", JSON.stringify(steps));
 		assert.equal(st.error, AGY_NO_VERDICT);
 	}
+});
+
+test("a resumed review can finish the same answer step after ERROR", async () => {
+	const steps = [
+		{ state: "ERROR", step_index: 3, text_delta: "" },
+		{ state: "DONE", step_index: 3, text_delta: "FAIL\nchecked" },
+	];
+	const st = await run(fakeAgy(["PASS"], { steps }), {}, "c1");
+	assert.equal(st.status, "completed", st.error);
+	assert.equal(st.output, "FAIL\nchecked");
 });
 
 test("an empty DONE or an unfinished-only stream cannot reuse an earlier verdict", async () => {
@@ -234,6 +244,21 @@ test("answers are redacted whole: a private key the old per-answer cut split is 
 	assert.ok(st.output.startsWith("PASS\n"), st.output.slice(0, 40));
 	assert.ok(!st.output.includes("MIIEkeybody"), "no part of the key body");
 	assert.ok(!st.output.includes("sk-aaaa"), "every token masked");
+});
+
+test("finished step indices are bounded even when their deltas cost no text budget", async () => {
+	const done = (step_index, text_delta) => ({ state: "DONE", step_index, text_delta });
+	const steps = Array.from({ length: AGY_ANSWER_STEPS_MAX }, (_, i) => done(i + 10, ""));
+	const st = await run(fakeAgy([], { response: "PASS", steps: [...steps, done(AGY_ANSWER_STEPS_MAX + 10, "PASS")] }));
+	assert.equal(st.status, "error");
+	assert.equal(st.error, AGY_NO_VERDICT);
+});
+
+test("a long review with more progress notes than the kept items still ends on its verdict", async () => {
+	const notes = Array.from({ length: MAX_ITEMS_KEPT + 20 }, (_, i) => `${i}번 파일을 읽습니다.\n`);
+	const st = await run(fakeAgy([...notes, VERDICT]));
+	assert.equal(st.status, "completed", st.error);
+	assert.ok(st.output.startsWith("FAIL\n"), st.output.slice(0, 40));
 });
 
 test("a reviewer run that sends more than the collection limit is no review", async () => {

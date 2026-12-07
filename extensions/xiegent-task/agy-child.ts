@@ -70,10 +70,14 @@ export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 �
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
 const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
 /**
- * agent_response text a reviewer run may collect in all. Answers are kept whole (never cut before they are redacted, so a
- * secret is always masked as a whole); a run that sends more is no review and goes to the next reviewer.
+ * agent_response text a reviewer run may collect in all, in characters (UTF-16 code units, as the strings hold them).
+ * Answers are kept whole (never cut before they are redacted, so a secret is always masked as a whole); a run that sends
+ * more is no review and goes to the next reviewer. 256K keeps the private-key scan of redactText, quadratic on crafted
+ * input, at about 65 ms (measured 2026-12-07: 59K 5 ms, 256K 65 ms, 512K 249 ms).
  */
-export const AGY_ANSWER_MAX = 512 * 1024;
+export const AGY_ANSWER_MAX = 256 * 1024;
+/** Answer steps a reviewer run may finish; a real review has one per progress note, far fewer. */
+export const AGY_ANSWER_STEPS_MAX = 4096;
 /**
  * True when the first line passes the first-line rule of the auto-review parser (parseReviewVerdict in auto-review.ts):
  * blank lines are only spaces or tabs ended by LF or CRLF, the line ends at LF, CRLF, U+2028 or U+2029 (a lone CR fails),
@@ -723,7 +727,8 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
 				// A repeated empty DONE of a step that already finished leaves the answer it gave.
 				if (step.state === "DONE" && finishedSteps.has(index) && !answers.has(index) && delta === "") return;
-				if ((!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) || collected + delta.length > AGY_ANSWER_MAX) { collectionOverflow = true; answers.clear(); return; }
+				const finishedFull = step.state === "DONE" && !finishedSteps.has(index) && finishedSteps.size >= AGY_ANSWER_STEPS_MAX;
+				if (finishedFull || (!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) || collected + delta.length > AGY_ANSWER_MAX) { collectionOverflow = true; answers.clear(); return; }
 				collected += delta.length;
 				// Whole text: the report is redacted first and capped after (cap keeps the head).
 				const text = (answers.get(index) ?? "") + delta;
