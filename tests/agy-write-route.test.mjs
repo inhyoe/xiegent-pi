@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { agyTableIdOf, isAgyWriteAttempt, repoRelativeFiles } from "../extensions/xiegent-task/agy-write-route.ts";
+import { agyTableIdOf, isAgyWriteAttempt, planAgyWrite, repoRelativeFiles } from "../extensions/xiegent-task/agy-write-route.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
 
@@ -153,4 +153,42 @@ test("scope entries become repository-relative paths; the top itself or a path o
 	fs.mkdirSync(path.join(top, "src"));
 	assert.deepEqual(repoRelativeFiles([path.join(top, "src", "new.ts"), `${path.join(top, "src")}/`], top), ["src/new.ts", "src/"]);
 	for (const files of [[top], [path.dirname(top)], [path.join(top, "..", "other")], [""], [`${top}\0x`]]) assert.equal(repoRelativeFiles(files, top), undefined, JSON.stringify(files));
+});
+
+test("scope uses the actual directory, including links and filesystem casing", () => {
+	const base = fs.realpathSync.native(tmpDir("xg-agy-write-scope-"));
+	const top = path.join(base, "repo");
+	fs.mkdirSync(top);
+	const outside = path.join(base, "outside");
+	fs.mkdirSync(outside);
+	const link = path.join(top, "linked");
+	fs.symlinkSync(outside, link, "junction");
+	const file = path.join(link, "new.ts");
+	assert.equal(repoRelativeFiles([file], top), undefined);
+	fs.renameSync(outside, path.join(base, "moved"));
+	assert.equal(repoRelativeFiles([file], top), undefined, "a missing link target is not a new directory");
+	fs.writeFileSync(path.join(top, "leaf"), "x");
+	assert.equal(repoRelativeFiles([path.join(top, "leaf", "new.ts")], top), undefined);
+	const otherCase = path.join(base, "REPO");
+	if (fs.existsSync(otherCase)) {
+		assert.deepEqual(repoRelativeFiles([path.join(otherCase, "new.ts")], top), ["new.ts"]);
+	} else {
+		fs.mkdirSync(otherCase);
+		assert.equal(repoRelativeFiles([path.join(otherCase, "new.ts")], top), undefined);
+	}
+	if (process.platform === "win32") assert.deepEqual(repoRelativeFiles([`${top}/new\\dir\\`], top), ["new/dir/"]);
+});
+
+test("planning the same task twice assigns separate ref names", async () => {
+	const top = fs.realpathSync.native(tmpDir("xg-agy-write-id-"));
+	const opts = { spec: { cwd: top, files: [path.join(top, "new.ts")], model: "agy/test" }, taskId: "t1",
+		models: { test: { pi: { ref: "agy/test" } } }, allow: ["test"], runGit: async () => `${top}\n` };
+	const names = [];
+	for (let i = 0; i < 2; i++) {
+		const plan = await planAgyWrite(opts);
+		assert.equal(plan.ok, true);
+		assert.match(plan.target.taskId, /^t1-[0-9a-f]{8}$/);
+		names.push(plan.target.taskId);
+	}
+	assert.notEqual(names[0], names[1]);
 });
