@@ -299,14 +299,16 @@ function nodeModulesJunction(info: WorktreeInfo): boolean {
 }
 
 /** Project the next adopted agy commit, never switch branches or overwrite work left by the lead or checks. */
-export async function fastForwardReviewWorktree(info: WorktreeInfo, base: string, head: string): Promise<void> {
+export async function fastForwardReviewWorktree(info: WorktreeInfo, head: string): Promise<void> {
 	const status = (await runControlledGit(info.path, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=none"])).split("\0").filter(Boolean);
-	if (!status.includes(`# branch.head ${info.branch}`) || !status.includes(`# branch.oid ${base}`)) throw new Error("검토 브랜치 또는 직전 인수 HEAD가 다름");
+	if (!status.includes(`# branch.head ${info.branch}`)) throw new Error("검토 브랜치가 다름");
+	if (status.includes(`# branch.oid ${head}`)) return;
 	const dirty = status.filter((r) => !r.startsWith("# "));
 	if (dirty.length && !(dirty.length === 1 && /^\? node_modules\/?$/.test(dirty[0]) && nodeModulesJunction(info)
 		&& fs.realpathSync.native(path.join(info.path, "node_modules")) === fs.realpathSync.native(path.join(info.repoRoot, "node_modules")))) {
 		throw new Error("검토용 worktree에 미커밋 변경이 있음");
 	}
+	await runControlledGit(info.path, ["merge-base", "--is-ancestor", "HEAD", head]);
 	await runControlledGit(info.path, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--", head]);
 }
 

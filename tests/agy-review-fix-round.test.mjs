@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import factory from "../extensions/xiegent-task/index.ts";
 import { runTaskChecks } from "../extensions/xiegent-task/checks.ts";
+import { fastForwardReviewWorktree } from "../extensions/xiegent-task/worktree.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
 
@@ -133,7 +134,7 @@ test("the fix fast-forwards the review branch before its second checks and revie
 	assert.deepEqual(c.piRuns().map((r) => [real(r.cwd), r.model, r.a]), [[wt, "openai/gpt-6.2-astra", "fixed"]]);
 });
 
-test("a dirty review worktree aborts the fix without moving its branch or losing local work", async (t) => {
+test("after a dirty checkout aborts a fix, resending projects both adopted rounds for checks and review", async (t) => {
 	const c = await setup(t, { afterFirstCheck(cwd) { fs.writeFileSync(path.join(cwd, "local.txt"), "keep me"); } });
 	assert.match(c.note, /auto-review: ABORTED[^\n]*미커밋/, c.note);
 	assert.equal(git(c.wt, "rev-parse", "HEAD"), c.calls[0].head);
@@ -141,6 +142,33 @@ test("a dirty review worktree aborts the fix without moving its branch or losing
 	assert.equal(fs.readFileSync(path.join(c.wt, "a.txt"), "utf8"), "first");
 	assert.equal(fs.readFileSync(path.join(c.wt, "local.txt"), "utf8"), "keep me");
 	assert.deepEqual(c.piRuns(), []);
+
+	const skipped = c.adopted();
+	fs.unlinkSync(path.join(c.wt, "local.txt"));
+	c.fake.setPlan(writeA("fixed again"));
+	const sentBefore = c.sent.length;
+	assert.match(await c.tool("task_send", { task_id: c.id, message: brief }), /its agy conversation continues/);
+	await t.waitFor(() => assert.ok(c.sent.slice(sentBefore).some((m) => typeof m === "string" && m.includes("<task-notification"))), { timeout: 60_000 });
+	assert.equal(git(c.source, "rev-parse", `${c.adopted()}^`), skipped);
+	assert.equal(git(c.wt, "rev-parse", "HEAD"), c.adopted());
+	assert.deepEqual(c.calls.at(-1), { cwd: real(c.wt), roots: [real(c.wt)], head: c.adopted(), status: "pass" });
+	await c.tool("task", { subagent_type: "reviewer", cwd: c.wt, impl_model: "gemini-4-neon", description: "Review the retry", prompt: "Review a.txt.", files: ["a.txt"], single_reason: "One file only." });
+	await t.waitFor(() => assert.deepEqual(c.piRuns().map((r) => [real(r.cwd), r.a]), [[real(c.wt), "fixed again"]]), { timeout: 60_000 });
+});
+
+test("review projection neither rewinds nor switches branches, and leaves an already projected head alone", async (t) => {
+	const c = await setup(t, { first: "fixed" });
+	const head = c.adopted();
+	const base = git(c.wt, "rev-parse", "HEAD^");
+	const info = { repoRoot: c.source, path: c.wt, branch: `xiegent/task-${c.id}`, base, cwd: c.wt };
+	await assert.rejects(fastForwardReviewWorktree(info, base));
+	assert.equal(git(c.wt, "rev-parse", "HEAD"), head);
+	fs.writeFileSync(path.join(c.wt, "a.txt"), "local");
+	await fastForwardReviewWorktree(info, head);
+	git(c.wt, "switch", "-q", "-c", "other");
+	await assert.rejects(fastForwardReviewWorktree(info, head), /검토 브랜치/);
+	assert.equal(git(c.wt, "symbolic-ref", "--short", "HEAD"), "other");
+	assert.equal(fs.readFileSync(path.join(c.wt, "a.txt"), "utf8"), "local");
 });
 
 const brief = "[목적]\nFix a.txt again.\n[범위]\na.txt only.\n[종료 조건]\nThe check passes.\n[출력 계약]\nReport the edit.";
@@ -183,6 +211,16 @@ test("lead intervention in checks continues the bound implementer and checks its
 	assert.equal(fix.argv[fix.argv.indexOf("--conversation") + 1], "i1");
 	assert.match(fix.stdinContent, /Fix a.txt again/);
 	assert.equal(git(c.wt, "rev-parse", "HEAD"), c.adopted());
+});
+
+test("the escalation reports why the lease barrier refused the agy fix", async (t) => {
+	const c = await setup(t, { afterFirstCheck(cwd) {
+		const lock = path.join(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), "xiegent-lifecycle.lock");
+		fs.writeFileSync(lock, "held", { flag: "wx" });
+		t.after(() => fs.unlinkSync(lock));
+	} });
+	assert.match(c.note, /auto-review: ESCALATED \(session restore failed[\s\S]*worktree activation held \(lifecycle-lock-busy\)/, c.note);
+	assert.equal(c.fake.readLog().length, 1);
 });
 
 test("reload loses the binding: failed checks escalate without another spawn", async (t) => {
