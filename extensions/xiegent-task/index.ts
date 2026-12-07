@@ -65,7 +65,7 @@ import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, c
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
 import { registerWakeSource } from "../shared/wake-state.ts";
 import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSessionId, qualifyKey, resumeKey } from "./session-store.ts";
-import { type WorktreeInfo, createWorktree, git as worktreeGit, inspectWorktree, remapPaths, remapText, worktreeNote, worktreePrompt } from "./worktree.ts";
+import { type WorktreeInfo, createWorktree, fastForwardReviewWorktree, git as worktreeGit, inspectWorktree, remapPaths, remapText, worktreeNote, worktreePrompt } from "./worktree.ts";
 import { type Scheduler, createScheduler, formatLocal, formatSpan } from "./schedule.ts";
 import { reviewRoundNotice, timeNotice } from "./review-rounds.ts";
 import { createStallWatcher, type StallDeps } from "./stall.ts";
@@ -1406,7 +1406,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const startResumedRun = (t: BgTask, spec: ChildSpec, binding?: AgyBinding): void => {
 		const runGen = t.run ?? 0;
 		const freshState = newState(spec);
-		if (binding) agyContinuations.set(freshState, binding);
+		if (binding) {
+			// The bound spec runs against the source; the visible task and its checks stay in the review checkout.
+			freshState.cwd = t.state.cwd;
+			agyContinuations.set(freshState, binding);
+		}
 		freshState.id = t.id;
 		freshState.resumeKey = t.state.resumeKey;
 		freshState.worktree = t.state.worktree;
@@ -1420,8 +1424,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			refreshWidget();
 			syncOwnerLoop(t.id);
 		}, makeLoopRunOpts(t, runGen)).then(
-			() => {
+			async () => {
 				if ((t.run ?? 0) !== runGen) return;
+				const adopted = freshState.agyAdopted;
+				if (binding && freshState.cwd !== spec.cwd && freshState.worktree && freshState.status === "completed" && adopted?.changed) {
+					freshState.status = "running";
+					try {
+						await fastForwardReviewWorktree(freshState.worktree, adopted.baseOid, adopted.headOid);
+						if (!t.controller.signal.aborted) freshState.status = "completed";
+					} catch (e) {
+						if (!t.controller.signal.aborted) Object.assign(freshState, { status: "error", error: `검토용 worktree fast-forward 실패: ${redactText(String(e))}` });
+					}
+				}
 				recordSession(t.id, freshState.resumeKey);
 				settleTask(t);
 			},
@@ -1432,6 +1446,20 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				settleTask(t);
 			},
 		);
+	};
+	const closedText = (id: string) => {
+		const prev = tasks.get(id)?.state.output?.trim();
+		return leadText(`Task ${id} is closed; it cannot be continued. Use task_close(${id}) if needed and start a new task.${prev ? `\nPrevious answer:\n${leadText(cap(prev, 1000))}` : ""}`);
+	};
+	const continueAgyTask = async (t: BgTask, bound: AgyBinding, prompt: string): Promise<string | undefined> => {
+		const wt = t.state.worktree;
+		const inReview = wt && t.state.cwd === wt.cwd && sameCwd(wt.repoRoot, bound.source);
+		if (t.state.target !== bound.target || (t.state.cwd !== bound.spec.cwd && !inReview)) return `${AGY_RESUME_FAILED}: 작업의 역할 또는 저장소가 다름`;
+		const lease = await leaseBarrier(t.state, t.id);
+		if (!lease.ok) return lease.error;
+		if (agyBindings.get(t.id) !== bound || !isDone(t.state) || !tasks.reopen(t.id)) return closedText(t.id);
+		startResumedRun(t, agyFollowUpSpec(bound, prompt), bound);
+		return undefined;
 	};
 	/**
 	 * The ref a recorded model is restored as: kept as it is when the child's planned chain names it (an account the user
@@ -1448,6 +1476,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!implTask) return "session-restore-failed";
 		const o = owner();
 		const s = o.sessions.get(loop.implId);
+		if (isAgyModel(implTask.state.model)) {
+			const bound = agyBindings.get(implTask.id);
+			if (!bound || !isDone(implTask.state) || await continueAgyTask(implTask, bound, prompt)) return "session-restore-failed";
+			loop.implTokensSeen = 0;
+			loop.implCostSeen = 0;
+			return "ok";
+		}
 		if (s && !isDone(implTask.state)) {
 			try {
 				if (s.steer(prompt)) return "steered";
@@ -3885,10 +3920,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				throw new Error(`${params.task_id} is the internal reviewer of active auto-review loop ${revOwner.implId}: use task_send("${revOwner.implId}", message) instead.`);
 			}
 			// A closed task fails fast: say so at once and hand back its previous answer, so the lead can task_close/start a new task with that context instead of re-asking task_output.
-			const closedText = (id: string) => {
-				const prev = tasks.get(id)?.state.output?.trim();
-				return leadText(`Task ${id} is closed; it cannot be continued. Use task_close(${id}) if needed and start a new task.${prev ? `\nPrevious answer:\n${leadText(cap(prev, 1000))}` : ""}`);
-			};
 			const t = tasks.get(params.task_id);
 			if (!t) return hit(closedText(params.task_id));
 			// A child that may edit files is not continued while RO mode is on: every branch below (mailbox
@@ -3945,14 +3976,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const agyBound = !s && isDone(t.state) ? agyBindings.get(t.id) : undefined;
 			if (agyBound) {
 				assertFollowupBrief(params.message);
-				if (t.state.target !== agyBound.target || t.state.cwd !== agyBound.spec.cwd) return hit(`${AGY_RESUME_FAILED}: 작업의 역할 또는 저장소가 다름`);
-				const lease = await leaseBarrier({ cwd: agyBound.spec.cwd, worktree: t.state.worktree }, t.id);
-				if (!lease.ok) return hit(lease.error);
-				if (agyBindings.get(t.id) !== agyBound || !isDone(t.state)) return hit(closedText(t.id));
-				owner().closer?.used(t.id);
-				if (!tasks.reopen(t.id)) return hit(closedText(t.id));
-				startResumedRun(t, agyFollowUpSpec(agyBound, message), agyBound);
-				return hit(`Follow-up started on ${t.id} (its agy conversation continues).`);
+				const error = await continueAgyTask(t, agyBound, params.message);
+				return hit(error ?? `Follow-up started on ${t.id} (its agy conversation continues).`);
 			}
 			// A closed session gets the closed-task text whatever the message looks like (R7 step 1):
 			// only a message that can actually be steered in or followed up is held to the brief.
