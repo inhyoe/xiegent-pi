@@ -57,7 +57,7 @@ fs.writeFileSync(
 	].join("\n"),
 );
 const agyLog = path.join(tmp, "agy-spawns.log");
-process.env.XG_AGY_SPAWN_LOG = agyLog;
+// An agy child gets an allow-listed environment (design R2 ‘환경 경계’): the fake carries its log path as a literal.
 const agySpawns = () =>
 	fs.existsSync(agyLog)
 		? fs.readFileSync(agyLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
@@ -70,7 +70,7 @@ fs.writeFileSync(
 		usageStart(path.join(tmp, "usage.json")),
 		"const argv = process.argv;",
 		"const at = (flag) => { const i = argv.indexOf(flag); return i < 0 ? null : argv[i + 1]; };",
-		'fs.appendFileSync(process.env.XG_AGY_SPAWN_LOG, JSON.stringify({ model: at("--model") }) + "\\n");',
+		`fs.appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ model: at("--model") }) + "\\n");`,
 		'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["view_file"], permission_mode: "request-review" } }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
 		USAGE_END,

@@ -86,8 +86,9 @@ fs.writeFileSync(
 		"const argv = process.argv;",
 		"const at = (f) => { const i = argv.indexOf(f); return i < 0 ? null : argv[i + 1]; };",
 		'const model = "agy/" + at("--model");',
-		'fs.appendFileSync(process.env.XG_RF_AGY_LOG, JSON.stringify({ kind: "agy", model, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()), argv: argv.slice(2) }) + "\\n");',
-		'const plan = (process.env.XG_RF_PLAN && fs.existsSync(process.env.XG_RF_PLAN) ? JSON.parse(fs.readFileSync(process.env.XG_RF_PLAN, "utf8")) : {})[model] ?? {};',
+		// An agy child gets an allow-listed environment (design R2 ‘환경 경계’): the log and plan paths are literals.
+		`fs.appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ kind: "agy", model, cwd: process.cwd(), entries: fs.readdirSync(process.cwd()), argv: argv.slice(2) }) + "\\n");`,
+		`const plan = (fs.existsSync(${JSON.stringify(planFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, "utf8")) : {})[model] ?? {};`,
 		'const result = plan.error ? { status: "ERROR", error: plan.error, duration_seconds: 1, num_turns: 1 } : { status: "SUCCESS", response: plan.text ?? "ok", duration_seconds: 1, num_turns: 1 };',
 		'process.stdout.write(JSON.stringify({ event: "result", result }) + "\\n");',
 		USAGE_END,
