@@ -58,6 +58,8 @@ const AGY_MODEL_PREFIX = "agy/";
 const AGY_BIN_ENV = "XIEGENT_AGY_BIN";
 /** The one line a missing agy leaves (Requirement 3, scenario 3-4). */
 export const AGY_NOT_FOUND = "agy를 찾지 못함";
+/** Start of a resume error: agy refused the conversation or did not report it (never shown as a fresh success). */
+export const AGY_RESUME_FAILED = "agy 이어 가기 실패";
 /** The line a child that created or changed a file in its folder leaves (E4 reinforcement). */
 export const AGY_WROTE_FILES = "자식이 파일을 만들거나 바꿈";
 /** Heading of the soft-denied actions appended to the report (scenario 3-2). */
@@ -116,6 +118,14 @@ export const AGY_WRITE_SETTINGS_JSON =
 	'{"agentMode":"","toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true,"allowNonWorkspaceAccess":false,"permissions":{"deny":["unsandboxed(*)","mcp(*)","read_url(*)","execute_url(*)"]}}';
 
 export const isAgyModel = (model: string | undefined): model is string => typeof model === "string" && model.startsWith(AGY_MODEL_PREFIX);
+
+/**
+ * An agy conversation id usable as one argv value and one path segment (balanced spec R3): a letter or digit, then letters,
+ * digits, `.`, `_`, `-`, at most 128 in all. The same rule as Xiegent-Agy's `isValidConversationId` (hooks/lib/runtime.mjs).
+ */
+export function validAgyConversationId(id: unknown): id is string {
+	return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id);
+}
 
 /** The agy model name after `agy/`, or undefined when it is empty, has whitespace, starts with `-`, or has other characters. */
 export function agyModelName(model: string | undefined): string | undefined {
@@ -475,6 +485,11 @@ function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs:
 
 export interface AgyRunOpts extends RunChildOpts {
 	write?: { cloneDir: string };
+	/**
+	 * Continue this agy conversation (`--conversation <id>`, balanced spec R3). The id must be valid here and again right
+	 * before argv is built; the turn succeeds only when agy reports the same id, never as a new conversation.
+	 */
+	conversation?: string;
 	/** Kill the tree this long after the task timeout (default AGY_KILL_GRACE_MS). A test seam, by argument. */
 	agyGraceMs?: number;
 	/** Where a candidate skipped by its /usage check says why (the route log, never stderr). */
@@ -540,7 +555,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		try { opts?.onRunEnd?.(); } catch { /* ignore */ }
 	};
 	try {
-		Object.assign(state, { status: "running", error: undefined, limit: undefined, endedAt: undefined, output: "" });
+		Object.assign(state, { status: "running", error: undefined, limit: undefined, agyConversation: undefined, endedAt: undefined, output: "" });
 		state.startedAt ??= nowFn();
 		state.lastEventAt = nowFn();
 		onChange();
@@ -550,6 +565,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const spawnFn = opts?.spawnFn ?? spawn;
 		// Requirement 4: a reviewer reads the repository it reviews, with the same read-only deny settings.
 		const repoRead = spec.target === "agent:reviewer";
+		// A resume names one valid conversation id, checked before the /usage probe so a bad id never spends one.
+		const conversation = opts?.conversation;
+		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy 이어 가기 거절: 잘못된 대화 id");
 		// A write turn runs only in a real clone root (no link, no file); checked before the /usage probe so a bad root never spends one.
 		const write = opts?.write;
 		let writeDir: string | undefined;
@@ -598,7 +616,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 					: `agy input copy failed: ${msg}`,
 			);
 		}
-		const args = [...inv.prefix, ...(write ? agyWriteArgs : agyArgs)(name, spec.timeoutMs)];
+		// Checked again right before argv is built (R3): only a valid id ever reaches it, as one `--conversation` pair.
+		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy 이어 가기 거절: 잘못된 대화 id");
+		const args = [...inv.prefix, ...(write ? agyWriteArgs : agyArgs)(name, spec.timeoutMs), ...(conversation !== undefined ? ["--conversation", conversation] : [])];
 		const startedAt = nowFn();
 		runStarted = true;
 		state.runStartedAt = startedAt;
@@ -630,6 +650,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		let deadlinePassed = false;
 		let stderr: string | undefined = "";
 		let lastResult: Record<string, unknown> | undefined;
+		// The conversation id of the init event, kept only when valid and the same in every init; any other id marks it unknown.
+		let initConversation: string | undefined;
+		let conversationBad = false;
 		let badLines = 0;
 		let spawnError: NodeJS.ErrnoException | undefined;
 		const deadlineTimer = setT(() => { deadlinePassed = true; }, spec.timeoutMs);
@@ -640,6 +663,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			state.lastEventAt = nowFn();
 			if (ev?.event === "result" && ev.result && typeof ev.result === "object") {
 				lastResult = ev.result as Record<string, unknown>;
+				return;
+			}
+			if (ev?.event === "init") {
+				const id = ev.conversation_id;
+				if (validAgyConversationId(id) && (initConversation === undefined || initConversation === id)) initConversation = id;
+				else conversationBad = true;
 				return;
 			}
 			const step = ev?.event === "step_update" ? ev.step_update : undefined;
@@ -703,6 +732,13 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (result) u.turns += Math.max(1, num(result.num_turns));
 		u.genMs = (u.genMs ?? 0) + num(result?.duration_seconds) * 1000;
 		state.endedAt = nowFn();
+		// The turn's conversation: the init id, when valid, never contradicted and the same as the result's (when it names one).
+		const resultConversation = result?.conversation_id;
+		const seenConversation =
+			!conversationBad && initConversation !== undefined && (resultConversation === undefined || resultConversation === initConversation) ? initConversation : undefined;
+		// A resume counts only when agy reports the very conversation it was asked to continue.
+		const conversationMismatch = conversation !== undefined && seenConversation !== conversation;
+		if (seenConversation !== undefined && !conversationMismatch) state.agyConversation = seenConversation;
 		if (killedBy === "abort") {
 			Object.assign(state, { status: "cancelled", error: "aborted" });
 			if (!state.output) state.output = "(no output)";
@@ -718,7 +754,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		// A write turn counts only with SUCCESS, no denied action, no denial notice and readable stderr; its partial edits stay
 		// unadopted. It only blocks success here: timeout, missing agy and limit errors keep their own classification below.
 		const writeDenied = !!write && (result?.status !== "SUCCESS" || (actions !== undefined && !(Array.isArray(actions) && actions.length === 0)) || denied.length > 0 || stderr === undefined);
-		if (success && !writeDenied) {
+		if (success && !writeDenied && !conversationMismatch) {
 			let report = response;
 			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
 			state.output = redactText(cap(report));
@@ -728,21 +764,25 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			onChange();
 			return state;
 		}
+		const missingConversation = conversation !== undefined && result?.status !== "SUCCESS" && /\bconversation\b[^\n]*\bnot found\b/i.test(String(result?.error ?? ""));
 		let error: string;
 		if (killedBy === "timeout" || (deadlinePassed && result?.status !== "SUCCESS")) error = `timed out after ${timeoutText(spec.timeoutMs)}`;
 		else if (spawnError?.code === "ENOENT") error = AGY_NOT_FOUND;
 		else if (changeLine) error = changeLine;
 		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
+		else if (missingConversation)
+			error = `${AGY_RESUME_FAILED}: CLI가 대화 ${conversation}를 거절함 (${String(result.error)})`;
 		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
 		else if (writeDenied) error = "성공 또는 권한 승인을 확인할 수 없음";
+		else if (conversationMismatch) error = `${AGY_RESUME_FAILED}: 같은 대화(${conversation})로 이어졌는지 확인할 수 없음`;
 		else error = "agy finished without a text answer";
-		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out")) error = `agy 쓰기 거절: ${error}`;
+		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy 쓰기 거절: ${error}`;
 		const excerpt = stderrExcerpt(stderr);
 		if (error !== AGY_NOT_FOUND && excerpt) error += `\nstderr: ${excerpt.slice(-1000)}`;
 		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });
 		const agyLimit =
 			// A SUCCESS write turn denied by its tools is a refusal, never a usage limit read from its stderr.
-			killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
+			!missingConversation && killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
 				? (limitKind(typeof result?.error === "string" ? result.error : undefined) ?? (state.usage.toolCalls === 0 ? limitKind(excerpt) : undefined))
 				: undefined;
 		Object.assign(state, { status: "error", error: redactText(error), ...(agyLimit ? { limit: agyLimit } : {}) });
