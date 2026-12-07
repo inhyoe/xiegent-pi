@@ -319,14 +319,17 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 			i++;
 			continue;
 		}
-		const parsed = parseYamlScalar(valPart);
+		// Indented continuation lines fold into one line with a single space, like a YAML plain scalar
+		// (2026-12-07: a two-line title dropped a whole ingest batch). A quoted value followed by more text still fails below.
+		let raw = valPart;
+		i++;
+		while (i < fmLines.length && /^[ \t]+\S/.test(fmLines[i])) {
+			raw = `${raw.trim()} ${fmLines[i].trim()}`;
+			i++;
+		}
+		const parsed = parseYamlScalar(raw);
 		if (!parsed.ok) return { ok: false, error: `${key} ${parsed.error}` };
 		fields[key] = parsed.value;
-		i++;
-		// Reject indented continuation lines on scalar fields (would hide a newline in title/summary).
-		if (i < fmLines.length && /^[ \t]+\S/.test(fmLines[i])) {
-			return { ok: false, error: `${key} must be a single line` };
-		}
 	}
 	return { ok: true, data: { fields, body } };
 }

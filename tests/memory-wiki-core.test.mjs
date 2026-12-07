@@ -454,6 +454,29 @@ test("sources: a one-line value is one source, an unindented block list is a lis
 	assert.match(broken.error, /invalid sources list/);
 });
 
+// 2026-12-07 wiki-log: `title must be a single line` dropped whole ingest batches. Indented continuations fold with one space.
+test("frontmatter: indented continuation lines of title/summary fold into one line value", () => {
+	const tail = "type: topic\nupdated: 2026-12-06\nsources:\n  - session:s1.jsonl\ntrust: session\n---\n## 요약\n핵심 요약\n\n## 내용\n본문 (session:s1.jsonl)\n";
+	const check = (head, eol = "\n") => validateWikiPage("wiki/topics/a.md", `---\n${head}${tail}`.replace(/\n/g, eol), { hasRawInRun: false });
+	const two = check("title: Pi-Bolt extension\n  load order\nsummary: S\n");
+	assert.equal(two.ok, true, JSON.stringify(two));
+	assert.equal(two.page.frontmatter.title, "Pi-Bolt extension load order");
+	const many = check("title: A\n   B\n\t C  \nsummary: S\n");
+	assert.equal(many.page.frontmatter.title, "A B C");
+	const crlf = check("title: A\n  B\nsummary: S\n", "\r\n");
+	assert.equal(crlf.page.frontmatter.title, "A B");
+	const keyLike = check("title: A\n  type: topic\nsummary: S\n");
+	assert.equal(keyLike.page.frontmatter.title, "A type: topic");
+	const next = check("title: A\nsummary: S\n  T\n");
+	assert.equal(next.page.frontmatter.title, "A");
+	assert.equal(next.page.frontmatter.summary, "S T");
+	const quotedMulti = check('title: "A\n  B"\nsummary: S\n');
+	assert.equal(quotedMulti.page.frontmatter.title, "A B");
+	const quotedTrail = check('title: "A"\n  B\nsummary: S\n');
+	assert.equal(quotedTrail.ok, false);
+	assert.equal(two.page.frontmatter.title.includes("\n"), false);
+});
+
 // ---------------------------------------------------------------- T26
 test("T26: forged ingest line inside failure reason stays one sanitized line; big-2 stays pending; parser ignores malformed lines", async () => {
 	const { home, cwd } = freshEnv();
