@@ -24,25 +24,25 @@ const MARK = (kind: string) => `[${MARK_NAME}:${kind}]`;
 function redactPrivateKeys(text: string, bump: () => void): string {
 	const BEGIN = "-----BEGIN ";
 	const END = "-----END ";
-	const TAIL = "PRIVATE KEY-----";
+	// Anchored at each marker: the uppercase/space run cannot cross the next marker's dashes.
+	const tail = /[A-Z ]*PRIVATE KEY-----/y;
 	let out = "";
 	let at = 0; // copied up to here
 	let scan = 0;
 	for (;;) {
 		const b = text.indexOf(BEGIN, scan);
 		if (b < 0) break;
-		const headEnd = text.indexOf(TAIL, b + BEGIN.length);
-		if (headEnd < 0) break;
-		const between = text.slice(b + BEGIN.length, headEnd);
-		if (!/^[A-Z ]*$/.test(between)) { scan = b + BEGIN.length; continue; }
-		const e = text.indexOf(END, headEnd + TAIL.length);
+		scan = b + BEGIN.length;
+		tail.lastIndex = scan;
+		if (!tail.test(text)) continue;
+		const e = text.indexOf(END, tail.lastIndex);
 		if (e < 0) break; // no END anywhere later: no later BEGIN can match either
-		const endTail = text.indexOf(TAIL, e + END.length);
-		if (endTail < 0) break;
-		if (!/^[A-Z ]*$/.test(text.slice(e + END.length, endTail))) { scan = e + END.length; continue; }
+		scan = e + END.length;
+		tail.lastIndex = scan;
+		if (!tail.test(text)) continue;
 		out += text.slice(at, b) + MARK("private-key");
 		bump();
-		at = endTail + TAIL.length;
+		at = tail.lastIndex;
 		scan = at;
 	}
 	return out === "" && at === 0 ? text : out + text.slice(at);
