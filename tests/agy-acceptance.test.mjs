@@ -99,7 +99,7 @@ test("2-2 skip-worktree: a changed file git is told to ignore is still seen by t
 	git(s.clone, "update-index", "--skip-worktree", "src/b.ts");
 	const before = await snap(s);
 	write(s.clone, "src/b.ts", "export const b = 99;\n");
-	assert.equal(git(s.clone, "status", "--porcelain").trim(), "", "control: git itself reports nothing");
+	assert.equal(git(s.clone, "--no-optional-locks", "status", "--porcelain").trim(), "", "control: git itself reports nothing");
 	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
 	assert.equal(r.ok, false);
 	assert.deepEqual(r.paths, ["src/b.ts"]);
@@ -114,6 +114,9 @@ test("2-2 a git that fails, times out or prints garbage is a check failure, neve
 			throw Object.assign(new Error("killed"), { name: "TimeoutError" });
 		},
 		garbage: async (cwd, args) => (args[0] === "status" ? "not nul terminated" : real(cwd, args)),
+		badXY: async (cwd, args) => (args[0] === "status" ? "ZZ src/a.ts\0" : real(cwd, args)),
+		badSegment: async (cwd, args) => (args[0] === "diff" ? "src/../a.ts\0" : real(cwd, args)),
+		emptyName: async (cwd, args) => (args[0] === "diff" ? "\0" : real(cwd, args)),
 		otherHead: async (cwd, args) => (args[0] === "rev-parse" ? "0".repeat(40) : real(cwd, args)),
 	};
 	for (const [name, runGit] of Object.entries(cases)) {
@@ -147,6 +150,11 @@ test("2-3 a new link in the work tree stops it; a new .codegraph/ is disposable 
 	write(t.clone, ".codegraph/index.db", "changed");
 	const tr = await checkAfterAgy(tb, { files: ["src/a.ts"], allowNewCodegraph: true });
 	assert.equal(tr.reason, "changes outside files", "an existing (tracked) index is never exempt");
+	git(t.clone, "update-index", "--skip-worktree", ".codegraph/index.db");
+	fs.rmSync(path.join(t.clone, ".codegraph"), { recursive: true });
+	const sparse = await snap(t);
+	write(t.clone, ".codegraph/index.db", "new content in a tracked path");
+	assert.deepEqual((await checkAfterAgy(sparse, { files: ["src/a.ts"], allowNewCodegraph: true })).paths, [".codegraph/index.db"]);
 });
 
 test("paths: whole segments only, folder entries end with /, invalid entries are refused, case folds only where the file system does", async () => {
@@ -170,5 +178,86 @@ test("paths: whole segments only, folder entries end with /, invalid entries are
 	assert.equal((await checkAfterAgy(before, { files: ["../source/src/a.ts"] })).reason, "invalid files entry");
 	assert.equal((await checkAfterAgy(before, { files: [] })).reason, "no files");
 	if (process.platform === "linux") assert.equal(before.foldCase, false, "Linux keeps case");
-	if (process.platform === "win32") assert.equal(before.foldCase, true, "NTFS folds case");
+	if (process.platform === "win32") assert.equal(before.foldCase, fs.existsSync(path.join(s.clone, ".GIT")), "measure the clone directory, not its volume default");
+});
+
+test("snapshot: prepared ignored/untracked files are the baseline, not new child changes", async () => {
+	const s = setup();
+	write(s.clone, "before.log", "baseline");
+	write(s.clone, "scratch", "before");
+	const before = await snap(s);
+	write(s.clone, "src/a.ts", "new");
+	assert.deepEqual(await checkAfterAgy(before, { files: ["src/a.ts"] }), { ok: true, changed: ["src/a.ts"], disposable: [] });
+	write(s.clone, "before.log", "changed");
+	assert.deepEqual((await checkAfterAgy(before, { files: ["src/a.ts"] })).paths, ["before.log"]);
+});
+
+test("metadata: an empty directory is a change before git is invoked", async () => {
+	const s = setup();
+	const before = await snap(s);
+	fs.mkdirSync(path.join(s.clone, ".git", "empty"));
+	let calls = 0;
+	const r = await checkAfterAgy(before, { files: ["src/"], runGit: async () => (calls++, "") });
+	assert.equal(calls, 0);
+	assert.deepEqual(r, { ok: false, reason: "git metadata changed", paths: [".git/empty"] });
+});
+
+test("work tree: empty directories count, and a regular .codegraph file is not an index directory", async () => {
+	const s = setup();
+	const before = await snap(s);
+	fs.mkdirSync(path.join(s.clone, "empty"));
+	write(s.clone, ".codegraph", "not a directory");
+	assert.deepEqual((await checkAfterAgy(before, { files: ["src/"], allowNewCodegraph: true })).paths, [".codegraph", "empty"]);
+});
+
+test("paths: filesystem aliases and links cannot expand the write scope", async () => {
+	const s = setup();
+	const before = await snap(s);
+	write(s.clone, "src/a.ts", "new");
+	const differentCase = await checkAfterAgy(before, { files: ["SRC/A.TS"] });
+	assert.equal(differentCase.ok, process.platform !== "linux" && fs.existsSync(path.join(s.clone, "SRC", "A.TS")));
+	const spellings = before.foldCase ? ["SRC/A.TS", "src/a.ts"] : ["src/a.ts", "src/a.ts"];
+	assert.match((await checkAfterAgy(before, { files: spellings })).reason, /alias collision/);
+	fs.linkSync(path.join(s.source, "README.md"), path.join(s.clone, "alias"));
+	assert.match((await checkAfterAgy(before, { files: ["src/", "alias"] })).reason, /multiply linked/);
+	fs.unlinkSync(path.join(s.clone, "alias"));
+	fs.symlinkSync(s.source, path.join(s.clone, "outside"), process.platform === "win32" ? "junction" : "dir");
+	await assert.rejects(snap(s), /external link/);
+});
+
+test("snapshot: clone config includes are not frozen by hashing .git/config alone", async () => {
+	const s = setup();
+	git(s.clone, "config", "--local", "include.path", "../settings");
+	await assert.rejects(snap(s), /external git configuration/);
+});
+
+test("metadata: keep a linked source worktree bound to its original common directory", async () => {
+	const s = setup();
+	const linked = path.join(s.root, "linked");
+	git(s.source, "worktree", "add", "-q", "--detach", linked);
+	const before = await snap(s, { sourceRepo: linked });
+	assert.equal(before.sourceGitDir, fs.realpathSync.native(path.join(s.source, ".git")));
+	fs.appendFileSync(path.join(linked, ".git"), "\n");
+	let calls = 0;
+	const r = await checkAfterAgy(before, { files: ["src/"], runGit: async () => (calls++, "") });
+	assert.equal(r.reason, "source git directory pointer changed");
+	assert.equal(calls, 0);
+});
+
+test("paths: spaces and LF stay in one git record; Linux preserves backslashes and case", async () => {
+	const s = setup();
+	const before = await snap(s);
+	const name = process.platform === "win32" ? "a b.ts" : "a b\nc.ts";
+	write(s.clone, name, "x");
+	assert.deepEqual(await checkAfterAgy(before, { files: [name] }), { ok: true, changed: [name], disposable: [] });
+	if (process.platform === "linux") {
+		write(s.clone, "src\\a.ts", "distinct");
+		write(s.clone, "SRC/a.ts", "distinct");
+		assert.deepEqual((await checkAfterAgy(before, { files: [name, "src/a.ts"] })).paths, ["SRC/a.ts", "src\\a.ts"]);
+		const hook = path.join(s.clone, ".git", "hooks", "sample");
+		fs.writeFileSync(hook, "sample", { mode: 0o600 });
+		const next = await snap(s);
+		fs.chmodSync(hook, 0o700);
+		assert.deepEqual((await checkAfterAgy(next, { files: [name] })).paths, [".git/hooks/sample"]);
+	}
 });
