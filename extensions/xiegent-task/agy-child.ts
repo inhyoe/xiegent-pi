@@ -33,6 +33,7 @@ import {
 	type ChildState,
 	type RunChildOpts,
 	MAX_ITEMS_KEPT,
+	OUTPUT_CAP,
 	appendStderr,
 	cap,
 	emptyToolTiming,
@@ -69,13 +70,25 @@ export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 �
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
 /**
- * True when the first non-blank line is a verdict the auto-review parser (parseReviewVerdict in auto-review.ts) accepts:
- * PASS or FAIL, bare or in bold, with spaces or tabs around. That parser stays the judge of a verdict; this only tells a
- * review from progress notes. It is not imported here: auto-review.ts reaches this file through child-run.ts.
+ * True when the first line passes the first-line rule of the auto-review parser (parseReviewVerdict in auto-review.ts):
+ * blank lines are only spaces or tabs ended by LF or CRLF, the line ends at LF, CRLF, U+2028 or U+2029 (a lone CR fails),
+ * and it is exactly PASS, FAIL, **PASS** or **FAIL** with spaces or tabs around. It is a copy, not an import: auto-review.ts
+ * reaches this file through child-run.ts, and a dynamic import of a .ts file depends on the extension loader.
+ * tests/agy-reviewer-verdict.test.mjs checks that both agree.
  */
 export function hasVerdictLine(text: string): boolean {
-	const first = text.split(/\r\n|\n|\r|\u2028|\u2029/).find((l) => l.trim() !== "");
-	return first !== undefined && VERDICT_LINES.has(first.replace(/^[ \t]+|[ \t]+$/g, ""));
+	let i = 0;
+	for (;;) {
+		let j = i;
+		while (j < text.length && (text[j] === " " || text[j] === "\t")) j++;
+		if (text[j] === "\n") { i = j + 1; continue; }
+		if (text[j] === "\r" && text[j + 1] === "\n") { i = j + 2; continue; }
+		break;
+	}
+	let end = i;
+	while (end < text.length && !"\r\n\u2028\u2029".includes(text[end])) end++;
+	if (text[end] === "\r" && text[end + 1] !== "\n") return false;
+	return VERDICT_LINES.has(text.slice(i, end).replace(/^[ \t]+|[ \t]+$/g, ""));
 }
 const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
 /** Error prefix when a secret or credential file is blocked from copying into an agy child's folder. */
@@ -668,10 +681,11 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		let initConversation: string | undefined;
 		let conversationBad = false;
 		let badLines = 0;
-		// Each agent_response step's text (its text_delta pieces in arrival order) and the last step that finished.
-		// result.response joins every step, progress notes included, so a review's verdict line is never first there.
-		const answers = new Map<number, string>();
-		let lastAnswer: number | undefined;
+		const review = !write && REVIEW_TARGETS.has(spec.target);
+		const answers = review ? new Map<number, string>() : undefined;
+		let sawResponse = false;
+		let collectionOverflow = false;
+		let lastAnswer: string | undefined;
 		let spawnError: NodeJS.ErrnoException | undefined;
 		const deadlineTimer = setT(() => { deadlinePassed = true; }, spec.timeoutMs);
 		const killTimer = setT(() => { if (proc.exitCode === null) { killedBy ??= "timeout"; killTree(); } }, spec.timeoutMs + (opts?.agyGraceMs ?? AGY_KILL_GRACE_MS));
@@ -690,9 +704,20 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 				return;
 			}
 			const step = ev?.event === "step_update" ? ev.step_update : undefined;
-			if (step?.step_type === "agent_response" && typeof step.step_index === "number") {
-				if (typeof step.text_delta === "string") answers.set(step.step_index, (answers.get(step.step_index) ?? "") + step.text_delta);
-				if (step.state === "DONE") lastAnswer = step.step_index;
+			if (answers && step?.step_type === "agent_response") {
+				sawResponse = true;
+				if ((step.conversation_id !== undefined && step.conversation_id !== (conversation ?? initConversation)) || !Number.isSafeInteger(step.step_index)) return;
+				const index = step.step_index;
+				if (collectionOverflow) return;
+				if (!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) { collectionOverflow = true; answers.clear(); return; }
+				const prev = answers.get(index) ?? "";
+				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
+				const room = OUTPUT_CAP - prev.length;
+				// Attach a non-whitespace marker directly at the cut: never invent a verdict-line terminator.
+				const text = room < 0 ? prev : prev + delta.slice(0, room) + (delta.length > room ? "[truncated]" : "");
+				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); }
+				else if (step.state === "ERROR") answers.delete(index);
+				else answers.set(index, text);
 				return;
 			}
 			if (!step || step.step_type !== "tool" || step.state !== "DONE") return;
@@ -774,19 +799,22 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const success = result?.status === "SUCCESS" && response.trim() !== "" && killedBy === undefined && !changeLine;
 		// A read-only reviewer answers with its last finished agent_response (agy's response also holds its progress notes),
 		// and one with no PASS/FAIL first line there is no review: it fails so the retrier moves to the next reviewer.
-		const review = !write && REVIEW_TARGETS.has(spec.target);
-		const lastText = lastAnswer !== undefined ? answers.get(lastAnswer)?.trim() : undefined;
-		const answer = review && lastText ? lastText : response;
-		const noVerdict = review && success && !hasVerdictLine(answer);
+		const answer = review && sawResponse ? (collectionOverflow ? "" : lastAnswer ?? "") : response;
 		const denied = softDenyNotices(stderr);
 		const actions = result?.denied_actions;
 		// A write turn counts only with SUCCESS, no denied action, no denial notice and readable stderr; its partial edits stay
 		// unadopted. It only blocks success here: timeout, missing agy and limit errors keep their own classification below.
 		const writeDenied = !!write && (result?.status !== "SUCCESS" || (actions !== undefined && !(Array.isArray(actions) && actions.length === 0)) || denied.length > 0 || stderr === undefined);
-		if (success && !writeDenied && !conversationMismatch && !noVerdict) {
+		let noVerdict = false;
+		let output = "";
+		if (success && !writeDenied && !conversationMismatch) {
 			let report = answer;
 			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
-			state.output = redactText(cap(report));
+			output = redactText(cap(report));
+			noVerdict = review && (!hasVerdictLine(answer) || (output !== answer && !hasVerdictLine(output)));
+		}
+		if (success && !writeDenied && !conversationMismatch && !noVerdict) {
+			state.output = output;
 			state.items.push({ type: "text", text: state.output });
 			if (state.items.length > MAX_ITEMS_KEPT) state.items.splice(0, state.items.length - MAX_ITEMS_KEPT);
 			state.status = "completed";

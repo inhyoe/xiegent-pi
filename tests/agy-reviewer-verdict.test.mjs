@@ -13,15 +13,20 @@ import { test } from "node:test";
 import { AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
 import { createChildState, createSlots } from "../extensions/xiegent-task/child-run.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
+import { parseReviewVerdict } from "../extensions/xiegent-task/auto-review.ts";
 import { tmpDir } from "./tmp.mjs";
 import { usageStart, USAGE_END } from "./fake-agy-usage.mjs";
+
+// Sibling test files check os.tmpdir() for leaked agy folders; keep this process's runs private.
+const privateTmp = tmpDir("xg-verdict-");
+for (const key of ["TEMP", "TMP", "TMPDIR"]) process.env[key] = privateTmp;
 
 const MEMO_1 = "math.js와 math.test.js를 읽고 git diff를 확인합니다.\n";
 const MEMO_2 = "math.js에서 add가 a - b를 반환하는 것을 확인했습니다. 이제 git diff와 math.test.js 실행 결과를 확인합니다.\n";
 const VERDICT = "FAIL\n\n- `math.js:2`: add가 `return a - b;`라 덧셈 기준을 어긴다.\n";
 
 /** A fake agy that plays `answers` as agent_response steps (each split in two deltas) around denied tool steps. */
-function fakeAgy(answers, { response } = {}) {
+function fakeAgy(answers, { response, steps = [] } = {}) {
 	const dir = tmpDir("xg-agy-verdict-");
 	const bin = path.join(dir, "fake-agy.mjs");
 	fs.writeFileSync(
@@ -48,6 +53,7 @@ process.stdin.on("end", () => {
 			step({ state: "ERROR", step_type: "tool", tool_name: "run_command" });
 		}
 	}
+	for (const extra of ${JSON.stringify(steps)}) step({ step_type: "agent_response", ...extra });
 	out({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: RESPONSE, duration_seconds: 2, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } } });
 });
 ${USAGE_END}
@@ -131,7 +137,31 @@ test("the next reviewer takes a review agy ended without a verdict (retrier, as 
 	assert.ok(st.items.some((i) => i.type === "text" && i.text.includes(AGY_NO_VERDICT)), "the switch says why");
 });
 
+test("an empty DONE or an unfinished-only stream cannot reuse an earlier verdict", async () => {
+	for (const bin of [fakeAgy(["PASS\n", ""]), fakeAgy([], { response: "PASS", steps: [{ state: "ACTIVE", text_delta: "PASS" }] })]) {
+		const st = await run(bin);
+		assert.equal(st.status, "error");
+		assert.equal(st.error, AGY_NO_VERDICT);
+	}
+});
+
+test("completion order wins over step index; foreign-conversation deltas cannot decide the review", async () => {
+	const st = await run(fakeAgy([], { response: "progress\nPASS", steps: [
+		{ state: "ACTIVE", step_index: 3, text_delta: "FA" },
+		{ state: "DONE", step_index: 4, text_delta: "PASS" },
+		{ state: "DONE", step_index: 3, text_delta: "IL\nreason" },
+		{ state: "DONE", step_index: 3, conversation_id: "c2", text_delta: "PASS" },
+	] }));
+	assert.equal(st.status, "completed", st.error);
+	assert.equal(st.output, "FAIL\nreason");
+});
+
 test("hasVerdictLine accepts what the auto-review parser accepts on the first line, nothing looser", () => {
-	for (const ok of ["PASS", "FAIL\nx", "**PASS**", "  \t**FAIL**\t ", "\n\nPASS\r\nwhy"]) assert.equal(hasVerdictLine(ok), true, JSON.stringify(ok));
-	for (const bad of ["", "pass", "PASS.", "PASS: ok", "**PASS", "Verdict: FAIL", "확인합니다.\nPASS", "> PASS"]) assert.equal(hasVerdictLine(bad), false, JSON.stringify(bad));
+	const ok = ["PASS", "FAIL\nx", "**PASS**", "  \t**FAIL**\t ", "\n\nPASS\r\nwhy", " \t\r\n FAIL \u2028x", "PASS\u2029x", "FAIL\r\n\r\nmath.js:2"];
+	const bad = ["", "pass", "PASS.", "PASS: ok", "**PASS", "Verdict: FAIL", "확인합니다.\nPASS", "> PASS", "PASS\rbody", "\u2028FAIL", "\u00a0\nPASS",
+		"\f\nPASS", "\r\rPASS", " \rPASS", "\u200bPASS", "PASS\u200b", "\x1b[1mPASS\x1b[0m", "**PASS**!", "***PASS***", "PASS PASS"];
+	for (const s of ok) assert.equal(hasVerdictLine(s), true, JSON.stringify(s));
+	for (const s of bad) assert.equal(hasVerdictLine(s), false, JSON.stringify(s));
+	// The copy agrees with the parser the auto-review loop uses, on every case above.
+	for (const s of [...ok, ...bad]) assert.equal(hasVerdictLine(s), parseReviewVerdict(s) !== "invalid", `differs from parseReviewVerdict on ${JSON.stringify(s)}`);
 });
