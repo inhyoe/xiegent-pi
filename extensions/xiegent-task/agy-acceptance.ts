@@ -483,5 +483,119 @@ export async function checkAfterAgy(
 	}
 	const outside = [...changed].filter((p) => !pathAllowed(p, files, false)).sort();
 	if (outside.length) return { ok: false, reason: "changes outside files", paths: outside };
-	return { ok: true, changed: [...changed].sort(), disposable: disposable.sort() };
+	const result = { ok: true as const, changed: [...changed].sort(), disposable: disposable.sort() };
+	checkedWork.set(snap, { result, work });
+	return result;
+}
+
+// ---------------------------------------------------------------- Step 4: adoption (W4b)
+
+/** The work tree a passed check saw, per snapshot: adoption commits exactly this, never a later state. */
+const checkedWork = new WeakMap<AgySnapshot, { result: CheckResult & { ok: true }; work: Tree }>();
+
+export type AdoptResult =
+	| { ok: true; changed: false }
+	| { ok: true; changed: true; ref: string; oid: string; paths: string[] }
+	| { ok: false; reason: string; paths?: string[] };
+
+/** A task id usable as the last segment of `refs/xiegent/agy/<id>` (git check-ref-format, plus no leading `-`). */
+export function validAgyTaskId(id: unknown): id is string {
+	return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..") && !id.endsWith(".") && !/\.lock$/i.test(id);
+}
+
+const ADOPT_IDENTITY = ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+
+/**
+ * Step 4: after a passed checkAfterAgy on the same snapshot, the host commits exactly the checked changes on the pinned
+ * base inside the clone and fetches that commit into the source as `refs/xiegent/agy/<taskId>` (never a live branch;
+ * an existing ref only fast-forwards). Refuses when the check failed or was not this snapshot's, when the clone's git
+ * metadata or any checked path changed since the check, or when the commit is not exactly base + the checked paths with
+ * the work tree's content. Every git runs through `runGit` (controlled: no hooks, no parent GIT_*, no global config).
+ */
+export async function adoptAgyChanges(
+	snap: AgySnapshot,
+	check: CheckResult,
+	opts: { taskId: string; message?: string; runGit?: RunGit },
+): Promise<AdoptResult> {
+	const runGit = opts.runGit ?? runControlledGit;
+	if (!check.ok) return { ok: false, reason: `check failed: ${check.reason}`, ...(check.paths ? { paths: check.paths } : {}) };
+	if (!validAgyTaskId(opts.taskId)) return { ok: false, reason: "invalid task id" };
+	const seen = checkedWork.get(snap);
+	if (!seen || seen.result !== check) return { ok: false, reason: "not checked: run checkAfterAgy on this snapshot first" };
+	const paths = check.changed;
+	if (paths.length === 0) return { ok: true, changed: false };
+	// Host file API before any git: the clone's metadata and every checked path are as the check left them.
+	try {
+		const gitNow = diffTrees(snap.git, walkTree(snap.gitDir));
+		if (gitNow.length) return { ok: false, reason: "git metadata changed after the check", paths: gitNow.map((p) => `.git/${p}`) };
+		const moved = paths.filter((p) => {
+			const abs = path.join(snap.cloneDir, ...p.split("/"));
+			const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+			const was = seen.work.get(p);
+			if (!st) return was !== undefined;
+			try {
+				return !same(was, entryOf(abs, st));
+			} catch {
+				return true;
+			}
+		});
+		if (moved.length) return { ok: false, reason: "work tree changed after the check", paths: moved };
+	} catch (e) {
+		return { ok: false, reason: `adoption check failed: ${(e as Error).message.split("\n")[0]}` };
+	}
+	const ref = `refs/xiegent/agy/${opts.taskId}`;
+	const specDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-agy-adopt-"));
+	try {
+		const specFile = path.join(specDir, "paths");
+		fs.writeFileSync(specFile, paths.map((p) => `${p}\0`).join(""));
+		let oid: string;
+		try {
+			await runGit(snap.cloneDir, ["read-tree", snap.baseOid]);
+			await runGit(snap.cloneDir, ["--literal-pathspecs", "add", "-f", "-A", `--pathspec-from-file=${specFile}`, "--pathspec-file-nul"]);
+			await runGit(snap.cloneDir, [...ADOPT_IDENTITY, "commit", "-q", "--no-verify", "-m", opts.message?.trim() || `agy: ${opts.taskId}`]);
+			oid = stripEol(await runGit(snap.cloneDir, ["rev-parse", "--verify", "HEAD^{commit}"]));
+			if (!OID.test(oid)) return { ok: false, reason: "unreadable commit OID" };
+			if (stripEol(await runGit(snap.cloneDir, ["rev-list", "--parents", "-n", "1", oid])) !== `${oid} ${snap.baseOid}`) {
+				return { ok: false, reason: "commit parent is not the pinned base" };
+			}
+			const inCommit = nameList(await runGit(snap.cloneDir, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", snap.baseOid, oid, "--"])).sort();
+			if (inCommit.join("\0") !== paths.join("\0")) return { ok: false, reason: "commit paths differ from the checked changes", paths: inCommit };
+			const stale = nameList(await runGit(snap.cloneDir, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", oid, "--"]));
+			if (stale.length) return { ok: false, reason: "commit content differs from the checked work tree", paths: stale };
+		} catch (e) {
+			return { ok: false, reason: `commit failed: ${(e as Error).message.split("\n")[0]}` };
+		}
+		try {
+			// HEAD, not the bare OID: a server may refuse an unadvertised want. Without `+` an existing ref only fast-forwards.
+			await runGit(snap.sourceGitDir, ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", snap.cloneDir, `HEAD:${ref}`]);
+		} catch (e) {
+			return { ok: false, reason: `fetch into the source refused: ${(e as Error).message.split("\n").find((l) => /rejected|fatal|error/i.test(l)) ?? (e as Error).name}` };
+		}
+		const fetched = stripEol(await runGit(snap.sourceGitDir, ["rev-parse", "--verify", `${ref}^{commit}`]).catch(() => ""));
+		if (fetched !== oid) return { ok: false, reason: "the source ref does not hold the adopted commit", paths: [ref] };
+		return { ok: true, changed: true, ref, oid, paths };
+	} finally {
+		try {
+			fs.rmSync(specDir, { recursive: true, force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+/** The lines the task result reports for an adoption (Korean, like the other task report lines). */
+export function agyAdoptionReport(r: AdoptResult, cleanupCommand?: string): string {
+	const lines: string[] = [];
+	if (!r.ok) {
+		lines.push(`agy 변경 인수 0건: ${r.reason}`);
+		if (r.paths?.length) lines.push(`관련 경로: ${r.paths.join(", ")}`);
+	} else if (!r.changed) {
+		lines.push("agy 변경 없음: 인수할 커밋이 없다.");
+	} else {
+		lines.push(`agy 변경 인수: ${r.ref} = ${r.oid}`);
+		lines.push(`변경 파일: ${r.paths.join(", ")}`);
+		lines.push("라이브 브랜치는 그대로다. 리드가 이 ref를 검토해 병합한다.");
+	}
+	if (cleanupCommand) lines.push(`격리 사본 정리: ${cleanupCommand}`);
+	return lines.join("\n");
 }

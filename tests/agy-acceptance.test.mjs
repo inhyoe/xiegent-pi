@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { checkAfterAgy, normalizeFilesEntry, pathAllowed, snapshotForAgy } from "../extensions/xiegent-task/agy-acceptance.ts";
+import { adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, pathAllowed, snapshotForAgy } from "../extensions/xiegent-task/agy-acceptance.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const git = (cwd, ...a) =>
@@ -385,4 +385,120 @@ test("paths: spaces and LF stay in one git record; Linux preserves backslashes a
 		fs.chmodSync(hook, 0o700);
 		assert.deepEqual((await checkAfterAgy(next, { files: [name] })).paths, [".git/hooks/sample"]);
 	}
+});
+
+// ---------------------------------------------------------------- W4b: adoption (Requirement 2 step 4)
+
+const REF = (id) => `refs/xiegent/agy/${id}`;
+const refOid = (repo, id) => {
+	try {
+		return git(repo, "rev-parse", "--verify", "--quiet", REF(id)).trim();
+	} catch {
+		return undefined;
+	}
+};
+
+/** Snapshot, let `change` play the child, check with `files`; returns what adoption needs. */
+async function childRun(s, files, change, extra = {}) {
+	const before = await snap(s);
+	change();
+	const check = await checkAfterAgy(before, { files, ...extra });
+	return { before, check };
+}
+
+test("W4b-1 an allowed change becomes one host commit on the pinned base, fetched to refs/xiegent/agy/<task>; the source's branch and files stay put", async () => {
+	const s = setup();
+	const sourceHead = git(s.source, "rev-parse", "HEAD").trim();
+	const { before, check } = await childRun(s, ["src/a.ts", "notes/"], () => {
+		write(s.clone, "src/a.ts", "export const a = 2;\n");
+		write(s.clone, "notes/new.md", "new\n");
+	});
+	assert.equal(check.ok, true, JSON.stringify(check));
+	const r = await adoptAgyChanges(before, check, { taskId: "t7", message: "agy: t7" });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.changed, true);
+	assert.equal(r.ref, REF("t7"));
+	assert.deepEqual(r.paths, ["notes/new.md", "src/a.ts"]);
+	assert.equal(refOid(s.source, "t7"), r.oid, "the source holds the adopted commit under the task ref");
+	assert.equal(git(s.source, "rev-list", "--parents", "-n", "1", r.oid).trim(), `${r.oid} ${before.baseOid}`, "one parent: the pinned base");
+	assert.equal(git(s.source, "show", `${r.oid}:src/a.ts`), "export const a = 2;\n");
+	assert.equal(git(s.source, "rev-parse", "HEAD").trim(), sourceHead, "the live branch never moves");
+	assert.equal(fs.readFileSync(path.join(s.source, "src", "a.ts"), "utf8"), "export const a = 1;\n", "the source's files are untouched");
+	const report = agyAdoptionReport(r, "rm -rf -- '/x'");
+	assert.match(report, new RegExp(`${REF("t7")} = ${r.oid}`));
+	assert.match(report, /src\/a\.ts/);
+	assert.match(report, /rm -rf -- '\/x'/);
+});
+
+test("W4b-2 nothing changed is reported as no change and creates no ref", async () => {
+	const s = setup();
+	const { before, check } = await childRun(s, ["src/a.ts"], () => {});
+	const r = await adoptAgyChanges(before, check, { taskId: "t8", message: "agy: t8" });
+	assert.deepEqual({ ok: r.ok, changed: r.changed }, { ok: true, changed: false });
+	assert.equal(refOid(s.source, "t8"), undefined);
+	assert.match(agyAdoptionReport(r), /변경 없음/);
+});
+
+test("W4b-3 a deletion and an ignored file named in `files` are part of the commit exactly as checked", async () => {
+	const s = setup();
+	const { before, check } = await childRun(s, ["src/b.ts", "debug.log"], () => {
+		fs.rmSync(path.join(s.clone, "src", "b.ts"));
+		write(s.clone, "debug.log", "trace\n");
+	});
+	const r = await adoptAgyChanges(before, check, { taskId: "t9", message: "agy: t9" });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.deepEqual(r.paths, ["debug.log", "src/b.ts"]);
+	assert.equal(git(s.source, "diff", "--name-status", "--no-renames", before.baseOid, r.oid).trim().split(/\r?\n/).sort().join("|"), "A\tdebug.log|D\tsrc/b.ts");
+});
+
+test("W4b-4 adoption refuses: a failed check, a check it never saw, a work tree changed after the check, a bad task id", async () => {
+	const s = setup();
+	const { before, check } = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "x\n"));
+	assert.equal((await adoptAgyChanges(before, { ok: false, reason: "changes outside files" }, { taskId: "t1", message: "m" })).ok, false);
+	const other = await snap(setup());
+	assert.match((await adoptAgyChanges(other, check, { taskId: "t1", message: "m" })).reason, /not checked/);
+	for (const bad of ["", "../x", "a.lock", "a..b", "-x", "a/b", "a b", "ok."]) {
+		assert.match((await adoptAgyChanges(before, check, { taskId: bad, message: "m" })).reason, /invalid task id/, bad);
+	}
+	write(s.clone, "src/a.ts", "changed again after the check\n");
+	const late = await adoptAgyChanges(before, check, { taskId: "t1", message: "m" });
+	assert.equal(late.ok, false);
+	assert.match(late.reason, /changed after the check/);
+	assert.equal(refOid(s.source, "t1"), undefined, "nothing reaches the source");
+	assert.match(agyAdoptionReport(late, "rm -rf -- '/x'"), /인수 0건.*changed after the check/s);
+});
+
+test("W4b-5 a second round builds on the first adopted commit and fast-forwards the same ref; an unrelated commit never overwrites it", async () => {
+	const s = setup();
+	const one = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "round 1\n"));
+	const r1 = await adoptAgyChanges(one.before, one.check, { taskId: "t5", message: "agy: t5 round 1" });
+	assert.equal(r1.ok, true, JSON.stringify(r1));
+	const two = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "round 2\n"));
+	assert.equal(two.before.baseOid, r1.oid, "the next round's base is the previous host commit");
+	const r2 = await adoptAgyChanges(two.before, two.check, { taskId: "t5", message: "agy: t5 round 2" });
+	assert.equal(r2.ok, true, JSON.stringify(r2));
+	assert.equal(refOid(s.source, "t5"), r2.oid);
+
+	const o = setup();
+	const a = await childRun(o, ["src/a.ts"], () => write(o.clone, "src/a.ts", "first\n"));
+	const ra = await adoptAgyChanges(a.before, a.check, { taskId: "t6", message: "m" });
+	git(o.clone, "checkout", "-q", "--detach", a.before.baseOid);
+	const b = await childRun(o, ["src/a.ts"], () => write(o.clone, "src/a.ts", "unrelated\n"));
+	const rb = await adoptAgyChanges(b.before, b.check, { taskId: "t6", message: "m" });
+	assert.equal(rb.ok, false, "not a fast-forward of the task ref");
+	assert.match(rb.reason, /fetch/);
+	assert.equal(refOid(o.source, "t6"), ra.oid, "the earlier adoption stays");
+});
+
+test("W4b-6 the source's hooks never run during adoption (reference-transaction, post-commit)", { skip: process.platform === "win32" ? false : false }, async () => {
+	const s = setup();
+	const marker = path.join(s.root, "hook-ran");
+	const script = `#!/bin/sh\necho ran >> '${marker.replace(/\\/g, "/")}'\n`;
+	for (const h of ["reference-transaction", "post-commit", "pre-commit"]) {
+		fs.writeFileSync(path.join(s.source, ".git", "hooks", h), script, { mode: 0o755 });
+	}
+	const { before, check } = await childRun(s, ["src/a.ts"], () => write(s.clone, "src/a.ts", "x\n"));
+	const r = await adoptAgyChanges(before, check, { taskId: "t10", message: "m" });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(fs.existsSync(marker), false, "no hook ran");
 });
