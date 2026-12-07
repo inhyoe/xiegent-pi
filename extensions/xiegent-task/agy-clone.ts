@@ -28,10 +28,19 @@ const verifiedFile = (dir: string): string => path.join(path.dirname(dir), `.${p
 // Caller holds the task lock in the checked, host-controlled parent. Do not follow a link at the record itself.
 function readVerified(dir: string): string {
 	const file = verifiedFile(dir);
-	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	const st = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
 	if (!st) return "";
-	if (!st.isFile() || st.nlink !== 1) throw new Error("verification record is not a private file");
-	return fs.readFileSync(file, "utf8").trim();
+	if (!st.isFile() || st.nlink !== 1n) throw new Error("verification record is not a private file");
+	const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+	try {
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || fst.dev !== st.dev || fst.ino !== st.ino) {
+			throw new Error("verification record is not a private file");
+		}
+		return fs.readFileSync(fd, "utf8").trim();
+	} finally {
+		fs.closeSync(fd);
+	}
 }
 const verifier = (dir: string): Verified => ({
 	recordVerified() {
