@@ -294,6 +294,47 @@ test("R4-7 source surface: config.worktree, a linked worktree's pointers and a s
 	assert.deepEqual((await checkAfterAgy(wb, { files: ["src/a.ts"] })).paths, ["worktrees/linked/config.worktree"], "an existing worktree's config is held");
 });
 
+test("R5-1 a source worktree or modules folder turned into a link is a metadata failure, not a removed worktree", async () => {
+	for (const rel of ["worktrees/linked", "worktrees", "modules"]) {
+		const s = setup();
+		const gitDir = path.join(s.source, ".git");
+		git(s.source, "worktree", "add", "-q", "--detach", path.join(s.root, "linked"));
+		write(gitDir, "modules/sub/HEAD", "ref: refs/heads/main\n");
+		const before = await snap(s);
+		const outside = path.join(s.root, `outside-${rel.replace(/\//g, "-")}`);
+		fs.cpSync(path.join(gitDir, rel), outside, { recursive: true });
+		fs.rmSync(path.join(gitDir, rel), { recursive: true, force: true });
+		fs.symlinkSync(outside, path.join(gitDir, rel), process.platform === "win32" ? "junction" : "dir");
+		let calls = 0;
+		const r = await checkAfterAgy(before, { files: ["src/a.ts"], runGit: async () => (calls++, "") });
+		assert.equal(r.ok, false, rel);
+		assert.match(r.reason, /^metadata check failed: not a real git directory/, rel);
+		assert.equal(calls, 0, rel);
+	}
+});
+
+test("R5-2 on a case-folding file system, renaming a source worktree by case only is a change of that worktree", { skip: process.platform === "linux" }, async () => {
+	const s = setup();
+	const gitDir = path.join(s.source, ".git");
+	git(s.source, "worktree", "add", "-q", "--detach", path.join(s.root, "linked"));
+	const before = await snap(s);
+	fs.renameSync(path.join(gitDir, "worktrees", "linked"), path.join(gitDir, "worktrees", "LINKED"));
+	write(gitDir, "worktrees/LINKED/config.worktree", "[core]\n\thooksPath = x\n");
+	const r = await checkAfterAgy(before, { files: ["src/a.ts"] });
+	assert.equal(r.reason, "source git config or hooks changed");
+	assert.ok(r.paths.includes("worktrees/LINKED/config.worktree"), String(r.paths));
+});
+
+test("R5-3 a nested repository the child creates in the work tree (sub/.git) is refused before git runs", async () => {
+	const s = setup();
+	const before = await snap(s);
+	write(s.clone, "sub/.git/config", "[filter \"x\"]\n\tclean = evil\n");
+	let calls = 0;
+	const r = await checkAfterAgy(before, { files: ["sub/"], runGit: async () => (calls++, "") });
+	assert.match(r.reason, /^work tree check failed: invalid or embedded repository path/);
+	assert.equal(calls, 0);
+});
+
 test("R4-3 a Kelvin sign (U+212A) in `files` never stands for the ASCII k the child wrote", async () => {
 	assert.equal("\u212A".toLowerCase(), "k", "control: plain lower-casing would fold it");
 	const s = setup();

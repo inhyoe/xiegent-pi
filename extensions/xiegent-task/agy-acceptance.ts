@@ -162,7 +162,13 @@ function checkLinkTargets(root: string, t: Tree): void {
 	}
 }
 
-const isRealDir = (p: string): boolean => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+/** False when absent; true for a real directory; throws for anything else (a link or a file where git reads a folder). */
+const isRealDir = (p: string): boolean => {
+	const st = fs.lstatSync(p, { throwIfNoEntry: false });
+	if (!st) return false;
+	if (!st.isDirectory()) throw new Error(`not a real git directory: ${p}`);
+	return true;
+};
 
 /**
  * The executable surface of the source git directory: SOURCE_SURFACES, the pointers and config of every linked worktree
@@ -206,11 +212,26 @@ export function sourceSurface(gitDir: string): Tree {
 	return tree;
 }
 
-/** Changed source-surface paths, leaving out linked worktrees that exist in only one of the two snapshots. */
-function sourceChanges(before: Tree, after: Tree): string[] {
+/**
+ * Changed source-surface paths, leaving out linked worktrees that exist in only one of the two snapshots. On a file system
+ * that folds case, a worktree name is compared folded, so renaming `linked` to `LINKED` is a change, not an add and remove.
+ */
+function sourceChanges(before: Tree, after: Tree, foldCase: boolean): string[] {
+	const names = (t: Tree): Set<string> => {
+		const out = new Set<string>();
+		for (const p of t.keys()) {
+			const m = /^worktrees\/([^/]+)$/.exec(p);
+			if (m) out.add(foldCase ? m[1].toUpperCase() : m[1]);
+		}
+		return out;
+	};
+	const was = names(before), now = names(after);
 	const transient = (p: string): boolean => {
 		const m = /^worktrees\/([^/]+)(?:\/|$)/.exec(p);
-		return !!m && before.has(`worktrees/${m[1]}`) !== after.has(`worktrees/${m[1]}`);
+		if (!m) return false;
+		const k = foldCase ? m[1].toUpperCase() : m[1];
+		if (was.has(k) && now.has(k) && !(before.has(`worktrees/${m[1]}`) && after.has(`worktrees/${m[1]}`))) return false;
+		return was.has(k) !== now.has(k);
 	};
 	return diffTrees(before, after).filter((p) => !transient(p));
 }
@@ -407,7 +428,7 @@ export async function checkAfterAgy(
 		if (gitChanged.length) return { ok: false, reason: "git metadata changed", paths: gitChanged.map((p) => `.git/${p}`) };
 		checkLinkTargets(snap.gitDir, git);
 		const source = sourceSurface(snap.sourceGitDir);
-		const sourceChanged = sourceChanges(snap.source, source);
+		const sourceChanged = sourceChanges(snap.source, source, process.platform !== "linux");
 		if (sourceChanged.length) return { ok: false, reason: "source git config or hooks changed", paths: sourceChanged };
 		checkLinkTargets(snap.sourceGitDir, source);
 	} catch (e) {
