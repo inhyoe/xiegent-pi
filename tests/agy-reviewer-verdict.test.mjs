@@ -10,8 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
-import { createChildState, createSlots } from "../extensions/xiegent-task/child-run.ts";
+import { AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
+import { createChildState, createSlots, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { parseReviewVerdict } from "../extensions/xiegent-task/auto-review.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -26,7 +26,7 @@ const MEMO_2 = "math.js에서 add가 a - b를 반환하는 것을 확인했습�
 const VERDICT = "FAIL\n\n- `math.js:2`: add가 `return a - b;`라 덧셈 기준을 어긴다.\n";
 
 /** A fake agy that plays `answers` as agent_response steps (each split in two deltas) around denied tool steps. */
-function fakeAgy(answers, { response, steps = [] } = {}) {
+function fakeAgy(answers, { response, steps = [], noInit = false, stderr = "" } = {}) {
 	const dir = tmpDir("xg-agy-verdict-");
 	const bin = path.join(dir, "fake-agy.mjs");
 	fs.writeFileSync(
@@ -34,10 +34,13 @@ function fakeAgy(answers, { response, steps = [] } = {}) {
 		`const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const ANSWERS = ${JSON.stringify(answers)};
 const RESPONSE = ${JSON.stringify(response ?? answers.join(""))};
+const NO_INIT = ${JSON.stringify(noInit)};
+const STDERR = ${JSON.stringify(stderr)};
 ${usageStart(path.join(dir, "usage.json"))}
 process.stdin.resume();
 process.stdin.on("end", () => {
-	out({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["read_file"], permission_mode: "request-review" } });
+	if (!NO_INIT) out({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["read_file"], permission_mode: "request-review" } });
+	if (STDERR) process.stderr.write(STDERR);
 	let i = 1;
 	const step = (o) => out({ event: "step_update", step_update: { conversation_id: "c1", step_index: i, ...o } });
 	step({ state: "DONE", step_type: "user_input" });
@@ -154,6 +157,51 @@ test("completion order wins over step index; foreign-conversation deltas cannot 
 	] }));
 	assert.equal(st.status, "completed", st.error);
 	assert.equal(st.output, "FAIL\nreason");
+});
+
+test("steps the run cannot own do not count: another conversation's or index-less steps fall back to result.response", async () => {
+	const st = await run(fakeAgy([], { response: "PASS\nok", steps: [
+		{ state: "DONE", step_index: 3, conversation_id: "c2", text_delta: "FAIL" },
+		{ state: "DONE", step_index: "x", text_delta: "FAIL" },
+	] }));
+	assert.equal(st.status, "completed", st.error);
+	assert.equal(st.output, "PASS\nok");
+});
+
+test("a stream without an init event still uses its own last answer; a null conversation id is not another conversation", async () => {
+	const noInit = await run(fakeAgy([MEMO_1, VERDICT], { noInit: true }));
+	assert.equal(noInit.status, "completed", noInit.error);
+	assert.ok(noInit.output.startsWith("FAIL\n"), noInit.output);
+	const nullId = await run(fakeAgy([], { response: "progress\nFAIL", steps: [{ state: "DONE", step_index: 5, conversation_id: null, text_delta: "PASS\nok" }] }));
+	assert.equal(nullId.status, "completed", nullId.error);
+	assert.equal(nullId.output, "PASS\nok");
+});
+
+test("a repeated empty DONE of a finished step keeps its answer", async () => {
+	const st = await run(fakeAgy([VERDICT], { steps: [{ state: "DONE", step_index: 2, text_delta: "" }] }));
+	assert.equal(st.status, "completed", st.error);
+	assert.ok(st.output.startsWith("FAIL\n"), st.output);
+});
+
+test("no verdict keeps the denied-action list in the output the lead sees", async () => {
+	const notice = "Tool run_command was denied: approval is required in headless mode.";
+	const st = await run(fakeAgy([MEMO_1], { stderr: `${notice}\n` }));
+	assert.equal(st.status, "error");
+	assert.equal(st.error.split("\n")[0], AGY_NO_VERDICT, "the stderr excerpt follows on the next line, as for every agy error");
+	assert.ok(st.output.includes(`${AGY_DENIED_HEADING}:\n${notice}`), st.output);
+});
+
+test("a long review keeps its verdict line, and a secret across the cap is masked whole before the cut", async () => {
+	const token = `github_pat_${"A".repeat(40)}`;
+	const head = "PASS\n";
+	// The cap cuts the token 25 characters in: "github_pat_" and 14 of its letters, fewer than the 20 the mask needs.
+	// A space before the token: the mask needs a word boundary there, as in real text.
+	const fill = "x".repeat(OUTPUT_CAP - head.length - 26);
+	const st = await run(fakeAgy([`${head}${fill} ${token}\n${"y".repeat(20_000)}`]));
+	assert.equal(st.status, "completed", st.error);
+	assert.ok(st.output.startsWith("PASS\n"), st.output.slice(0, 40));
+	assert.match(st.output, /\[truncated: output exceeded/);
+	assert.ok(!st.output.includes("github_pat_A"), "no unmasked part of the token");
 });
 
 test("hasVerdictLine accepts what the auto-review parser accepts on the first line, nothing looser", () => {

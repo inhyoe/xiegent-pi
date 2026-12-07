@@ -69,6 +69,9 @@ export const AGY_DENIED_HEADING = "읽기 전용이라 거절된 동작";
 export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 줄이 PASS/FAIL이 아님";
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
+const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
+/** Raw text kept per answer beyond OUTPUT_CAP, so a secret across the cap is still whole when the report is redacted. */
+const ANSWER_SLACK = 8 * 1024;
 /**
  * True when the first line passes the first-line rule of the auto-review parser (parseReviewVerdict in auto-review.ts):
  * blank lines are only spaces or tabs ended by LF or CRLF, the line ends at LF, CRLF, U+2028 or U+2029 (a lone CR fails),
@@ -90,7 +93,6 @@ export function hasVerdictLine(text: string): boolean {
 	if (text[end] === "\r" && text[end + 1] !== "\n") return false;
 	return VERDICT_LINES.has(text.slice(i, end).replace(/^[ \t]+|[ \t]+$/g, ""));
 }
-const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
 /** Error prefix when a secret or credential file is blocked from copying into an agy child's folder. */
 export const AGY_SECRET_INPUT_BLOCKED = "agy 자식에 비밀이나 자격 증명 파일을 넘길 수 없음";
 /** Error prefix when a requested input file does not exist. */
@@ -705,16 +707,20 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			}
 			const step = ev?.event === "step_update" ? ev.step_update : undefined;
 			if (answers && step?.step_type === "agent_response") {
+				// A step of another conversation (when this run knows its own) or without a usable index is not this answer, and
+				// does not count as one: with no step of its own the report falls back to result.response.
+				const own = conversation ?? initConversation;
+				if ((own !== undefined && step.conversation_id != null && step.conversation_id !== own) || !Number.isSafeInteger(step.step_index)) return;
 				sawResponse = true;
-				if ((step.conversation_id !== undefined && step.conversation_id !== (conversation ?? initConversation)) || !Number.isSafeInteger(step.step_index)) return;
 				const index = step.step_index;
 				if (collectionOverflow) return;
+				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
+				// A repeated empty DONE of a step that already finished leaves the answer it gave.
+				if (step.state === "DONE" && !answers.has(index) && delta === "") return;
 				if (!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) { collectionOverflow = true; answers.clear(); return; }
 				const prev = answers.get(index) ?? "";
-				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
-				const room = OUTPUT_CAP - prev.length;
-				// Attach a non-whitespace marker directly at the cut: never invent a verdict-line terminator.
-				const text = room < 0 ? prev : prev + delta.slice(0, room) + (delta.length > room ? "[truncated]" : "");
+				// Raw text up to the cap and some slack: the report is redacted whole first, then capped (cap keeps the head).
+				const text = prev.length >= OUTPUT_CAP + ANSWER_SLACK ? prev : prev + delta.slice(0, OUTPUT_CAP + ANSWER_SLACK - prev.length);
 				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); }
 				else if (step.state === "ERROR") answers.delete(index);
 				else answers.set(index, text);
@@ -810,7 +816,8 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (success && !writeDenied && !conversationMismatch) {
 			let report = answer;
 			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
-			output = redactText(cap(report));
+			// Redact the whole report before capping it, so a secret across the cut is masked as a whole.
+			output = review ? cap(redactText(report)) : redactText(cap(report));
 			noVerdict = review && (!hasVerdictLine(answer) || (output !== answer && !hasVerdictLine(output)));
 		}
 		if (success && !writeDenied && !conversationMismatch && !noVerdict) {
@@ -834,7 +841,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		else if (conversationMismatch) error = `${AGY_RESUME_FAILED}: 같은 대화(${conversation})로 이어졌는지 확인할 수 없음`;
 		else if (noVerdict) {
 			error = AGY_NO_VERDICT;
-			state.output = redactText(cap(answer));
+			state.output = output;
 		}
 		else error = "agy finished without a text answer";
 		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy 쓰기 거절: ${error}`;

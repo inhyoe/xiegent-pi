@@ -72,7 +72,8 @@ fs.writeFileSync(
 		"const at = (flag) => { const i = argv.indexOf(flag); return i < 0 ? null : argv[i + 1]; };",
 		`fs.appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ model: at("--model") }) + "\\n");`,
 		'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["view_file"], permission_mode: "request-review" } }) + "\\n");',
-		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
+		// A reviewer's answer opens with its verdict: agy reviews without one fail over to the next reviewer (agy-child.ts).
+		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "PASS\\nfake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
 		USAGE_END,
 		"",
 	].join("\n"),
