@@ -360,7 +360,7 @@
       "kind": "same",
       "pi": "extensions/shared/redact.ts",
       "agy": "core/shared/redact.ts",
-      "sha256": "d002da43a43d4da518461b69e769b25ed5cda13d6f14a0d271b9e8d5fe3ef2c2"
+      "sha256": "a1296705b54d5dcc0f0b6073bd5fa594e88c0313a6c896b36221838529965755"
     },
     {
       "id": "core-shared-secret-scan",

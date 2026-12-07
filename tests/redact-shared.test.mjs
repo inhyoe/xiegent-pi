@@ -51,6 +51,38 @@ for (const [label, input, secret, kind] of cases) {
 	});
 }
 
+const [header, , footer] = pem.split("\n");
+const lowerHeader = header.replace("BEGIN ", "BEGIN rsa ");
+const badEnd = `${header}\n${footer.replace("END ", "END A1 ")}\n${footer}`;
+const maskedKey = mark("private-key");
+for (const [label, input, expected, count] of [
+	["BEGIN without END", `${header}\nbody`, `${header}\nbody`, 0],
+	["END without BEGIN", footer, footer, 0],
+	["lowercase header then a key", lowerHeader + pem, lowerHeader + maskedKey, 1],
+	["two keys", `${pem} and ${pem}`, `${maskedKey} and ${maskedKey}`, 2],
+	["nested BEGIN", `${header}\n${pem}\n${footer}`, `${maskedKey}\n${footer}`, 1],
+	["invalid END then a valid END", badEnd, badEnd, 0],
+	["key after an invalid END", `${badEnd}\n${pem}`, `${badEnd}\n${maskedKey}`, 1],
+	["CRLF", pem.replaceAll("\n", "\r\n"), maskedKey, 1],
+	["empty input", "", "", 0],
+]) {
+	test(`redact private keys: ${label}`, () => {
+		assert.deepEqual(redact(input), { text: expected, count });
+	});
+}
+
+test("redact handles 1 MiB of invalid BEGIN candidates before one tail", (t) => {
+	const line = "-----BEGIN " + "x\n";
+	const tail = "PRIVA" + "TE KEY-----";
+	const input = "".padEnd(1024 * 1024 - tail.length, line) + tail;
+	const start = performance.now();
+	const result = redact(input);
+	const ms = performance.now() - start;
+	t.diagnostic(`1 MiB: ${ms.toFixed(1)} ms`);
+	assert.deepEqual(result, { text: input, count: 0 });
+	assert.ok(ms < 300, `expected under 300 ms, took ${ms.toFixed(1)} ms`);
+});
+
 test("Scenario 12-4: redact masks a Context7-shaped key but leaves a short look-alike", () => {
 	const out = redactText(`key ${ctx7Key} ok`);
 	assert.equal(out.includes(ctx7Key), false, "Context7 key survived masking");
