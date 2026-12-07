@@ -25,7 +25,21 @@ function gitDigest(dir: string): string {
 	return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
 const verifiedFile = (dir: string): string => path.join(path.dirname(dir), `.${path.basename(dir)}.git-verified`);
-const verifier = (dir: string): Verified => ({ recordVerified() { fs.writeFileSync(verifiedFile(dir), `${gitDigest(dir)}\n`, { mode: 0o600 }); } });
+// Caller holds the task lock in the checked, host-controlled parent. Do not follow a link at the record itself.
+function readVerified(dir: string): string {
+	const file = verifiedFile(dir);
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return "";
+	if (!st.isFile() || st.nlink !== 1) throw new Error("verification record is not a private file");
+	return fs.readFileSync(file, "utf8").trim();
+}
+const verifier = (dir: string): Verified => ({
+	recordVerified() {
+		const file = verifiedFile(dir), contents = `${gitDigest(dir)}\n`;
+		fs.rmSync(file, { force: true });
+		fs.writeFileSync(file, contents, { flag: "wx", mode: 0o600 });
+	},
+});
 
 function checkTaskId(id: string) {
 	if (typeof id !== "string" || !/^[a-z\d][a-z\d._-]*$/i.test(id) || id.includes("..") || id.endsWith(".") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(id)) {
@@ -160,7 +174,7 @@ export async function reopenAgyClone({ source, headOid, taskId, root = defaultRo
 			const dir = path.resolve(root, repoId, taskId);
 			if (!fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error("no clone of this task to continue");
 			checkDirectory(dir);
-			const recorded = fs.existsSync(verifiedFile(dir)) ? fs.readFileSync(verifiedFile(dir), "utf8").trim() : "";
+			const recorded = readVerified(dir);
 			if (!recorded || recorded !== gitDigest(dir)) throw new Error("clone git metadata changed since the last verified round");
 			const safe = await detachNodeModulesLink(dir);
 			if (!safe.ok) throw new Error(safe.reason);

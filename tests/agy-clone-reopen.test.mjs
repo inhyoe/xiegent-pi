@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.ts";
 import { resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
 import { runAgyWriteTask } from "../extensions/xiegent-task/agy-write-task.ts";
-import { detachNodeModulesLink } from "../extensions/xiegent-task/agy-clone.ts";
+import { detachNodeModulesLink, prepareAgyClone } from "../extensions/xiegent-task/agy-clone.ts";
 import { createChildState } from "../extensions/xiegent-task/child-run.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
@@ -98,6 +98,10 @@ for (const [name, arrange, reason] of [
 		fs.writeFileSync(path.join(cloneDir, "a.txt"), "local edit\n");
 		return { headOid: h1 };
 	}, /clone git metadata changed since the last verified round/]),
+	["a linked verification record", async (f, cloneDir, h1) => {
+		fs.linkSync(path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`), path.join(path.dirname(f.root), "alias"));
+		return { headOid: h1 };
+	}, /verification record is not a private file/],
 	["a bad head", async () => ({ headOid: "HEAD" }), /이어 갈 기준 커밋이 잘못됨/],
 ]) {
 	test(`reopen refused without a spawn: ${name}`, async () => {
@@ -165,6 +169,22 @@ test("a failed turn that left .git as it was does not block the next round", asy
 	const next = await f.run({ continueFrom: { headOid: h1 } });
 	assert.equal(next.status, "completed", next.error);
 	assert.equal(git(f.source, "show", `${refOf(f.source, f.taskId)}:a.txt`), "two");
+});
+
+test("recordVerified replaces the record without writing through an existing link", async () => {
+	const { source, root, taskId, head } = fixture();
+	const clone = await prepareAgyClone({ source, root, taskId, baseOid: head });
+	assert.ok(clone.ok, clone.reason);
+	try {
+		const other = path.join(path.dirname(root), "other.txt");
+		const record = path.join(path.dirname(clone.dir), `.${taskId}.git-verified`);
+		fs.writeFileSync(other, "unchanged\n");
+		fs.linkSync(other, record);
+		clone.recordVerified();
+		assert.equal(fs.readFileSync(other, "utf8"), "unchanged\n");
+		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
+		assert.equal(fs.lstatSync(record).nlink, 1);
+	} finally { clone.release(); }
 });
 
 test("a recording callback failure does not undo the adopted result", async () => {
