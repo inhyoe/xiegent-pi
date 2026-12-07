@@ -555,7 +555,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		try { opts?.onRunEnd?.(); } catch { /* ignore */ }
 	};
 	try {
-		Object.assign(state, { status: "running", error: undefined, limit: undefined, endedAt: undefined, output: "" });
+		Object.assign(state, { status: "running", error: undefined, limit: undefined, agyConversation: undefined, endedAt: undefined, output: "" });
 		state.startedAt ??= nowFn();
 		state.lastEventAt = nowFn();
 		onChange();
@@ -764,12 +764,13 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			onChange();
 			return state;
 		}
+		const missingConversation = conversation !== undefined && result?.status !== "SUCCESS" && /\bconversation\b[^\n]*\bnot found\b/i.test(String(result?.error ?? ""));
 		let error: string;
 		if (killedBy === "timeout" || (deadlinePassed && result?.status !== "SUCCESS")) error = `timed out after ${timeoutText(spec.timeoutMs)}`;
 		else if (spawnError?.code === "ENOENT") error = AGY_NOT_FOUND;
 		else if (changeLine) error = changeLine;
 		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
-		else if (conversation !== undefined && result.status !== "SUCCESS" && /\bconversation\b[^\n]*\bnot found\b/i.test(String(result.error ?? "")))
+		else if (missingConversation)
 			error = `${AGY_RESUME_FAILED}: CLI가 대화 ${conversation}를 거절함 (${String(result.error)})`;
 		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
 		else if (writeDenied) error = "성공 또는 권한 승인을 확인할 수 없음";
@@ -781,7 +782,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });
 		const agyLimit =
 			// A SUCCESS write turn denied by its tools is a refusal, never a usage limit read from its stderr.
-			killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
+			!missingConversation && killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
 				? (limitKind(typeof result?.error === "string" ? result.error : undefined) ?? (state.usage.toolCalls === 0 ? limitKind(excerpt) : undefined))
 				: undefined;
 		Object.assign(state, { status: "error", error: redactText(error), ...(agyLimit ? { limit: agyLimit } : {}) });
