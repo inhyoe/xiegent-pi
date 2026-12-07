@@ -16,7 +16,7 @@ import { redactText } from "../shared/redact.ts";
 import { type RunGit, adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, runControlledGit, snapshotForAgy, validAgyTaskId } from "./agy-acceptance.ts";
 import { type AgyRunOpts, resolveAgyBin, runAgyChild } from "./agy-child.ts";
 import { type AgyWriteDeps, agyWriteDecision } from "./agy-write-policy.ts";
-import { prepareAgyClone } from "./agy-clone.ts";
+import { prepareAgyClone, reopenAgyClone } from "./agy-clone.ts";
 import type { ChildSpec, ChildState } from "./child-run.ts";
 
 export interface AgyWriteTarget {
@@ -24,8 +24,16 @@ export interface AgyWriteTarget {
 	source: string;
 	/** The task's `files`: the only paths a change may touch. */
 	files: readonly string[];
-	/** Unique per write attempt (a clone is never reused): the clone folder and `refs/xiegent/agy/<taskId>`. */
+	/** The clone folder and `refs/xiegent/agy/<taskId>`: a fresh id makes a new clone; with `continueFrom` it names the clone to reopen. */
 	taskId: string;
+	/**
+	 * Continue the task's own clone (balanced spec R3: the next round of its conversation, under the same lock and clone):
+	 * `headOid` is the host's last adopted commit (or the pinned base when nothing was adopted) and becomes this round's base.
+	 * The clone must still be at it with a clean work tree; nothing is copied into a new clone instead.
+	 */
+	continueFrom?: { headOid: string };
+	/** Called once after a successful round with the clone's new head: the base of the next round. */
+	onResult?: (r: { taskId: string; headOid: string }) => void;
 	/** Clone management root; prepareAgyClone's default (~/.xiegent/agy-clones) when missing. */
 	root?: string;
 	runGit?: RunGit;
@@ -70,13 +78,21 @@ export async function runAgyWriteTask(
 	}, writePolicy?.list);
 	if (decision.reason) return fail(`agy 쓰기 준비 실패: ${decision.reason}`);
 	let baseOid: string;
-	try {
-		baseOid = (await runGit(target.source, ["rev-parse", "--verify", "HEAD^{commit}"])).trim().toLowerCase();
-	} catch (e) {
-		return fail(`agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함 (${firstLine(e)})`);
+	if (target.continueFrom) {
+		// The next round's base is the host's own record, never the clone's or the source's current HEAD.
+		baseOid = String(target.continueFrom.headOid ?? "").toLowerCase();
+		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 이어 갈 기준 커밋이 잘못됨");
+	} else {
+		try {
+			baseOid = (await runGit(target.source, ["rev-parse", "--verify", "HEAD^{commit}"])).trim().toLowerCase();
+		} catch (e) {
+			return fail(`agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함 (${firstLine(e)})`);
+		}
+		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함");
 	}
-	if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함");
-	const clone = await prepareAgyClone({ source: target.source, baseOid, taskId: target.taskId, ...(target.root ? { root: target.root } : {}) });
+	const where = { source: target.source, taskId: target.taskId, ...(target.root ? { root: target.root } : {}) };
+	const reopened = target.continueFrom ? await reopenAgyClone({ ...where, headOid: baseOid, runGit }) : undefined;
+	const clone = reopened ?? await prepareAgyClone({ ...where, baseOid });
 	if (!clone.ok) {
 		return fail(clone.reason === "busy" ? `agy 쓰기 거절: 같은 task의 클론이 사용 중 (${target.taskId})` : `agy 쓰기 준비 실패: ${clone.reason}`);
 	}
@@ -84,7 +100,7 @@ export async function runAgyWriteTask(
 	try {
 		let snap: Awaited<ReturnType<typeof snapshotForAgy>>;
 		try {
-			snap = await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.source, runGit });
+			snap = reopened?.ok ? reopened.snapshot : await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.source, runGit });
 		} catch (e) {
 			return fail(`agy 쓰기 준비 실패: 스냅샷 (${firstLine(e)})`, cleanup);
 		}
@@ -112,6 +128,9 @@ export async function runAgyWriteTask(
 		Object.assign(state, turn, { endedAt: nowFn() });
 		state.output = redactText(`${turn.output}\n\n${report}`);
 		state.items.push({ type: "text", text: redactText(report) });
+		try {
+			await target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
+		} catch { /* a recording callback cannot undo a published ref */ }
 		notify();
 		return state;
 	} catch (e) {

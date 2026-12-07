@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { type AgySnapshot, type RunGit, runControlledGit, snapshotForAgy } from "./agy-acceptance.ts";
 
 const exec = promisify(execFile);
 const defaultRoot = () => path.join(os.homedir(), ".xiegent", "agy-clones");
@@ -115,6 +116,48 @@ export async function detachNodeModulesLink(dir: string): Promise<{ ok: true } |
 		const expected = [dir, gitDir, gitDir, path.join(gitDir, "index")];
 		if (layout.length !== expected.length || expected.some((p, i) => path.relative(p, layout[i]))) throw new Error("external git layout");
 		return { ok: true };
+	} catch (err) { return failure(err); }
+}
+
+/**
+ * The same task's clone again, for the next round of its conversation (balanced spec R3: "R2의 같은 배타 락 아래 같은
+ * 클론"). Takes the task lock first, then accepts only the existing clone folder of this source and task: a real folder with
+ * its own `.git` (detachNodeModulesLink's checks), HEAD exactly `headOid` (the host's last adopted commit, or the pinned base
+ * when nothing was adopted) and a clean work tree, so the next round starts from a verified base and never from leftovers.
+ * It never makes a new clone. Caller holds release() through adoption.
+ */
+export async function reopenAgyClone({ source, headOid, taskId, root = defaultRoot(), runGit = runControlledGit }: {
+	source: string; headOid: string; taskId: string; root?: string; runGit?: RunGit;
+}): Promise<(Lock & { dir: string; cleanupCommand: string; snapshot: AgySnapshot }) | Failure> {
+	try {
+		checkTaskId(taskId);
+		if (typeof headOid !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(headOid)) throw new Error("invalid headOid");
+		source = fs.realpathSync.native(source);
+		const common = fs.realpathSync.native(await git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+		const repoId = createHash("sha256").update(common).digest("hex").slice(0, 16);
+		const lock = await acquireCloneLock({ root, repoId, taskId });
+		if (!lock.ok) return lock;
+		try {
+			const dir = path.resolve(root, repoId, taskId);
+			if (!fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error("no clone of this task to continue");
+			const safe = await detachNodeModulesLink(dir);
+			if (!safe.ok) throw new Error(safe.reason);
+			// The snapshot checks local git configuration before running status, and includes ignored files.
+			const snapshot = await snapshotForAgy({ cloneDir: dir, sourceRepo: source, runGit });
+			if (snapshot.baseOid !== headOid.toLowerCase()) throw new Error("clone HEAD is not the last adopted commit");
+			// This host never sets skip-worktree or assume-unchanged. Such entries hide work-tree edits from status.
+			const entries = (await runGit(dir, ["ls-files", "-v", "-z"])).split("\0");
+			if (entries.pop() !== "") throw new Error("unreadable clone index");
+			if (snapshot.gitPaths.size || entries.some(e => !e.startsWith("H ")) ||
+				// The snapshot ignores submodules; a staged gitlink deletion no longer appears in ls-files.
+				await runGit(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])) {
+				throw new Error("clone has changes that were not adopted");
+			}
+			return { ...lock, dir, snapshot, cleanupCommand: `rm -rf -- '${dir.replaceAll("'", "'\\''")}'` };
+		} catch (err) {
+			lock.release();
+			throw err;
+		}
 	} catch (err) { return failure(err); }
 }
 
