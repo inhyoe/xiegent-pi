@@ -41,17 +41,23 @@ export function agyTableIdOf(models: unknown, ids: readonly string[], ref: strin
 }
 
 /** Native realpath of the nearest existing ancestor with the rest appended: a new file's folder decides where it is. */
-function realish(p: string): string {
+function realish(p: string): string | undefined {
 	const rest: string[] = [];
 	for (let cur = p; ; ) {
 		try {
-			return path.join(fs.realpathSync.native(cur), ...rest);
+			if (fs.lstatSync(cur, { throwIfNoEntry: false })) {
+				const real = fs.realpathSync.native(cur);
+				if (rest.length && !fs.statSync(real).isDirectory()) return undefined;
+				return path.join(real, ...rest);
+			}
 		} catch {
-			const parent = path.dirname(cur);
-			if (parent === cur) return p;
-			rest.unshift(path.basename(cur));
-			cur = parent;
+			// A dangling link, a non-directory or an unreadable ancestor is not a new file.
+			return undefined;
 		}
+		const parent = path.dirname(cur);
+		if (parent === cur) return undefined;
+		rest.unshift(path.basename(cur));
+		cur = parent;
 	}
 }
 
@@ -61,11 +67,15 @@ function realish(p: string): string {
  */
 export function repoRelativeFiles(files: readonly string[], top: string, platform: string = process.platform): string[] | undefined {
 	const out: string[] = [];
+	// `top` and each existing ancestor have native realpath spelling. win32.relative would also
+	// fold two distinct sibling directories on a case-sensitive Windows filesystem.
+	const prefix = top.endsWith(path.sep) ? top : top + path.sep;
 	for (const f of files) {
-		if (typeof f !== "string" || f === "" || f.includes("\0")) return undefined;
+		if (typeof f !== "string" || !path.isAbsolute(f) || f.includes("\0") || f.split(platform === "win32" ? /[\\/]/ : "/").includes("..")) return undefined;
 		const dir = f.endsWith("/") || (platform === "win32" && f.endsWith("\\"));
-		const rel = path.relative(top, realish(path.resolve(f)));
-		if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+		const real = realish(path.resolve(f));
+		if (!real || real === top || !real.startsWith(prefix)) return undefined;
+		const rel = real.slice(prefix.length);
 		out.push(rel.split(path.sep).join("/") + (dir ? "/" : ""));
 	}
 	return out;
