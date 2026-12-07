@@ -19,7 +19,7 @@
  * fallback once (runAgyChain); agy not found leaves the line "agy를 찾지 못함".
  */
 import { ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -109,6 +109,9 @@ const AGY_KILL_GRACE_MS = 30_000;
 const AGY_DENIED_MAX = 2000;
 /** Upper bound of the input files copied into the child's folder. */
 const AGY_INPUT_MAX_BYTES = 512 * 1024 * 1024;
+/** Upper bound of the characters of the required-read file bodies put into the prompt (write and reviewer runs); over it the run fails, nothing is cut. */
+const AGY_INLINE_READ_MAX_CHARS = 256 * 1024;
+const AGY_INLINE_CONTROL = "input has control characters";
 /** Environment variable that would redirect agy's requests (a proxy); never passed to the child (E6). */
 /**
  * Programs the installed xiegent-agy plugin's hooks start by name: node runs every hook (`node ./hooks/*.mjs`), git and
@@ -386,8 +389,14 @@ function resolveWithRealAncestors(p: string): string {
 	}
 }
 
+/** Credential-folder key: also folds case on macOS, whose default volumes ignore it (fails closed on a case-sensitive one). */
+function credPathKey(p: string, platform: string): string {
+	const c = canonicalPath(p, platform);
+	return platform === "darwin" ? c.toLowerCase() : c;
+}
+
 function isInsideAnyDir(candidate: string, dirs: readonly string[], platform: string): boolean {
-	const c = canonicalPath(candidate, platform);
+	const c = credPathKey(candidate, platform);
 	for (const d of dirs) {
 		if (c === d || c.startsWith(`${d}/`)) return true;
 	}
@@ -399,6 +408,10 @@ function safeFileName(p: string): string {
 	return sanitizeAgyText(base) || "input";
 }
 
+function oneLineInputName(base: string): string {
+	return base.replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
 function resolveAgyInputPath(raw: string, baseCwd: string, homeDirs: readonly string[]): string {
 	const s = String(raw ?? "");
 	const home = homeDirs[0] ?? os.homedir();
@@ -408,17 +421,17 @@ function resolveAgyInputPath(raw: string, baseCwd: string, homeDirs: readonly st
 }
 
 /**
- * Copies the named files into `dir` (validate secret/credential boundaries and existence first, then hash and copy).
+ * Validates the named files (secret/credential boundaries, existence, regular file, total size) without reading them.
  * Resolves relative paths against `opts.baseCwd` (never process.cwd()). Throws a one-line error with only the file
  * basename when a file is blocked or missing.
  */
-function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): AgyInput[] {
+function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string; source: string; base: string }[] {
 	const explicitList = opts.explicit ?? [];
 	if (files.length === 0 && explicitList.length === 0) return [];
 	const homeDirs = agyHomeDirs(opts.env);
 	const credDirs: string[] = [];
 	const addCred = (p: string): void => {
-		const c = canonicalPath(p, opts.platform);
+		const c = credPathKey(p, opts.platform);
 		if (c && !credDirs.includes(c)) credDirs.push(c);
 	};
 	for (const home of homeDirs) {
@@ -441,26 +454,38 @@ function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): A
 		if (seenResolved.has(key)) continue;
 		seenResolved.add(key);
 		const fileName = safeFileName(raw);
+		const displayName = oneLineInputName(fileName);
+		// A Windows data-stream spelling (`.env::$DATA`, `a.txt:s`) is not the plain name the checks below see.
+		if (opts.platform === "win32" && resolved.slice(path.parse(resolved).root.length).includes(":")) {
+			throw new Error(`input names a Windows data stream: ${displayName}`);
+		}
 		if (isSecretPath(resolved) || isInsideAnyDir(resolved, credDirs, opts.platform)) {
-			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${fileName}`);
+			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${displayName}`);
 		}
 		let real: string;
 		let st: fs.Stats;
 		try {
-			real = fs.realpathSync(resolved);
+			// The native call also expands Windows 8.3 short names, so the credential check sees the long folder name.
+			real = fs.realpathSync.native(resolved);
 			st = fs.statSync(real);
 		} catch {
 			if (!required) continue;
-			throw new Error(`${AGY_MISSING_INPUT}: ${fileName}`);
+			throw new Error(`${AGY_MISSING_INPUT}: ${displayName}`);
 		}
 		if (isSecretPath(real) || isInsideAnyDir(real, credDirs, opts.platform)) {
-			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${fileName}`);
+			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${displayName}`);
 		}
-		if (!st.isFile()) throw new Error(`input is not a regular file: ${fileName}`);
+		if (!st.isFile()) throw new Error(`input is not a regular file: ${displayName}`);
 		total += st.size;
 		if (total > AGY_INPUT_MAX_BYTES) throw new Error(`input files exceed ${AGY_INPUT_MAX_BYTES} bytes`);
 		planned.push({ real, source: resolved, base: fileName });
 	}
+	return planned;
+}
+
+/** Copies the validated named files into `dir`. */
+function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): AgyInput[] {
+	const planned = planAgyInputs(files, opts);
 	const out: AgyInput[] = [];
 	const used = new Set<string>();
 	for (const item of planned) {
@@ -472,6 +497,62 @@ function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): A
 		out.push({ name, source: item.source, sha256 });
 	}
 	return out;
+}
+
+/** UTF-16 needs a BOM; without one, read UTF-8. Do not silently discard a trailing half code unit. */
+function decodeAgyInlineInput(raw: Buffer, name: string): string {
+	const le = raw[0] === 0xff && raw[1] === 0xfe;
+	const be = raw[0] === 0xfe && raw[1] === 0xff;
+	if (le || be) {
+		if (raw.length % 2 !== 0) throw new Error(`incomplete UTF-16 input: ${name}`);
+		const bytes = raw.subarray(2);
+		return (be ? bytes.swap16() : bytes).toString("utf16le");
+	}
+	const bom = raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+	return raw.toString("utf8", bom ? 3 : 0);
+}
+
+/**
+ * The required-read files as prompt text for runs whose folder is not the files' folder (write clone, reviewer repository).
+ * Reject controls instead of joining text across a token boundary. Redact each whole body before measuring and hashing
+ * the text sent; do not truncate. Every section is fenced by a fresh random nonce.
+ */
+function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
+	const planned = planAgyInputs(files, opts);
+	if (planned.length === 0) return "";
+	const nonce = randomBytes(12).toString("hex");
+	let total = 0;
+	const sections: string[] = [];
+	// Two files with one name (two skills' SKILL.md) get their parent folder's name, then a number like the copy names; never
+	// the full local path, which the child does not need.
+	const sameName = new Map<string, number>();
+	for (const item of planned) sameName.set(item.base.toLowerCase(), (sameName.get(item.base.toLowerCase()) ?? 0) + 1);
+	const usedLabels = new Set<string>();
+	for (const item of planned) {
+		const name = oneLineInputName(item.base);
+		const wide = (sameName.get(item.base.toLowerCase()) ?? 0) > 1 ? `${oneLineInputName(safeFileName(path.dirname(item.source)))}/${name}` : name;
+		let label = wide;
+		for (let i = 2; usedLabels.has(label.toLowerCase()); i++) label = `${i}-${wide}`;
+		usedLabels.add(label.toLowerCase());
+		let raw: Buffer;
+		try {
+			raw = fs.readFileSync(item.real);
+		} catch (e) {
+			const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
+			throw new Error(`${missing ? AGY_MISSING_INPUT : "cannot read input"}: ${name}`);
+		}
+		const decoded = decodeAgyInlineInput(raw, name);
+		if (sanitizeAgyText(decoded) !== decoded) throw new Error(`${AGY_INLINE_CONTROL}: ${name}`);
+		const body = redactText(decoded);
+		total += body.length;
+		if (total > AGY_INLINE_READ_MAX_CHARS) throw new Error(`inline read files exceed ${AGY_INLINE_READ_MAX_CHARS} characters`);
+		const sha = createHash("sha256").update(body).digest("hex").slice(0, 12);
+		sections.push(`<<<XG-FILE-${nonce} name=${JSON.stringify(label)} sha256=${sha}>>>\n${body}\n<<<XG-END-${nonce}>>>`);
+	}
+	return [
+		"The required-read paths of this task are outside your working folder and cannot be opened; use the file text below and do not open the paths.",
+		...sections,
+	].join("\n");
 }
 
 /** What changed in the child's folder: new entries, and copies that changed or went missing. Empty when clean. */
@@ -512,8 +593,8 @@ function softDenyNotices(stderr: string | undefined): string[] {
 }
 
 /** The prompt agy receives: the category's system text, the task prompt, and the copied input names. */
-function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[]): string {
-	const parts = [spec.systemPrompt, spec.prompt];
+function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[], inlineReads = ""): string {
+	const parts = [spec.systemPrompt, spec.prompt, inlineReads];
 	if (inputs.length) parts.push(`Input files (copied into your working folder; read them there):\n${inputs.map((i) => `- ${i.name}`).join("\n")}`);
 	return parts.filter((p) => p && p.trim()).join("\n\n");
 }
@@ -636,17 +717,15 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			runDir = workDir;
 		}
 		let inputs: AgyInput[] = [];
+		let inlineReads = "";
 		try {
-			if (!write && !repoRead) inputs = copyAgyInputs(spec.mustRead ?? [], runDir, {
-				baseCwd: spec.cwd,
-				env: baseEnv,
-				platform,
-				explicit: agyExplicitMustRead(spec),
-			});
+			const inputOpts = { baseCwd: spec.cwd, env: baseEnv, platform, explicit: agyExplicitMustRead(spec) };
+			if (!write && !repoRead) inputs = copyAgyInputs(spec.mustRead ?? [], runDir, inputOpts);
+			else inlineReads = agyInlineReadsText(spec.mustRead ?? [], inputOpts);
 		} catch (e) {
 			const msg = (e as Error).message;
 			return fail(
-				msg.startsWith(AGY_SECRET_INPUT_BLOCKED) || msg.startsWith(AGY_MISSING_INPUT)
+				msg.startsWith(AGY_SECRET_INPUT_BLOCKED) || msg.startsWith(AGY_MISSING_INPUT) || msg.startsWith(AGY_INLINE_CONTROL)
 					? msg
 					: `agy input copy failed: ${msg}`,
 			);
@@ -775,7 +854,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		});
 		proc.stdin?.on("error", () => {});
 		try {
-			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs)));
+			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads)));
 		} catch { /* the close handler reports it */ }
 		if (signal?.aborted) onAbort();
 		const exitCode = await closed;
