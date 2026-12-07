@@ -1,1 +1,11 @@
-{"version":1,"entries":[]}
+{
+  "version": 1,
+  "entries": [
+    {
+      "platform": { "os": "win32", "arch": "x64", "build": "26100.9974" },
+      "agyVersion": "1.5.25",
+      "combo": "2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40",
+      "envPolicy": { "envAllowVersion": 1, "hooks": "670fc7e45d8423d88c78634f06480fca8b2659777a2985248b258f52bc5f9825" }
+    }
+  ]
+}
