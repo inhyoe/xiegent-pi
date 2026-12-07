@@ -134,6 +134,44 @@ test("a closed agy task cannot be continued: no spawn, the closed-task answer", 
 	assert.equal(fake.readLog().length, 1);
 });
 
+test("an init id already owned by another task cannot continue the second task", async () => {
+	const { fake, start, send } = await setup();
+	fake.setPlan({ conversationId: "c1" });
+	const first = await start();
+	const second = await start();
+	assert.notEqual(first, second);
+	assert.match(await send(second, brief("다시 고친다.")), /is closed; it cannot be continued/);
+	assert.equal(fake.readLog().length, 2);
+});
+
+test("closing all idle tasks also wins over a pending agy send", async () => {
+	const { fake, tools, ctx, start, send } = await setup();
+	fake.setPlan({ conversationId: "c1" });
+	const id = await start();
+	const sending = send(id, brief("다시 고친다.")); // task_send is awaiting its lease
+	assert.equal(text(await tools.task_close.execute("c", { task_id: "all" }, undefined, undefined, ctx)), `Closed: ${id}`);
+	assert.match(await sending, /is closed; it cannot be continued/);
+	assert.match(await send(id, "closed"), /is closed; it cannot be continued/);
+	assert.equal(fake.readLog().length, 1);
+});
+
+test("task_send checks the role's current model order, not just the model's global write permission", async () => {
+	const { fake, tools, ctx, start, send, settled, refs } = await setup();
+	fake.setPlan({ conversationId: "c1", actions: [{ write: { path: "a.txt", content: "one\n" } }] });
+	const id = await start();
+	const before = refs();
+	const revoked = structuredClone(table);
+	revoked.roles.backend.other = ["gpt-6.2-astra"];
+	try {
+		fs.writeFileSync(tablePath, JSON.stringify(revoked));
+		await send(id, brief("다시 고친다."));
+		await settled(id, "error");
+		assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy 이어 가기 실패/);
+		assert.equal(fake.readLog().length, 1);
+		assert.deepEqual(refs(), before);
+	} finally { fs.writeFileSync(tablePath, JSON.stringify(table)); }
+});
+
 test("a failed continuation stays failed on the agy model: no other model, no new conversation", async () => {
 	const { fake, start, send, settled, refs } = await setup();
 	fake.setPlan({ conversationId: "c1", actions: [{ write: { path: "a.txt", content: "one\n" } }] });
@@ -163,5 +201,5 @@ test("a binding fits only its role, agy model and source; the follow-up keeps th
 	assert.equal(f.model, "agy/gemini-4-neon-medium");
 	assert.deepEqual(f.fallback, []);
 	assert.deepEqual(f.limitRoute, { role: "backend", candidates: [{ model: "agy/gemini-4-neon-medium" }], fallback: [] });
-	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { cloneTaskId: "" }]) assert.equal(makeAgyBinding({ ...b, ...bad }), undefined, JSON.stringify(bad));
+	for (const bad of [{ conversation: "-c1" }, { headOid: "HEAD" }, { model: "anthropic/x" }, { model: "agy/" }, { target: "agent:reviewer" }, { cloneTaskId: "" }]) assert.equal(makeAgyBinding({ ...b, ...bad }), undefined, JSON.stringify(bad));
 });

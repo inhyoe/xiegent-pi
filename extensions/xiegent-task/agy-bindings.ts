@@ -8,7 +8,7 @@
  * recomputes the role, model, source top and scope and must match the binding before anything spawns.
  */
 import type { ChildSpec } from "./child-run.ts";
-import { validAgyConversationId } from "./agy-child.ts";
+import { agyModelName, validAgyConversationId } from "./agy-child.ts";
 
 export interface AgyBinding {
 	conversation: string;
@@ -30,7 +30,7 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** A binding from one successful round, or undefined when any part of it is not usable as one. */
 export function makeAgyBinding(b: AgyBinding): AgyBinding | undefined {
-	if (!validAgyConversationId(b.conversation) || !OID.test(b.headOid) || !b.cloneTaskId || !b.source || !b.target || !b.model.startsWith("agy/")) return undefined;
+	if (!validAgyConversationId(b.conversation) || !OID.test(b.headOid) || !b.cloneTaskId || !b.source || !b.spec.limitRoute?.role || b.target !== `agent:${b.spec.limitRoute.role}` || b.target !== b.spec.target || b.target === "agent:reviewer" || b.model !== b.spec.model || !agyModelName(b.model)) return undefined;
 	return { ...b, spec: { ...b.spec } };
 }
 
@@ -54,6 +54,7 @@ export function agyFollowUpSpec(binding: AgyBinding, prompt: string): ChildSpec 
 		ownPrompt: prompt,
 		model: binding.model,
 		fallback: [],
+		routeSimple: undefined,
 		...(lr ? { limitRoute: { ...lr, candidates: lr.candidates.filter((c) => c.model === binding.model), fallback: [] } } : {}),
 	};
 }
