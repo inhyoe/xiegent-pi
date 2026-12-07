@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
+import { AGY_ANSWER_MAX, AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
 import { createChildState, createSlots, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { parseReviewVerdict } from "../extensions/xiegent-task/auto-review.ts";
@@ -138,6 +138,18 @@ test("the next reviewer takes a review agy ended without a verdict (retrier, as 
 	assert.equal(st.status, "completed");
 	assert.equal(st.output, "PASS\nmath.js:2 checked");
 	assert.ok(st.items.some((i) => i.type === "text" && i.text.includes(AGY_NO_VERDICT)), "the switch says why");
+	assert.ok(st.items.some((i) => i.type === "text" && i.text.includes("직접 읽습니다")), "what agy said last survives the switch");
+});
+
+test("a step left open or failed after the last answer leaves no verdict", async () => {
+	for (const steps of [
+		[{ state: "ACTIVE", step_index: 3, text_delta: "추가 확인 중" }],
+		[{ state: "ACTIVE", step_index: 3, text_delta: "추가 확인 중" }, { state: "ERROR", step_index: 3, text_delta: "" }],
+	]) {
+		const st = await run(fakeAgy(["PASS\n"], { steps }));
+		assert.equal(st.status, "error", JSON.stringify(steps));
+		assert.equal(st.error, AGY_NO_VERDICT);
+	}
 });
 
 test("an empty DONE or an unfinished-only stream cannot reuse an earlier verdict", async () => {
@@ -206,6 +218,28 @@ test("a long review keeps its verdict line, and a secret across the cap is maske
 	assert.ok(st.output.startsWith("PASS\n"), st.output.slice(0, 40));
 	assert.match(st.output, /\[truncated: output exceeded/);
 	assert.ok(!st.output.includes("github_pat_A"), "no unmasked part of the token");
+});
+
+test("answers are redacted whole: a private key the old per-answer cut split is masked, after masks shortened the text before it", async () => {
+	// 300 API-key-shaped tokens (63 characters each) shrink by about 13,500 characters when masked. The key starts 500
+	// characters before the old raw cut (OUTPUT_CAP + 8 KB): cut there it had no END line, stayed unmasked and moved
+	// inside the capped output.
+	const head = "PASS\n";
+	const tokens = Array.from({ length: 300 }, () => `sk-${"a".repeat(60)} `).join("");
+	const keyAt = OUTPUT_CAP + 8 * 1024 - 500;
+	const fill = "x".repeat(keyAt - head.length - tokens.length);
+	const key = ["-----BEGIN", " RSA PRIVATE KEY-----\nMIIEkeybody", "Q".repeat(3000), "\n-----END", " RSA PRIVATE KEY-----"].join("");
+	const st = await run(fakeAgy([`${head}${tokens}${fill}${key}\nend\n`]));
+	assert.equal(st.status, "completed", st.error);
+	assert.ok(st.output.startsWith("PASS\n"), st.output.slice(0, 40));
+	assert.ok(!st.output.includes("MIIEkeybody"), "no part of the key body");
+	assert.ok(!st.output.includes("sk-aaaa"), "every token masked");
+});
+
+test("a reviewer run that sends more than the collection limit is no review", async () => {
+	const st = await run(fakeAgy([`PASS\n${"z".repeat(AGY_ANSWER_MAX)}`]));
+	assert.equal(st.status, "error");
+	assert.equal(st.error, AGY_NO_VERDICT);
 });
 
 test("hasVerdictLine accepts what the auto-review parser accepts on the first line, nothing looser", () => {

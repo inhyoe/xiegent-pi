@@ -33,7 +33,6 @@ import {
 	type ChildState,
 	type RunChildOpts,
 	MAX_ITEMS_KEPT,
-	OUTPUT_CAP,
 	appendStderr,
 	cap,
 	emptyToolTiming,
@@ -70,8 +69,11 @@ export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 �
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
 const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
-/** Raw text kept per answer beyond OUTPUT_CAP, so a secret across the cap is still whole when the report is redacted. */
-const ANSWER_SLACK = 8 * 1024;
+/**
+ * agent_response text a reviewer run may collect in all. Answers are kept whole (never cut before they are redacted, so a
+ * secret is always masked as a whole); a run that sends more is no review and goes to the next reviewer.
+ */
+export const AGY_ANSWER_MAX = 512 * 1024;
 /**
  * True when the first line passes the first-line rule of the auto-review parser (parseReviewVerdict in auto-review.ts):
  * blank lines are only spaces or tabs ended by LF or CRLF, the line ends at LF, CRLF, U+2028 or U+2029 (a lone CR fails),
@@ -688,6 +690,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const finishedSteps = new Set<number>();
 		let sawResponse = false;
 		let collectionOverflow = false;
+		let collected = 0;
+		// An answer step failed after the last finished answer: the review did not end on that answer.
+		let erroredAfterAnswer = false;
 		let lastAnswer: string | undefined;
 		let spawnError: NodeJS.ErrnoException | undefined;
 		const deadlineTimer = setT(() => { deadlinePassed = true; }, spec.timeoutMs);
@@ -718,12 +723,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 				const delta = typeof step.text_delta === "string" ? step.text_delta : "";
 				// A repeated empty DONE of a step that already finished leaves the answer it gave.
 				if (step.state === "DONE" && finishedSteps.has(index) && !answers.has(index) && delta === "") return;
-				if (!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) { collectionOverflow = true; answers.clear(); return; }
-				const prev = answers.get(index) ?? "";
-				// Raw text up to the cap and some slack: the report is redacted whole first, then capped (cap keeps the head).
-				const text = prev.length >= OUTPUT_CAP + ANSWER_SLACK ? prev : prev + delta.slice(0, OUTPUT_CAP + ANSWER_SLACK - prev.length);
-				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); finishedSteps.add(index); }
-				else if (step.state === "ERROR") answers.delete(index);
+				if ((!answers.has(index) && answers.size >= MAX_ITEMS_KEPT) || collected + delta.length > AGY_ANSWER_MAX) { collectionOverflow = true; answers.clear(); return; }
+				collected += delta.length;
+				// Whole text: the report is redacted first and capped after (cap keeps the head).
+				const text = (answers.get(index) ?? "") + delta;
+				if (step.state === "DONE") { lastAnswer = text; answers.delete(index); finishedSteps.add(index); erroredAfterAnswer = false; }
+				else if (step.state === "ERROR") { answers.delete(index); erroredAfterAnswer = true; }
 				else answers.set(index, text);
 				return;
 			}
@@ -806,7 +811,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const success = result?.status === "SUCCESS" && response.trim() !== "" && killedBy === undefined && !changeLine;
 		// A read-only reviewer answers with its last finished agent_response (agy's response also holds its progress notes),
 		// and one with no PASS/FAIL first line there is no review: it fails so the retrier moves to the next reviewer.
-		const answer = review && sawResponse ? (collectionOverflow ? "" : lastAnswer ?? "") : response;
+		// A step still open or failed after the last finished answer means the review did not end on it: no verdict.
+		const unfinished = collectionOverflow || (answers?.size ?? 0) > 0 || erroredAfterAnswer;
+		const answer = review && sawResponse ? (unfinished ? "" : lastAnswer ?? "") : response;
 		const denied = softDenyNotices(stderr);
 		const actions = result?.denied_actions;
 		// A write turn counts only with SUCCESS, no denied action, no denial notice and readable stderr; its partial edits stay
@@ -843,6 +850,11 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		else if (noVerdict) {
 			error = AGY_NO_VERDICT;
 			state.output = output;
+			// The retrier clears output before the next reviewer; the item keeps what agy said for the lead.
+			if (output) {
+				state.items.push({ type: "text", text: output });
+				if (state.items.length > MAX_ITEMS_KEPT) state.items.splice(0, state.items.length - MAX_ITEMS_KEPT);
+			}
 		}
 		else error = "agy finished without a text answer";
 		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy 쓰기 거절: ${error}`;
