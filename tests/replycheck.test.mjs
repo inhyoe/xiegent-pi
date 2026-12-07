@@ -38,6 +38,9 @@ const {
 	stripCodeAndQuotes,
 	checkReply,
 	followupFor,
+	DEFERRED_BODY,
+	DEFERRED_FOLLOWUP,
+	isDeferredToLater,
 } = logic;
 
 const ENGLISH =
@@ -458,6 +461,67 @@ test("conditional-start last line on a Telegram turn still sends nothing", () =>
 	assert.deepEqual(sent, []);
 });
 
+// R7: a final line that pushes the remaining work to a later turn (2026-12-07: the lead ended with "다음: 다음 턴에서 …
+// 확인합니다" while it could run the check in the same turn, and the user said not to say "다음" but to keep going).
+const DEFERRED_LINES = [
+	"다음: 다음 턴에서 `agy-write-smoke`에 backend task를 띄워 위 성공 기준 4개를 확인합니다.",
+	"**나중에 리뷰를 돌리겠습니다.**",
+	"남은 확인은 다음 세션에서 진행한다.",
+	"추후 두 번째 PR을 올리겠습니다.",
+];
+
+const NOT_DEFERRED_LINES = [
+	"다음: t12·b15·t10 중 먼저 끝나는 결과부터 처리합니다.",
+	"진행 중: t1·t2 결과 대기.",
+	"다음턴널 구간을 점검했습니다.",
+	"다음 턴에서 다시 계산되는 값인가요?",
+	"상태: 완료",
+	"상태: 완료 — 다음 턴에 쓸 자료를 정리했습니다.",
+	"진행 중: 다음 턴에 쓸 자료를 수집하고 있습니다.",
+	"나중에 로그를 확인하시면 됩니다.",
+	"나중에 로그를 확인해 주세요.",
+	"| 안내 | 다음 턴에 표시합니다.",
+	"항목 | 동작\n--- | ---\n캐시 | 다음 턴에 표시합니다.",
+	"I will check in the next session.",
+];
+
+test("R7 constants: deferred body and follow-up", () => {
+	assert.equal(DEFERRED_BODY, "방금 답이 남은 일을 다음 턴·나중으로 미루고 끝났다. '다음'으로 넘기지 말고 끝날 때까지 지금 이어서 진행하라.");
+	assert.equal(DEFERRED_FOLLOWUP, `${REPLYCHECK_MARKER} ${DEFERRED_BODY}`);
+});
+
+test("pure: a last line that defers the remaining work to a later turn is caught, even with irreversible words in the body", () => {
+	for (const line of DEFERRED_LINES) {
+		assert.equal(isDeferredToLater(line), true, line);
+		// The 2026-12-07 reply had "MERGED" in its table: deferring is not a permission ask, so no exemption applies.
+		assert.equal(decideFollowup(`| #41 | MERGED 9fca2af |\n\n${line}`, "진행해"), DEFERRED_FOLLOWUP, line);
+	}
+});
+
+test("pure: other last lines, a middle line and fenced text are not deferrals", () => {
+	for (const line of NOT_DEFERRED_LINES) {
+		assert.equal(isDeferredToLater(line), false, line);
+	}
+	assert.equal(isDeferredToLater("나중에 확인합니다.\n상태: 완료"), false, "only the last line is judged");
+	assert.equal(isDeferredToLater("결과는 아래와 같다.\n```\n다음 턴에서 확인합니다.\n```"), false, "a fenced line is code");
+	assert.equal(checkReply("작업이 끝났습니다.", "진행해").deferred, false);
+});
+
+test("a deferring last line triggers the follow-up at agent_settled", () => {
+	const { sent, emit } = wire({});
+	const { ctx } = settled([user("진행해"), asst(`${KOREAN}\n\n${DEFERRED_LINES[0]}`)]);
+	emit("agent_settled", {}, ctx);
+	assert.deepEqual(sent, [DEFERRED_FOLLOWUP]);
+});
+
+test("R7: overlapping verdicts send one message, but not on Telegram", () => {
+	const reply = `${ENGLISH.repeat(6)}\n에이전트가 이어서 할 수 있는 것\n승인하면 다음 턴에 진행합니다.`;
+	const { sent, emit } = wire({});
+	emit("agent_settled", {}, settled([user("진행해"), asst(reply)]).ctx);
+	assert.deepEqual(sent, [`${COMBINED_FOLLOWUP} ${UNSTARTED_BODY} ${DEFERRED_BODY}`]);
+	assert.equal(decideFollowup(reply, "[telegram] 진행해"), undefined);
+});
+
 // R3: listing agent-doable work without starting it (no `진행 중:` line).
 const NOV14_REPLY = "## 미완료\n\n**에이전트가 이어서 할 수 있는 것**\n1. 기억 정리 품질 확인\n2. 벤치 원인 정리";
 
@@ -475,6 +539,7 @@ test("R3 pure: exact Nov 14 shape triggers UNSTARTED_FOLLOWUP", () => {
 		lang: false,
 		perm: false,
 		unstarted: true,
+		deferred: false,
 	});
 	assert.equal(decideFollowup(NOV14_REPLY, "이전 미완료 작업 진행해"), UNSTARTED_FOLLOWUP);
 });
@@ -610,5 +675,5 @@ test("R3 negative: non-string, empty, and null replies never throw", () => {
 		assert.equal(hasUnstartedAgentList(bad), false, String(bad));
 		assert.equal(decideFollowup(bad, "진행해"), undefined, String(bad));
 	}
-	assert.deepEqual(checkReply(null, "진행해"), { lang: false, perm: false, unstarted: false });
+	assert.deepEqual(checkReply(null, "진행해"), { lang: false, perm: false, unstarted: false, deferred: false });
 });
