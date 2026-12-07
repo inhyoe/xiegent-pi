@@ -220,8 +220,9 @@ test("2-4 부모 환경의 CLOUD_CODE_URL은 자식 환경에 없고, PI_TASK_DE
 	assert.ok(!keys.includes("CLOUD_CODE_URL"), `CLOUD_CODE_URL must not reach agy: ${JSON.stringify(rec.env.CLOUD_CODE_URL)}`);
 	assert.equal(rec.env.PI_TASK_DEPTH, "2", "depth + 1, like encodeTaskEnv for a pi child");
 	assert.equal(rec.env.KEEP_ME, "yes", "the rest of the environment is inherited");
+	assert.equal(rec.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true", "the agy child never starts agy's updater (exact lowercase value)");
 	const env = agyChildEnv({ cloud_code_url: "x", Cloud_Code_Url: "y", PATH: "p" }, 0);
-	assert.deepEqual(Object.keys(env).sort(), ["PATH", "PI_TASK_DEPTH"], "any spelling of the key is dropped");
+	assert.deepEqual(Object.keys(env).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "PATH", "PI_TASK_DEPTH"], "any spelling of the key is dropped");
 });
 
 test("2-5 시간 제한을 넘겨 멈춘 가짜 agy는 시간 초과 실패로 끝나고 그 자식 프로세스까지 남지 않는다", async () => {
@@ -671,7 +672,9 @@ test("hermetic preload: no test finds the real agy on PATH or under LOCALAPPDATA
 
 // ---- review-fix regressions (findings 1, 2, 5) ----
 
-const listAgyTmpDirs = () => new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("xiegent-agy-")));
+// The agy child's own work folders (agy-child.ts `xiegent-agy-`), not the /usage probe's (`xiegent-agy-usage-`, agy-usage.ts):
+// tests/agy-usage.test.mjs makes and removes those in the same os.tmpdir() while it runs beside this file.
+const listAgyTmpDirs = () => new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("xiegent-agy-") && !n.startsWith("xiegent-agy-usage-")));
 
 test("review-fix 1: .env·홈 자격 증명 폴더·비밀 링크는 agy를 띄우지 않고 실패→대체로 넘어가며 임시 폴더를 지우고 내용·전체 경로를 노출하지 않는다", async () => {
 	const fakeHome = tmpDir("xg-agy-credhome-");

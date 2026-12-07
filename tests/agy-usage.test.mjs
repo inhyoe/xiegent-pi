@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { tmpDir } from "./tmp.mjs";
-import { AGY_SETTINGS_JSON, resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
+import { AGY_SETTINGS_JSON, agyChildEnv, resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
 import { agyUsageGroup, judgeAgyUsage, probeAgyUsage } from "../extensions/xiegent-task/agy-usage.ts";
 
 const usage = (gemini, claude = [0.9, 0.9]) =>
@@ -107,6 +107,9 @@ test("U5: the probe runs /usage in a fresh empty folder with the read-only deny 
 	const envKeys = Object.keys(p.env).map((k) => k.toUpperCase());
 	for (const k of ["XG_SECRET_TOKEN", "NODE_OPTIONS", "GIT_DIR"]) assert.ok(!envKeys.includes(k), k);
 	assert.equal(p.env.PI_TASK_DEPTH, "2");
+	// agy's own updater (`--bg-updater` and a hung `--version`) outlived every probe and held its folder (2026-12-07: 19 pairs,
+	// ~300 MB each); the documented switch is this exact lowercase value (antigravity.google/docs/cli/troubleshooting.md).
+	assert.equal(p.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
 	// PATH values: only the folders of the resolved executable (node and the fake) and the OS folders, never the user's entry.
 	const pathValue = Object.entries(p.env).find(([k]) => k.toUpperCase() === "PATH")[1];
 	const entries = pathValue.split(path.delimiter);
@@ -119,6 +122,15 @@ test("U5: the probe runs /usage in a fresh empty folder with the read-only deny 
 	for (const k of ["TMP", "TEMP", "TMPDIR"]) {
 		assert.notEqual(p.env[k], userTmp, k);
 		assert.equal(p.env[k], path.join(path.dirname(p.cwd), "tmp"), k);
+	}
+});
+
+test("U5b: an agy child never starts agy's updater: AGY_CLI_DISABLE_AUTO_UPDATE is exactly true, whatever the parent set", () => {
+	for (const parent of [{}, { AGY_CLI_DISABLE_AUTO_UPDATE: "false" }, { agy_cli_disable_auto_update: "0" }]) {
+		const env = agyChildEnv({ ...parent, PATH: "/usr/bin" }, 0);
+		const keys = Object.keys(env).filter((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE");
+		assert.deepEqual(keys, ["AGY_CLI_DISABLE_AUTO_UPDATE"], JSON.stringify(parent));
+		assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true", JSON.stringify(parent));
 	}
 });
 

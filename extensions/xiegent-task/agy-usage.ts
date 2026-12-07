@@ -18,6 +18,13 @@ const WINDOWS = ["5h", "weekly"] as const;
  * Keys the probe copies from the parent (R2's allow-list: login and hook locations, OS paths, locale). PATH and the temp
  * keys are not copied: the host builds them (probeEnv). Everything else of the parent is left out.
  */
+/**
+ * agy's documented switch for its auto-updater (antigravity.google/docs/cli/troubleshooting.md): only the exact lowercase
+ * value `true` turns it off (antigravity-cli issues #942, #1046). Every agy xiegent starts gets it: the `--bg-updater`
+ * agy forks (and its `--version` child) outlived the run, about 300 MB a pair, and held the run's folder (2026-12-07).
+ */
+export const AGY_NO_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
 const COPIED_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "WINDIR", "ComSpec", "LANG", "LC_ALL"];
 
 /** The `/usage` group an agy model name draws on: Neon and Hydrogen share "Gemini Models", agy Opus and Sonnet the other. */
@@ -65,7 +72,8 @@ export function judgeAgyUsage(stdout: string, group: string): string | undefined
 /**
  * The probe's environment, built from an empty map: the COPIED_ENV keys of `base`; PATH made of the folders of the
  * executable the host resolved (the agy binary and, for a script, its interpreter) and the OS folders only, never an
- * entry of the parent's PATH; TMP, TEMP and TMPDIR set to the probe's own temp folder; and the child depth.
+ * entry of the parent's PATH; TMP, TEMP and TMPDIR set to the probe's own temp folder; the child depth; and agy's updater
+ * off (AGY_NO_AUTO_UPDATE_ENV: its `--bg-updater` outlived the probe and held the folder).
  */
 function probeEnv(base: NodeJS.ProcessEnv, depth: number, exe: readonly string[], tmp: string, platform: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
@@ -82,6 +90,7 @@ function probeEnv(base: NodeJS.ProcessEnv, depth: number, exe: readonly string[]
 	env.TEMP = tmp;
 	env.TMPDIR = tmp;
 	env.PI_TASK_DEPTH = String(depth + 1);
+	env[AGY_NO_AUTO_UPDATE_ENV] = "true";
 	return env;
 }
 
