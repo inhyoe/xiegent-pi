@@ -6,6 +6,12 @@
       "agyVersion": "1.5.25",
       "combo": "2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40",
       "envPolicy": { "envAllowVersion": 1, "hooks": "670fc7e45d8423d88c78634f06480fca8b2659777a2985248b258f52bc5f9825" }
+    },
+    {
+      "platform": { "os": "win32", "arch": "x64", "build": "26100.9974" },
+      "agyVersion": "1.5.25",
+      "combo": "2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40",
+      "envPolicy": { "envAllowVersion": 1, "hooks": "a15a60a934becd8cf74db497c085765815db446adff9a772c27e7cccc75f2b89" }
     }
   ]
 }
