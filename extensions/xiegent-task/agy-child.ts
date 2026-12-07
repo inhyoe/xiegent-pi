@@ -112,6 +112,9 @@ function agyExplicitMustRead(spec: ChildSpec): readonly string[] | undefined {
 export const AGY_SETTINGS_JSON =
 	'{"agentMode":"","toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","unsandboxed(*)","mcp(*)","read_url(*)","execute_url(*)"]}}';
 
+export const AGY_WRITE_SETTINGS_JSON =
+	'{"agentMode":"","toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true,"allowNonWorkspaceAccess":false,"permissions":{"deny":["unsandboxed(*)","mcp(*)","read_url(*)","execute_url(*)"]}}';
+
 export const isAgyModel = (model: string | undefined): model is string => typeof model === "string" && model.startsWith(AGY_MODEL_PREFIX);
 
 /** The agy model name after `agy/`, or undefined when it is empty, has whitespace, starts with `-`, or has other characters. */
@@ -126,10 +129,18 @@ export function agyModelName(model: string | undefined): string | undefined {
  * end of the name runs as `-xhigh`: no child thinks at max (quality-first spec, Requirement 5). agy's Claude models stop at
  * `-high` (`agy models`), so a Claude `-xhigh` or `-max` runs as `-high` (balanced spec 2026-12-06, Scenario 1-6).
  */
-export function agyArgs(modelName: string, timeoutMs: number): string[] {
+function agyRunArgs(modelName: string, timeoutMs: number, profile: string[]): string[] {
 	const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
 	const capped = /^claude-/i.test(modelName) ? modelName.replace(/-(?:xhigh|max)$/i, "-high") : modelName.replace(/-max$/i, "-xhigh");
-	return ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", AGY_SETTINGS_JSON, "--model", capped, "--print-timeout", `${seconds}s`];
+	return ["--input-format", "stream-json", "--output-format", "stream-json", ...profile, "--model", capped, "--print-timeout", `${seconds}s`];
+}
+
+export function agyArgs(modelName: string, timeoutMs: number): string[] {
+	return agyRunArgs(modelName, timeoutMs, ["--settings", AGY_SETTINGS_JSON]);
+}
+
+export function agyWriteArgs(modelName: string, timeoutMs: number): string[] {
+	return agyRunArgs(modelName, timeoutMs, ["--mode", "accept-edits", "--settings", AGY_WRITE_SETTINGS_JSON]);
 }
 
 /** NUL and every control character except tab, line feed and carriage return removed (C0, DEL, C1). */
@@ -463,6 +474,7 @@ function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs:
 }
 
 export interface AgyRunOpts extends RunChildOpts {
+	write?: { cloneDir: string };
 	/** Kill the tree this long after the task timeout (default AGY_KILL_GRACE_MS). A test seam, by argument. */
 	agyGraceMs?: number;
 	/** Where a candidate skipped by its /usage check says why (the route log, never stderr). */
@@ -538,6 +550,15 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const spawnFn = opts?.spawnFn ?? spawn;
 		// Requirement 4: a reviewer reads the repository it reviews, with the same read-only deny settings.
 		const repoRead = spec.target === "agent:reviewer";
+		// A write turn runs only in a real clone root (no link, no file); checked before the /usage probe so a bad root never spends one.
+		const write = opts?.write;
+		let writeDir: string | undefined;
+		if (write) {
+			try {
+				writeDir = fs.realpathSync(write.cloneDir);
+				if (writeDir !== write.cloneDir || !fs.lstatSync(writeDir).isDirectory()) return fail("agy 쓰기 거절: 유효한 클론 루트가 아님");
+			} catch { return fail("agy 쓰기 거절: 클론 루트를 확인할 수 없음"); }
+		}
 		// Requirement 5: every agy candidate checks its /usage group first; a skip never calls the model.
 		// The probe starts the resolved binary itself: `spawnFn` is the seam of the model process only.
 		const skip = await probeAgyUsage({ command: inv.command, prefix: inv.prefix, bin: inv.bin, modelName: name, settingsJson: AGY_SETTINGS_JSON, env: baseEnv, depth, platform });
@@ -547,7 +568,9 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			return fail(line, line);
 		}
 		let runDir: string;
-		if (repoRead) {
+		if (writeDir !== undefined) {
+			runDir = writeDir;
+		} else if (repoRead) {
 			try {
 				runDir = fs.realpathSync(spec.cwd);
 				if (!fs.statSync(runDir).isDirectory()) throw new Error("not a folder");
@@ -561,7 +584,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		}
 		let inputs: AgyInput[] = [];
 		try {
-			if (!repoRead) inputs = copyAgyInputs(spec.mustRead ?? [], runDir, {
+			if (!write && !repoRead) inputs = copyAgyInputs(spec.mustRead ?? [], runDir, {
 				baseCwd: spec.cwd,
 				env: baseEnv,
 				platform,
@@ -575,7 +598,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 					: `agy input copy failed: ${msg}`,
 			);
 		}
-		const args = [...inv.prefix, ...agyArgs(name, spec.timeoutMs)];
+		const args = [...inv.prefix, ...(write ? agyWriteArgs : agyArgs)(name, spec.timeoutMs)];
 		const startedAt = nowFn();
 		runStarted = true;
 		state.runStartedAt = startedAt;
@@ -690,8 +713,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (changeLine) state.items.push({ type: "text", text: redactText(changeLine) });
 		const response = typeof result?.response === "string" ? result.response : "";
 		const success = result?.status === "SUCCESS" && response.trim() !== "" && killedBy === undefined && !changeLine;
-		if (success) {
-			const denied = softDenyNotices(stderr);
+		const denied = softDenyNotices(stderr);
+		const actions = result?.denied_actions;
+		// A write turn counts only with SUCCESS, no denied action, no denial notice and readable stderr; its partial edits stay
+		// unadopted. It only blocks success here: timeout, missing agy and limit errors keep their own classification below.
+		const writeDenied = !!write && (result?.status !== "SUCCESS" || (actions !== undefined && !(Array.isArray(actions) && actions.length === 0)) || denied.length > 0 || stderr === undefined);
+		if (success && !writeDenied) {
 			let report = response;
 			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
 			state.output = redactText(cap(report));
@@ -707,12 +734,15 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		else if (changeLine) error = changeLine;
 		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
 		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
+		else if (writeDenied) error = "성공 또는 권한 승인을 확인할 수 없음";
 		else error = "agy finished without a text answer";
+		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out")) error = `agy 쓰기 거절: ${error}`;
 		const excerpt = stderrExcerpt(stderr);
 		if (error !== AGY_NOT_FOUND && excerpt) error += `\nstderr: ${excerpt.slice(-1000)}`;
 		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });
 		const agyLimit =
-			killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT"
+			// A SUCCESS write turn denied by its tools is a refusal, never a usage limit read from its stderr.
+			killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
 				? (limitKind(typeof result?.error === "string" ? result.error : undefined) ?? (state.usage.toolCalls === 0 ? limitKind(excerpt) : undefined))
 				: undefined;
 		Object.assign(state, { status: "error", error: redactText(error), ...(agyLimit ? { limit: agyLimit } : {}) });
