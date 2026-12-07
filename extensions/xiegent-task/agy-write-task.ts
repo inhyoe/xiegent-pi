@@ -125,6 +125,8 @@ export async function runAgyWriteTask(
 		const adopt = await adoptAgyChanges(snap, check, { taskId: target.taskId, runGit });
 		const report = agyAdoptionReport(adopt, clone.cleanupCommand);
 		if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
+		// Only a verified, adopted round vouches for the clone's .git; the next reopen compares it before any git runs.
+		try { clone.recordVerified(); } catch { /* no record: the next reopen refuses, which fails closed */ }
 		Object.assign(state, turn, { endedAt: nowFn() });
 		state.agyAdopted = adopt.changed
 			? { source: target.source, baseOid, headOid: adopt.oid, changed: true, ref: adopt.ref }
