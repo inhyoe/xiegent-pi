@@ -5,16 +5,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import type { AgyInvocation } from "./agy-child.ts";
+import { agyWriteArgs, type AgyInvocation } from "./agy-child.ts";
 
 const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 // Canonical JSON: object keys in lexical order, array order significant. The settings value is stored separately from argv.
-const combo = sha256(JSON.stringify({
-	argv: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--settings"],
-	clone: "independent",
-	settings: { agentMode: "", allowNonWorkspaceAccess: false, enableTerminalSandbox: true,
-		permissions: { deny: ["unsandboxed(*)", "mcp(*)", "read_url(*)", "execute_url(*)"] }, toolPermission: "proceed-in-sandbox" },
-}));
+export function agyWriteCombo(args: readonly string[]): string {
+	const argv: string[] = [];
+	let settings: unknown;
+	for (let i = 0; i < args.length; i++) {
+		const flag = args[i];
+		if (flag === "--model" || flag === "--print-timeout") { i++; continue; }
+		argv.push(flag);
+		if (flag === "--settings") settings = JSON.parse(args[++i]);
+	}
+	return sha256(JSON.stringify({ argv, clone: "independent", settings }, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+		? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v));
+}
+const combo = agyWriteCombo(agyWriteArgs("neon", 1000));
 const ENV_ALLOW_VERSION = 1;
 
 type Platform = { os: string; arch: string; build: string };

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { tmpDir } from "./tmp.mjs";
-import { agyWriteDecision, computeAgyWriteKey, matchPassList } from "../extensions/xiegent-task/agy-write-policy.ts";
+import { agyWriteArgs } from "../extensions/xiegent-task/agy-child.ts";
+import { agyWriteCombo, agyWriteDecision, computeAgyWriteKey, matchPassList } from "../extensions/xiegent-task/agy-write-policy.ts";
 
 const key = {
 	platform: { os: "win32", arch: "x64", build: "26100.9974" }, agyVersion: "1.5.21",
@@ -94,6 +95,14 @@ test("the canonical tuple pins the exact build and write profile; manifest, nest
 	fs.rmSync(path.join(deps.pluginDir, "hooks.json"));
 	assert.equal(computeAgyWriteKey(deps), undefined);
 	assert.equal(computeAgyWriteKey({ ...deps, pluginDir: path.join(deps.pluginDir, "missing") }), undefined);
+});
+
+test("the measured combo changes when one write settings character changes", () => {
+	const args = agyWriteArgs("neon", 1234);
+	assert.equal(agyWriteCombo(args), key.combo);
+	const i = args.indexOf("--settings") + 1;
+	args[i] = args[i].replace("mcp(*)", "mcp(?)");
+	assert.notEqual(agyWriteCombo(args), key.combo);
 });
 
 test("exact deep equality, not patterns, ranges, partial schemas or ignored invalid siblings", () => {
