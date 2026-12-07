@@ -111,6 +111,8 @@ export interface ChildState {
 	mailbox?: string;
 	/** Stable key printed to the lead (`t3@1a2b3c4d`) to resume this child's session later; absent when resume is off. */
 	resumeKey?: string;
+	/** The agy conversation id its init event reported (validated, agy-child.ts); a resume passes it as `--conversation`. */
+	agyConversation?: string;
 	/** `small`: this child may edit files in a limited way, so task_send must not reach it while RO mode is on (spec §R4). Absent means no edit. */
 	editLimit?: "small";
 	/** Auto-review FAIL rounds an escalated loop recorded on its implementer (review-rounds.ts sums it per part). */
