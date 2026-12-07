@@ -90,7 +90,7 @@ export function pickRoleModel(input: {
 	first?: string;
 	/**
 	 * The host write pass-list (balanced spec 2026-12-06, Requirement 2): agy model ids that may run as a write child.
-	 * Empty or missing (always, until R2 ships the isolated clone): every agy candidate is skipped as `agy-write-not-enabled`.
+	 * Empty or missing: every agy write candidate is skipped as `agy-write-not-enabled`.
 	 */
 	agyWriteAllow?: readonly string[];
 }): RoleRoute {
