@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -135,6 +136,35 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 		assert.equal(b[3], "xyz\ttab");
 	});
 
+	// Security review t40 row 3: removing controls after redacting re-joined a token a NUL had split; UTF-16 text has a NUL
+	// after every ASCII character. Both must reach the redactor already joined.
+	test(`${name} masks a secret split by NUL and a secret in UTF-16LE text`, async () => {
+		const f = fixture({ ...over, mustRead: ["c.txt", "d.txt"] });
+		putFile(f.cwd, "c.txt", `key ${SECRET.slice(0, 11)}\u0000${SECRET.slice(11)}\nend`);
+		fs.writeFileSync(path.join(f.cwd, "d.txt"), Buffer.from(`key ${SECRET}\n`, "utf16le"));
+		f.fake.setPlan({ response: "PASS" });
+		const state = await f.run(f.clone, extra);
+		assert.equal(state.status, "completed", state.error);
+		const prompt = f.fake.readLog()[0].stdinContent;
+		assert.equal(prompt.includes(SECRET), false);
+		const [c, d] = sections(prompt, nonceOf(prompt));
+		assert.match(c[3], MARK);
+		assert.match(d[3], MARK);
+		assert.equal(c[2], createHash("sha256").update(c[3]).digest("hex").slice(0, 12), "the hash is of the sent text");
+	});
+
+	// Security review t40 row 1: a Windows data-stream spelling is not the plain name the secret checks see.
+	test(`${name} refuses a Windows data-stream path before the model`, { skip: process.platform !== "win32" && "Windows paths only" }, async () => {
+		for (const raw of [".env::$DATA", "input.txt:alt"]) {
+			const f = fixture({ ...over, mustRead: [raw] });
+			putFile(f.cwd, ".env", "PLAIN=1\n");
+			const state = await f.run(f.clone, extra);
+			assert.equal(state.status, "error");
+			assert.match(state.error, /input names a Windows data stream: /);
+			assert.deepEqual(f.fake.readLog(), []);
+		}
+	});
+
 	test(`${name} keeps an empty file as an empty section`, async () => {
 		const { state, prompt } = await runWith(["empty.txt"], { "empty.txt": "" });
 		assert.equal(state.status, "completed", state.error);
@@ -256,6 +286,22 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 			assert.equal(state.status, "error");
 			assert.equal(state.error, `${AGY_SECRET_INPUT_BLOCKED}: cfg.txt`);
 		}
+		assert.deepEqual(f.fake.readLog(), []);
+	});
+
+	// Security review t40 row 1 (macOS): the default volume ignores case, so `~/.SSH/x` is the credential folder too.
+	test(`${name} blocks a credential folder spelled in another case on macOS`, { skip: process.platform !== "darwin" && "macOS only" }, async (t) => {
+		const f = fixture({ ...over, mustRead: [] });
+		const home = path.join(f.cwd, "home");
+		fs.mkdirSync(path.join(home, ".ssh"), { recursive: true });
+		putFile(path.join(home, ".ssh"), "notes.txt", "host");
+		const other = path.join(home, ".SSH", "notes.txt");
+		if (!fs.existsSync(other)) return t.skip("case-sensitive volume");
+		const env = { ...process.env, XIEGENT_AGY_BIN: f.fake.bin, HOME: home, USERPROFILE: home };
+		const s = { ...f.spec, mustRead: [other] };
+		const state = await runAgyChild(s, createChildState(s), 1, undefined, () => {}, { write: { cloneDir: f.clone }, ...extra, codegraphOpts: { baseEnv: env } });
+		assert.equal(state.status, "error");
+		assert.equal(state.error, `${AGY_SECRET_INPUT_BLOCKED}: notes.txt`);
 		assert.deepEqual(f.fake.readLog(), []);
 	});
 }

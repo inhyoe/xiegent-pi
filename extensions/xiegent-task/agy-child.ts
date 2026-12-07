@@ -388,8 +388,14 @@ function resolveWithRealAncestors(p: string): string {
 	}
 }
 
+/** Credential-folder key: also folds case on macOS, whose default volumes ignore it (fails closed on a case-sensitive one). */
+function credPathKey(p: string, platform: string): string {
+	const c = canonicalPath(p, platform);
+	return platform === "darwin" ? c.toLowerCase() : c;
+}
+
 function isInsideAnyDir(candidate: string, dirs: readonly string[], platform: string): boolean {
-	const c = canonicalPath(candidate, platform);
+	const c = credPathKey(candidate, platform);
 	for (const d of dirs) {
 		if (c === d || c.startsWith(`${d}/`)) return true;
 	}
@@ -424,7 +430,7 @@ function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string
 	const homeDirs = agyHomeDirs(opts.env);
 	const credDirs: string[] = [];
 	const addCred = (p: string): void => {
-		const c = canonicalPath(p, opts.platform);
+		const c = credPathKey(p, opts.platform);
 		if (c && !credDirs.includes(c)) credDirs.push(c);
 	};
 	for (const home of homeDirs) {
@@ -448,13 +454,18 @@ function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string
 		seenResolved.add(key);
 		const fileName = safeFileName(raw);
 		const displayName = oneLineInputName(fileName);
+		// A Windows data-stream spelling (`.env::$DATA`, `a.txt:s`) is not the plain name the checks below see.
+		if (opts.platform === "win32" && resolved.slice(path.parse(resolved).root.length).includes(":")) {
+			throw new Error(`input names a Windows data stream: ${displayName}`);
+		}
 		if (isSecretPath(resolved) || isInsideAnyDir(resolved, credDirs, opts.platform)) {
 			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${displayName}`);
 		}
 		let real: string;
 		let st: fs.Stats;
 		try {
-			real = fs.realpathSync(resolved);
+			// The native call also expands Windows 8.3 short names, so the credential check sees the long folder name.
+			real = fs.realpathSync.native(resolved);
 			st = fs.statSync(real);
 		} catch {
 			if (!required) continue;
@@ -489,8 +500,8 @@ function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): A
 
 /**
  * The required-read files as prompt text for runs whose folder is not the files' folder (write clone, reviewer repository).
- * Same validation as the copy; each body is redacted whole, then control characters are removed, and the sum may not
- * exceed AGY_INLINE_READ_MAX_CHARS (nothing is cut). Every section is fenced by a fresh random nonce a body cannot guess.
+ * Same validation as the copy; control characters are removed first (a NUL inside a token, UTF-16 text), then the whole
+ * body is redacted, and the sum may not exceed AGY_INLINE_READ_MAX_CHARS (nothing is cut). The hash is of the sent text. Every section is fenced by a fresh random nonce a body cannot guess.
  */
 function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 	const planned = planAgyInputs(files, opts);
@@ -507,10 +518,10 @@ function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 			const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
 			throw new Error(`${missing ? AGY_MISSING_INPUT : "cannot read input"}: ${name}`);
 		}
-		const body = sanitizeAgyText(redactText(raw.toString("utf8")));
+		const body = redactText(sanitizeAgyText(raw.toString("utf8")));
 		total += body.length;
 		if (total > AGY_INLINE_READ_MAX_CHARS) throw new Error(`inline read files exceed ${AGY_INLINE_READ_MAX_CHARS} characters`);
-		const sha = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+		const sha = createHash("sha256").update(body).digest("hex").slice(0, 12);
 		sections.push(`<<<XG-FILE-${nonce} name=${JSON.stringify(name)} sha256=${sha}>>>\n${body}\n<<<XG-END-${nonce}>>>`);
 	}
 	return [
