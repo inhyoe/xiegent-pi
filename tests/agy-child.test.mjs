@@ -9,7 +9,7 @@
 // Revert proof (design 5): build agyChildEnv from the parent env again -> "2-4" fails (KEEP_ME, CLOUD_CODE_URL reach agy);
 // drop agyHookTools from it -> "2-4" and "W1 PATH" fail (the hook tools' folder is missing).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
@@ -219,14 +219,29 @@ test("2-4 자식 env는 빈 맵에서 허용 키만 받는다: CLOUD_CODE_URL·�
 	const decoy = tmpDir("xg-agy-decoy-"); // on PATH, holds nothing the host looks for
 	const tools = tmpDir("xg-agy-tools-"); // first folder with git and rg
 	const later = tmpDir("xg-agy-later-"); // a second git: only the first match counts
-	for (const n of ["git", "rg"]) fs.writeFileSync(path.join(tools, exe(n)), "");
-	fs.writeFileSync(path.join(later, exe("git")), "");
+	fs.mkdirSync(path.join(decoy, exe("node"))); // a directory cannot run a hook
+	if (process.platform !== "win32") fs.writeFileSync(path.join(decoy, "git"), "", { mode: 0o600 });
+	for (const n of ["git", "rg"]) fs.writeFileSync(path.join(tools, exe(n)), "", { mode: 0o700 });
+	fs.writeFileSync(path.join(later, exe("git")), "", { mode: 0o700 });
 	const parentPath = [decoy, "relative-dir", tools, later, path.dirname(process.execPath)].join(path.delimiter);
-	const leaked = { CLOUD_CODE_URL: "http://127.0.0.1:50999", KEEP_ME: "yes", GIT_DIR: "/elsewhere", NODE_OPTIONS: "--require x", HTTPS_PROXY: "http://proxy", OPENAI_API_KEY: "sk-test" };
-	await runFake(fake, {}, { ...leaked, PI_TASK_DEPTH: "1", PATH: parentPath, Path: parentPath });
+	const leaked = { CLOUD_CODE_URL: "http://127.0.0.1:50999", KEEP_ME: "yes", GIT_DIR: "/elsewhere", NODE_OPTIONS: "--require x", HTTPS_PROXY: "http://proxy", OPENAI_API_KEY: "sk-test", gIt_wOrK_tReE: "private", hTtP_pRoXy: "private", Gh_ToKeN: "private" };
+	// Node spawn can propagate its real parent's coverage environment even with options.env.
+	const savedCoverage = process.env.NODE_V8_COVERAGE;
+	try {
+		process.env.NODE_V8_COVERAGE = tmpDir("xg-agy-coverage-");
+		await runFake(fake, {}, { ...leaked, PI_TASK_DEPTH: "1", PATH: parentPath, Path: parentPath });
+	} finally {
+		if (savedCoverage === undefined) delete process.env.NODE_V8_COVERAGE;
+		else process.env.NODE_V8_COVERAGE = savedCoverage;
+	}
 	const rec = fake.readLog();
 	const keys = Object.keys(rec.env).map((k) => k.toUpperCase());
-	for (const k of [...Object.keys(leaked), "XIEGENT_AGY_BIN"]) assert.ok(!keys.includes(k), `${k} must not reach agy`);
+	const allowed = new Set(["PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "PI_TASK_DEPTH", "AGY_CLI_DISABLE_AUTO_UPDATE"]);
+	const RUNTIME_ADDED_ENV = new Set(["NODE_V8_COVERAGE", ...(process.platform === "win32" ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"] : [])]);
+	const builtKeys = Object.keys(agyChildEnv({ ...process.env, ...leaked }, 1)).map((k) => k.toUpperCase());
+	assert.deepEqual(builtKeys.filter((k) => !allowed.has(k)), [], "no runtime exceptions in xiegent's own env object");
+	assert.deepEqual(keys.filter((k) => !allowed.has(k) && !RUNTIME_ADDED_ENV.has(k)), [], "only the allow-list and runtime additions reach the actual process");
+	for (const k of [...Object.keys(leaked), "XIEGENT_AGY_BIN"]) assert.ok(!keys.includes(k.toUpperCase()), `${k} must not reach agy`);
 	assert.equal(rec.env.PI_TASK_DEPTH, "2", "depth + 1, like encodeTaskEnv for a pi child");
 	assert.equal(rec.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true", "the agy child never starts agy's updater (exact lowercase value)");
 	const childPath = Object.entries(rec.env).find(([k]) => k.toUpperCase() === "PATH")[1].split(path.delimiter);
@@ -245,12 +260,13 @@ test("2-4 자식 env는 빈 맵에서 허용 키만 받는다: CLOUD_CODE_URL·�
 
 test("W1 PATH: 호스트가 찾은 훅 도구 폴더 + OS 폴더만, 상대 경로·따옴표·두 번째 일치는 빠진다 (Windows·Linux 모양)", () => {
 	const win = agyChildEnv(
-		{ Path: 'relative;"C:\\Program Files\\nodejs";C:\\decoy;C:\\git\\cmd;C:\\other-git', SystemRoot: "C:\\Windows", USERPROFILE: "C:\\Users\\u", GIT_DIR: "x" },
+		{ Path: 'relative;;"C:\\Program Files\\nodejs";"C:\\x;C:\\inner;y";\\rooted;C:\\git\\cmd;C:\\node;C:\\other-git;C:\\agy', SystemRoot: "C:\\Windows", USERPROFILE: "C:\\Users\\u", GIT_DIR: "x" },
 		0,
-		{ exe: ["C:\\agy\\agy.exe"], tmp: "C:\\t", platform: "win32", exists: (f) => ["C:\\Program Files\\nodejs\\node.exe", "C:\\git\\cmd\\git.exe", "C:\\other-git\\git.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"].includes(f) },
+		{ exe: ["C:\\agy\\agy.exe"], tmp: "C:\\t", platform: "win32", exists: (f) => ["C:\\Program Files\\nodejs\\node.exe", "C:\\inner\\node.exe", "\\rooted\\node.exe", "relative\\node.exe", "node.exe", "C:\\node\\node.exe", "C:\\node\\git.exe", "C:\\git\\cmd\\git.exe", "C:\\other-git\\git.exe", "C:\\agy\\node.exe"].includes(f) },
 	);
-	assert.equal(win.PATH, "C:\\agy;C:\\Program Files\\nodejs;C:\\git\\cmd;C:\\Windows\\System32;C:\\Windows");
+	assert.equal(win.PATH, "C:\\git\\cmd;C:\\node;C:\\agy;C:\\Windows\\System32;C:\\Windows", "the first eligible git and node still win even if later allowed folders contain them");
 	assert.deepEqual(Object.keys(win).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "PATH", "PI_TASK_DEPTH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "USERPROFILE"]);
+	assert.equal(agyChildEnv({ SystemRoot: "C:\\Windows;relative" }, 0, { exe: ["C:\\a;b\\agy.exe"], platform: "win32" }).PATH, "", "an OS or executable folder cannot inject a second PATH entry");
 	const withPs = agyChildEnv(
 		{ PATH: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0", SystemRoot: "C:\\Windows" },
 		0,
@@ -260,11 +276,27 @@ test("W1 PATH: 호스트가 찾은 훅 도구 폴더 + OS 폴더만, 상대 경�
 	const linux = agyChildEnv(
 		{ PATH: "bin:/home/u/.local/bin:/usr/local/bin:/opt/rg", HOME: "/home/u", NODE_OPTIONS: "--inspect" },
 		2,
-		{ exe: ["/opt/agy/agy"], tmp: "/t", platform: "linux", exists: (f) => ["/usr/local/bin/node", "/usr/local/bin/git", "/opt/rg/rg", "/opt/rg/powershell"].includes(f) },
+		{ exe: ["/opt/agy/agy"], tmp: "/t", platform: "linux", exists: (f) => ["/usr/local/bin/node", "/opt/agy/node", "/usr/local/bin/git", "/opt/rg/rg", "/opt/rg/powershell"].includes(f) },
 	);
-	assert.equal(linux.PATH, "/opt/agy:/usr/local/bin:/opt/rg:/usr/bin:/bin", "no PowerShell lookup outside Windows");
+	assert.equal(linux.PATH, "/usr/local/bin:/opt/rg:/opt/agy:/usr/bin:/bin", "the host's node precedes the one beside agy");
 	assert.equal(linux.PI_TASK_DEPTH, "3");
 	assert.equal(linux.NODE_OPTIONS, undefined);
+});
+
+test("W1 TMP: spawn이 예외를 던지거나 error 이벤트를 내도 전용 폴더와 내용물이 지워진다", async () => {
+	for (const mode of ["throw", "error"]) {
+		let tmp;
+		const { state } = await runFake(fakeAgy({ kind: "success" }), {}, {}, { spawnFn(_cmd, _args, options) {
+			tmp = options.env.TMP;
+			fs.writeFileSync(path.join(tmp, "marker"), "tmp");
+			if (mode === "throw") throw new Error("spawn fixture failed");
+			return spawn(path.join(tmp, "missing-agy"), [], options);
+		} });
+		assert.equal(state.status, "error");
+		assert.equal(state.error, mode === "throw" ? "agy failed to start: spawn fixture failed" : AGY_NOT_FOUND);
+		assert.match(path.basename(tmp), /^xiegent-agy-tmp-/);
+		assert.equal(fs.existsSync(tmp), false, mode);
+	}
 });
 
 test("2-5 시간 제한을 넘겨 멈춘 가짜 agy는 시간 초과 실패로 끝나고 그 자식 프로세스까지 남지 않는다", async () => {
@@ -277,6 +309,8 @@ test("2-5 시간 제한을 넘겨 멈춘 가짜 agy는 시간 초과 실패로 �
 	assert.equal(rec.argv.at(-1), "1s", "the task limit is handed to --print-timeout");
 	assert.ok(await waitGone([rec.pid, rec.grandchild]), `agy ${rec.pid} and its child ${rec.grandchild} must be gone`);
 	assert.equal(fs.existsSync(rec.cwd), false, "the child's temporary folder is removed");
+	assert.match(path.basename(rec.env.TMP), /^xiegent-agy-tmp-/);
+	assert.equal(fs.existsSync(rec.env.TMP), false, "timeout also removes the child's separate TMP");
 });
 
 test("issue #143: 1분보다 짧은 시간 제한의 시간 초과는 '0 min'이 아니라 초로 말한다", async () => {
@@ -320,8 +354,12 @@ test("3-3 SUCCESS가 아니거나, result 없이 끝나거나, 깨진 JSON만 �
 		[{ kind: "broken" }, /without a result event \(2 unreadable line/],
 	];
 	for (const [behavior, re] of cases) {
-		const { state } = await runFake(fakeAgy(behavior));
+		const fake = fakeAgy(behavior);
+		const { state } = await runFake(fake);
 		assert.equal(state.status, "error", behavior.kind);
+		const tmp = fake.readLog().env.TMP;
+		assert.match(path.basename(tmp), /^xiegent-agy-tmp-/);
+		assert.equal(fs.existsSync(tmp), false, behavior.kind);
 		assert.match(state.error, re, behavior.kind);
 	}
 });

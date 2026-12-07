@@ -27,7 +27,7 @@ import { taskDepth } from "../shared/task-env.ts";
 import { redactText } from "../shared/redact.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
 import { limitKind } from "./retry.ts";
-import { agyAllowedEnv, probeAgyUsage } from "./agy-usage.ts";
+import { agyAllowedEnv, agyPathDirectory, probeAgyUsage } from "./agy-usage.ts";
 import {
 	type ChildSpec,
 	type ChildState,
@@ -148,17 +148,29 @@ function agyStdinLine(text: string): string {
  * holds it (`<name>.exe` on Windows). Relative and empty PATH entries are skipped, so a folder the child's cwd could
  * supply never counts. Only these files' folders reach the child's PATH, never the parent's PATH as a whole.
  */
-export function agyHookTools(env: NodeJS.ProcessEnv, platform: string = process.platform, exists: (p: string) => boolean = isFile): string[] {
+export function agyHookTools(env: NodeJS.ProcessEnv, platform: string = process.platform, exists?: (p: string) => boolean): string[] {
 	const win = platform === "win32";
 	const p = win ? path.win32 : path.posix;
-	const dirs = (envValue(env, "PATH") ?? "")
-		.split(win ? ";" : ":")
-		.map((d) => (win ? d.trim().replace(/^"(.*)"$/, "$1") : d))
-		.filter((d) => d !== "" && p.isAbsolute(d));
+	const raw = (win ? envValue(env, "PATH") : env.PATH) ?? "";
+	// Keep separators inside quoted Windows entries from becoming standalone PATH entries.
+	const dirs = (win ? raw.replace(/"[^"]*(?:"|$)/g, '"') : raw).split(win ? ";" : ":");
+	const runnable = exists ?? ((file: string): boolean => {
+		if (!isFile(file)) return false;
+		if (win) return true;
+		try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
+	});
+	const remaining = new Set(win ? [...AGY_HOOK_TOOLS, ...AGY_HOOK_TOOLS_WIN32] : AGY_HOOK_TOOLS);
 	const found: string[] = [];
-	for (const name of win ? [...AGY_HOOK_TOOLS, ...AGY_HOOK_TOOLS_WIN32] : AGY_HOOK_TOOLS) {
-		const file = dirs.map((d) => p.join(d, win ? `${name}.exe` : name)).find((f) => exists(f));
-		if (file) found.push(file);
+	// Preserve parent directory precedence even when several of these tools share a folder.
+	for (const dir of dirs) {
+		if (!remaining.size) break;
+		if (!agyPathDirectory(dir, platform)) continue;
+		for (const name of remaining) {
+			const file = win ? p.join(dir, `${name}.exe`) : `${dir}/${name}`;
+			if (!runnable(file)) continue;
+			found.push(file);
+			remaining.delete(name);
+		}
 	}
 	return found;
 }
@@ -174,7 +186,7 @@ export function agyChildEnv(
 	opts: { exe?: readonly string[]; tmp?: string; platform?: string; exists?: (p: string) => boolean } = {},
 ): NodeJS.ProcessEnv {
 	const platform = opts.platform ?? process.platform;
-	return agyAllowedEnv(base, depth, [...(opts.exe ?? []), ...agyHookTools(base, platform, opts.exists)], opts.tmp, platform);
+	return agyAllowedEnv(base, depth, [...agyHookTools(base, platform, opts.exists), ...(opts.exe ?? [])], opts.tmp, platform);
 }
 
 export interface AgyInvocation {

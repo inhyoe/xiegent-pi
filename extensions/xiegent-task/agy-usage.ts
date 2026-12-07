@@ -69,6 +69,14 @@ export function judgeAgyUsage(stdout: string, group: string): string | undefined
 	return undefined;
 }
 
+/** A single absolute PATH entry, not a quoted list or a path relative to the current Windows drive. */
+export function agyPathDirectory(dir: string, platform: string): boolean {
+	const win = platform === "win32";
+	const p = win ? path.win32 : path.posix;
+	return p.isAbsolute(dir) && (!win || p.parse(dir).root.length > 1)
+		&& !dir.includes(win ? ";" : ":") && !dir.includes('"');
+}
+
 /**
  * The environment of every agy xiegent starts (design R2 "환경 경계": the /usage probe, read, write and resume
  * children), built from an empty map: the COPIED_ENV keys of `base`; PATH made of the folders of the absolute files in
@@ -85,8 +93,8 @@ export function agyAllowedEnv(base: NodeJS.ProcessEnv, depth: number, exe: reado
 	const win = platform === "win32";
 	const p = win ? path.win32 : path.posix;
 	const sysRoot = Object.entries(base).find(([k]) => k.toUpperCase() === "SYSTEMROOT")?.[1];
-	const system = win ? (sysRoot && p.isAbsolute(sysRoot) ? [p.join(sysRoot, "System32"), sysRoot] : []) : ["/usr/bin", "/bin"];
-	const dirs = [...exe.filter((f) => p.isAbsolute(f)).map((f) => p.dirname(f)), ...system];
+	const system = win ? (sysRoot && agyPathDirectory(sysRoot, platform) ? [p.join(sysRoot, "System32"), sysRoot] : []) : ["/usr/bin", "/bin"];
+	const dirs = [...exe.map((f) => p.dirname(f)).filter((d) => agyPathDirectory(d, platform)), ...system];
 	env.PATH = [...new Set(dirs)].join(win ? ";" : ":");
 	if (tmp !== undefined) {
 		env.TMP = tmp;
