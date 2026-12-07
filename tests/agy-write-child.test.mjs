@@ -127,30 +127,44 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 		assert.equal(fs.existsSync(path.join(clone, "input.txt")), false);
 	});
 
-	test(`${name} masks secrets in the whole body and removes control characters`, async () => {
-		const { state, prompt } = await runWith(["a.txt", "b.txt"], { "a.txt": `key ${SECRET}\nend`, "b.txt": "x\u0000y\u0007z\ttab" });
+	test(`${name} masks secrets in the whole body and keeps ordinary whitespace`, async () => {
+		const { state, prompt } = await runWith(["a.txt", "b.txt"], { "a.txt": `key ${SECRET}\nend`, "b.txt": "xyz\ttab\r\n" });
 		assert.equal(state.status, "completed", state.error);
 		assert.equal(prompt.includes(SECRET), false);
 		const [a, b] = sections(prompt, nonceOf(prompt));
 		assert.match(a[3], MARK);
-		assert.equal(b[3], "xyz\ttab");
+		assert.equal(b[3], "xyz\ttab\r\n");
 	});
 
-	// Security review t40 row 3: removing controls after redacting re-joined a token a NUL had split; UTF-16 text has a NUL
-	// after every ASCII character. Both must reach the redactor already joined.
-	test(`${name} masks a secret split by NUL and a secret in UTF-16LE text`, async () => {
-		const f = fixture({ ...over, mustRead: ["c.txt", "d.txt"] });
-		putFile(f.cwd, "c.txt", `key ${SECRET.slice(0, 11)}\u0000${SECRET.slice(11)}\nend`);
-		fs.writeFileSync(path.join(f.cwd, "d.txt"), Buffer.from(`key ${SECRET}\n`, "utf16le"));
-		f.fake.setPlan({ response: "PASS" });
-		const state = await f.run(f.clone, extra);
+	test(`${name} refuses control characters instead of joining or hiding a token boundary`, async () => {
+		for (const content of [
+			"x\u0000y\u0007z\ttab",
+			`key ${SECRET.slice(0, 11)}\u0000${SECRET.slice(11)}`,
+			`label\u0000${SECRET}`,
+			`label\u0085${SECRET}`,
+			Buffer.from(`key ${SECRET}\n`, "utf16le"),
+		]) {
+			const { state, fake } = await runWith(["b.txt"], { "b.txt": content });
+			assert.equal(state.status, "error");
+			assert.equal(state.error, "input has control characters: b.txt");
+			assert.deepEqual(fake.readLog(), []);
+		}
+	});
+
+	test(`${name} decodes BOM-marked text and hashes the redacted body it sends`, async () => {
+		const text = `\ufeff글 key ${SECRET}\nend`;
+		const { state, prompt } = await runWith(["u8.txt", "le.txt", "be.txt"], {
+			"u8.txt": Buffer.from(text), "le.txt": Buffer.from(text, "utf16le"), "be.txt": Buffer.from(text, "utf16le").swap16(),
+		});
 		assert.equal(state.status, "completed", state.error);
-		const prompt = f.fake.readLog()[0].stdinContent;
 		assert.equal(prompt.includes(SECRET), false);
-		const [c, d] = sections(prompt, nonceOf(prompt));
-		assert.match(c[3], MARK);
-		assert.match(d[3], MARK);
-		assert.equal(c[2], createHash("sha256").update(c[3]).digest("hex").slice(0, 12), "the hash is of the sent text");
+		const bodies = sections(prompt, nonceOf(prompt));
+		assert.equal(bodies.length, 3);
+		for (const [, , hash, body] of bodies) {
+			assert.match(body, MARK);
+			assert.ok(body.startsWith("글 key ") && body.endsWith("\nend"));
+			assert.equal(hash, createHash("sha256").update(body).digest("hex").slice(0, 12));
+		}
 	});
 
 	// Security review t40 row 1: a Windows data-stream spelling is not the plain name the secret checks see.
@@ -194,8 +208,8 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 		assert.deepEqual(fake.readLog(), []);
 	});
 
-	test(`${name} measures the text after redacting and removing controls, not the input bytes`, async () => {
-		const large = SECRET + "a".repeat(1024 * 1024) + "\u0000 end";
+	test(`${name} measures the decoded and redacted text, not the input bytes`, async () => {
+		const large = Buffer.from("\ufeff" + SECRET + "a".repeat(1024 * 1024) + " end", "utf16le");
 		const { state, prompt } = await runWith(["large.txt"], { "large.txt": large });
 		assert.equal(state.status, "completed", state.error);
 		const [sec] = sections(prompt, nonceOf(prompt));

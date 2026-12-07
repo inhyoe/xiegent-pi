@@ -111,6 +111,7 @@ const AGY_DENIED_MAX = 2000;
 const AGY_INPUT_MAX_BYTES = 512 * 1024 * 1024;
 /** Upper bound of the characters of the required-read file bodies put into the prompt (write and reviewer runs); over it the run fails, nothing is cut. */
 const AGY_INLINE_READ_MAX_CHARS = 256 * 1024;
+const AGY_INLINE_CONTROL = "input has control characters";
 /** Environment variable that would redirect agy's requests (a proxy); never passed to the child (E6). */
 /**
  * Programs the installed xiegent-agy plugin's hooks start by name: node runs every hook (`node ./hooks/*.mjs`), git and
@@ -498,10 +499,23 @@ function copyAgyInputs(files: string[], dir: string, opts: CopyAgyInputsOpts): A
 	return out;
 }
 
+/** UTF-16 needs a BOM; without one, read UTF-8. Do not silently discard a trailing half code unit. */
+function decodeAgyInlineInput(raw: Buffer, name: string): string {
+	const le = raw[0] === 0xff && raw[1] === 0xfe;
+	const be = raw[0] === 0xfe && raw[1] === 0xff;
+	if (le || be) {
+		if (raw.length % 2 !== 0) throw new Error(`incomplete UTF-16 input: ${name}`);
+		const bytes = raw.subarray(2);
+		return (be ? bytes.swap16() : bytes).toString("utf16le");
+	}
+	const bom = raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+	return raw.toString("utf8", bom ? 3 : 0);
+}
+
 /**
  * The required-read files as prompt text for runs whose folder is not the files' folder (write clone, reviewer repository).
- * Same validation as the copy; control characters are removed first (a NUL inside a token, UTF-16 text), then the whole
- * body is redacted, and the sum may not exceed AGY_INLINE_READ_MAX_CHARS (nothing is cut). The hash is of the sent text. Every section is fenced by a fresh random nonce a body cannot guess.
+ * Reject controls instead of joining text across a token boundary. Redact each whole body before measuring and hashing
+ * the text sent; do not truncate. Every section is fenced by a fresh random nonce.
  */
 function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 	const planned = planAgyInputs(files, opts);
@@ -518,7 +532,9 @@ function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts): string {
 			const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
 			throw new Error(`${missing ? AGY_MISSING_INPUT : "cannot read input"}: ${name}`);
 		}
-		const body = redactText(sanitizeAgyText(raw.toString("utf8")));
+		const decoded = decodeAgyInlineInput(raw, name);
+		if (sanitizeAgyText(decoded) !== decoded) throw new Error(`${AGY_INLINE_CONTROL}: ${name}`);
+		const body = redactText(decoded);
 		total += body.length;
 		if (total > AGY_INLINE_READ_MAX_CHARS) throw new Error(`inline read files exceed ${AGY_INLINE_READ_MAX_CHARS} characters`);
 		const sha = createHash("sha256").update(body).digest("hex").slice(0, 12);
@@ -700,7 +716,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		} catch (e) {
 			const msg = (e as Error).message;
 			return fail(
-				msg.startsWith(AGY_SECRET_INPUT_BLOCKED) || msg.startsWith(AGY_MISSING_INPUT)
+				msg.startsWith(AGY_SECRET_INPUT_BLOCKED) || msg.startsWith(AGY_MISSING_INPUT) || msg.startsWith(AGY_INLINE_CONTROL)
 					? msg
 					: `agy input copy failed: ${msg}`,
 			);
