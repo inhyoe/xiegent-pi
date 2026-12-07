@@ -6,7 +6,8 @@
 // in the extension-level scenes (4-1, 4-2, 3-4 via task), which drive the real task tool like task-batch-cwd does.
 // Attack strings live only in this file (no `node -e`).
 //
-// Revert proof (design 5): drop the CLOUD_CODE_URL filter in agyChildEnv -> "2-4" fails.
+// Revert proof (design 5): build agyChildEnv from the parent env again -> "2-4" fails (KEEP_ME, CLOUD_CODE_URL reach agy);
+// drop agyHookTools from it -> "2-4" and "W1 PATH" fail (the hook tools' folder is missing).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -212,17 +213,58 @@ test("2-2 NUL과 \\x1b가 섞인 40,000자 지시문은 stdin에서 두 문자�
 	assert.equal(state.status, "completed", state.error);
 });
 
-test("2-4 부모 환경의 CLOUD_CODE_URL은 자식 환경에 없고, PI_TASK_DEPTH는 pi 자식과 같은 값이다", async () => {
+test("2-4 자식 env는 빈 맵에서 허용 키만 받는다: CLOUD_CODE_URL·임의 키·GIT_*·NODE_OPTIONS·프록시·토큰은 없고, PATH는 호스트가 찾은 폴더뿐이며, 전용 임시 폴더는 끝나면 지워진다", async () => {
 	const fake = fakeAgy({ kind: "success" });
-	await runFake(fake, {}, { CLOUD_CODE_URL: "http://127.0.0.1:50999", PI_TASK_DEPTH: "1", KEEP_ME: "yes" });
+	const exe = (n) => (process.platform === "win32" ? `${n}.exe` : n);
+	const decoy = tmpDir("xg-agy-decoy-"); // on PATH, holds nothing the host looks for
+	const tools = tmpDir("xg-agy-tools-"); // first folder with git and rg
+	const later = tmpDir("xg-agy-later-"); // a second git: only the first match counts
+	for (const n of ["git", "rg"]) fs.writeFileSync(path.join(tools, exe(n)), "");
+	fs.writeFileSync(path.join(later, exe("git")), "");
+	const parentPath = [decoy, "relative-dir", tools, later, path.dirname(process.execPath)].join(path.delimiter);
+	const leaked = { CLOUD_CODE_URL: "http://127.0.0.1:50999", KEEP_ME: "yes", GIT_DIR: "/elsewhere", NODE_OPTIONS: "--require x", HTTPS_PROXY: "http://proxy", OPENAI_API_KEY: "sk-test" };
+	await runFake(fake, {}, { ...leaked, PI_TASK_DEPTH: "1", PATH: parentPath, Path: parentPath });
 	const rec = fake.readLog();
 	const keys = Object.keys(rec.env).map((k) => k.toUpperCase());
-	assert.ok(!keys.includes("CLOUD_CODE_URL"), `CLOUD_CODE_URL must not reach agy: ${JSON.stringify(rec.env.CLOUD_CODE_URL)}`);
+	for (const k of [...Object.keys(leaked), "XIEGENT_AGY_BIN"]) assert.ok(!keys.includes(k), `${k} must not reach agy`);
 	assert.equal(rec.env.PI_TASK_DEPTH, "2", "depth + 1, like encodeTaskEnv for a pi child");
-	assert.equal(rec.env.KEEP_ME, "yes", "the rest of the environment is inherited");
 	assert.equal(rec.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true", "the agy child never starts agy's updater (exact lowercase value)");
-	const env = agyChildEnv({ cloud_code_url: "x", Cloud_Code_Url: "y", PATH: "p" }, 0);
+	const childPath = Object.entries(rec.env).find(([k]) => k.toUpperCase() === "PATH")[1].split(path.delimiter);
+	assert.ok(childPath.includes(tools), `the hook tools' folder: ${childPath}`);
+	assert.ok(childPath.includes(path.dirname(process.execPath)), "node's folder (it runs every hook)");
+	assert.ok(childPath.includes(path.dirname(real(fake.bin))) || childPath.includes(path.dirname(fake.bin)), "the agy executable's folder");
+	for (const d of [decoy, later, "relative-dir"]) assert.ok(!childPath.includes(d), `${d} is not a resolved tool folder`);
+	const tmp = rec.env.TMP;
+	assert.match(path.basename(tmp), /^xiegent-agy-tmp-/, "a temp folder of its own");
+	assert.equal(rec.env.TEMP, tmp);
+	assert.equal(rec.env.TMPDIR, tmp);
+	assert.ok(!fs.existsSync(tmp), "removed after the run");
+	const env = agyChildEnv({ cloud_code_url: "x", Cloud_Code_Url: "y", PATH: "p" }, 0, { platform: "linux", exists: () => false });
 	assert.deepEqual(Object.keys(env).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "PATH", "PI_TASK_DEPTH"], "any spelling of the key is dropped");
+});
+
+test("W1 PATH: 호스트가 찾은 훅 도구 폴더 + OS 폴더만, 상대 경로·따옴표·두 번째 일치는 빠진다 (Windows·Linux 모양)", () => {
+	const win = agyChildEnv(
+		{ Path: 'relative;"C:\\Program Files\\nodejs";C:\\decoy;C:\\git\\cmd;C:\\other-git', SystemRoot: "C:\\Windows", USERPROFILE: "C:\\Users\\u", GIT_DIR: "x" },
+		0,
+		{ exe: ["C:\\agy\\agy.exe"], tmp: "C:\\t", platform: "win32", exists: (f) => ["C:\\Program Files\\nodejs\\node.exe", "C:\\git\\cmd\\git.exe", "C:\\other-git\\git.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"].includes(f) },
+	);
+	assert.equal(win.PATH, "C:\\agy;C:\\Program Files\\nodejs;C:\\git\\cmd;C:\\Windows\\System32;C:\\Windows");
+	assert.deepEqual(Object.keys(win).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "PATH", "PI_TASK_DEPTH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "USERPROFILE"]);
+	const withPs = agyChildEnv(
+		{ PATH: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0", SystemRoot: "C:\\Windows" },
+		0,
+		{ platform: "win32", exists: (f) => f === "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" },
+	);
+	assert.equal(withPs.PATH, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0;C:\\Windows\\System32;C:\\Windows", "PowerShell for the Windows hooks");
+	const linux = agyChildEnv(
+		{ PATH: "bin:/home/u/.local/bin:/usr/local/bin:/opt/rg", HOME: "/home/u", NODE_OPTIONS: "--inspect" },
+		2,
+		{ exe: ["/opt/agy/agy"], tmp: "/t", platform: "linux", exists: (f) => ["/usr/local/bin/node", "/usr/local/bin/git", "/opt/rg/rg", "/opt/rg/powershell"].includes(f) },
+	);
+	assert.equal(linux.PATH, "/opt/agy:/usr/local/bin:/opt/rg:/usr/bin:/bin", "no PowerShell lookup outside Windows");
+	assert.equal(linux.PI_TASK_DEPTH, "3");
+	assert.equal(linux.NODE_OPTIONS, undefined);
 });
 
 test("2-5 시간 제한을 넘겨 멈춘 가짜 agy는 시간 초과 실패로 끝나고 그 자식 프로세스까지 남지 않는다", async () => {

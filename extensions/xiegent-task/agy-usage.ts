@@ -16,7 +16,7 @@ const AGY_USAGE_MAX_BYTES = 1024 * 1024;
 const WINDOWS = ["5h", "weekly"] as const;
 /**
  * Keys the probe copies from the parent (R2's allow-list: login and hook locations, OS paths, locale). PATH and the temp
- * keys are not copied: the host builds them (probeEnv). Everything else of the parent is left out.
+ * keys are not copied: the host builds them (agyAllowedEnv). Everything else of the parent is left out.
  */
 /**
  * agy's documented switch for its auto-updater (antigravity.google/docs/cli/troubleshooting.md): only the exact lowercase
@@ -70,12 +70,14 @@ export function judgeAgyUsage(stdout: string, group: string): string | undefined
 }
 
 /**
- * The probe's environment, built from an empty map: the COPIED_ENV keys of `base`; PATH made of the folders of the
- * executable the host resolved (the agy binary and, for a script, its interpreter) and the OS folders only, never an
- * entry of the parent's PATH; TMP, TEMP and TMPDIR set to the probe's own temp folder; the child depth; and agy's updater
- * off (AGY_NO_AUTO_UPDATE_ENV: its `--bg-updater` outlived the probe and held the folder).
+ * The environment of every agy xiegent starts (design R2 "환경 경계": the /usage probe, read, write and resume
+ * children), built from an empty map: the COPIED_ENV keys of `base`; PATH made of the folders of the absolute files in
+ * `exe` (the agy binary, its interpreter for a script, and any tool the host resolved for the child) and the OS folders
+ * only, never an entry of the parent's PATH as such; TMP, TEMP and TMPDIR set to the run's own temp folder (left out when
+ * `tmp` is undefined); the child depth; and agy's updater off (AGY_NO_AUTO_UPDATE_ENV: its `--bg-updater` outlived the
+ * run and held the folder).
  */
-function probeEnv(base: NodeJS.ProcessEnv, depth: number, exe: readonly string[], tmp: string, platform: string): NodeJS.ProcessEnv {
+export function agyAllowedEnv(base: NodeJS.ProcessEnv, depth: number, exe: readonly string[], tmp: string | undefined, platform: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(base)) {
 		if (value !== undefined && COPIED_ENV.some((k) => k.toUpperCase() === key.toUpperCase())) env[key] = value;
@@ -86,9 +88,11 @@ function probeEnv(base: NodeJS.ProcessEnv, depth: number, exe: readonly string[]
 	const system = win ? (sysRoot && p.isAbsolute(sysRoot) ? [p.join(sysRoot, "System32"), sysRoot] : []) : ["/usr/bin", "/bin"];
 	const dirs = [...exe.filter((f) => p.isAbsolute(f)).map((f) => p.dirname(f)), ...system];
 	env.PATH = [...new Set(dirs)].join(win ? ";" : ":");
-	env.TMP = tmp;
-	env.TEMP = tmp;
-	env.TMPDIR = tmp;
+	if (tmp !== undefined) {
+		env.TMP = tmp;
+		env.TEMP = tmp;
+		env.TMPDIR = tmp;
+	}
 	env.PI_TASK_DEPTH = String(depth + 1);
 	env[AGY_NO_AUTO_UPDATE_ENV] = "true";
 	return env;
@@ -123,7 +127,8 @@ export async function probeAgyUsage(opts: {
 		const tmp = path.join(root, "tmp");
 		fs.mkdirSync(dir);
 		fs.mkdirSync(tmp);
-		const env = probeEnv(opts.env, opts.depth, [opts.command, opts.bin], tmp, opts.platform ?? process.platform);
+		// No hook tools on PATH here: the probe's hooks fail (and agy skips them), so a quota check never runs memory pulls.
+		const env = agyAllowedEnv(opts.env, opts.depth, [opts.command, opts.bin], tmp, opts.platform ?? process.platform);
 		const args = [...opts.prefix, "-p", "/usage", "--output-format", "json", "--settings", opts.settingsJson];
 		const outcome = await new Promise<{ code: number | null; out: string; timedOut: boolean }>((resolve) => {
 			let out = "";
