@@ -18,7 +18,7 @@ export interface AgyBinding {
 	headOid: string;
 	/** The source repository's top folder (realpath) the clone was made from. */
 	source: string;
-	/** The write scope as the host resolved it that round (repo-relative paths): a follow-up must resolve to the same list. */
+	/** The write scope as the host resolved it that round (repo-relative paths): a follow-up must resolve to the same path set. */
 	files: readonly string[];
 	/** `agent:<role>` of the child. */
 	target: string;
@@ -42,13 +42,14 @@ const validFiles = (files: unknown): files is readonly string[] =>
 /**
  * Why `binding` cannot continue this attempt (role, model, source top or resolved scope differ), or undefined when it can.
  * The scope is compared as resolved now: a path that became a link to another file after the first round resolves to a
- * different list and is refused before anything spawns.
+ * different scope and is refused before anything spawns.
  */
 export function agyBindingMismatch(binding: AgyBinding, spec: ChildSpec, source: string, files: readonly string[]): string | undefined {
 	if (spec.target !== binding.target) return `역할이 다름 (${spec.target}, 결속 ${binding.target})`;
 	if (spec.model !== binding.model) return "결속된 agy 모델이 아님";
 	if (source !== binding.source) return "다른 저장소";
-	if (files.length !== binding.files.length || files.some((f, i) => f !== binding.files[i])) return "쓰기 범위가 결속 때와 다름";
+	const previous = new Set(binding.files), current = new Set(files);
+	if (current.size !== previous.size || [...current].some((f) => !previous.has(f))) return "쓰기 범위가 결속 때와 다름";
 	return undefined;
 }
 

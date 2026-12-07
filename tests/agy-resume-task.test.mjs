@@ -247,6 +247,10 @@ test("a binding fits only its role, agy model and source; the follow-up keeps th
 	assert.match(agyBindingMismatch(b, { ...spec, model: "agy/claude-opus-5-5-high" }, "/r", ["a"]), /결속된 agy 모델이 아님/);
 	assert.match(agyBindingMismatch(b, spec, "/other", ["a"]), /다른 저장소/);
 	for (const files of [["b"], ["a", "b"], []]) assert.match(agyBindingMismatch(b, spec, "/r", files), /쓰기 범위가 결속 때와 다름/, JSON.stringify(files));
+	const multi = makeAgyBinding({ ...b, files: ["a", "src/"] });
+	assert.ok(multi);
+	assert.equal(agyBindingMismatch(multi, spec, "/r", ["src/", "a"]), undefined);
+	for (const files of [["a", "src"], ["A", "src/"], ["a", "a"]]) assert.match(agyBindingMismatch(multi, spec, "/r", files), /쓰기 범위가 결속 때와 다름/);
 	const f = agyFollowUpSpec(b, "next");
 	assert.equal(f.prompt, "next");
 	assert.equal(f.model, "agy/gemini-4-neon-medium");
