@@ -16,6 +16,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
+import { withCodexFast } from "./codex-fast.ts";
 
 export const THINKING_PIN_KEY = Symbol.for("xiegent.thinkingPin.v1");
 
@@ -231,18 +232,27 @@ function notifyWarnOnce(state: SessionState, ctx: unknown): void {
 }
 
 export default function xiegentThinkingPin(pi: ExtensionAPI): void {
+	// One handler for both payload changes (codex fast tier, then the thinking pin), so the registration order other
+	// tests pin stays the same. Each part fails open on its own.
 	pi.on("before_provider_request", (event, ctx) => {
+		const original = isRecord(event) ? event.payload : undefined;
+		let fast: Record<string, unknown> | undefined;
 		try {
-			if (isOff("XIEGENT_THINKING_PIN")) return undefined;
+			fast = withCodexFast(original, isRecord(ctx) ? ctx.model : undefined);
+		} catch {
+			fast = undefined;
+		}
+		const payload = fast ?? original;
+		try {
+			if (isOff("XIEGENT_THINKING_PIN")) return fast;
 			const state = sessionState(sessionKeyOf(ctx));
-			const payload = isRecord(event) ? event.payload : undefined;
-			if (state.disabled) return undefined;
+			if (state.disabled) return fast;
 			const next = stripDropped(payload, state.dropped);
 			// Remember what will actually be sent; a later diagnostic path refers to it.
 			rememberSent(state, next ?? payload);
-			return next;
+			return next ?? fast;
 		} catch {
-			return undefined;
+			return fast;
 		}
 	});
 
