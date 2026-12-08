@@ -53,7 +53,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --legacy-peer-deps --ignore-scripts
-      - run: node --test --test-concurrency=2 --import ./tests/hermetic-env.mjs tests/*.test.mjs
+      # Public repository runners have 4 CPUs: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+      # Earlier failures ran 4 tests on 2 CPUs, oversubscribing the runner.
+      - run: node --test --test-concurrency=4 --import ./tests/hermetic-env.mjs tests/*.test.mjs
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10

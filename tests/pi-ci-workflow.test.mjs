@@ -35,7 +35,7 @@ test("the job runs on ubuntu-latest with a read-only token that checkout does no
 	assert.deepEqual(runsOn, Array(4).fill("    runs-on: ubuntu-latest"));
 	assert.deepEqual([...workflow.matchAll(/^ {2}(lint|typecheck|test|checks):$/gm)].map(m => m[1]), ["lint", "typecheck", "test", "checks"]);
 	assert.doesNotMatch(workflow, /^ {4}(?:needs|if|continue-on-error):/m);
-	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], test: ["node --test --test-concurrency=2"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
+	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], test: ["node --test --test-concurrency=4"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
 		const body = workflow.split(new RegExp(`^  ${job}:$`, "m"))[1].split(/^  [\w-]+:$/m)[0];
 		for (const command of commands) assert.ok(body.includes(command), `${job} must contain ${command}`);
 	}
@@ -48,7 +48,7 @@ test("the job runs on ubuntu-latest with a read-only token that checkout does no
 	assert.match(workflow, /^ {10}persist-credentials: false$/m);
 	assert.doesNotMatch(workflow, /self-hosted|secrets\./);
 	assert.match(workflow, /^ {4}timeout-minutes: 15$/m);
-	assert.match(workflow, /node --test --test-concurrency=2 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs/);
+	assert.match(workflow, /node --test --test-concurrency=4 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs/);
 	assert.match(workflow, /node-version: 24\b/);
 	assert.match(workflow, /fetch-depth: 0\b/);
 });
@@ -57,7 +57,7 @@ test("the checks stay checks: the blocking steps block, lint and deadcode stay a
 	const installs = steps().filter(lines => /run: npm ci --legacy-peer-deps --ignore-scripts/.test(lines.join("\n")));
 	assert.equal(installs.length, 4);
 	for (const step of installs) assert.doesNotMatch(step.join("\n"), /continue-on-error|^\s+if:/m);
-	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=2 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
+	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
 	for (const re of blocking) {
 		const step = stepMatching(re);
 		assert.doesNotMatch(step, /continue-on-error/, `${re} must block`);
