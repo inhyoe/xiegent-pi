@@ -15,7 +15,7 @@ description: Injected by xiegent-clarify into eligible general requests; also ru
 
 **방황 신호 → focus-lens 위임:** 요청이 AI 방황 패턴이면(툴·프롬프트 얘기부터, 목표 없이 수단만) 1단계 전에 `focus-lens`로 넘긴다. focus-lens가 상위목표를 확정하면 돌아와서 1단계를 마저 돈다.
 
-**질문형 제안:** 사용자 글이 '~아닌가?'·'~되지 않나?'·'~잖아' 같은 질문형 제안이면 판정 블록 대신 답(예/아니오 + 달라지는 것)을 먼저 쓰고, 착수 여부는 ask_user로 묻는다.
+**질문형 제안:** 사용자 글이 '~아닌가?'·'~되지 않나?'·'~잖아' 같은 질문형 제안이면 판정 블록 대신 답(예/아니오 + 달라지는 것)을 먼저 쓰고, 착수 여부는 ask_user로 묻는다. 게이트가 켜져 있으면 ask_user 전에 `clarify_verdict`에 판정 줄을 제출한다(제출 전 ask_user는 clarify-gate가 막는다).
 
 ## 1단계: 명확도 평가 (5축)
 
@@ -91,7 +91,7 @@ description: Injected by xiegent-clarify into eligible general requests; also ru
 | small | 채팅에서 합의했다 | 합의한 한 줄 요약만 |
 | project | 여러 파일·여러 단계·여러 사람 | 아래 설계 문서 |
 
-사양 보고에는 '요구 대상 동작 표'(대상 / 구현 직후 동작 / 사용자 조치 / 미확인 전제)를 넣는다. 동작하지 않는 대상이 있으면 착수 전 ask_user로 묻는다.
+project 설계 문서와 사용자에게 승인받는 사양 요약에는 '요구 대상 동작 표'(대상 / 구현 직후 동작 / 사용자 조치 / 미확인 전제)를 넣는다. 동작하지 않는 대상이 있으면 착수 전 ask_user로 묻는다.
 
 **project 산출물**은 설계 문서 하나다: `<designDir>/YYYY-MM-DD-<slug>-design.md`. `designDir`는 `xiegent-clarify.json`에서 정하고 기본값은 `docs/specs`다. `/clarify`가 넘기는 지시문도 같은 경로를 쓴다.
 
