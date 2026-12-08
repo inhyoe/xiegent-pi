@@ -27,10 +27,13 @@ import { pendingWakeups } from "../../shared/wake-state.ts";
 import { anchorUserText } from "../continue/continue.ts";
 import {
 	KOREAN_DRIFT_NOTICE,
+	KOREAN_HEAD_NOTICE,
 	KOREAN_NOTICE,
 	REPLYCHECK_MARKER,
 	branchMessages,
 	decideFollowup,
+	hasEnglishAside,
+	isLongForeignResult,
 	messageText,
 	needsKoreanRewrite,
 	repeatedDriftNotice,
@@ -63,7 +66,7 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			if (isOrcaWorker()) return undefined;
 			if (event?.message?.role === "assistant") {
 				const text = messageText(event.message);
-				if (needsKoreanRewrite(text)) {
+				if (needsKoreanRewrite(text) || hasEnglishAside(text)) {
 					drifted = true;
 					driftCount += 1;
 					lastDriftText = typeof text === "string" ? text : "";
@@ -79,7 +82,9 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			if (isOrcaWorker()) return undefined;
 			// drift 알림은 일반 알림이 이미 나갔어도 drift마다 나간다.
 			if (!drifted && noticed) return undefined;
-			if (!drifted && !toolResultNeedsNotice(event.content)) return undefined;
+			const needsNotice = toolResultNeedsNotice(event.content);
+			const longForeign = isLongForeignResult(event.content);
+			if (!drifted && !needsNotice && !longForeign) return undefined;
 			try {
 				const messages = branchMessages(ctx.sessionManager.getBranch());
 				if (userAskedOtherLanguage(anchorUserText(messages))) return undefined;
@@ -93,7 +98,9 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			if (isDrift && driftCount >= 2) {
 				return { content: [{ type: "text" as const, text: repeatedDriftNotice(driftCount, lastDriftText) }, ...content] };
 			}
-			return { content: [...content, { type: "text" as const, text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] };
+			const head = longForeign ? [{ type: "text" as const, text: KOREAN_HEAD_NOTICE }] : [];
+			const tail = isDrift || (needsNotice && !longForeign) ? [{ type: "text" as const, text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] : [];
+			return { content: [...head, ...content, ...tail] };
 		} catch {
 			return undefined;
 		}

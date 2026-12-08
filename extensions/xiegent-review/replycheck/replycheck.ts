@@ -159,6 +159,54 @@ export function repeatedDriftNotice(count: number, englishText: unknown): string
 	return `[xiegent-replycheck] 이번 실행에서 영어 글이 ${nth}번째다. 직전 글: "${quote}". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n`;
 }
 
+/** 긴 도구 결과 앞에 붙이는 한국어 한 줄(영어·코드 diff 뒤 영어 드리프트 예방). */
+export const KOREAN_HEAD_NOTICE = "[xiegent-replycheck] 다음 사용자 글은 한국어로 쓴다.\n";
+
+/** 앞머리 알림을 붙이는 도구 결과의 최소 길이(글자 수, 약 2KB). */
+export const LONG_RESULT_CHARS = 2000;
+
+/**
+ * text 블록이 이어 붙여 2000자 이상이고 원문 글자 중 한글이 0.3 미만이면 true.
+ * 코드 diff도 세야 하므로 stripForLangCheck를 쓰지 않는다. 배열이 아니면 false. 절대 던지지 않는다.
+ */
+export function isLongForeignResult(content: unknown): boolean {
+	try {
+		if (!Array.isArray(content)) return false;
+		const parts: string[] = [];
+		for (const block of content) {
+			if (block === null || typeof block !== "object" || Array.isArray(block)) continue;
+			const rec = block as Record<string, unknown>;
+			if (rec.type === "text" && typeof rec.text === "string") parts.push(rec.text);
+		}
+		const joined = parts.join("\n");
+		if (joined.length < LONG_RESULT_CHARS) return false;
+		const letters = joined.match(/\p{L}/gu) ?? [];
+		if (letters.length === 0) return false;
+		return letters.filter(isHangul).length / letters.length < HANGUL_MIN_SHARE;
+	} catch {
+		return false;
+	}
+}
+
+/** 줄 첫머리 영어 혼잣말: Wait·Hmm·Actually·Okay so 뒤에 영어 낱말 3개 이상. */
+const ENGLISH_ASIDE_LINE =
+	/^[ ]{0,3}(?:Wait|Hmm+|Actually|(?:Okay|OK|Ok),? so)\b(?:[ ]*[,.…:!?—–-]+)?[ ]+[A-Za-z']+(?:[ ,.!?—–-]+[A-Za-z']+){2,}/;
+
+/**
+ * 한국어 본문 속 줄 첫머리 영어 혼잣말이면 true. 코드 블록·인용·들여쓴 줄은 먼저 지우고,
+ * 인라인 코드는 줄 첫머리가 아니므로 걸리지 않는다. 절대 던지지 않는다.
+ */
+export function hasEnglishAside(text: unknown): boolean {
+	try {
+		if (typeof text !== "string") return false;
+		return stripCodeAndQuotes(text)
+			.split("\n")
+			.some((line) => ENGLISH_ASIDE_LINE.test(line));
+	} catch {
+		return false;
+	}
+}
+
 /** 남은 글자가 40자 이상인데 한글 비중이 0.3 미만이면 true. */
 export function needsKoreanRewrite(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
