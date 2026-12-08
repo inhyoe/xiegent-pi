@@ -925,3 +925,14 @@ test("R5: autoApplyBatch itself refuses a protected-line remove and leaves the f
 	assert.equal(git(home, "rev-parse", "HEAD"), head0);
 	assert.equal(git(home, "status", "--porcelain"), "");
 });
+
+test("notify line: the error is masked before the 300-char cut, so a straddling secret leaves no fragment", async () => {
+	const secret = ["SECRET", "VALUE"].join("");
+	const msg = `${"x".repeat(296)} ${secret} tail`;
+	const fake = makeFake({ run: async () => { throw new Error(msg); }, mask: secretMask });
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const line = await r.reflectNow([U("hi")]);
+	assert.equal(line, `memory: reflection failed: ${"x".repeat(296)} [ma…`); // masked whole, then cut at 300
+	assert.deepEqual(fake.calls.notify, [line]);
+	assert.equal(fake.calls.notify.some((n) => n.includes("SEC")), false);
+});

@@ -123,6 +123,8 @@ function errorMessage(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
 }
 
+/** Local diagnostic log name; lives beside reflection-log.jsonl. */
+export const REFLECTION_DIAGNOSTIC_LOG = "reflection-diagnostic.jsonl";
 const DIAG_FILE_MAX_BYTES = 256 * 1024;
 
 /**
@@ -298,7 +300,7 @@ export function createReflector(
 		} catch (e: unknown) {
 			if (signal.aborted || shut) return undefined;
 			consumed = prevConsumed;
-			const line = `memory: reflection failed: ${capNotifyText(errorMessage(e))}`;
+			const line = `memory: reflection failed: ${capNotifyText(deps.mask(errorMessage(e)))}`;
 			if (isManual || line !== lastFailureLine) deps.notify(line);
 			lastFailureLine = line;
 			// The whole message is masked before the cut, so a secret straddling
