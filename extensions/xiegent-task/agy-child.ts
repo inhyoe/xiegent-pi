@@ -79,6 +79,8 @@ export const AGY_REVIEW_NO_COMMANDS =
 	"Judge every criterion you can by reading the files, citing path:line. Mark a criterion that needs a command as NOT RUN, " +
 	"not as failed, and use results the prompt already gives. Answer FAIL only for a defect you found in the code or the " +
 	"documents, with its path:line; with no such defect, answer PASS and list the NOT RUN checks.";
+export const AGY_REVIEW_FIX_NOTE =
+	'This review run edits a private copy of the repository. Fix every blocking defect yourself with your file tools, in any file of your working folder except anything under .git, .xiegent, .pi or extensions/xiegent-guard, the design-gate protected paths, secret files (such as .env or key files) and the root .gitmodules: a change there discards all your fixes. You cannot run commands, tests, git or MCP tools, and you cannot commit; after your fixes the lead runs the checks. Do not report a fix as untested because you could not run it, and mark a criterion that needs a command as NOT RUN. Answer PASS or FAIL alone on the first line of your last message, then cite path:line evidence and list every edit under "Fixes applied".';
 const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
 /**
  * agent_response text a reviewer run may collect in all, in characters (UTF-16 code units, as the strings hold them).
@@ -650,10 +652,10 @@ function softDenyNotices(stderr: string | undefined): string[] {
 }
 
 /** The prompt agy receives: the category's system text, the task prompt, and the copied input names. */
-function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[], inlineReads = "", readOnlyReview = false): string {
+function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[], inlineReads = "", reviewNote = ""): string {
 	const parts = [spec.systemPrompt, spec.prompt, inlineReads];
 	if (inputs.length) parts.push(`Input files (copied into your working folder; read them there):\n${inputs.map((i) => `- ${i.name}`).join("\n")}`);
-	if (readOnlyReview) parts.push(AGY_REVIEW_NO_COMMANDS);
+	if (reviewNote) parts.push(reviewNote);
 	return parts.filter((p) => p && p.trim()).join("\n\n");
 }
 
@@ -829,7 +831,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		let initConversation: string | undefined;
 		let conversationBad = false;
 		let badLines = 0;
-		const review = !write && REVIEW_TARGETS.has(spec.target);
+		const review = REVIEW_TARGETS.has(spec.target);
 		const answers = review ? new Map<number, string>() : undefined;
 		const finishedSteps = new Set<number>();
 		let sawResponse = false;
@@ -915,7 +917,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		});
 		proc.stdin?.on("error", () => {});
 		try {
-			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads, review)));
+			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads, review ? (write ? AGY_REVIEW_FIX_NOTE : AGY_REVIEW_NO_COMMANDS) : "")));
 		} catch { /* the close handler reports it */ }
 		if (signal?.aborted) onAbort();
 		const exitCode = await closed;

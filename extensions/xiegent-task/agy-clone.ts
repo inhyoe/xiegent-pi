@@ -213,8 +213,8 @@ export async function reopenAgyClone({ source, headOid, taskId, root = defaultRo
 }
 
 /** baseOid is the full starting HEAD pinned by the host. Caller holds release() through adoption. */
-export async function prepareAgyClone({ source, baseOid, taskId, root = defaultRoot() }: {
-	source: string; baseOid: string; taskId: string; root?: string;
+export async function prepareAgyClone({ source, baseOid, taskId, root = defaultRoot(), fetchRef, runGit = runControlledGit }: {
+	source: string; baseOid: string; taskId: string; root?: string; fetchRef?: string; runGit?: RunGit;
 }): Promise<(Lock & Verified & { dir: string; cleanupCommand: string }) | Failure> {
 	try {
 		checkTaskId(taskId);
@@ -235,7 +235,12 @@ export async function prepareAgyClone({ source, baseOid, taskId, root = defaultR
 			await git(path.dirname(dir), "clone", "--no-local", "--no-checkout", "--template=", "--", source, dir);
 			const fresh = await detachNodeModulesLink(dir);
 			if (!fresh.ok) throw new Error(fresh.reason); // Do not let checkout write through a shared index/gitdir.
-			await git(dir, "checkout", "--detach", baseOid, "--");
+			if (fetchRef !== undefined) {
+				if (fetchRef !== `refs/xiegent/review-base/${taskId}`) throw new Error("invalid review base ref");
+				await runGit(dir, ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", "--no-prune", "--refmap=", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--", source, `${fetchRef}:${fetchRef}`]);
+			}
+			// Review snapshots must see tracked links as links, not Git for Windows text placeholders.
+			await git(dir, ...(fetchRef ? ["-c", "core.symlinks=true"] : []), "checkout", "--detach", baseOid, "--");
 			if (await git(dir, "rev-parse", "--verify", "HEAD") !== baseOid.toLowerCase()) throw new Error("checkout differs from pinned OID");
 			const safe = await detachNodeModulesLink(dir);
 			if (!safe.ok) throw new Error(safe.reason);

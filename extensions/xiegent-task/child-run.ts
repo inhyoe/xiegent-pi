@@ -118,6 +118,7 @@ export interface ChildState {
 	 * round's base, the commit it ended at (`baseOid` when nothing changed) and, for a change, its `refs/xiegent/agy/<task>`.
 	 * The auto review reviews `headOid` in a worktree of `source` (balanced spec R4-b).
 	 */
+	reviewFixDiscarded?: true;
 	agyAdopted?: { source: string; baseOid: string; headOid: string; changed: boolean; ref?: string };
 	/** `small`: this child may edit files in a limited way, so task_send must not reach it while RO mode is on (spec §R4). Absent means no edit. */
 	editLimit?: "small";
@@ -164,6 +165,7 @@ export interface ChildSpec {
 	mustReport?: string[]; // skill names the final report must mention
 	/** Where this child's pi session is kept, or undefined for --no-session (XIEGENT_TASK_RESUME=off). */
 	session?: ChildSessionSpec;
+	reviewFix?: true;
 	/** `small`: the child runs under the limited-edit guard and may not be continued while RO mode is on (spec §R3/R4). */
 	editLimit?: "small";
 }

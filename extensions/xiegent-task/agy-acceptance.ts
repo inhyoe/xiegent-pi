@@ -22,6 +22,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { acquireCloneLock } from "./agy-clone.ts";
+import { computeTreeFingerprint } from "./auto-review.ts";
+
 const exec = promisify(execFile);
 
 export type Entry = { type: "file" | "dir" | "link" | "other"; size?: number; hash?: string; target?: string; mode?: number };
@@ -403,9 +406,10 @@ function nameList(out: string): string[] {
 	return out.split("\0").slice(0, -1).map((p) => gitPath(p));
 }
 
-async function gitChangePaths(dir: string, base: string, run: RunGit): Promise<Set<string>> {
+async function gitChangePaths(dir: string, base: string, run: RunGit, ignored?: Set<string>): Promise<Set<string>> {
 	const status = await run(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional", "--ignore-submodules=all", "--no-renames"]);
 	const paths = new Set(statusPaths(status));
+	if (ignored) for (const record of status.split("\0")) if (record.startsWith("!! ")) ignored.add(gitPath(record.slice(3), true));
 	const diff = await run(dir, ["diff", "--name-only", "-z", "--ignore-submodules=all", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--"]);
 	for (const p of nameList(diff)) paths.add(p);
 	return paths;
@@ -414,17 +418,18 @@ async function gitChangePaths(dir: string, base: string, run: RunGit): Promise<S
 /** Steps 2 and 3: after the child's process tree ended. */
 export async function checkAfterAgy(
 	snap: AgySnapshot,
-	opts: { files: readonly unknown[]; allowNewCodegraph?: boolean; runGit?: RunGit; platform?: string },
+	opts: ({ files: readonly unknown[]; allowNewCodegraph?: boolean; scope?: never } | { scope: { kind: "repo"; denied: (rel: string) => boolean }; files?: never; allowNewCodegraph?: never }) & { runGit?: RunGit; platform?: string },
 ): Promise<CheckResult> {
 	checkedWork.delete(snap);
 	const runGit = opts.runGit ?? runControlledGit;
 	const files: { path: string; dir: boolean }[] = [];
-	for (const f of opts.files) {
+	if (opts.scope && (opts.files !== undefined || opts.scope.kind !== "repo" || typeof opts.scope.denied !== "function")) return { ok: false, reason: "invalid review scope" };
+	for (const f of opts.files ?? []) {
 		const n = normalizeFilesEntry(f, opts.platform);
 		if (!n) return { ok: false, reason: "invalid files entry", paths: [String(f)] };
 		files.push(n);
 	}
-	if (files.length === 0) return { ok: false, reason: "no files" };
+	if (!opts.scope && files.length === 0) return { ok: false, reason: "no files" };
 	// Host file API first: nothing below runs git until the git metadata is proven unchanged.
 	try {
 		for (const [i, dir] of [snap.cloneDir, snap.gitDir, snap.sourceGitDir].entries()) {
@@ -457,21 +462,24 @@ export async function checkAfterAgy(
 	if (links.length) return { ok: false, reason: "link created or changed", paths: links.sort() };
 	try {
 		checkLinkTargets(snap.cloneDir, work);
-		canonicalFiles(snap, work, caseDirs, files);
+		if (!opts.scope) canonicalFiles(snap, work, caseDirs, files);
 	} catch (e) {
 		return { ok: false, reason: (e as Error).message };
 	}
 	const changed = new Set(diffTrees(snap.work, work, true));
 	// The caller sets this attestation only for an index of known host provenance.
 	const exempt = (p: string): boolean =>
-		opts.allowNewCodegraph === true && !snap.hadCodegraph && work.get(".codegraph")?.type === "dir" && codegraphPath(p);
+		!opts.scope && opts.allowNewCodegraph === true && !snap.hadCodegraph && work.get(".codegraph")?.type === "dir" && codegraphPath(p);
 	// The file snapshot already shows most out-of-scope writes: stop before any git runs on such a tree.
-	const early = [...changed].filter((p) => !exempt(p) && !pathAllowed(p, files, false)).sort();
-	if (early.length) return { ok: false, reason: "changes outside files", paths: early };
+	const denied = opts.scope?.denied ?? ((p: string) => !exempt(p) && !pathAllowed(p, files, false));
+	const reason = opts.scope ? "changes in excluded paths" : "changes outside files";
+	const early = [...changed].filter(denied).sort();
+	if (early.length) return { ok: false, reason, paths: early };
+	const ignored = opts.scope ? new Set<string>() : undefined;
 	try {
 		const head = stripEol(await runGit(snap.cloneDir, ["rev-parse", "--verify", "HEAD^{commit}"]));
 		if (head !== snap.baseOid) return { ok: false, reason: "base changed", paths: [head] };
-		for (const p of await gitChangePaths(snap.cloneDir, snap.baseOid, runGit)) if (!snap.gitPaths.has(p)) changed.add(p);
+		for (const p of await gitChangePaths(snap.cloneDir, snap.baseOid, runGit, ignored)) if (!snap.gitPaths.has(p)) changed.add(p);
 	} catch (e) {
 		return { ok: false, reason: `git check failed: ${(e as Error).name}` };
 	}
@@ -482,8 +490,15 @@ export async function checkAfterAgy(
 			disposable.push(p);
 		}
 	}
-	const outside = [...changed].filter((p) => !pathAllowed(p, files, false)).sort();
-	if (outside.length) return { ok: false, reason: "changes outside files", paths: outside };
+	const outside = [...changed].filter(denied).sort();
+	if (outside.length) return { ok: false, reason, paths: outside };
+	if (ignored?.size) {
+		const paths = [...changed].filter(p => {
+			for (let dir = p; dir !== "."; dir = path.posix.dirname(dir)) if (ignored.has(dir)) return true;
+			return false;
+		});
+		if (paths.length) return { ok: false, reason: "ignored path changed", paths: paths.sort() };
+	}
 	const result = { ok: true as const, changed: [...changed].sort(), disposable: disposable.sort() };
 	checkedWork.set(snap, { result, work, paths: [...result.changed] });
 	return result;
@@ -507,6 +522,129 @@ async function copyCheckedFile(abs: string, dest: string, was: Entry | undefined
 	if (digest.digest("hex") !== was.hash) throw new Error("content changed");
 }
 
+export type ReviewApplyResult = { ok: true; paths: string[] } | { ok: false; reason: string; paths?: string[] };
+export interface ReviewApplyOptions {
+	top: string; startTree: string; root?: string; runGit?: RunGit;
+	fingerprint?: (top: string) => Promise<string>;
+	beforeApply?: () => void | Promise<void>;
+	beforeWrite?: (rel: string, index: number) => void | Promise<void>;
+}
+
+/** Install primary-stream bytes only; copying a file here could carry Windows alternate streams. */
+function replaceReviewFile(from: string, dest: string, mode: number): void {
+	const tmp = path.join(path.dirname(dest), `.xiegent-review-${randomUUID()}`);
+	const fd = fs.openSync(tmp, "wx", 0o600);
+	try {
+		try {
+			fs.writeFileSync(fd, fs.readFileSync(from));
+			fs.fchmodSync(fd, mode & 0o777);
+		} finally { fs.closeSync(fd); }
+		fs.renameSync(tmp, dest);
+	} finally { fs.rmSync(tmp, { force: true }); }
+}
+
+/** Apply only the exact check's files, without changing the live index, branch or commits. */
+export async function applyAgyReviewChanges(snap: AgySnapshot, check: CheckResult, opts: ReviewApplyOptions): Promise<ReviewApplyResult> {
+	const seen = checkedWork.get(snap);
+	if (!check.ok) return check;
+	if (!seen || seen.result !== check) return { ok: false, reason: "not checked" };
+	const top = opts.top, run = opts.runGit ?? runControlledGit;
+	const fingerprint = opts.fingerprint ?? ((cwd: string) => computeTreeFingerprint(cwd, undefined, { quiet: true }));
+	const key = (p: string) => createHash("sha256").update(p).digest("hex").slice(0, 16);
+	const lock = await acquireCloneLock({ root: opts.root, repoId: key(snap.sourceGitDir), taskId: `apply-${key(top)}` });
+	if (!lock.ok) return { ok: false, reason: "apply lock busy" };
+	const dirs = new Map<string, string | undefined>(), createdDirs: string[] = [];
+	const stat = (p: string) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
+	type Stat = ReturnType<typeof stat>;
+	const plans: { rel: string; dest: string; was: Stat; after?: string; mode: number; copy: string; backup: string }[] = [];
+	const done: { plan: typeof plans[number]; installed: Stat }[] = [];
+	const stampEqual = (a: Stat, b: Stat) => a === undefined ? b === undefined : b?.isFile() && b.nlink === 1n && a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.mode === b.mode;
+	const literal = (p: string) => {
+		if (fs.realpathSync.native(p).toLowerCase() !== p.toLowerCase()) throw new Error("path alias");
+	};
+	const ancestors = (dest: string, stage: "plan" | "write" | "verify") => {
+		let dir = top;
+		for (const part of ["", ...path.relative(top, path.dirname(dest)).split(path.sep).filter(Boolean)]) {
+			dir = path.join(dir, part);
+			let st = stat(dir);
+			if (st && !st.isDirectory()) throw new Error("ancestor is a link");
+			if (st) literal(dir);
+			const id = st && `${st.dev}:${st.ino}`;
+			if (!dirs.has(dir) && stage === "plan") dirs.set(dir, id);
+			if (dirs.get(dir) !== id || (!st && dir === top)) throw new Error("live file changed during apply");
+			if (!st && stage !== "plan") {
+				if (stage !== "write") throw new Error("live file changed during apply");
+				// Record the folder before any check can throw, so a failed check still rolls it back or reports it.
+				fs.mkdirSync(dir); createdDirs.push(dir); st = stat(dir);
+				if (!st?.isDirectory()) throw new Error("ancestor is a link");
+				literal(dir); dirs.set(dir, `${st.dev}:${st.ino}`);
+			}
+		}
+	};
+	let tmp: string | undefined;
+	try {
+		if (!OID.test(opts.startTree) || await fingerprint(top) !== opts.startTree) return { ok: false, reason: "review tree changed" };
+		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-review-"));
+		for (const rel of seen.paths) {
+			const old = snap.work.get(rel), now = seen.work.get(rel);
+			if ((old && now && old.type !== now.type) || [old, now].some(e => e && e.type !== "file" && e.type !== "dir")) return { ok: false, reason: "file/directory type change", paths: [rel] };
+			if (old?.type !== "file" && now?.type !== "file") continue;
+			const dest = path.join(top, rel);
+			ancestors(dest, "plan");
+			const was = stat(dest);
+			if (was && !was.isSymbolicLink()) literal(dest);
+			if (old ? !was?.isFile() || was.nlink !== 1n : was !== undefined) return { ok: false, reason: "live file changed during apply", paths: [rel] };
+			const copy = path.join(tmp, `new-${plans.length}`), backup = path.join(tmp, `old-${plans.length}`);
+			try {
+				await copyCheckedFile(path.join(snap.cloneDir, rel), copy, now);
+				if (was) fs.copyFileSync(dest, backup, fs.constants.COPYFILE_EXCL);
+			} catch { return { ok: false, reason: "work tree changed after the check", paths: [rel] }; }
+			plans.push({ rel, dest, was, after: now?.hash, mode: was ? Number(was.mode) : (now?.mode ?? 0) & 0o111 ? 0o755 : 0o644, copy, backup });
+		}
+		await opts.beforeApply?.();
+		for (const [i, plan] of plans.entries()) {
+			await opts.beforeWrite?.(plan.rel, i);
+			ancestors(plan.dest, "write");
+			if (!stampEqual(plan.was, stat(plan.dest))) throw new Error("live file changed during apply");
+			if (plan.after) replaceReviewFile(plan.copy, plan.dest, plan.mode);
+			else fs.unlinkSync(plan.dest);
+			done.push({ plan, installed: stat(plan.dest) });
+			if (plan.after) literal(plan.dest);
+		}
+		for (const {plan, installed} of done) {
+			ancestors(plan.dest, "verify");
+			if (!stampEqual(installed, stat(plan.dest)) || (plan.after && entryOf(plan.dest, fs.lstatSync(plan.dest)).hash !== plan.after)) throw new Error("live file changed during apply");
+		}
+		const paths = plans.map(p => p.rel);
+		if (paths.length) {
+			const tree = await fingerprint(top);
+			if (!OID.test(tree)) throw new Error("change not visible to the tree fingerprint");
+			const visible = new Set(nameList(await run(top, ["ls-tree", "-r", "--name-only", "-z", tree])));
+			const diff = new Set(nameList(await run(top, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", opts.startTree, tree])));
+			if (diff.size !== paths.length || plans.some(p => !diff.has(p.rel) || visible.has(p.rel) !== !!p.after)) throw new Error("change not visible to the tree fingerprint");
+		}
+		return { ok: true, paths };
+	} catch (err) {
+		const unrestored: string[] = [];
+		for (const {plan, installed} of done.reverse()) {
+			try {
+				ancestors(plan.dest, "verify");
+				if (!stampEqual(installed, stat(plan.dest))) throw new Error();
+				if (installed) literal(plan.dest);
+				if (plan.was) replaceReviewFile(plan.backup, plan.dest, plan.mode);
+				else fs.unlinkSync(plan.dest);
+			} catch { unrestored.push(plan.rel); }
+		}
+		for (const dir of createdDirs.reverse()) {
+			try { ancestors(path.join(dir, "_"), "verify"); fs.rmdirSync(dir); }
+			catch { unrestored.push(toRel(top, dir)); }
+		}
+		return unrestored.length ? { ok: false, reason: "rollback incomplete", paths: unrestored } : { ok: false, reason: (err as Error).message };
+	} finally {
+		try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } finally { lock.release(); }
+	}
+}
+
 export type AdoptResult =
 	| { ok: true; changed: false }
 	| { ok: true; changed: true; ref: string; oid: string; paths: string[] }
@@ -517,7 +655,7 @@ export function validAgyTaskId(id: unknown): id is string {
 	return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..") && !id.endsWith(".") && !/\.lock$/i.test(id);
 }
 
-const ADOPT_IDENTITY = ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+export const ADOPT_IDENTITY = ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
 
 /**
  * Step 4: after a passed checkAfterAgy on the same snapshot, the host commits exactly the checked changes on the pinned
@@ -656,7 +794,7 @@ const AGY_REPORT_MAX_PATHS = 20;
 const AGY_REPORT_MAX_PATH_CHARS = 200;
 
 /** Paths for a report line: first 20, each cut to 200 chars before JSON escaping, then `외 N개` for the rest. */
-function reportPaths(paths: string[]): string {
+export function reportPaths(paths: string[]): string {
 	const cut = (p: string): string => {
 		if (p.length <= AGY_REPORT_MAX_PATH_CHARS) return p;
 		let end = 0, count = 0;

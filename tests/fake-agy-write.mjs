@@ -25,8 +25,9 @@ try {
 	if (msg && msg.event === "user" && typeof msg.message?.content === "string" && msg.message.content !== "") content = msg.message.content;
 } catch {}
 fs.appendFileSync(path.join(DIR, "log.jsonl"), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), envKeys: Object.keys(process.env).sort(), depth: process.env.PI_TASK_DEPTH ?? null, stdinContent: content }) + "\\n");
-const plan = readJson("plan.json", {});
 const state = readJson("state.json", {});
+const plans = readJson("plan.json", {});
+const plan = Array.isArray(plans) ? plans[Object.keys(state).length] ?? {} : plans;
 const resume = argValue("--conversation");
 const hasResume = process.argv.includes("--conversation");
 const fail = (id, error) => {
@@ -67,6 +68,11 @@ for (const a of plan.actions ?? []) {
 	fs.mkdirSync(path.dirname(target), { recursive: true });
 	fs.writeFileSync(target, a.write.content ?? "");
 	out({ event: "step_update", step_update: { step_index: step, state: "DONE", step_type: "tool", tool_name: "write_file", duration_seconds: 0.1, tool_info: { name: "write_file", parameters: { TargetFile: target }, output: "ok" }, conversation_id: id } });
+}
+for (const text of plan.answers ?? []) {
+	step++;
+	out({ event: "step_update", step_update: { step_index: step, step_type: "agent_response", state: "ACTIVE", text_delta: text } });
+	out({ event: "step_update", step_update: { step_index: step, step_type: "agent_response", state: "DONE", text_delta: "" } });
 }
 if (plan.delayMs) await sleep(plan.delayMs);
 state[id] = numTurns;

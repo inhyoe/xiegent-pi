@@ -54,7 +54,7 @@ export type AutoReviewOutcome =
 	| { status: "pass"; round: number; jev: VerifyMark }
 	| { status: "skipped-no-changes"; round: number }
 	| { status: "blocked"; round: number }
-	| { status: "escalated"; round: number; reason: "max-rounds" | "wall-timeout" | "invalid-verdict" | "session-restore-failed" | "reaper-timeout" | "tree-changed" | "no-reviewer" }
+	| { status: "escalated"; round: number; reason: "max-rounds" | "wall-timeout" | "invalid-verdict" | "session-restore-failed" | "reaper-timeout" | "tree-changed" | "review-fix-discarded" | "no-reviewer" }
 	| { status: "checks-failed"; round: number; attempts: number; fatalReason?: string }
 	| { status: "aborted-error"; round: number; error: string };
 
@@ -668,6 +668,7 @@ const ESCALATED_HEADS: Record<string, (round: number) => string> = {
 	"invalid-verdict": (r) => `auto-review: ESCALATED (invalid reviewer verdict at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
 	"session-restore-failed": (r) => `auto-review: ESCALATED (session restore failed at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
 	"reaper-timeout": (r) => `auto-review: ESCALATED (reaper timeout after 60m at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
+	"review-fix-discarded": () => "auto-review: ESCALATED (review-fix-discarded)",
 	"tree-changed": (r) => `auto-review: ESCALATED (tree changed during review at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
 	"no-reviewer": (r) => `auto-review: ESCALATED (no usable reviewer at round ${r}/${MAX_AUTO_REVIEW_ROUNDS}: no upper model of another company can run; Sonnet, Sol and Terra are never reviewers)`,
 };
@@ -771,13 +772,13 @@ export function copiedIndexTimeSeconds(ns: bigint): number {
 	return Number(micros > 0n ? micros : 0n) / 1_000_000;
 }
 
-export async function computeTreeFingerprint(cwd: string, timeoutMs = 30_000): Promise<string> {
+export async function computeTreeFingerprint(cwd: string, timeoutMs = 30_000, opts?: { quiet?: boolean }): Promise<string> {
 	let tmp: string | undefined;
 	let step = "rev-parse --show-toplevel";
 	// A failed step is logged by name and exit code only (never file contents or git output),
 	// so an "unknown" fingerprint can be attributed instead of reading as silence.
 	const fail = (code?: number): string => {
-		console.error(`[xiegent-task] tree fingerprint unknown: ${step} failed${code !== undefined ? ` (exit ${code})` : ""}`);
+		if (!opts?.quiet) console.error(`[xiegent-task] tree fingerprint unknown: ${step} failed${code !== undefined ? ` (exit ${code})` : ""}`);
 		return "unknown";
 	};
 	try {
@@ -1781,6 +1782,10 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		loop.revError = revTask.state.error;
 		let verdict: "pass" | "fail" | "invalid" =
 			revTask.state.status !== "completed" || !revTask.state.output.trim() ? "invalid" : parseReviewVerdict(revTask.state.output);
+		if (verdict === "pass" && revTask.state.reviewFixDiscarded) {
+			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "review-fix-discarded" });
+			return false;
+		}
 		if (verdict === "pass") {
 			const jev = await verifyLoopReviewer(revTask);
 			if (isStaleLoop(loop, g)) return false;

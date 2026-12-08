@@ -269,7 +269,7 @@ export function toolPath(cwd: string, p: unknown): string {
 }
 
 /** Path segments (case-folded) a reviewer may never edit or write, even inside its repository. */
-const REVIEWER_DENIED_SEGMENTS = new Set([".git", ".xiegent", ".pi"]);
+export const REVIEWER_DENIED_SEGMENTS = new Set([".git", ".xiegent", ".pi"]);
 
 /** Lower-cases a resolved path where the file system folds case (Windows, macOS), so comparisons match. */
 const foldPath = (p: string): string => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
