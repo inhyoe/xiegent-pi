@@ -486,7 +486,7 @@ test("a normal write (no timeout) starts no cleanup and passes no marker beyond 
 	assert.equal(typeof GIT_CALL_MARKER_ENV, "string");
 });
 
-test("Windows MSYS reap finds grep without Git/usr/bin on PATH and never reports gone on grep errors (#152 review-fix)", async () => {
+test("Windows MSYS reap finds grep without Git/usr/bin on PATH and never reports gone on grep errors (#152 review-fix; hook part skipped when git cannot spawn sh hooks without Git/usr/bin on PATH)", async (t) => {
 	// Extract the exact MSYS script from reapTimedOutGitWin32 via its exec seam and test grep error handling on sh.
 	let msysArgs = [];
 	await reapTimedOutGitWin32({
@@ -540,7 +540,15 @@ test("Windows MSYS reap finds grep without Git/usr/bin on PATH and never reports
 	process.env.PATH = stripped;
 	process.env.Path = stripped;
 	try {
-		assert.throws(() => git(home, ["commit", "-qm", "stall", "--", "global/extra.md"], { timeoutMs: SHORT_MS }), /ETIMEDOUT/);
+		let commitError;
+		try {
+			git(home, ["commit", "-qm", "stall", "--", "global/extra.md"], { timeoutMs: SHORT_MS });
+		} catch (e) {
+			commitError = e;
+		}
+		// Git for Windows cannot spawn a "#!/bin/sh" hook without Git\usr\bin on PATH (also not via an absolute shebang: git splits it at the space in "Program Files").
+		if (/cannot spawn .*pre-commit/.test(String(commitError?.message))) return t.skip("git cannot spawn the sh hook without Git/usr/bin on PATH");
+		assert.match(String(commitError), /ETIMEDOUT/);
 		await settleGitTimeoutCleanups();
 		assert.equal(fs.existsSync(path.join(home, ".git", "index.lock")), false, "lock removed after real reap");
 		assert.deepEqual(await survivors(pids), [], "hook processes reaped even without Git/usr/bin on PATH");
