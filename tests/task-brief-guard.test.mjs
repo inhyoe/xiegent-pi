@@ -554,3 +554,51 @@ test("delegation-brief [예산]: the quoted timeoutMinutes and its 70% match con
 	assert.equal(Number(m[1]), config.timeoutMinutes, "skills/delegation-brief/SKILL.md quotes an old timeoutMinutes");
 	assert.equal(Number(m[2]), Math.floor(config.timeoutMinutes * 0.7), "the 70% minutes in the [예산] line are off");
 });
+
+const withField = (role, name, value) => filledPrompt(role, { values: { [name]: value } });
+const reasonOf = (out) => out[0].missing.join("\n");
+
+test("brief budget: over 15 minutes in [예산] is refused with the fix, up to 15 passes", () => {
+	for (const v of ["30분", "\n120분"]) {
+		const out = briefGuardViolations(one(withField("devops", "예산", v)));
+		assert.equal(out.length, 1, v);
+		assert.match(reasonOf(out), /상한 15분/);
+		assert.equal(out[0].description, "작업");
+	}
+	for (const v of ["14분", "6분, grep 25회", "14분, read+grep 40회", "\n14분, read+grep 40회.", "read 40회"]) assert.deepEqual(briefGuardViolations(one(withField("devops", "예산", v))), [], v);
+});
+
+test("brief budget: minutes outside the [예산] field are ignored; list-prefixed labels judge the same", () => {
+	assert.deepEqual(briefGuardViolations(one(withField("devops", "목적", "시간 합 30분 넘으면 나눈다"))), []);
+	assert.equal(briefGuardViolations(one("- [목적] 내용\n- [확인된 사실] 내용\n- [범위] 내용\n## [예산] 30분\n- [종료 조건] 내용\n- [출력 계약] 내용")).length, 1);
+	assert.deepEqual(briefGuardViolations(one("- [목적] 내용\n- [확인된 사실] 내용\n- [범위] 내용\n## [예산] 14분\n- [종료 조건] 내용\n- [출력 계약] 내용")), []);
+});
+
+test("brief research: planner/designer re-search phrases are refused, other roles pass", () => {
+	for (const role of ["planner", "designer"]) for (const phrase of ["grep -n으로 새로 확인한다", "직접 찾아 쓴다", "다시 찾아 본다"]) {
+		const out = briefGuardViolations(one(withField(role, "확인된 사실", phrase), { subagent_type: role }));
+		assert.equal(out.length, 1, `${role} ${phrase}`);
+		assert.match(reasonOf(out), /재탐색/);
+	}
+	for (const role of ["explore", "backend"]) assert.deepEqual(briefGuardViolations(one(withField(role, "확인된 사실", "직접 찾아 쓴다"), { subagent_type: role })), [], role);
+	assert.deepEqual(briefGuardViolations(one(withField("planner", "확인된 사실", "다시 찾지 말고 그대로 쓴다"), { subagent_type: "planner" })), []);
+});
+
+test("brief adb: a debugger adb command is refused; prose, qa and backend pass", () => {
+	for (const cmd of ["adb shell dumpsys", "`adb logcat -d`", "adb devices", "adb install a.apk", "adb exec-out screencap", "adb pull /sdcard/a", "adb push a /sdcard/", "adb -s emulator-5560 shell dumpsys", "adb -s R3CR123 logcat -d", "adb -d pull /sdcard/a", "adb -e exec-out screencap"]) {
+		const out = briefGuardViolations(one(withField("debugger", "범위", cmd), { subagent_type: "debugger" }));
+		assert.equal(out.length, 1, cmd);
+		assert.match(reasonOf(out), /qa task로 나눠라/);
+	}
+	assert.deepEqual(briefGuardViolations(one(withField("debugger", "범위", "실기 확인은 qa가 adb로 한다"), { subagent_type: "debugger" })), []);
+	assert.deepEqual(briefGuardViolations(one(withField("debugger", "범위", "qa가 adb -s serial로 확인한다"), { subagent_type: "debugger" })), []);
+	for (const role of ["qa", "backend"]) assert.deepEqual(briefGuardViolations(one(withField(role, "범위", "adb shell dumpsys"), { subagent_type: role })), [], role);
+});
+
+test("brief content checks: only the bad item of a batch is named", () => {
+	const out = briefGuardViolations([
+		{ description: "좋은", prompt: commonPrompt(), subagent_type: "devops" },
+		{ description: "나쁜", prompt: withField("devops", "예산", "30분"), subagent_type: "devops" },
+	]);
+	assert.deepEqual(out.map((v) => v.description), ["나쁜"]);
+});

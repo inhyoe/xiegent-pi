@@ -115,18 +115,35 @@ function briefContentIsEmpty(lines: string[]): boolean {
 	if (!tokens.length) return true;
 	return tokens.every((tok) => BRIEF_PLACEHOLDERS.has(tok) || BRIEF_PLACEHOLDERS.has(tok.toUpperCase()) || /^\.+$/.test(tok) || /^\?+$/.test(tok));
 }
-/** Fields with real content in one prompt. Only a known field name starts a field: any other `[...]` line (e.g. `[1] ...`, `[Effective Requirement Contract]`) is content of the field above it. */
-function filledBriefFields(prompt: string): Set<string> {
-	const filled = new Set<string>();
+/** Lines of each field in one prompt. Only a known field name starts a field: any other `[...]` line (e.g. `[1] ...`, `[Effective Requirement Contract]`) is content of the field above it. */
+function briefFieldBodies(prompt: string): Map<string, string[]> {
+	const bodies = new Map<string, string[]>();
 	let current: string | undefined;
 	let content: string[] = [];
-	const flush = () => { if (current !== undefined && !briefContentIsEmpty(content)) filled.add(current); };
+	const flush = () => { if (current !== undefined) bodies.set(current, [...(bodies.get(current) ?? []), ...content]); };
 	for (const line of String(prompt ?? "").split(/\r\n|\n|\r/)) {
 		const m = line.match(BRIEF_LABEL_RE);
 		if (m && BRIEF_KNOWN_FIELDS.has(m[1].trim())) { flush(); current = m[1].trim(); content = [m[2]]; } else if (current !== undefined) content.push(line);
 	}
 	flush();
-	return filled;
+	return bodies;
+}
+/** Fields with real content in one prompt; a duplicated field counts when one occurrence has content. */
+function filledBriefFields(prompt: string): Set<string> {
+	return new Set([...briefFieldBodies(prompt)].filter(([, lines]) => !briefContentIsEmpty(lines)).map(([name]) => name));
+}
+export const BRIEF_BUDGET_MAX_MINUTES = 15;
+const BRIEF_RESEARCH_RE = /grep\s+-n\S*\s*새로\s*확인|직접\s*찾아|다시\s*찾아/;
+const BRIEF_ADB_RE = /(?:^|[^\w.-])adb(?:\.exe)?(?:\s+(?:-[de]|-[stHP]\s+\S+))*\s+(?:shell|logcat|devices|install|exec-out|pull|push)\b/m;
+/** Content checks on a filled first-send brief. Returns one fix-it line per problem. */
+function briefContentProblems(prompt: string, role: string | undefined): string[] {
+	const problems: string[] = [];
+	const budget = (briefFieldBodies(prompt).get("예산") ?? []).join("\n");
+	const over = [...budget.matchAll(/(\d+(?:\.\d+)?)\s*분/g)].map((m) => Number(m[1])).find((n) => n > BRIEF_BUDGET_MAX_MINUTES);
+	if (over !== undefined) problems.push(`[예산] ${over}분은 상한 ${BRIEF_BUDGET_MAX_MINUTES}분을 넘는다. 하네스 상한 20분의 70%인 14분 이하로 적고 일을 단계별 task로 나눠라`);
+	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("문서 역할 지시문에 재탐색 문구('grep -n으로 새로 확인', '직접 찾아', '다시 찾아')가 있다. [확인된 사실]에 path:line을 적고 그 문구를 지워라");
+	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger는 adb를 못 돌린다. 실기 읽기는 qa task로 나눠라");
+	return problems;
 }
 export function briefMissingFields(prompt: string, fields: string[]): string[] {
 	const filled = filledBriefFields(prompt);
@@ -151,7 +168,9 @@ export function briefGuardViolations(items: { description: string; prompt: strin
 		}
 		const fields = briefRequiredFields(it);
 		const missing = briefMissingFields(it.prompt, fields);
-		if (missing.length) refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing, fields });
+		if (missing.length) { refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing, fields }); continue; }
+		const problems = briefContentProblems(it.prompt, it.subagent_type);
+		if (problems.length) refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing: problems, fields });
 	}
 	return refused;
 }
