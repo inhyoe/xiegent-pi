@@ -45,6 +45,7 @@ import {
 } from "../../shared/orca-worker.ts";
 import { findOrcaDelegation, isOrcaRedelegationAllowed, orcaDelegationReason } from "../../shared/orca-delegation.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
+import { isPlanApproval, isSystemEnvelope, promptKind } from "./prompt-kind.ts";
 import { isShortAnswer } from "../../shared/short-answer.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 
@@ -218,7 +219,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 				if (e?.type !== "message" || e.message?.role !== "user") continue;
 				const c = e.message.content;
 				const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { type?: unknown; text?: unknown } | null) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("\n") : "";
-				if (text.trim() === "" || text.trim().startsWith("<")) continue;
+				if (text.trim() === "" || isSystemEnvelope(text)) continue;
 				earlier.push(text);
 			}
 			// Only the first message and the newest ones can stay within the budget: mask and cut just those (a long session
@@ -230,13 +231,10 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		}
 	}
 
-	/** Starts one Jev verdict for this prompt without waiting for it; a late answer for an older generation is dropped. */
-	function startLightVerdict(prompt: string): void {
+	function recordLightMessage(prompt: string): void {
 		requestGen += 1;
-		const gen = requestGen;
 		promptAt = nowFn();
-		const startedAt = promptAt;
-		lightDecision = undefined;
+		lightDecision = null;
 		lightPending = null;
 		setPlanStatus(undefined);
 		// The message is remembered (masked, then cut) whether or not it can be rated now: a later follow-up is rated with it.
@@ -247,6 +245,14 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		} catch {
 			// Memory only: the verdict below still fails closed.
 		}
+	}
+
+	/** Starts one Jev verdict for this prompt without waiting for it; a late answer for an older generation is dropped. */
+	function startLightVerdict(prompt: string): void {
+		recordLightMessage(prompt);
+		const gen = requestGen;
+		const startedAt = promptAt;
+		lightDecision = undefined;
 		// No injected classifier and no registry: classifyDifficulty could only answer
 		// null, so settle synchronously and keep today's blocking (and sync handlers).
 		if (classifyOpt === undefined && !registry) {
@@ -433,10 +439,8 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 				setPlanStatus(undefined);
 				return undefined;
 			}
-			const trimmed = prompt.trim();
-			// Keep the plan for a short follow-up ("continue") or a system-injected
-			// message ("<task-question"); a real new request starts a new plan.
-			const keepsPlan = trimmed.startsWith("<") || isShortAnswer(prompt);
+			const kind = promptKind(prompt, (event as { messageType?: unknown }).messageType);
+			const keepsPlan = kind === "injected" || isShortAnswer(prompt) || isPlanApproval(prompt);
 			if (prompt && !keepsPlan) {
 				state = emptyGateState();
 				pendingTasks.clear();
@@ -448,14 +452,12 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			if (Array.isArray(options?.promptGuidelines)) {
 				options.promptGuidelines.push(...GUIDELINES);
 			}
-			// Every non-"<" user prompt is rated (startLightVerdict), but a message that only answers is rated with the task
-			// before it, never alone (issue #49); a short NEW task like "배포해" still gets its own rating.
-			if (trimmed !== "" && !trimmed.startsWith("<")) {
+			if (prompt.trim() !== "" && kind !== "injected") {
 				lightEnded = state.plan !== null;
 				seedLightMemory(ctx);
-				startLightVerdict(prompt);
-				// The user's own request gets the blocked-forms reminder; injected "<.." messages do not.
-				hint = { message: { customType: GATE_HINT_CUSTOM_TYPE, content: GATE_HINT_MESSAGE, display: false } };
+				if (kind === "tagged-unparsed" || lightEnded) recordLightMessage(prompt);
+				else startLightVerdict(prompt);
+				if (kind === "user") hint = { message: { customType: GATE_HINT_CUSTOM_TYPE, content: GATE_HINT_MESSAGE, display: false } };
 			}
 		} catch (e) {
 			console.error("[parallel-gate] before_agent_start failed:", e);
