@@ -104,7 +104,7 @@ export const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 
 const GUIDELINES = [
 	"Before the first file change (edit, write, mutating bash) or a task call with two or more backend/frontend/designer/planner items in this request, call parallel_plan: list the parts with the role, files, and dependencies of each (one part is normal when the work is one feature). Reading, research, a single implementer task, devops/qa tasks, and plain git add/commit/push are never blocked.",
-	"가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다.",
+	"가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다. 단 마스킹한 글이 8000자를 넘거나, 앞 대화와 묶어 판정한 글이 2000자를 넘으면 가운데를 확인하지 못했으므로 light로 판정돼도 계획이 필요하다.",
 	"작은 작업(.md 제외 3파일 이하, 가드·비밀·인증 아님)은 조사 하위작업·설계 문서·리뷰어 없이 리드가 직접 고치고, 바꾼 모듈을 쓰는 시험과 typecheck만 돌린 뒤 올린다(전체 검증은 CI).",
 	"After the plan, dispatch every ready part (no dependency, another role) in one task call with [Pn] in each description before editing anything.",
 	"Edit only files of your own lead parts (at most 3 non-.md files in total) or of parts already dispatched; anything else needs a new parallel_plan call.",
@@ -259,11 +259,17 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			lightDecision = null;
 			return;
 		}
+		let withheld: RouteDecision | null = null;
+		let heavySettled = false;
 		let p: Promise<RouteDecision | null>;
 		try {
 			// The prompt goes to an external classifier: it is masked over the whole text first, then cut (inside judgeLightMessage).
 			const deps: LightDeps = {
-				difficulty: (text, timeoutMs) => Promise.resolve(classifyOpt ? classifyOpt(text) : classifyDifficulty(text, { registry, timeoutMs })),
+				difficulty: (text, timeoutMs) => {
+					if (classifyOpt) return Promise.resolve(classifyOpt(text));
+					if (isOff("XIEGENT_DIFFICULTY", currentEnv())) return Promise.resolve(null);
+					return classifyDifficulty(text, { registry, timeoutMs, ignoreOff: true });
+				},
 				ask: (context, timeoutMs) => {
 					if (opts?.classifyContext) return opts.classifyContext(context, timeoutMs);
 					if (classifyOpt !== undefined || isOff("XIEGENT_DIFFICULTY", currentEnv()) || !registry) return Promise.resolve(null);
@@ -274,11 +280,14 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			p = judgeLightMessage(prompt, lightMemory, deps, startedAt, LIGHT_WAIT_MS).then((outcome) => {
 				// A rating that is late, or for an older request, changes nothing: neither the memory nor the file count.
 				if (gen === requestGen && nowFn() <= startedAt + LIGHT_WAIT_MS) {
+					withheld = outcome.withheld;
+					heavySettled = outcome.settledHeavy;
 					lightMemory = outcome.next;
 					// A new task ends the file count of the task before it; a follow-up goes on with it.
 					if (outcome.newTask) lightFiles.clear();
+					return outcome.decision;
 				}
-				return outcome.decision;
+				return null;
 			});
 		} catch {
 			lightDecision = null;
@@ -288,18 +297,15 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		void p.then(
 			(d) => {
 				if (gen !== requestGen) return;
-				// A verdict arriving after the prompt's 3-second deadline is discarded,
-				// however light it looks: it must not re-arm light mode for a later edit
-				// of the same request. (One arriving in time stays usable for the turn.)
-				if (nowFn() > startedAt + LIGHT_WAIT_MS) d = null;
 				lightDecision = d ?? null;
 				if (lightPending === p) lightPending = null;
-				if (d && !lightEnded) {
-					if (isLightDecision(d)) {
-						const hard = d.tierProbs?.hard;
+				if (!lightEnded) {
+					const rated = withheld ?? d;
+					if (rated && isLightDecision(rated)) {
+						const hard = rated.tierProbs?.hard;
 						const score = typeof hard === "number" && Number.isFinite(hard) ? (1 - hard).toFixed(2) : "0.00";
-						setPlanStatus(`plan: 생략(Jev ${score})`);
-					} else {
+						setPlanStatus(withheld ? `plan: 필요(길이 초과, Jev ${score})` : `plan: 생략(Jev ${score})`);
+					} else if (d || heavySettled) {
 						setPlanStatus("plan: 필요");
 					}
 				}
