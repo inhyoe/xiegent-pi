@@ -9,6 +9,6 @@
       "skills": ["skills/context-mode"]
     },
     "npm:@narumitw/pi-lsp",
-    "git:github.com/inhyoe/pi-stereo-view@2aae6fe"
+    "git:github.com/inhyoe/pi-stereo-view@2aae6fe4c5e7fc4c6a4ed56aeade1165d1da915e"
   ]
 }
