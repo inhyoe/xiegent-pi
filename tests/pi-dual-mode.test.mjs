@@ -353,7 +353,7 @@ describe("Requirement 8: mode C pi worker bypasses lead plan gate / 3-file cap /
 	for (const [label, workerEnv] of WORKER_ENVS) {
 		test(`(${label}) plan gate allows 4+ non-.md edits without parallel_plan, blocks delegation tools and worker-start, keeps safety guard`, async () => {
 			const gatePi = fakePi();
-			xiegentGate(gatePi.pi, { env: workerEnv, assignment: true });
+			xiegentGate(gatePi.pi, { env: workerEnv });
 
 			const ctx = { cwd: process.cwd() };
 			const options = { promptGuidelines: [] };
@@ -431,10 +431,10 @@ describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap,
 	];
 
 	for (const [label, leadEnv] of LEAD_CASES) {
-		test(`(${label}) plan gate blocks un-planned edit, caps light mode at 3 non-.md files, enforces assignment gate, and injects three-tier`, async () => {
+		test(`(${label}) plan gate blocks un-planned edit, caps light mode at 3 non-.md files, does not block implementer tasks, and injects three-tier`, async () => {
 			// 1. Without light verdict: first write is blocked by parallel-gate.
 			const gatePi = fakePi();
-			xiegentGate(gatePi.pi, { env: leadEnv, assignment: true });
+			xiegentGate(gatePi.pi, { env: leadEnv });
 			const ctx = { cwd: process.cwd() };
 			const options = { promptGuidelines: [] };
 			const before = await gatePi.handlers.before_agent_start[0]({ prompt: PLAIN, systemPromptOptions: options }, ctx);
@@ -445,13 +445,12 @@ describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap,
 			assert.equal(blockedWrite?.block, true, `${label}: un-planned write must be blocked`);
 			assert.match(blockedWrite?.reason, /\[parallel-gate\]/);
 
-			// Assignment gate blocks implementer task dispatch before ask_user.
+			// The lead decides who implements: an implementer task is not blocked for the assignment.
 			const blockedTask = await gatePi.handlers.tool_call[0](
 				{ toolName: "task", input: { subagent_type: "backend", description: "impl", prompt: "do" } },
 				ctx,
 			);
-			assert.equal(blockedTask?.block, true, `${label}: implementer task blocked by assignment gate`);
-			assert.match(blockedTask?.reason, /\[assignment-gate\]/);
+			assert.equal(blockedTask?.block, undefined, `${label}: implementer task is not blocked for the assignment`);
 
 			// 2. With light verdict: 3 non-.md files allowed, 4th blocked by LEAD_FILE_LIMIT.
 			const lightPi = fakePi();
@@ -466,7 +465,6 @@ describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap,
 			};
 			xiegentGate(lightPi.pi, {
 				env: leadEnv,
-				assignment: false,
 				classify: async () => lightVerdict,
 				classifyContext: async () => ({ stopReason: "stop", answers: { work: { probability: 0.99 } } }),
 			});

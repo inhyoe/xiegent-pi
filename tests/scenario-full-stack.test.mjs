@@ -60,8 +60,8 @@ function describeError(error) {
 
 /**
  * The environment a real install runs with: a lead session (no PI_TASK_* child contract) and no
- * XIEGENT_*=off switch. tests/hermetic-env.mjs sets XIEGENT_BRIEF_GUARD/XIEGENT_ASSIGNMENT_GATE=off as test
- * defaults, so those are cleared too: a user's install runs with the gates on, and this scene calls neither
+ * XIEGENT_*=off switch. tests/hermetic-env.mjs sets XIEGENT_BRIEF_GUARD=off as a test
+ * default, so that is cleared too: a user's install runs with the gates on, and this scene calls neither
  * the task tool nor an implementer dispatch, so nothing is made easier. XIEGENT_MEMORY_HOME and XIEGENT_TEST_*
  * stay: they are the isolation values that keep the scene off the real home (hermetic-env.mjs:15-28).
  */
