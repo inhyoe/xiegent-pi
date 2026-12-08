@@ -583,7 +583,7 @@ export function pickReviewModel(input: {
 	if (!Array.isArray(order) || order.length === 0) return fail(role, stage, "role entry has no order list", skipped);
 	const effort = isRecord(entry) && isRecord(entry.effort) ? entry.effort : undefined;
 	const withEffort = (route: RoleRoute): RoleRoute =>
-		route.ok && effort?.rule === "fixed" && typeof effort.value === "string"
+		route.ok && effort?.rule === "fixed" && typeof effort.value === "string" && effort.value !== ""
 			? { ...route, thinking: effort.value, line: `${route.line}; thinking ${effort.value}` }
 			: route;
 	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order));
