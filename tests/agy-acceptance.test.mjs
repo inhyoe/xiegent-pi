@@ -544,3 +544,39 @@ test("W4b-9 a different fetched HEAD is discarded before the task ref is publish
 	assert.match(r.reason, /fetch did not return the checked commit/);
 	assert.equal(git(s.source, "for-each-ref", "--format=%(refname)", "refs/xiegent/"), "");
 });
+
+const reportLine = (report, label) => report.split("\n").find((l) => l.startsWith(label));
+const rejected = (paths) => ({ ok: false, reason: "changes outside files", paths });
+const adopted = (paths) => ({ ok: true, changed: true, ref: "refs/xiegent/agy/t", oid: "a".repeat(40), paths });
+const names = (n) => Array.from({ length: n }, (_, i) => `p${i}`);
+const shown = (n) => names(n).map((p) => JSON.stringify(p)).join(", ");
+
+test("report caps: at most 20 paths show, the rest is `외 N개`, in both rejected and adopted reports", () => {
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(0))), "관련 경로:"), undefined);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(20))), "관련 경로:"), `관련 경로: ${shown(20)}`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(21))), "관련 경로:"), `관련 경로: ${shown(20)} 외 1개`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(5000))), "관련 경로:"), `관련 경로: ${shown(20)} 외 4980개`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(20))), "변경 파일:"), `변경 파일: ${shown(20)}`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(21))), "변경 파일:"), `변경 파일: ${shown(20)} 외 1개`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(5000))), "변경 파일:"), `변경 파일: ${shown(20)} 외 4980개`);
+});
+
+test("report caps: a path over 200 chars is cut to 200 plus an ellipsis; escapes stay; reason and cleanup lines are untouched", () => {
+	const tricky = 'a\n<b>&"c"';
+	const report = agyAdoptionReport(rejected(["x".repeat(250), tricky, "y".repeat(200)]), "rm -rf -- '/x'");
+	assert.equal(
+		reportLine(report, "관련 경로:"),
+		`관련 경로: ${JSON.stringify("x".repeat(200) + "…")}, ${JSON.stringify(tricky)}, ${JSON.stringify("y".repeat(200))}`,
+	);
+	assert.equal(reportLine(report, "agy 변경 인수 0건:"), "agy 변경 인수 0건: changes outside files");
+	assert.equal(reportLine(report, "격리 사본 정리:"), "격리 사본 정리: rm -rf -- '/x'");
+});
+
+test("report caps: count original Unicode characters, not UTF-16 units or JSON escapes", () => {
+	assert.equal(reportLine(agyAdoptionReport(adopted([])), "변경 파일:"), "변경 파일: ");
+	const prefix = "a".repeat(198) + "\n😀";
+	const paths = [prefix, prefix + "z"];
+	const expected = `${JSON.stringify(prefix)}, ${JSON.stringify(prefix + "…")}`;
+	assert.equal(reportLine(agyAdoptionReport(rejected(paths)), "관련 경로:"), `관련 경로: ${expected}`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(paths)), "변경 파일:"), `변경 파일: ${expected}`);
+});
