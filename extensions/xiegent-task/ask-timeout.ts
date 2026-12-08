@@ -13,6 +13,13 @@ export const ASK_TIMEOUT_MIN_MS = 60_000;
 /** Longest accepted ask_user timeout (ms): a quarter hour is the most waiting one question may hold. */
 export const ASK_TIMEOUT_MAX_MS = 900_000;
 
+/** The timeout (ms) filled in when the lead calls ask_user without one: ten minutes, inside the accepted range. */
+export const ASK_TIMEOUT_DEFAULT_MS = 600_000;
+
+/** Appended to an ask_user result that carries no answer (timeout or cancel): do only what can be undone. */
+export const ASK_NO_ANSWER_NOTE =
+	"[xiegent] 답이 없다(시간 초과 또는 취소). 되돌릴 수 있는 일만 추천안으로 진행하고, 배포·공개 전환·삭제·외부 업로드·결제·병합처럼 되돌리기 어려운 일은 하지 말고 보고의 결정 요청에 남겨라.";
+
 /** What the blocked call must do instead, quoted in the block reason. */
 export const ASK_TIMEOUT_HINT = "timeout(예: 300000)과 기본값을 설명에 넣어 다시 호출하라. 시간이 지나면 기본값으로 진행하라.";
 
