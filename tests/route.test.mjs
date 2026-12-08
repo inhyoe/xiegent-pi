@@ -12,7 +12,7 @@ function load(script) {
 		const step = script[calls.length] ?? { ok: true };
 		calls.push({ model: spec.model, prompt: spec.prompt });
 		state.usage.toolCalls += step.tools ?? 0;
-		Object.assign(state, step.ok ? { status: "completed", output: "done" } : { status: "error", error: step.error, limit: limitKind(step.error) });
+		Object.assign(state, step.ok ? { status: "completed", output: "done" } : { status: "error", error: step.error, limit: step.limit ?? limitKind(step.error) });
 		return state;
 	};
 	const isDone = (s) => ["completed", "error", "cancelled"].includes(s.status);
@@ -59,6 +59,24 @@ test("a usage limit after edits switches to the next model at once, with a resum
 	assert.ok(r.calls[1].prompt.endsWith(r.RESUME_NOTE));
 	assert.match(s.items[0].text, /usage limit, switching model/);
 	assert.ok(r.rests.get("A") > Date.now());
+});
+
+test("a 429 without limit wording is shown as a server rejection, not a confirmed quota; a limit body keeps the usage-limit wording", async () => {
+	const why = async (error, limit) => {
+		const s = state();
+		await load([{ error, limit, tools: 1 }, { ok: true }]).runWithRetry(spec(), s, 4, 0, undefined, () => {});
+		return s.items[0].text;
+	};
+	for (const e of ["429 Too Many Requests", "RESOURCE_EXHAUSTED"]) {
+		const t = await why(e);
+		assert.match(t, /server rejected \(429\), not a confirmed quota, switching model/, e);
+		assert.doesNotMatch(t, /usage limit/, e);
+	}
+	assert.match(await why("429 quota exceeded, resets at 2099-01-01T00:00:00Z"), /usage limit, switching model/);
+	assert.match(await why("429 usage limit"), /usage limit, switching model/);
+	for (const e of ["429 quota_exceeded", "RESOURCE_EXHAUSTED: QUOTA_EXHAUSTED", '429 {"resets_at":"2099-01-01T00:00:00Z"}']) assert.match(await why(e), /usage limit, switching model/, e);
+	// No body or a non-string body: no exception, the existing wording.
+	for (const e of [undefined, null, 429]) assert.match(await why(e, "quota"), /usage limit, switching model/, String(e));
 });
 
 test("a Codex account whose ChatGPT plan does not offer the model is refused for the session; the next task skips that account", async () => {

@@ -75,7 +75,7 @@ export function timeNotice(states: ChildState[], now: number, lastNoticedHours: 
 	const hours = Math.floor(minutes / 60);
 	if (hours < 1 || hours <= lastNoticedHours) return undefined;
 	return {
-		line: `notice: child tasks have run ${minutes} min in total this session. Restate the time budget and remaining estimate to the user.`,
+		line: `notice: child tasks have run ${minutes} min in total this session. Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.`,
 		hours,
 	};
 }

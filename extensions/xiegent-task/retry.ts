@@ -94,6 +94,12 @@ export function restUntil(error: string | undefined, limit: "quota" | "refused" 
 }
 const QUOTA_RE =
 	/\b429\b|\brate[ _-]?limit(?:ed|s|ing|_error|_exceeded|_reached)?\b|\bquota[ _-](?:exceeded|exhausted|reached)|\bexceeded (?:your |the )?(?:current |daily |monthly )?quota|\busage[ _-]?limit(?:_reached|_exceeded)?\b|\busagelimit(?:reached|exceeded)\b|\bresource[ _-]?exhausted\b|too many requests|insufficient[ _](?:balance|credits?|funds|quota)|out of credits|credit balance is too low/i;
+/** A 429 / RESOURCE_EXHAUSTED body with no limit wording (resets, quota, usage or rate limit, credits) is a rejection, not a confirmed quota. */
+const UNCONFIRMED_429_RE = /\b429\b|\bresource[ _-]?exhausted\b|too many requests/i;
+const CONFIRMED_LIMIT_RE = /(?:^|[^a-z0-9])(?:resets?|quotas?)(?:$|[^a-z0-9])|\busage[ _-]?limit|\brate[ _-]?limit|insufficient|credit/i;
+function quotaWording(error: string | undefined): string {
+	return typeof error === "string" && UNCONFIRMED_429_RE.test(error) && !CONFIRMED_LIMIT_RE.test(error) ? "server rejected (429), not a confirmed quota" : "usage limit";
+}
 /**
  * The provider says the model does not exist, though it does: meta answered 404 model_not_found mid-run on a
  * listed model (2026-10-24, five tasks) while the same model worked again minutes later. Treated like a usage
@@ -469,7 +475,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				}
 			}
 			state.failures++;
-			why ??= limit ? ` (${limit === "quota" ? "usage limit" : limit === "refused" ? "key refused" : "access denied"}, switching model)` : "";
+			why ??= limit ? ` (${limit === "quota" ? quotaWording(state.error) : limit === "refused" ? "key refused" : "access denied"}, switching model)` : "";
 			state.items.push({ type: "text", text: `attempt ${state.failures} failed${why}: ${state.error ?? "error"}` });
 			Object.assign(state, { status: "queued", error: undefined, limit: undefined, endedAt: undefined, output: "" });
 			idx = next;

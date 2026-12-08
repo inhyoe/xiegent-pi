@@ -115,7 +115,7 @@ test("timeNotice: fires at the first full hour, then only once per further hour"
 	const first = timeNotice(states, now + 20 * MIN, 0);
 	assert.ok(first, "65 min crosses the hour");
 	assert.equal(first.hours, 1);
-	assert.equal(first.line, "notice: child tasks have run 65 min in total this session. Restate the time budget and remaining estimate to the user.");
+	assert.equal(first.line, "notice: child tasks have run 65 min in total this session. Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.");
 	assert.equal(timeNotice(states, now + 20 * MIN, 1), undefined, "the same hour is noticed once");
 
 	const later = timeNotice(states, now + 80 * MIN, 1);
