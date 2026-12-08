@@ -31,6 +31,7 @@
     ]
   },
   "entries": [
+    {"id":"git-attributes","kind":"platform-only","platform":"pi","path":".gitattributes","reason":"ensure shell scripts use LF on Windows"},
     {"id":"workflow-install","kind":"platform-only","platform":"pi","path":".github/workflows/install.yml","reason":"pi CI installation and workflow validation"},
     {"id":"workflow-lint-workflows","kind":"platform-only","platform":"pi","path":".github/workflows/lint-workflows.yml","reason":"pi CI installation and workflow validation"},
     {"id":"scripts-install-smoke","kind":"platform-only","platform":"pi","path":"scripts/install-smoke.sh","reason":"pi CI installation and workflow validation"},
