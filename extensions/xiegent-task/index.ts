@@ -100,7 +100,6 @@ import {
 	createLoopLifecycle,
 	createTreeFingerprintRetry,
 	diffTreeNames,
-	diffTreeNumstat,
 	dropLoopsWithoutTask,
 	excludeImplementerModel,
 	expireAllPending,
@@ -575,7 +574,6 @@ export interface TaskTestDeps {
 	computeTreeFingerprint?: (cwd: string) => Promise<string>;
 	runGitSummary?: (cwd: string, base?: string) => Promise<string>;
 	diffTreeNames?: (cwd: string, from: string, to: string) => Promise<string>;
-	diffTreeNumstat?: (cwd: string, from: string, to: string) => Promise<string | null>;
 	classifyDifficulty?: typeof classifyDifficulty;
 	gitStatus?: (cwd: string) => Promise<string | undefined>;
 	/** Git lifecycle lease-barrier seams for worktree activation (createWorktree/reopen/resume). */
@@ -637,7 +635,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const computeTreeFingerprintRetryFn = createTreeFingerprintRetry(computeTreeFingerprintFn);
 	const runGitSummaryFn = testDeps?.runGitSummary ?? runGitSummary;
 	const diffTreeNamesFn = testDeps?.diffTreeNames ?? diffTreeNames;
-	const diffTreeNumstatFn = testDeps?.diffTreeNumstat ?? diffTreeNumstat;
 	const arState = getAutoReviewState();
 	if (testDeps) {
 		arState.relayDeps.nonceFn = testDeps.nonceFn;
@@ -1899,12 +1896,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			computeTreeFingerprintRetry: computeTreeFingerprintRetryFn,
 			runGitSummary: runGitSummaryFn,
 			diffTreeNames: diffTreeNamesFn,
-			diffTreeNumstat: diffTreeNumstatFn,
 		},
 		classifiers: {
 			classifyJev: classifyJevFn,
 			hasTestClassifyJev: Boolean(testDeps?.classifyJev),
-			classifyDifficulty: classifyDifficultyFn,
 			getRegistry: () => registry,
 		},
 	});
@@ -2382,8 +2377,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 */
 	const ROUTE_TIMEOUT_MS = 5000;
 	const ROUTE_STATE_CHARS = 8000;
-	/** The Jev decision routing made per item, kept so an auto-review loop's tier decision can reuse it instead of classifying again. */
-	const routeDecisionsByItem = new WeakMap<Item, { classified: boolean; decision: RouteDecision | null }>();
 	/** Items whose role-model table entry sets `effort: { rule: "fixed", value }`; Jev difficulty routing must not overwrite their thinking. */
 	const fixedEffortItems = new WeakSet<Item>();
 	const routeThinking = async (item: Item, list: ChildSpec[]): Promise<ChildSpec[]> => {
@@ -2392,7 +2385,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const fixedEffort = fixedEffortItems.has(item);
 		const needsThinking = item.thinking === undefined && !fixedEffort && !off;
 		const needsModel = list.some((s) => s.routeSimple?.length);
-		if (!needsThinking && !needsModel) { routeDecisionsByItem.set(item, { classified: false, decision: null }); return list; } // no router call
+		if (!needsThinking && !needsModel) return list; // no router call
 		let decision: RouteDecision | null = null;
 		try {
 			decision = await classifyDifficultyFn(redactText(list[0].routeText ?? list[0].prompt).slice(0, ROUTE_STATE_CHARS), {
@@ -2403,7 +2396,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		} catch {
 			decision = null; // fail-open: the role default or the inherited level stays
 		}
-		routeDecisionsByItem.set(item, { classified: true, decision });
 		if (!decision) {
 			if (!needsModel) return list;
 			return list.map((s) => (s.routeSimple?.length ? { ...s, __route: "jev unavailable" } : s));
@@ -3461,7 +3453,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
 						const spec = prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt };
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
-						return { spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, routeDecision: routeDecisionsByItem.get(item), leaseEntries: resumeLeaseEntries.get(i) };
+						return { spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
 				.flat();
@@ -3514,8 +3506,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 								scope: r.scope,
 								checks: t.checks,
 								startFingerprint: startFingerprints.get(idx),
-								routeClassified: r.routeDecision?.classified ?? false,
-								routeDecision: r.routeDecision?.decision ?? null,
 								implResumeKey: t.state.resumeKey,
 								implSpec: r.baseSpec,
 							},
