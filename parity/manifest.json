@@ -31,12 +31,48 @@
     ]
   },
   "entries": [
-    {"id":"git-attributes","kind":"platform-only","platform":"pi","path":".gitattributes","reason":"ensure shell scripts use LF on Windows"},
-    {"id":"workflow-install","kind":"platform-only","platform":"pi","path":".github/workflows/install.yml","reason":"pi CI installation and workflow validation"},
-    {"id":"workflow-lint-workflows","kind":"platform-only","platform":"pi","path":".github/workflows/lint-workflows.yml","reason":"pi CI installation and workflow validation"},
-    {"id":"scripts-install-smoke","kind":"platform-only","platform":"pi","path":"scripts/install-smoke.sh","reason":"pi CI installation and workflow validation"},
-    {"id":"scripts-get-sh","kind":"platform-only","platform":"pi","path":"scripts/get.sh","reason":"pi one-line install and update for macOS and Linux"},
-    {"id":"scripts-get-ps1","kind":"platform-only","platform":"pi","path":"scripts/get.ps1","reason":"pi one-line install and update for Windows PowerShell"},
+    {
+      "id": "git-attributes",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": ".gitattributes",
+      "reason": "ensure shell scripts use LF on Windows"
+    },
+    {
+      "id": "workflow-install",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": ".github/workflows/install.yml",
+      "reason": "pi CI installation and workflow validation"
+    },
+    {
+      "id": "workflow-lint-workflows",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": ".github/workflows/lint-workflows.yml",
+      "reason": "pi CI installation and workflow validation"
+    },
+    {
+      "id": "scripts-install-smoke",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "scripts/install-smoke.sh",
+      "reason": "pi CI installation and workflow validation"
+    },
+    {
+      "id": "scripts-get-sh",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "scripts/get.sh",
+      "reason": "pi one-line install and update for macOS and Linux"
+    },
+    {
+      "id": "scripts-get-ps1",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "scripts/get.ps1",
+      "reason": "pi one-line install and update for Windows PowerShell"
+    },
     {
       "id": "core-guard-design-gate-gate",
       "kind": "same",
@@ -225,7 +261,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "1484a21f7e731c6ba22af409952485bdae9bd151fb697d008afcdeec5c3aef81"
+      "sha256": "f450c37beacdd0519a4e3a2ea0e82e3e3267970c8f0122ca6fe2205b3a307577"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -239,7 +275,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "39f38d1be3107102f47a789efb7a45eb8f13e60b84a15131af5907fe4a84b6b8"
+      "sha256": "c3c62e2f16a7e13bba0368fc9708c8eb42e8eb449aa8cfab184bcfdf801cc1da"
     },
     {
       "id": "core-review-warden-rules",
