@@ -395,6 +395,30 @@ export function networkRefusal(refs: NetworkRef[]) {
   };
 }
 
+/**
+ * Error result when the HTML looks cut off mid-generation (an unclosed
+ * src="data:... attribute, or <html without </html>); undefined when it is
+ * whole. Fragments with no <html tag pass. Linear scan, no backtracking.
+ */
+export function truncationRefusal(html: string) {
+  let reason: string | undefined;
+  const reData = /\bsrc\s*=\s*(["'])data:/gi;
+  let m: RegExpExecArray | null;
+  while ((m = reData.exec(html)) !== null) {
+    if (html.indexOf(m[1], reData.lastIndex) === -1) {
+      reason = 'an <img src="data:... attribute is never closed';
+      break;
+    }
+  }
+  if (!reason && /<html\b/i.test(html) && !/<\/html\s*>/i.test(html)) reason = "<html> is opened but </html> is missing";
+  if (!reason) return undefined;
+  return {
+    content: [{ type: "text" as const, text: `Refusing to open a truncated HTML page: ${reason}. Regenerate the page shorter and pass the whole file.` }],
+    details: { truncated: reason },
+    isError: true as const,
+  };
+}
+
 /** Browser lookup order: XIEGENT_BROWSER, then each PATH name in list order, then the WSL list only when isWsl, then the win32 list when given. */
 export function pickBrowser(opts: {
   env: string | undefined;
