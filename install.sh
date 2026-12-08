@@ -7,7 +7,14 @@ set -euo pipefail
 # nativestrict fails instead of copying (needs Windows Developer Mode or an elevated shell).
 case "$(uname -s)" in MINGW*|MSYS*) export MSYS=winsymlinks:nativestrict ;; CYGWIN*) export CYGWIN=winsymlinks:nativestrict ;; esac
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-AGENT="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+# pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), which can differ from Git Bash's HOME.
+if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
+	AGENT="$PI_CODING_AGENT_DIR"
+elif command -v node >/dev/null 2>&1; then
+	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
+else
+	AGENT="$HOME/.pi/agent"
+fi
 PI="${PI:-pi}"
 mkdir -p "$AGENT"
 

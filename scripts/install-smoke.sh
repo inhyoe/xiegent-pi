@@ -29,4 +29,19 @@ for file in xiegent-task.json APPEND_SYSTEM.md xiegent-memory.json xiegent-clari
 done
 [ -f "$PI_CODING_AGENT_DIR/models.json" ]
 [ "$(grep -Fxc "install $REPO" "$PI_LOG")" -eq 2 ]
+# Run 3: no PI_CODING_AGENT_DIR, and HOME differs from USERPROFILE (a Git Bash user with a custom HOME).
+# pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), so the links must land there.
+mkdir -p "$tmp/home3" "$tmp/profile3"
+(
+  unset PI_CODING_AGENT_DIR
+  export HOME="$tmp/home3"
+  if command -v cygpath >/dev/null 2>&1; then export USERPROFILE="$(cygpath -m "$tmp/profile3")"; else export USERPROFILE="$tmp/profile3"; fi
+  agent="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
+  PI="$tmp/bin/pi" bash "$REPO/install.sh" > "$tmp/run-3.log"
+  grep -Fq 'done.' "$tmp/run-3.log"
+  for file in xiegent-task.json APPEND_SYSTEM.md xiegent-memory.json xiegent-clarify.json; do
+    [ -L "$agent/$file" ] || { echo "run 3: $file is not linked in the agent folder pi reads ($agent)" >&2; exit 1; }
+    [ "$(readlink "$agent/$file")" = "$REPO/config/$file" ]
+  done
+)
 echo "install smoke passed"
