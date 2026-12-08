@@ -412,7 +412,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			lightEnded = true;
 			setPlanStatus(undefined);
 			const text = formatPlan(res.plan, []);
-			const hint = res.plan.parts.length >= 2 && noOpenTodo(ctx) ? `\n\n${TODO_HINT}` : "";
+			const hint = res.plan.parts.length >= 2 && !isOrcaWorker(currentEnv()) && noOpenTodo(ctx) ? `\n\n${TODO_HINT}` : "";
 			return { content: [{ type: "text", text: text + hint }], details: undefined };
 		},
 	});

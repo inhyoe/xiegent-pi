@@ -15,6 +15,13 @@ delete process.env.XIEGENT_PARALLEL_GATE;
 const mod = await import(pathToFileURL(INDEX_PATH).href);
 const xiegentGate = mod.default;
 
+const { formatPlan, validatePlan } = await import("../extensions/xiegent-guard/gate/gate.ts");
+function expectedPlan(parts) {
+	const result = validatePlan({ parts }, new Date());
+	assert.ok(result.ok);
+	return formatPlan(result.plan, []);
+}
+
 const CWD = path.resolve("/repo");
 const TWO_PARTS = [
 	{ id: "P1", role: "backend", summary: "api", files: ["src/api.ts"] },
@@ -25,10 +32,10 @@ const TWO_PARTS = [
 const todoResult = (tasks) => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, content: [{ type: "text", text: "ok" }], details: { tasks } } });
 
 /** Runs parallel_plan on a fresh gate whose session branch is `branch` (or a ctx without a session when undefined). */
-async function planText(parts, branch) {
+async function planText(parts, branch, env = {}) {
 	const tools = {};
 	const pi = { on: () => () => {}, registerTool: (tool) => (tools[tool.name] = tool) };
-	xiegentGate(pi, {});
+	xiegentGate(pi, { env });
 	const ctx = branch === undefined ? { cwd: CWD } : { cwd: CWD, sessionManager: { getBranch: () => branch } };
 	return (await tools.parallel_plan.execute("p1", { parts }, undefined, undefined, ctx)).content[0].text;
 }
@@ -41,6 +48,7 @@ test("a two-part plan with no todo at all, or with every todo done, gets the hin
 	]) {
 		const text = await planText(TWO_PARTS, branch);
 		assert.match(text, /^\[todo-hint\] /m, `${name}: the hint line is there`);
+		assert.equal(text, `${expectedPlan(TWO_PARTS)}\n\n${mod.TODO_HINT}`, `${name}: original plan followed by the hint`);
 		assert.equal(text.match(/\[todo-hint\]/g).length, 1, `${name}: once`);
 	}
 });
@@ -62,4 +70,10 @@ test("no hint when a todo is open, when the plan has one part, or when the sessi
 	})();
 	assert.doesNotMatch(throwing, /\[todo-hint\]/, "a session that throws: no hint, and the plan still returns");
 	assert.match(throwing, /P1/, "the plan text is still there");
+	for (const text of [open, pending, noSession, throwing]) assert.equal(text, expectedPlan(TWO_PARTS));
+	assert.equal(one, expectedPlan([TWO_PARTS[0]]));
+});
+
+test("an Orca worker invoking parallel_plan gets only the original plan", async () => {
+	assert.equal(await planText(TWO_PARTS, [], { ORCA_DISPATCH_ID: "ctx_1" }), expectedPlan(TWO_PARTS));
 });
