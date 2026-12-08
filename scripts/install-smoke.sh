@@ -44,4 +44,92 @@ mkdir -p "$tmp/home3" "$tmp/profile3"
     [ "$(readlink "$agent/$file")" = "$REPO/config/$file" ]
   done
 )
+# get.sh (one-line install). The source is a local clone of this repo, so nothing touches the network.
+# The target folder has a space in its path; PI is unset so the fake pi on PATH is auto-detected.
+git clone --quiet "$REPO" "$tmp/upstream"
+ugit() { git -C "$tmp/upstream" -c user.name=smoke -c user.email=smoke@example.invalid -c commit.gpgsign=false -c core.autocrlf=false "$@"; }
+ugit checkout --quiet -B smoke
+unset XIEGENT_PRIVATE_REPO
+export XIEGENT_SOURCE="$tmp/upstream" XIEGENT_REF=smoke
+target="$tmp/space home/xiegent-pi"
+get() { env -u PI bash "$REPO/scripts/get.sh"; }
+: > "$PI_LOG"
+XIEGENT_DIR="$target" get > "$tmp/get-1.log"
+grep -Fq 'done.' "$tmp/get-1.log"
+grep -Fq '/skill:xiegent-setup' "$tmp/get-1.log"
+[ "$(git -C "$target" rev-parse HEAD)" = "$(git -C "$tmp/upstream" rev-parse HEAD)" ]
+[ "$(grep -Fxc "install $target" "$PI_LOG")" -eq 1 ]
+# Update: a new upstream commit arrives by fast-forward.
+echo update > "$tmp/upstream/smoke-update.txt"
+ugit add smoke-update.txt
+ugit commit --quiet -m update
+XIEGENT_DIR="$target" get > "$tmp/get-2.log"
+grep -Fq 'done.' "$tmp/get-2.log"
+[ "$(cat "$target/smoke-update.txt")" = update ]
+[ "$(git -C "$target" rev-parse HEAD)" = "$(git -C "$tmp/upstream" rev-parse HEAD)" ]
+# Refusals exit 1, say why on stderr, and leave the folder as it was.
+expect_refusal() { # <folder> <stderr text>
+  local rc=0
+  XIEGENT_DIR="$1" get > "$tmp/refused.log" 2> "$tmp/refused.err" || rc=$?
+  [ "$rc" -eq 1 ] || { echo "get.sh should have refused (exit 1, got $rc): $2" >&2; exit 1; }
+  grep -Fq "$2" "$tmp/refused.err" || { echo "get.sh refused without saying '$2'" >&2; cat "$tmp/refused.err" >&2; exit 1; }
+  ! grep -Fq 'done.' "$tmp/refused.log"
+}
+before="$(git -C "$target" rev-parse HEAD)"
+echo more > "$tmp/upstream/smoke-more.txt"
+ugit add smoke-more.txt
+ugit commit --quiet -m more
+echo local >> "$target/README.md"
+expect_refusal "$target" '커밋하지 않은 변경'
+[ "$(tail -n 1 "$target/README.md")" = local ]
+[ "$(git -C "$target" rev-parse HEAD)" = "$before" ]
+git -C "$target" checkout --quiet -- README.md
+echo mine > "$target/local-notes.txt"
+expect_refusal "$target" '커밋하지 않은 변경'
+[ "$(cat "$target/local-notes.txt")" = mine ]
+[ "$(git -C "$target" rev-parse HEAD)" = "$before" ]
+rm "$target/local-notes.txt"
+XIEGENT_DIR="$target" get > "$tmp/get-3.log"
+[ "$(git -C "$target" rev-parse HEAD)" = "$(git -C "$tmp/upstream" rev-parse HEAD)" ]
+# Even an ignored user file must not be overwritten when the upstream starts tracking it.
+mkdir -p "$target/.git/info"
+printf '\n/smoke-ignored.txt\n' >> "$target/.git/info/exclude"
+echo mine > "$target/smoke-ignored.txt"
+echo upstream > "$tmp/upstream/smoke-ignored.txt"
+ugit add smoke-ignored.txt
+ugit commit --quiet -m ignored-collision
+expect_refusal "$target" 'fast-forward'
+[ "$(cat "$target/smoke-ignored.txt")" = mine ]
+rm "$target/smoke-ignored.txt"
+# Diverged history: a local commit and a new upstream commit cannot fast-forward.
+git -C "$target" -c user.name=smoke -c user.email=smoke@example.invalid -c commit.gpgsign=false commit --quiet --allow-empty -m local
+local_head="$(git -C "$target" rev-parse HEAD)"
+ugit commit --quiet --allow-empty -m diverge
+expect_refusal "$target" 'fast-forward'
+[ "$(git -C "$target" rev-parse HEAD)" = "$local_head" ]
+# A folder that exists but is not a git repository, and a repository with another remote.
+mkdir -p "$tmp/plain"
+expect_refusal "$tmp/plain" 'git 저장소가 아닙니다'
+[ -z "$(ls -A "$tmp/plain")" ]
+echo mine > "$tmp/plain/mine.txt"
+expect_refusal "$tmp/plain" 'git 저장소가 아닙니다'
+[ "$(cat "$tmp/plain/mine.txt")" = mine ] && [ "$(ls "$tmp/plain")" = mine.txt ]
+git init --quiet "$tmp/other"
+if XIEGENT_DIR="$target" XIEGENT_SOURCE="$tmp/other" get > /dev/null 2> "$tmp/other.err"; then echo "get.sh should have refused a different remote" >&2; exit 1; fi
+grep -Fq '다른 원격' "$tmp/other.err"
+[ "$(git -C "$target" rev-parse HEAD)" = "$local_head" ]
+# A separate local repository named upstream.git is not the same as upstream.
+git init --quiet "$tmp/upstream.git"
+XIEGENT_SOURCE="$tmp/upstream.git" expect_refusal "$target" '다른 원격'
+# On Windows, run the documented file entry in 5.1 with no access to real pi settings.
+if command -v cygpath >/dev/null && command -v powershell.exe >/dev/null; then
+  # Run from the temp folder: PowerShell writes Microsoft/Windows/PowerShell/ModuleAnalysisCache under the current folder when LOCALAPPDATA is empty.
+  (cd "$tmp" && XIEGENT_DIR="$tmp/windows ps/xiegent-pi" PI=pi powershell.exe -NoProfile -File "$(cygpath -w "$REPO/scripts/get.ps1")" > "$tmp/ps.log")
+  [ -d "$tmp/windows ps/xiegent-pi/.git" ]
+  grep -Fq 'done.' "$tmp/ps.log"
+fi
+# A missing pi fails before anything is cloned.
+if XIEGENT_DIR="$tmp/nopi" PI=no-such-pi-for-smoke bash "$REPO/scripts/get.sh" > /dev/null 2> "$tmp/nopi.err"; then echo "get.sh should have failed without pi" >&2; exit 1; fi
+grep -Fq 'no-such-pi-for-smoke' "$tmp/nopi.err"
+[ ! -e "$tmp/nopi" ]
 echo "install smoke passed"

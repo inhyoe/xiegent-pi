@@ -35,6 +35,8 @@
     {"id":"workflow-install","kind":"platform-only","platform":"pi","path":".github/workflows/install.yml","reason":"pi CI installation and workflow validation"},
     {"id":"workflow-lint-workflows","kind":"platform-only","platform":"pi","path":".github/workflows/lint-workflows.yml","reason":"pi CI installation and workflow validation"},
     {"id":"scripts-install-smoke","kind":"platform-only","platform":"pi","path":"scripts/install-smoke.sh","reason":"pi CI installation and workflow validation"},
+    {"id":"scripts-get-sh","kind":"platform-only","platform":"pi","path":"scripts/get.sh","reason":"pi one-line install and update for macOS and Linux"},
+    {"id":"scripts-get-ps1","kind":"platform-only","platform":"pi","path":"scripts/get.ps1","reason":"pi one-line install and update for Windows PowerShell"},
     {
       "id": "core-guard-design-gate-gate",
       "kind": "same",

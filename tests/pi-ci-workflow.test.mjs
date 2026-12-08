@@ -115,6 +115,18 @@ test("install workflow runs isolated smoke on all three operating systems", () =
 	for (const re of [/push:/, /branches: \[main\]/, /pull_request:/, /workflow_dispatch:/, /shell: bash/, /bash scripts\/install-smoke\.sh/, /timeout-minutes: 10/, /contents: read/, /persist-credentials: false/]) assert.match(install, re);
 	assert.doesNotMatch(install, /continue-on-error|secrets\.|\bsudo\b|\bgh (?:api|pr|run|auth|repo)\b/);
 	for (const re of [/mktemp -d/, /HOME="\$tmp\/home"/, /PI_CODING_AGENT_DIR="\$tmp\/agent"/, /for run in 1 2/, /done\./, /readlink/, /models\.json/, /install \$REPO/, /--version/, /USERPROFILE=/, /XIEGENT_PRIVATE_DIR=/]) assert.match(smoke, re);
+	for (const re of [/scripts\/get\.sh/, /XIEGENT_SOURCE=/, /XIEGENT_REF=/, /XIEGENT_DIR=/, /space home/, /smoke-update\.txt/, /expect_refusal/, /fast-forward/]) assert.match(smoke, re, `the smoke must exercise get.sh: ${re}`);
+});
+
+test("install workflow runs get.ps1 once, on the Windows runner only, in pwsh with the same XIEGENT_* variables", () => {
+	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8").replace(/\r\n/g, "\n");
+	const step = install.split(/^ {6}- /m).filter((s) => /get\.ps1/.test(s));
+	assert.equal(step.length, 1, "exactly one step runs get.ps1");
+	assert.match(step[0], /^ {8}if: runner\.os == 'Windows'$/m);
+	assert.match(step[0], /^ {8}shell: pwsh$/m);
+	assert.match(step[0], /& \.\/scripts\/get\.ps1/);
+	for (const name of ["XIEGENT_SOURCE", "XIEGENT_REF", "XIEGENT_DIR", "PI_CODING_AGENT_DIR", "USERPROFILE"]) assert.match(step[0], new RegExp(`\\$env:${name} = `), `${name} is set before get.ps1 runs`);
+	assert.match(step[0], /exit \$LASTEXITCODE/);
 });
 
 test("workflow lint is pinned and limited to workflow changes", () => {
