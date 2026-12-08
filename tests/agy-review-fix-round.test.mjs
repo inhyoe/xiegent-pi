@@ -55,7 +55,7 @@ const pluginDir = path.join(tmp, "plugin");
 fs.mkdirSync(path.join(pluginDir, "hooks", "lib"), { recursive: true });
 for (const [p, s] of [["hooks/lib/common.mjs", "lib"], ["hooks/gate.mjs", "gate"], ["hooks.json", "{}"]]) fs.writeFileSync(path.join(pluginDir, p), s);
 
-async function setup(t, { implementer = "gemini-4-neon", first = "first", nextPlan = writeA("fixed"), afterFirstCheck } = {}) {
+async function setup(t, { implementer = "gemini-4-neon", first = "first", firstResponse, nextPlan = writeA("fixed"), afterFirstCheck } = {}) {
 	const dir = fs.mkdtempSync(path.join(tmp, "case-"));
 	const source = path.join(dir, "src");
 	fs.mkdirSync(source);
@@ -70,8 +70,9 @@ async function setup(t, { implementer = "gemini-4-neon", first = "first", nextPl
 	Object.assign(table.roles.backend, { hard: [implementer], other: [implementer] });
 	fs.writeFileSync(tablePath, JSON.stringify(table));
 	const fake = makeFakeAgyWrite(path.join(dir, "fake-agy"));
-	fake.setPlan({ ...writeA(first), conversationId: "i1" });
+	fake.setPlan({ ...writeA(first), ...(firstResponse ? { response: firstResponse } : {}), conversationId: "i1" });
 	const calls = [], tools = {}, sent = [], events = {};
+	let closeOnLease = false;
 	const ctx = { cwd: source, hasUI: true, mode: "tui", ui: { notify() {}, setWidget() {} }, modelRegistry: {
 		find: (p, id) => (["anthropic", "openai"].includes(p) && id ? { provider: p, id } : undefined), hasConfiguredAuth: () => true, isUsingOAuth: () => true,
 	} };
@@ -80,6 +81,7 @@ async function setup(t, { implementer = "gemini-4-neon", first = "first", nextPl
 		codegraphOpts: { baseEnv: { ...process.env, XIEGENT_AGY_BIN: fake.bin }, pathDirs: [] },
 		agyWritePolicy: { list: { version: 1, entries: [key] }, deps: { pluginDir, resolveBin: () => ({ command: fake.bin, prefix: [], bin: fake.bin }), platform: () => key.platform, runVersion: () => key.agyVersion } },
 		agyCloneRoot: path.join(dir, "clones"), roleRouting: { env: {}, tablePath },
+		gitLifecycle: { now: () => { if (closeOnLease) { closeOnLease = false; void tool("task_close", { task_id: "all" }); } return Date.now(); } },
 		classifyDifficulty: async () => null,
 		classifyJev: async () => ({ answers: { verdict: { choice: "pass_with_evidence", confidence: 0.95 }, grounded: { probability: 0.95 } } }),
 		runTaskChecks: async (args) => {
@@ -90,6 +92,7 @@ async function setup(t, { implementer = "gemini-4-neon", first = "first", nextPl
 				await afterFirstCheck?.(args.cwd, {
 					send: () => tool("task_send", { task_id: args.taskId, message: brief }),
 					reload: async () => { await events.session_shutdown({ reason: "reload" }, ctx); attach(); await events.session_start({ reason: "reload" }, ctx); },
+					close: () => { closeOnLease = true; },
 				});
 			}
 			return result;
@@ -220,6 +223,17 @@ test("the escalation reports why the lease barrier refused the agy fix", async (
 		t.after(() => fs.unlinkSync(lock));
 	} });
 	assert.match(c.note, /auto-review: ESCALATED \(session restore failed[\s\S]*worktree activation held \(lifecycle-lock-busy\)/, c.note);
+	assert.equal(c.fake.readLog().length, 1);
+});
+
+test("a closed agy implementer escalates with only the first line of the refusal, not a repeated previous answer", async (t) => {
+	const c = await setup(t, {
+		firstResponse: "first <answer> & details\nsecond line",
+		afterFirstCheck: (_, { close }) => close(),
+	});
+	assert.match(c.note, /auto-review: ESCALATED \(session restore failed[\s\S]*is closed/, c.note);
+	assert.equal((c.note.match(/is closed/g) ?? []).length, 1, c.note);
+	assert.doesNotMatch(c.note, /Previous answer/, c.note);
 	assert.equal(c.fake.readLog().length, 1);
 });
 
