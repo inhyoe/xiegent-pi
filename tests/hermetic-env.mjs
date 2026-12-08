@@ -15,9 +15,6 @@ const nested = process.env.XIEGENT_TEST_HERMETIC_ROOT !== undefined;
 // A test that spawns a child node re-runs this preload there; the inherited value must
 // survive, so only set it when it is not already set.
 if (process.env.XIEGENT_BRIEF_GUARD === undefined) process.env.XIEGENT_BRIEF_GUARD = "off";
-// The assignment check (gate/index.ts) blocks implementer tasks until the user was asked; tests that
-// dispatch implementers without that question keep working, and its own test turns it on by argument.
-if (process.env.XIEGENT_ASSIGNMENT_GATE === undefined) process.env.XIEGENT_ASSIGNMENT_GATE = "off";
 if (!process.env.XIEGENT_TEST_REAL_HOME) process.env.XIEGENT_TEST_REAL_HOME = os.homedir();
 process.env.XIEGENT_TEST_HERMETIC_ROOT = root;
 

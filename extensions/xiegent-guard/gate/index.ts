@@ -11,12 +11,7 @@
  * - Light path (R3): a request Jev judges clearly light may skip the plan for up to 3
  *   non-.md edit/write files. Bash and task keep the rules above, and every missing,
  *   late, or failed verdict falls back to the blocking above.
- * - Assignment check (구현 담당 확인): a task call that hands work to backend, frontend, designer
- *   or planner is blocked until, in the current request, the lead has asked the user with ask_user
- *   whether the lead does it or it is split (both options in the question), or the user's own
- *   prompt already said who does it ("자율적으로", "나눠서", "어려운 작업", "직접 해"). Lead-only work
- *   needs no question: the plan already caps it at 3 non-.md files. A resumed task passes.
- *   `XIEGENT_ASSIGNMENT_GATE=off` disables it (the test preload sets that by default).
+ * - Assignment (구현 담당): the lead decides who implements and never asks the user; a guideline says how.
  * - Pure logic lives in gate.ts and light-verdict.ts (no pi imports); this file only wires it to pi.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -114,88 +109,13 @@ const GUIDELINES = [
 	"Read-only data analysis (counting, filtering, or aggregating logs, JSON, or session JSONL files) needs no parallel_plan: use read, grep, or find, or ctx_execute with language javascript when that tool is available. Do not write scripts to temp files or pipe heredocs into node or python through bash for this: the gates count those as file changes and block them.",
 	GATE_FORMS_GUIDELINE,
 	...(process.platform === "win32" ? ["On Windows, do not use ctx_execute with language shell or ctx_batch_execute: their shell processes hang."] : []),
+	"구현 담당(리드 직접·하위 분리)은 사용자에게 묻지 않고 리드가 정한다: .md 제외 3파일 이하·한 기능이면 리드가 직접 하고, 넘거나 병렬로 나눌 수 있으면 구현 역할에 맡긴다. 사용자가 담당을 말하면 그대로 따른다.",
 ];
-
-/** Roles whose task items need the assignment question first. */
-export const ASSIGNMENT_ROLES = new Set(["backend", "frontend", "designer", "planner"]);
-export type AssignmentInstruction = "autonomous" | "split" | "direct";
-// '묻지 마(라|세요|요)' (#128) settles it only as an instruction to the lead, not as words of the work itself:
-// - not with an object before it ('비밀번호를 다시 묻지 마', '경로를 묻지 마'): that names what the product must not ask;
-// - not when a Hangul letter follows ('묻지 마라고 하면', '묻지 마시고'): the phrase goes on as another word;
-// - not when a closing quote follows ("'다시 묻지 마' 체크박스"): quoted text names a label, it does not instruct.
-const DONT_ASK = /묻지(?<![을를]\s{1,4}(?:다시\s{1,4})?묻지)(?:\s*마라|\s+마(?:세요|요)?)(?![가-힣'"’”」』`])/.source;
-// '하위(에이전트)로 분리' (#128, the gate's own option title) settles it unless it describes a structure:
-// '상위와 하위로 분리…' (an upper/lower pair) or an attributive or passive form ('분리하는 함수', '분리된 구조', '분리할까요').
-const SPLIT_TO_CHILD = /하위(?<!상위\s{0,2}(?:와|과|및|랑|하고|[·,/&])?\s{0,2}하위)\s*(?:에이전트)?\s*로\s*분리(?!\s*(?:[된되됨돼]|하는|한|할))/.source;
-const AUTONOMOUS_RE = new RegExp(`자율|알아서|자러\\s*(?:가|갈|간)|자고\\s*올|묻지\\s*말고|물어보지\\s*말고|${DONT_ASK}|autonomous|on your own`, "i");
-const SPLIT_RE = new RegExp(
-	`나눠|나누어|분리해|분리하여|병렬로|하위\\s*(?:에이전트)?\\s*(?:에게|에|로)\\s*(?:맡|넘|위임|시켜)|${SPLIT_TO_CHILD}|서브\\s*에이전트|위임해|어려운\\s*(?:작업|일)|복잡한\\s*(?:작업|일)|\\bdelegate\\b|\\bsplit (?:it|the work)\\b`,
-	"i",
-);
-const DIRECT_RE = /(?:네가|너가|니가|리드가)\s*직접|직접\s*(?:해|하고|하라|고쳐|구현|진행|만들)|do it yourself/i;
-
-/** Who-does-it instruction in the user's own prompt, if any (autonomy is checked first). */
-export function assignmentInstruction(prompt: string): AssignmentInstruction | undefined {
-	const t = String(prompt ?? "");
-	if (AUTONOMOUS_RE.test(t)) return "autonomous";
-	if (SPLIT_RE.test(t)) return "split";
-	if (DIRECT_RE.test(t)) return "direct";
-	return undefined;
-}
-
-/** Whether a task call hands new work to an implementer role (resumed items continue earlier work). */
-export function implementerDispatch(input: unknown): boolean {
-	const o = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-	const items: unknown[] = Array.isArray(o.tasks) && o.tasks.length ? o.tasks : [o];
-	return items.some((it) => {
-		if (!it || typeof it !== "object") return false;
-		const r = it as Record<string, unknown>;
-		const resumed = typeof r.resume === "string" && r.resume.trim() !== "";
-		return typeof r.subagent_type === "string" && ASSIGNMENT_ROLES.has(r.subagent_type) && !resumed;
-	});
-}
-
-function collectText(v: unknown, out: string[], depth: number): void {
-	// The batch form nests option titles five levels down: input > questions > item > options > option > title.
-	if (depth > 8 || out.length > 200) return;
-	if (typeof v === "string") out.push(v);
-	else if (Array.isArray(v)) for (const x of v) collectText(x, out, depth + 1);
-	else if (v && typeof v === "object") for (const x of Object.values(v as Record<string, unknown>)) collectText(x, out, depth + 1);
-}
-
-/** An ask_user input that offers both "the lead does it" and "split it". */
-export function isAssignmentQuestion(input: unknown): boolean {
-	const parts: string[] = [];
-	collectText(input, parts, 0);
-	const text = parts.join("\n");
-	return /리드|직접|\blead\b/i.test(text) && /분리|나눠|나누|하위|위임|\bsplit\b|delegat/i.test(text);
-}
-
-export const ASSIGNMENT_REASON =
-	"[assignment-gate] 구현을 맡기기 전에 ask_user로 '리드가 직접'과 '하위로 분리' 두 안을 각각의 장점·단점(구간별 시간 합계, 리뷰 여부, 병렬 여부)과 함께 물어라. 추천안은 제목 끝에 ' (추천)', 시간이 지나면 추천안으로 진행한다고 설명에 적는다. 사용자가 이번 요청에서 '자율적으로'(리드 판단), '나눠서'·'어려운 작업'(분리), '직접 해'(리드)처럼 담당을 말했으면 필요 없다. 작은 작업(.md 제외 3파일 이하)은 묻지 말고 리드가 직접 한다.";
-
-/**
- * Appended to the parallel_plan result while the assignment question is still open and the plan hands
- * parts to backend/frontend/designer/planner: the task check only fires after the lead has written the
- * whole brief, so the plan step names it first (11-20~23 logs: 13 task calls were blocked after the brief
- * was written, 10 of them right after a parallel_plan).
- */
-function assignmentPlanNotice(parts: readonly { id: string; role: string }[]): string {
-	const open = parts.filter((p) => ASSIGNMENT_ROLES.has(p.role));
-	if (open.length === 0) return "";
-	const list = open.map((p) => `${p.id} ${p.role}`).join(", ");
-	return `[assignment-gate 예고] 이 계획의 구현 파트(${list})를 task로 보내기 전에 ask_user로 '리드가 직접'과 '하위로 분리'를 먼저 물어라. 묻기 전에 지시문을 쓰면 task가 막혀 지시문을 다시 써야 한다. 작은 작업(.md 제외 3파일 이하)이면 묻지 말고 리드가 직접 한다.`;
-}
-
-const ASSIGNMENT_GUIDELINE =
-	"작은 작업(.md 제외 3파일 이하)이 아닌 구현을 backend·frontend·designer·planner에 맡기기 전에, 사용자가 담당을 말하지 않았으면 ask_user로 '리드가 직접'과 '하위로 분리'를 각 장점·단점과 함께 물어 고른 대로 한다. 묻지 않으면 task가 막힌다.";
 
 /** Test seams for the light path (R3). The real extension loading passes none of these. */
 export interface GateOptions {
 	/** Process env override for tests; defaults to reading `process.env` on each call. */
 	env?: NodeJS.ProcessEnv;
-	/** Assignment check on/off; absent means on unless XIEGENT_ASSIGNMENT_GATE=off. */
-	assignment?: boolean;
 	classify?: (text: string) => Promise<RouteDecision | null>;
 	/** The two yes/no questions of the follow-up judging ("asks for new work", "separate task"); absent means Jev through the registry. */
 	classifyContext?: LightDeps["ask"];
@@ -238,9 +158,6 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 	let lightMemory: LightMemory = emptyLightMemory();
 	let lightSeeded = false;
 	const lightFiles = new Set<string>();
-	// Assignment check: answered (or settled by the user's own words) for the current request.
-	const assignmentOn = (): boolean => opts?.assignment ?? !isOff("XIEGENT_ASSIGNMENT_GATE", currentEnv());
-	let assignmentOk = false;
 
 	function captureCtx(ctx: unknown): void {
 		try {
@@ -473,8 +390,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			// Calling the plan ends light mode: today's plan rules take over.
 			lightEnded = true;
 			setPlanStatus(undefined);
-			const notice = !assignmentOk && assignmentOn() ? assignmentPlanNotice(res.plan.parts) : "";
-			const text = formatPlan(res.plan, []) + (notice ? `\n${notice}` : "");
+			const text = formatPlan(res.plan, []);
 			return { content: [{ type: "text", text }], details: undefined };
 		},
 	});
@@ -490,7 +406,6 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 				pendingTasks.clear();
 				lightFiles.clear();
 				lightMemory = emptyLightMemory();
-				assignmentOk = false;
 				lightPending = null;
 				lightDecision = null;
 				setPlanStatus(undefined);
@@ -506,14 +421,10 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 				// The light file count does NOT reset here: a message that is only a follow-up ("ok go ahead") is not a new
 				// task and must not hand back the 3-file allowance. It resets when the follow-up judging says the message
 				// starts a task (startLightVerdict).
-				assignmentOk = false;
 			}
-			// Only the user's own words settle who does the work; injected "<..." messages never do.
-			if (trimmed !== "" && !trimmed.startsWith("<") && assignmentInstruction(prompt)) assignmentOk = true;
 			const options = event.systemPromptOptions as { promptGuidelines?: string[] } | undefined;
 			if (Array.isArray(options?.promptGuidelines)) {
 				options.promptGuidelines.push(...GUIDELINES);
-				if (assignmentOn()) options.promptGuidelines.push(ASSIGNMENT_GUIDELINE);
 			}
 			// Every non-"<" user prompt is rated (startLightVerdict), but a message that only answers is rated with the task
 			// before it, never alone (issue #49); a short NEW task like "배포해" still gets its own rating.
@@ -551,9 +462,6 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 				}
 				return undefined;
 			}
-			if (event.toolName === "task" && !assignmentOk && assignmentOn() && implementerDispatch(event.input)) {
-				return { block: true, reason: ASSIGNMENT_REASON };
-			}
 			const call = asShellToolCall(event.toolName, event.input ?? {}, ctx.cwd);
 			const cwd = call.cwd ?? ctx.cwd;
 			const v = gateToolCall(call.toolName, call.input as Record<string, unknown>, state, cwd);
@@ -580,12 +488,6 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 
 	pi.on("tool_result", (event) => {
 		try {
-			// An ask_user that offered both "lead" and "split" settles the assignment, whatever the answer
-			// (a timeout comes back as cancelled: the question was shown with its default).
-			const toolName = (event as { toolName?: unknown }).toolName;
-			if (typeof toolName === "string" && toolName.includes("ask_user") && !event.isError && isAssignmentQuestion((event as { input?: unknown }).input)) {
-				assignmentOk = true;
-			}
 			const input = pendingTasks.get(event.toolCallId);
 			if (input === undefined) return undefined;
 			pendingTasks.delete(event.toolCallId);
