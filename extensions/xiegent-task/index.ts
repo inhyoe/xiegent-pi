@@ -320,6 +320,46 @@ const MUST_READ_PROMPT_MAX_FILES = 5;
 const MUST_READ_PROMPT_MAX_LINES = 1500;
 
 /**
+ * The skills one role always (or, with `when`, conditionally) carries, from the `roleSkills` list of the shipped
+ * config/xiegent-task.json: `[{ role, skill, when? }]`. `when` is a list of path fragments; the skill joins when one of them
+ * occurs in the paths the child handles (files, mustRead and the lead's text) as a whole path segment or name, never inside
+ * a longer word (`agents/` does not match `subagents/`), with backslashes and case ignored. A missing or broken table,
+ * or no usable entry for the role, falls back to the old backend/frontend tdd rule.
+ */
+function roleSkillNames(item: { subagent_type?: string; files?: string[]; mustRead?: string[]; prompt: string }, readTable: () => string): string[] {
+	const role = item.subagent_type;
+	if (!role) return [];
+	const fallback = role === "backend" || role === "frontend" ? ["tdd"] : [];
+	let table: unknown;
+	try {
+		table = JSON.parse(readTable())?.roleSkills;
+	} catch {
+		return fallback;
+	}
+	if (!Array.isArray(table)) return fallback;
+	// Only the lead's prose needs tokenizing. Literal files/mustRead entries keep punctuation in their names.
+	const words = item.prompt.split(/[\s`'"“”‘’()[\]{}<>·,:;!?=]+/u)
+		.map((w) => w.replace(/\.$/, "").replace(/(\.md)(?:에서|으로|을|를|은|는|이|가|와|과|에|의|도|로)$/iu, "$1"));
+	const paths = [...(item.files ?? []), ...(item.mustRead ?? []), ...words].map((p) => `/${p.replace(/\\/g, "/").toLowerCase()}`);
+	const names: string[] = [];
+	for (const e of table) {
+		if (!e || typeof e !== "object" || e.role !== role || typeof e.skill !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(e.skill)) continue;
+		if (Object.keys(e).some((k) => k !== "role" && k !== "skill" && k !== "when")) continue;
+		const when = e.when;
+		if (when !== undefined) {
+			if (!Array.isArray(when) || !when.length || when.some((w: unknown) => typeof w !== "string" || !w)) continue;
+			const hit = when.some((w: string) => {
+				const frag = `/${w.replace(/\\/g, "/").toLowerCase()}`;
+				return frag.endsWith("/") ? paths.some((p) => p.includes(frag)) : paths.some((p) => p.endsWith(frag) || p.includes(`${frag}/`));
+			});
+			if (!hit) continue;
+		}
+		if (!names.includes(e.skill)) names.push(e.skill);
+	}
+	return names.length ? names : fallback;
+}
+
+/**
  * Required reads for one child: explicit `mustRead` entries (resolved against the child's cwd, "~/..." against
  * home) first, then SKILL.md paths and .md files on read-mentioning lines found in the prompt; existing files
  * only, first-seen order. Prompt-extracted .md files other than SKILL.md are capped at MUST_READ_PROMPT_MAX_FILES
@@ -337,6 +377,7 @@ function mustReadEnv(
 		home: string;
 		exists: (p: string) => boolean;
 		readFile: (p: string) => string;
+		attachedSkillPath?: (p: string) => string | undefined;
 		extractMustReads: (prompt: string, opts: { cwd: string; home: string; exists: (p: string) => boolean }) => string[];
 		skillNames: (paths: string[]) => string[];
 		requiredByConfig: (config: unknown, relPath: string, opts: { cwd: string; home: string }) => { read: string[]; report: string[] };
@@ -348,8 +389,9 @@ function mustReadEnv(
 	};
 	const seen = new Set<string>();
 	const mustRead: string[] = [];
-	const push = (abs: string): boolean => {
+	const push = (candidate: string): boolean => {
 		try {
+			const abs = deps.attachedSkillPath?.(candidate) ?? candidate;
 			if (!seen.has(abs) && deps.exists(abs)) {
 				seen.add(abs);
 				mustRead.push(abs);
@@ -3481,16 +3523,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				.map((list, i) =>
 					list.map((s, j) => {
 						const item = worktreeItems[i];
-						// Implementers always read the tdd skill, named by the lead or not: it joins the mustRead params
-						// so the usual dedup and existing-files-only rules decide (a missing file is silently skipped).
-						// A resume keeps the reads it was planned with, so it is left alone.
-						const tddSkill = !plans[i].resume && (item.subagent_type === "backend" || item.subagent_type === "frontend") ? `${xiegentSkillsDir()}/tdd/SKILL.md` : undefined;
+						// A resume keeps its planned reads. Match the original item's own prompt, not scope/peer/worktree text.
+						const skills = plans[i].resume ? [] : roleSkillNames(runItems[i], () => fs.readFileSync(path.join(packageRoot, "config", "xiegent-task.json"), "utf8"))
+							.map((name) => ({ name, file: `${xiegentSkillsDir()}/${name}/SKILL.md` }));
+						const skillFiles = skills.map((x) => x.file);
+						const skillPaths = new Map(skillFiles.map((f) => [realNative(path.resolve(f)), path.resolve(f)]));
 						// Reads come from the lead's own text (ownPrompt, set by withScopes before it appended the <scope>
 						// block), never from the injected block: a peer's files and scope are not instructions to read.
-						const env = mustReadEnv(s.ownPrompt ?? s.prompt, s.cwd, s.files ?? item.files, tddSkill ? [...(item.mustRead ?? []), tddSkill] : item.mustRead, {
+						const env = mustReadEnv(s.ownPrompt ?? s.prompt, s.cwd, s.files ?? item.files, skillFiles.length ? [...(item.mustRead ?? []), ...skillFiles] : item.mustRead, {
 							home: os.homedir(),
 							exists: fs.existsSync,
 							readFile: (p) => fs.readFileSync(p, "utf8"),
+							attachedSkillPath: skillPaths.size ? (p) => skillPaths.get(realNative(p)) : undefined,
 							extractMustReads,
 							skillNames,
 							requiredByConfig,
@@ -3509,7 +3553,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						let prompt = attached.spec.prompt;
 						// A child that can end without editing never meets the first-edit read rule, so its required reads come as text first.
 						const inlineReads = inlineMustReadBlock(attached.spec, env.mustRead, baseEnv, testDeps?.platform ?? process.platform);
-						if (tddSkill && env.mustRead.includes(path.resolve(tddSkill))) prompt = `${prompt}\n\n<skills>\nThe tdd skill is attached (${tddSkill}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.\n</skills>`;
+						const attachedSkills = skills.filter((x) => env.mustRead.includes(path.resolve(x.file))).map(({ name, file }) => name === "tdd"
+							? `The tdd skill is attached (${file}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.`
+							: `The ${name} skill is attached (${file}).`);
+						if (attachedSkills.length) prompt = `${prompt}\n\n<skills>\n${attachedSkills.join("\n")}\n</skills>`;
 						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
 						const spec = !inlineReads && prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt, piInlineReads: inlineReads };
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;

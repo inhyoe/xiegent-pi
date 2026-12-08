@@ -292,6 +292,8 @@ test("S8 손상된 globalThis 칸(다른 판·이상한 값)은 제자리에서 
 			assert.deepEqual(state, { fingerprint: null, reloads: [], pendingAt: null, forced: false, registered: false });
 			assert.equal(store[STATE_SYMBOL], state, "written in place");
 		}
+		store[STATE_SYMBOL] = { ...newState(), baselineModule: "nope" };
+		assert.equal("baselineModule" in getAutoReloadState(store), false, "broken baselineModule is dropped");
 		// 자동 다시 로드도 손상된 칸에서 그냥 돈다.
 		const { codeDir, agentDir } = tree();
 		const pi = fakePi();
@@ -728,6 +730,125 @@ test("S25 보낸 뒤 /new·/resume·fork로 확장을 새로 불러오면(sessio
 			assert.equal(pi.sent.length, 1, reason);
 		});
 	}
+});
+
+test("S27 모듈을 재사용하는 /new·resume·fork 뒤에도 디스크가 로드 때와 다르면 다음 settle에 /xiegent-reload를 1회 보낸다", async () => {
+	for (const reason of ["new", "resume", "fork"]) {
+		const { codeDir, agentDir } = tree();
+		const state = newState();
+		const t = clock();
+		const deps = { codeDir, agentDir, now: t.now, state, env: env() };
+		const first = fakePi();
+		createAutoReload(deps)(first.api);
+		await first.fire("session_start", { reason: "startup" }, ctxOf());
+		touchForward(path.join(agentDir, "settings.json"));
+		// 같은 모듈에서 factory를 다시 부른다(새 인스턴스).
+		const pi = fakePi();
+		createAutoReload(deps)(pi.api);
+		await pi.fire("session_start", { reason }, ctxOf());
+		t.advance(61_000);
+		await pi.fire("agent_settled", {}, ctxOf());
+		assert.deepEqual(pi.sent, [{ text: "/xiegent-reload", options: { expandPromptTemplates: true } }], reason);
+	}
+});
+
+test("S28 진짜 다시 로드(session_start reload) 뒤에는 기준이 새 값이라 다시 보내지 않고, 입력창 글·횟수 상한은 그대로다", async () => {
+	const { codeDir, agentDir } = tree();
+	const state = newState();
+	const t = clock();
+	const deps = { codeDir, agentDir, now: t.now, state, env: env() };
+	const pi = fakePi();
+	createAutoReload(deps)(pi.api);
+	await pi.fire("session_start", { reason: "startup" }, ctxOf());
+	touchForward(path.join(agentDir, "settings.json"));
+	// /new 뒤 입력창에 글이 있으면 미룬다.
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	await pi.fire("agent_settled", {}, ctxOf({ ui: { getEditorText: () => "draft" } }));
+	assert.equal(pi.sent.length, 0);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 1);
+	// 다시 로드가 일어났다: 기준이 새 값이 된다.
+	t.advance(1_000);
+	await pi.fire("session_start", { reason: "reload" }, ctxOf());
+	t.advance(61_000);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 1, "no endless reload");
+	// 이후 /new도 새 기준을 유지한다.
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	t.advance(61_000);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 1);
+	// 횟수 상한: 10분 안 3회까지(60초 간격), 4번째는 막힌다.
+	touchForward(path.join(agentDir, "settings.json"), 100);
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 2);
+	t.advance(61_000);
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 3);
+	t.advance(61_000);
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 3, "MAX_IN_WINDOW blocks the 4th");
+});
+
+test("S29 모듈 사본 두 개: 새 사본의 /new는 자기 평가 시점 기준을 잡고, 같은 사본의 /new는 덮지 않는다", async () => {
+	await withShared(async () => {
+		const { codeDir, agentDir } = tree();
+		const href = pathToFileURL(path.join(process.cwd(), "extensions", "xiegent-ux", "auto-reload", "index.ts")).href;
+		const oldCopy = await import(`${href}?copy=s29old`);
+		const t = clock();
+		const deps = { codeDir, agentDir, now: t.now, env: env() };
+		const settings = path.join(agentDir, "settings.json");
+		// 옛 사본: 시작 → 디스크 변경 → 같은 사본의 새 인스턴스 /new는 기준을 덮지 않아 1회 보낸다.
+		const a = fakePi();
+		oldCopy.createAutoReload(deps)(a.api);
+		await a.fire("session_start", { reason: "startup" }, ctxOf());
+		touchForward(settings);
+		const a2 = fakePi();
+		oldCopy.createAutoReload(deps)(a2.api);
+		await a2.fire("session_start", { reason: "new" }, ctxOf());
+		t.advance(61_000);
+		await a2.fire("agent_settled", {}, ctxOf());
+		assert.equal(a2.sent.length, 1);
+		// 새 사본은 디스크가 바뀐 뒤 평가됐다: 진짜 reload로 새 기준을 잡고 다시 보내지 않는다.
+		const newCopy = await import(`${href}?copy=s29new`);
+		const b = fakePi();
+		newCopy.createAutoReload(deps)(b.api);
+		await b.fire("session_start", { reason: "reload" }, ctxOf());
+		t.advance(61_000);
+		await b.fire("agent_settled", {}, ctxOf());
+		assert.equal(b.sent.length, 0);
+		// 디스크가 또 바뀌면 같은 새 사본의 /resume은 기준을 덮지 않아 1회 보낸다.
+		touchForward(settings, 10);
+		await b.fire("session_start", { reason: "resume" }, ctxOf());
+		await b.fire("agent_settled", {}, ctxOf());
+		assert.equal(b.sent.length, 1);
+		// 또 다른 새 사본이 /new로 시작하면 자기 평가 시점 기준을 잡고 보내지 않는다.
+		const thirdCopy = await import(`${href}?copy=s29third`);
+		const c = fakePi();
+		thirdCopy.createAutoReload(deps)(c.api);
+		await c.fire("session_start", { reason: "new" }, ctxOf());
+		t.advance(61_000);
+		await c.fire("agent_settled", {}, ctxOf());
+		assert.equal(c.sent.length, 0);
+	});
+});
+
+test("S30 session_start 없이 첫 settle이 기준을 잡은 뒤 디스크가 바뀌고 같은 모듈에서 /new가 와도 기준을 덮지 않아 /xiegent-reload를 1회 보낸다", async () => {
+	const { codeDir, agentDir } = tree();
+	const t = clock();
+	const deps = { codeDir, agentDir, now: t.now, state: newState(), env: env() };
+	const pi = fakePi();
+	createAutoReload(deps)(pi.api);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 0, "first settle only takes the baseline");
+	touchForward(path.join(agentDir, "settings.json"));
+	await pi.fire("session_start", { reason: "new" }, ctxOf());
+	t.advance(61_000);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(pi.sent.length, 1);
 });
 
 // ---------------------------------------------- (c) two module copies

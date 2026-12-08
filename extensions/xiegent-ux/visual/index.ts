@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { MAX_HTML_CHARS, buildPreviewWrapper, colorSchemeFlag, findA11yIssues, findNetworkRefs, formatShotLine, mapWithConcurrency, networkRefusal, pageFileName, pickBrowser, preparePage, previewWindowWidth, resolvePreviewSize, win32Browsers } from "./page.ts";
+import { MAX_HTML_CHARS, buildPreviewWrapper, colorSchemeFlag, findA11yIssues, findNetworkRefs, formatShotLine, mapWithConcurrency, networkRefusal, pageFileName, pickBrowser, preparePage, previewWindowWidth, resolvePreviewSize, truncationRefusal, win32Browsers } from "./page.ts";
 import type { Theme } from "./page.ts";
 
 const SHOT_TIMEOUT_MS = 30_000;
@@ -324,6 +324,8 @@ export default function xiegentVisual(pi: ExtensionAPI): void {
 			const title = String(params.title ?? "");
 			const refs = findNetworkRefs(html);
 			if (refs.length > 0) return networkRefusal(refs);
+			const cut = truncationRefusal(html);
+			if (cut) return cut;
 			const dir = pagesDir();
 			fs.mkdirSync(dir, { recursive: true });
 			const filePath = path.join(dir, pageFileName(title, Date.now()));
@@ -355,6 +357,8 @@ export default function xiegentVisual(pi: ExtensionAPI): void {
 			const html = String(params.html ?? "");
 			const refs = findNetworkRefs(html);
 			if (refs.length > 0) return networkRefusal(refs); // before anything touches the disk
+			const cut = truncationRefusal(html);
+			if (cut) return cut;
 			const dir = previewDir();
 			fs.mkdirSync(dir, { recursive: true });
 			cleanPreviewDir(dir);
