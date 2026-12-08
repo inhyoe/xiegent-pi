@@ -26,9 +26,13 @@ import {
 	pageFileName,
 	previewWindowWidth,
 	resolvePreviewSize,
+	truncationRefusal,
 	win32Browsers,
 } from "../extensions/xiegent-ux/visual/page.ts";
-import { fileUrlForPath, needsWslPathMapping, openCommandFor, shotPathsFor } from "../extensions/xiegent-ux/visual/index.ts";
+import xiegentVisual, { fileUrlForPath, needsWslPathMapping, openCommandFor, shotPathsFor } from "../extensions/xiegent-ux/visual/index.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 function count(hay, needle) {
 	return hay.split(needle).length - 1;
@@ -584,4 +588,58 @@ test("darwin opens with open, linux non-WSL with xdg-open, and POSIX shot paths 
 		url: "file:///tmp/a.html",
 		png: "/tmp/a.png",
 	});
+});
+
+test("truncationRefusal passes whole pages and fragments", () => {
+	const whole = '<!doctype html><html><body><img src="data:image/png;base64,AAAA"><script>var s="</html>";</script></body></HTML>\n<!-- end -->  ';
+	assert.equal(truncationRefusal(whole), undefined);
+	assert.equal(truncationRefusal('<div><img src="data:image/png;base64,AAAA"></div>'), undefined);
+});
+
+test("truncationRefusal rejects an unclosed data: attribute", () => {
+	const out = truncationRefusal('<html><body><img src="data:image/png;base64,AAAA');
+	assert.equal(out.isError, true);
+	assert.match(out.content[0].text, /never closed/);
+	assert.match(out.content[0].text, /Regenerate the page shorter/);
+	assert.ok(truncationRefusal("<div><img src='data:image/png;base64,AAAA"));
+});
+
+test("truncationRefusal rejects <html> without </html>", () => {
+	const out = truncationRefusal("<html><body><p>hi</p>");
+	assert.equal(out.isError, true);
+	assert.match(out.content[0].text, /<\/html> is missing/);
+	assert.match(out.content[0].text, /Regenerate the page shorter/);
+});
+
+function filesUnder(dir) {
+	if (!fs.existsSync(dir)) return [];
+	return fs.readdirSync(dir, { recursive: true }).map(String);
+}
+
+for (const toolName of ["show_html_page", "html_preview"]) {
+	for (const [label, html, reason] of [
+		['unclosed src="data:', '<html><body><img src="data:image/png;base64,AAAA', /never closed/],
+		["unclosed src='data:", "<div><img src='data:image/png;base64,AAAA", /never closed/],
+		["<html> without </html>", "<html><body><p>hi</p>", /<\/html> is missing/],
+	]) {
+		test(`${toolName} refuses truncated HTML (${label}) and writes nothing`, async () => {
+			const tools = new Map();
+			xiegentVisual({ registerTool: (t) => tools.set(t.name, t) });
+			const pages = path.join(os.homedir(), ".xiegent", "pages");
+			const before = filesUnder(pages);
+			const out = await tools.get(toolName).execute("id", { html, title: "t" }, undefined, undefined, {});
+			assert.equal(out.isError, true);
+			assert.match(out.content[0].text, reason);
+			assert.match(out.content[0].text, /Regenerate the page shorter/);
+			assert.deepEqual(filesUnder(pages), before);
+		});
+	}
+}
+
+test("truncationRefusal stays fast on a 400KB data: image", () => {
+	const big = '<html><img src="data:image/png;base64,' + "A".repeat(400_000);
+	const t = Date.now();
+	assert.ok(truncationRefusal(big));
+	assert.equal(truncationRefusal(big + '"></html>'), undefined);
+	assert.ok(Date.now() - t < 500);
 });
