@@ -108,6 +108,29 @@ test("a commit on top of the base counts as a change even with a clean tree", as
 	assert.ok(fs.existsSync(wt.info.path));
 });
 
+test("commits plus uncommitted files: the note says the branch alone is not the whole result", async () => {
+	// 2026-12-08: an agy run commits the implementer's work, a reviewer's own fix stays in the tree, and merging
+	// only the branch dropped it. The same file edited again after its commit counts once in each number.
+	const wt = await worktree("mixed");
+	fs.writeFileSync(path.join(wt.info.path, "sub", "a.ts"), "export const a = 2;\n");
+	execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "implementer"], { cwd: wt.info.path, stdio: "pipe" });
+	fs.writeFileSync(path.join(wt.info.path, "sub", "a.ts"), "export const a = 3;\n");
+	fs.writeFileSync(path.join(wt.info.path, "review-fix.txt"), "reviewer\n");
+	const report = await inspectWorktree(wt.info);
+	assert.deepEqual(report, { ok: true, changed: 2, commits: 1, uncommitted: 2 });
+	const note = worktreeNote(wt.info, report);
+	assert.ok(
+		note.includes("branch: xiegent/task-mixed (2 files changed, 1 commits); 2 uncommitted files are not on the branch yet: commit them on xiegent/task-mixed before merging it. node_modules there"),
+		note,
+	);
+	// Committing them clears the warning: a clean tree on top of commits is the plain count again.
+	execFileSync("git", ["add", "--", "sub/a.ts", "review-fix.txt"], { cwd: wt.info.path, stdio: "pipe" });
+	execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "reviewer"], { cwd: wt.info.path, stdio: "pipe" });
+	const after = await inspectWorktree(wt.info);
+	assert.deepEqual(after, { ok: true, changed: 2, commits: 2 });
+	assert.equal(worktreeNote(wt.info, after).includes("uncommitted"), false);
+});
+
 test("a clean worktree is kept and reported as no changes, with the manual removal spelled out", async () => {
 	const wt = await worktree("clean");
 	const report = await inspectWorktree(wt.info);
@@ -426,6 +449,24 @@ test("a report that is still uncollected leaves the later notification carrying 
 	h.timers.fire();
 	assert.equal(h.sent.length, 1, "the completion notification still goes out with the line");
 	assert.ok(h.sent[0].content.includes(`worktree: ${h.wt.path} branch: xiegent/task-t1 (2 files changed, 1 commits)`), h.sent[0].content);
+	assert.equal(h.sent[0].content.includes("uncommitted"), false, "no warning without uncommitted files");
+	await h.t.done;
+});
+
+test("the completion notification carries the uncommitted-files warning to the lead", async () => {
+	let release;
+	const gate = new Promise((r) => (release = r));
+	const h = worktreeRegistry(() => gate);
+	h.reg.settle(h.t);
+	await pause(10);
+	release({ ok: true, changed: 2, commits: 1, uncommitted: 1 });
+	await settled(h.t);
+	h.timers.fire();
+	assert.equal(h.sent.length, 1);
+	assert.ok(
+		h.sent[0].content.includes("(2 files changed, 1 commits); 1 uncommitted files are not on the branch yet: commit them on xiegent/task-t1 before merging it"),
+		h.sent[0].content,
+	);
 	await h.t.done;
 });
 

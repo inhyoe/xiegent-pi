@@ -318,7 +318,7 @@ export async function fastForwardReviewWorktree(info: WorktreeInfo, head: string
  * otherwise read a worktree holding only new files as clean and understate the child's work.
  * A failed `git status` or `git rev-list` is reported, never read as "no changes".
  */
-async function changedFiles(info: WorktreeInfo): Promise<{ ok: true; changed: number; commits: number } | { ok: false; reason: string }> {
+async function changedFiles(info: WorktreeInfo): Promise<WorktreeReport> {
 	const status = await git(info.path, ["-c", "status.showUntrackedFiles=all", "status", "--porcelain", "-z"], 30_000);
 	if (status.code !== 0) return { ok: false, reason: `git status failed in ${info.path} (${oneLine(status.stderr) || `exit code ${status.code}`})` };
 	const link = nodeModulesJunction(info);
@@ -337,6 +337,7 @@ async function changedFiles(info: WorktreeInfo): Promise<{ ok: true; changed: nu
 		if (link && entry.split(/[\\/]/)[0] === "node_modules") continue;
 		names.add(entry);
 	}
+	const inTree = names.size;
 	const count = await git(info.path, ["rev-list", "--count", `${info.base}..HEAD`], 30_000);
 	const text = count.stdout.trim();
 	if (count.code !== 0 || !/^\d+$/.test(text)) return { ok: false, reason: `git rev-list --count ${info.base}..HEAD failed in ${info.path} (${oneLine(count.stderr) || `exit code ${count.code}: ${oneLine(text) || "no output"}`})` };
@@ -347,11 +348,17 @@ async function changedFiles(info: WorktreeInfo): Promise<{ ok: true; changed: nu
 		const diff = await git(info.path, ["diff", "--name-only", "-z", `${info.base}..HEAD`], 30_000);
 		if (diff.code === 0) for (const name of diff.stdout.split("\0")) if (name.trim()) names.add(name);
 	}
-	return { ok: true, changed: names.size, commits };
+	// Commits and uncommitted files together: merging the branch alone would drop the uncommitted ones
+	// (an agy run commits only the implementer's work; a reviewer's own fixes stay in the tree, 2026-12-08).
+	return commits > 0 && inTree > 0 ? { ok: true, changed: names.size, commits, uncommitted: inTree } : { ok: true, changed: names.size, commits };
 }
 
 /** What a finished task reports about its worktree: the counts, or why they could not be read. */
-export type WorktreeReport = { ok: true; changed: number; commits: number } | { ok: false; reason: string };
+/**
+ * `uncommitted` is set only when the branch has commits and the tree also has uncommitted files, the one case where
+ * merging the branch is not the whole result.
+ */
+export type WorktreeReport = { ok: true; changed: number; commits: number; uncommitted?: number } | { ok: false; reason: string };
 
 /**
  * End of a task: count what the child left in its worktree and report it — nothing is deleted. The
@@ -366,6 +373,7 @@ export async function inspectWorktree(info: WorktreeInfo): Promise<WorktreeRepor
 /** The completion-notification line for a kept worktree: where it is, what is in it, how to remove it. */
 export function worktreeNote(info: WorktreeInfo, report: WorktreeReport): string {
 	const counts = report.ok ? (report.changed === 0 && report.commits === 0 ? "no changes" : `${report.changed} files changed, ${report.commits} commits`) : `changes unknown: ${report.reason}`;
+	const pending = report.ok && (report.uncommitted ?? 0) > 0 ? `; ${report.uncommitted} uncommitted files are not on the branch yet: commit them on ${info.branch} before merging it` : "";
 	// The link comes first: on Git for Windows < 2.54 `git worktree remove` follows it into the
 	// parent's node_modules and deletes the dependencies there. It is a symlink on POSIX (unlinked with
 	// `rm`) and a junction on Windows (a real directory entry, removed with `rmdir`).
@@ -373,5 +381,5 @@ export function worktreeNote(info: WorktreeInfo, report: WorktreeReport): string
 	// Only a link needs the unlink step: a real directory there is the child's work, and no directory
 	// at all has nothing to remove first.
 	const hint = nodeModulesJunction(info) ? `. node_modules there is a symlink (a junction on Windows): unlink it first (${unlink}), then` : ".";
-	return `worktree: ${info.path} branch: ${info.branch} (${counts})${hint} remove with: git worktree remove "${info.path}" && git branch -D ${info.branch}`;
+	return `worktree: ${info.path} branch: ${info.branch} (${counts})${pending}${hint} remove with: git worktree remove "${info.path}" && git branch -D ${info.branch}`;
 }
