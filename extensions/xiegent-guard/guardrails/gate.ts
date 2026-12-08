@@ -5107,7 +5107,7 @@ export function detectRequiredCommands(input: {
 export function buildPrePushReason(head: string, missing: string[]): string {
 	return (
 		`${GUARDRAILS_TAG} git push blocked: no successful pre-push verification recorded for HEAD ${head.slice(0, 12)}. ` +
-		`Run these commands first (they must exit 0), then push again:\n` +
+		`Run these commands first (they must exit 0), then push again. Run each one in its own bash call, without a timeout argument and not in the same message as the push, or the result is not recorded:\n` +
 		missing.map((c) => `- ${c}`).join("\n") +
 		`\nOr run /skip-verify-once to bypass the next push.`
 	);
