@@ -6,6 +6,8 @@
  * All store/child/UI access goes through ReflectDeps so createReflector has
  * no runtime imports and can be tested with fakes.
  */
+import fs from "node:fs";
+import path from "node:path";
 import type { BatchResult, Hashes, Proposal, Scope } from "./store.ts";
 import { maskMemory } from "./screen.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
@@ -79,6 +81,8 @@ export interface ReflectDeps {
 	notify(line: string): void;
 	/** Appends one JSON line to the reflection log; skipped triggers write nothing. */
 	appendLog?(line: string): void;
+	/** Local diagnostic log (JSONL): one line per failed run with the whole masked error, never sent to the UI. Skipped when unset. */
+	diagnosticLogFile?: string;
 	/** Memory repo path, for the notify line's `git -C <home> show` hint. */
 	home: string;
 }
@@ -117,6 +121,32 @@ function summaryLine(proposals: Proposal[], home: string): string {
 
 function errorMessage(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
+}
+
+const DIAG_FILE_MAX_BYTES = 256 * 1024;
+
+/**
+ * Appends one failed run to the diagnostic log. `maskedError` masks the whole
+ * message before any cut; the line stays under 16 KB and the file under
+ * DIAG_FILE_MAX_BYTES (oldest lines dropped). Never throws.
+ */
+function appendDiagnostic(file: string, t: string, trigger: ReflectTrigger, maskedError: () => string): void {
+	try {
+		// eslint-disable-next-line no-control-regex
+		const flat = maskedError().replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ");
+		// 5,000 UTF-16 units are at most 15,000 UTF-8 bytes, leaving room for the JSON frame (16 KB line cap).
+		const line = `${JSON.stringify({ t, trigger, error: flat.slice(0, 5000) })}\n`;
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.appendFileSync(file, line, { mode: 0o600 });
+		if (fs.statSync(file).size > DIAG_FILE_MAX_BYTES) {
+			const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+			let size = lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
+			while (size > DIAG_FILE_MAX_BYTES && lines.length > 1) size -= Buffer.byteLength(lines.shift() as string) + 1;
+			fs.writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
+		}
+	} catch {
+		/* diagnostics are best-effort */
+	}
 }
 
 /**
@@ -274,6 +304,7 @@ export function createReflector(
 			// The whole message is masked before the cut, so a secret straddling
 			// the cap cannot leak a prefix.
 			log(() => ({ t, trigger, proposals: parsed ? logProposals(parsed, deps.mask) : [], applied: 0, error: logSafeText(deps.mask(errorMessage(e))) }));
+			if (deps.diagnosticLogFile) appendDiagnostic(deps.diagnosticLogFile, t, trigger, () => deps.mask(errorMessage(e)));
 			return line;
 		} finally {
 			isRunning = false;
