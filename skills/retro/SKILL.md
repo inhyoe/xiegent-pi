@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Forced by xiegent-retro after a user 지적 before any fix; also runs on explicit /skill:retro - write what was wrong, why it was missed, what changes next time, and which file must change so it cannot recur, then save it to memory.
+description: Forced by xiegent-retro after a user 지적 before any fix; also runs on explicit /skill:retro - write what was wrong, why it was missed, what changes next time, where the cause lives, and the cheapest fix (editing or removing an existing rule first, or none for a first-time slip), then save it to memory.
 ---
 
 # Retro
@@ -19,10 +19,10 @@ description: Forced by xiegent-retro after a user 지적 before any fix; also ru
 4. **원인 위치**: 실수가 난 곳이나 예방할 수 있었던 곳 하나를 경로로 쓴다(스킬, 가드·확장 코드, 위임 지시문, 프롬프트, 문서, 제품 코드). 같은 실수를 다루는 rules 줄이나 노트가 이미 있으면 그 줄을 인용하고, 작동하지 않은 이유를 셋 중 하나로 쓴다: 트리거가 걸리지 않았다 / 문구가 이번 경우를 덮지 못했다 / 읽어야 할 쪽이 읽지 않는 곳에 있었다. 그런 rules 줄이 있으면 노트에 관련 규칙: "대기 질문으로 끝내지 않는다"처럼 그 줄에서 그대로 옮긴 12자 이상을 한 줄로 더한다.
 5. **처방·반증**: 처방은 먼저 기존 규칙·검사를 고치거나 지우는 것(replace·삭제)을 검토한다. 새 검사·게이트·rules 줄을 더할 때는 `시간 비용: <추가 호출·거절·대기 예상>` 한 줄을 쓴다. 처음 난 1회성 실수는 `처방: 없음(1회, 관찰)`도 허용한다. 처방을 정했다면 그 처방이 기대는 전제 1개와 그 전제를 깨는 가장 싼 실험 1개를 쓰고, 돌렸으면 결과를, 못 돌렸으면 `미검증`을 쓴다. 코드를 고치기로 한 경우에만 처방에 이번 실패를 재현하는 시험 파일 경로를 적는다. 그 시험은 고치기 전 코드에서 실패하고, 같은 실수를 부르는 다른 입력이 보이면 사례를 3개까지 같은 시험에 고정한다. 다음 작업의 시험 실행이 그 사례를 자동으로 다시 돌린다.
 
-## 저장하기 전에 기존 줄부터 찾는다(고치거나 지울 줄 포함)
+## 저장하기 전에 기존 줄부터 찾는다
 
 - `memory` 도구 `action: search`로 같은 실수를 다룬 노트·rules를 찾고, 필요하면 `read`로 rules를 본다.
-- 있으면 rules에 새 줄을 add하지 않는다. 처방은 그 줄·검사의 replace나 삭제, 그래도 안 되면 원인 위치 수정이다.
+- 있으면 rules에 새 줄을 add하지 않는다. 처방은 그 줄·검사의 replace나 삭제를 먼저 검토하고, 그래도 안 되면 원인 위치 수정이다. 그 줄이 다루는 실수가 이번에 처음 났으면 `처방: 없음(1회, 관찰)`으로 두고 다시 나면 고친다.
 - rules add는 기존 줄이 없고 검사로 만들 수 없는 교훈일 때만 한 줄 쓴다.
 - rules는 범위당 8,000자 상한이 있어 넘으면 저장이 거부된다. replace로 넓힐 때는 같은 줄의 군더더기를 함께 줄인다.
 
@@ -32,12 +32,14 @@ description: Forced by xiegent-retro after a user 지적 before any fix; also ru
 - 범위는 프로젝트 고유 실수면 `project`, 작업 방식 실수면 `global`이다.
 - 사용자 답의 첫머리에 회고 요약 3줄을 쓴다.
 
-## 원인 위치에 따라 고치는 곳(고치기로 한 경우)
+## 원인 위치에 따라 고치는 곳
+
+5번에서 고치기로 한 경우에만 해당한다.
 
 - 지금 작업하는 저장소 안이면 같은 작업에서 평소 팀 절차로 고친다.
 - xiegent 자체(스킬·확장)면 노트에 `xiegent 수정안: <경로> - <바꿀 내용>`을 적는다. xiegent 라이브 checkout은 직접 고치지 않고 worktree·PR로 처리한다.
 
-## 좋은 예: 새 줄 대신 기존 검사를 수정
+## 좋은 예: 기존 줄이 있어 새 줄 대신 검사를 처방
 
 ```
 문제: 추천을 묻자 "정하면 1단계부터 시작한다"로 끝내고, 되돌릴 수 있는 첫 단계를 시작하지 않았다.
