@@ -531,12 +531,13 @@ test("R3 confirm false or throwing confirm spawns nothing", async () => {
 	}
 });
 
-test("R2 widget only on a non-429 failure with UI; hidden for 429 / hasUI false / child", async () => {
-	// 429 blocked line: no widget.
+test("R2 widget on every failure with UI, the 429 blocked line too; hidden for hasUI false / child", async () => {
+	// 429 blocked line: the button shows, since `csearch up` clears a stale ssh slot with --force (2026-12-08).
 	{
 		const { pi, u, bus } = await startUpWidget({ store: {}, extOpts: { sessionOver: { tunnel_error: "ssh-429-already-active" } } });
 		assert.deepEqual(u.statuses[0], ["colab-gpu", "GPU 연결 막힘 · colab down 후 up 필요"]);
-		assert.equal(u.widgetShown(), false);
+		assert.equal(u.widgetShown(), true);
+		assert.deepEqual(u.component().render(80), ["▶ GPU 켜기 (클릭)"]);
 		await emit(pi, "session_shutdown", u.ctx);
 		resetColabOnlineBusForTest(bus);
 	}

@@ -307,14 +307,35 @@ test("`status` (any case, padded) only reports: no dialog, no spawn", async () =
 	}
 });
 
-test("blocked (csearch recorded the 429): a warning with the fix, no dialog", async () => {
-	const { command, sp } = load({ session: validSession({ tunnel_error: "ssh-429-already-active" }) });
-	const u = fakeUiCtx();
-	await command.handler("", u.ctx);
-	assert.deepEqual(u.notes, [[BLOCKED_LINE, "warning"]]);
-	assert.deepEqual(u.statuses, [["colab-gpu", BLOCKED_LINE]]);
-	assert.equal(u.confirms.length, 0);
-	assert.equal(sp.calls.length, 0);
+test("blocked (csearch recorded the 429): the same dialog as off, since `csearch up` clears the stale ssh slot", async () => {
+	// Yes: one `up`, like off (2026-12-08: a stale 429 used to leave no way out but a manual down + up).
+	{
+		const { command, sp } = load({ session: validSession({ tunnel_error: "ssh-429-already-active" }) });
+		const u = fakeUiCtx({ confirm: async () => true });
+		await command.handler("", u.ctx);
+		assert.deepEqual(u.statuses[0], ["colab-gpu", BLOCKED_LINE]);
+		assert.deepEqual(u.confirms, [["GPU 켜기", "GPU L4를 켤까요? (Colab CU 사용)"]]);
+		assert.equal(sp.calls.length, 1);
+		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
+	}
+	// No: nothing spawns and the report keeps the blocked line.
+	{
+		const { command, sp } = load({ session: validSession({ tunnel_error: "ssh-429-already-active" }) });
+		const u = fakeUiCtx({ confirm: async () => false });
+		await command.handler("", u.ctx);
+		assert.equal(u.confirms.length, 1);
+		assert.equal(sp.calls.length, 0);
+		assert.deepEqual(u.notes.at(-1), [`GPU를 켜지 않았습니다 · ${BLOCKED_LINE}`, "info"]);
+	}
+	// `status` and no interactive UI only report it, as a warning: no dialog, no spawn.
+	for (const [arg, hasUI] of [["status", true], ["", false]]) {
+		const { command, sp } = load({ session: validSession({ tunnel_error: "ssh-429-already-active" }) });
+		const u = fakeUiCtx({ hasUI });
+		await command.handler(arg, u.ctx);
+		assert.deepEqual(u.notes, [[BLOCKED_LINE, "warning"]], `${arg} ${hasUI}`);
+		assert.equal(u.confirms.length, 0);
+		assert.equal(sp.calls.length, 0);
+	}
 });
 
 test("no interactive UI (print/RPC mode): the off line is reported and no dialog is opened", async () => {

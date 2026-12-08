@@ -308,12 +308,15 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			store.confirming = false;
 		};
 
-		/** Shows the failure (or starting) line; the button stays hidden only for blocked. Returns the status shown. */
+		/**
+		 * Shows the failure (or starting) line and the turn-on button, for blocked too: `csearch up` retries a tunnel that hit
+		 * Colab's stale-ssh 429 once with `colab ssh --force`, and a runtime that is gone is simply started again, so the
+		 * button is a way out of every failure state (2026-12-08: a 36-hour-old 429 kept the button hidden). Returns the status shown.
+		 */
 		const showFailure = (ctx: unknown): ColabLineStatus => {
 			const status = failureStatus();
 			setStatus(ctx, lineOf(status));
-			if (status.state !== "blocked") showWidget(ctx);
-			else hideWidget(ctx);
+			showWidget(ctx);
 			publishColabStatus(false, undefined, bus);
 			return status;
 		};
@@ -433,16 +436,14 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				notify(ctx, line);
 				return;
 			}
-			if (status.state === "blocked") {
-				notify(ctx, line, "warning");
-				return;
-			}
+			// Blocked is reported as a warning, then offered the same dialog as off: `csearch up` clears the 429 itself.
+			const level = status.state === "blocked" ? "warning" : "info";
 			let interactive = false;
 			try {
 				interactive = ctx?.hasUI === true;
 			} catch {}
 			if (mode === "status" || !interactive) {
-				notify(ctx, line);
+				notify(ctx, line, level);
 				return;
 			}
 			const started = await confirmAndStart(ctx);
