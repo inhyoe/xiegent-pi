@@ -86,3 +86,17 @@ test("R1: every good example's 처방·반증 line reports a result or 미검증
 		);
 	}
 });
+
+test("lean: prescription reviews fixing/deleting first, cost line, no-prescription allowed", () => {
+	assert.match(skill, /기존 규칙·검사를 고치거나 지우는 것/);
+	assert.match(skill, /시간 비용: <추가 호출·거절·대기 예상>/);
+	assert.match(skill, /처방: 없음\(1회, 관찰\)/);
+	assert.match(skill, /코드를 고치기로 한 경우에만/);
+});
+
+test("lean: injection proposes new checks only for repeat mistakes", async () => {
+	const { retroInjection } = await import("../extensions/xiegent-memory/retro/retro.ts");
+	const text = retroInjection();
+	assert.match(text, /같은 실수가 두 번째 이상이고 .*기계로 확인할 수 있을 때만[^\n]*검사\(훅·CI·게이트\)로 만들자는 제안/);
+	assert.match(text, /기존 규칙 수정·삭제를 먼저 검토/);
+});
