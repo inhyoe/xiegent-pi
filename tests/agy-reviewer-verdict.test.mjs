@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { AGY_ANSWER_MAX, AGY_ANSWER_STEPS_MAX, AGY_DENIED_HEADING, AGY_NO_VERDICT, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
+import { AGY_ANSWER_MAX, AGY_ANSWER_STEPS_MAX, AGY_DENIED_HEADING, AGY_NO_VERDICT, AGY_REVIEW_NO_COMMANDS, hasVerdictLine, runAgyChild } from "../extensions/xiegent-task/agy-child.ts";
 import { createChildState, createSlots, MAX_ITEMS_KEPT, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { parseReviewVerdict } from "../extensions/xiegent-task/auto-review.ts";
@@ -265,6 +265,47 @@ test("a reviewer run that sends more than the collection limit is no review", as
 	const st = await run(fakeAgy([`PASS\n${"z".repeat(AGY_ANSWER_MAX)}`]));
 	assert.equal(st.status, "error");
 	assert.equal(st.error, AGY_NO_VERDICT);
+});
+
+/** A fake agy that writes the prompt it got on stdin to `file` and answers PASS. */
+function promptRecorder(file) {
+	const dir = tmpDir("xg-agy-prompt-");
+	const bin = path.join(dir, "fake-agy.mjs");
+	fs.writeFileSync(
+		bin,
+		`import fs from "node:fs";
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+${usageStart(path.join(dir, "usage.json"))}
+let input = "";
+process.stdin.on("data", (c) => (input += c));
+process.stdin.on("end", () => {
+	fs.writeFileSync(${JSON.stringify(file)}, input);
+	out({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["read_file"], permission_mode: "request-review" } });
+	out({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "PASS\\nok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } } });
+});
+${USAGE_END}
+`,
+	);
+	return bin;
+}
+
+test("a read-only reviewer is told it cannot run commands: run-only checks are NOT RUN, and FAIL is kept for defects it found", async () => {
+	// 2026-12-08: every FAIL of an agy reviewer since 12-05 (4 of 12 runs) came from a denied command, not from a defect,
+	// and in the auto-review loop such a FAIL spends a fix round. The lead runs the checks itself (decision 2026-12-07).
+	for (const target of ["agent:reviewer", "agent:security-reviewer"]) {
+		const file = path.join(tmpDir("xg-agy-prompt-out-"), "stdin.txt");
+		const st = await run(promptRecorder(file), { target });
+		assert.equal(st.status, "completed", st.error);
+		const sent = fs.readFileSync(file, "utf8");
+		assert.ok(sent.includes(AGY_REVIEW_NO_COMMANDS), `${target}: the note is in the prompt`);
+		assert.ok(sent.indexOf(AGY_REVIEW_NO_COMMANDS) > sent.indexOf("git diff를 보고"), `${target}: after the task prompt, so it is the last word`);
+	}
+	const file = path.join(tmpDir("xg-agy-prompt-out-"), "stdin.txt");
+	const other = await run(promptRecorder(file), { target: "category:multimodal", model: "agy/gemini-4-hydrogen-medium" });
+	assert.equal(other.status, "completed", other.error);
+	assert.ok(!fs.readFileSync(file, "utf8").includes(AGY_REVIEW_NO_COMMANDS), "other read-only targets get no reviewer note");
+	assert.match(AGY_REVIEW_NO_COMMANDS, /NOT RUN/);
+	assert.match(AGY_REVIEW_NO_COMMANDS, /FAIL/);
 });
 
 test("hasVerdictLine accepts what the auto-review parser accepts on the first line, nothing looser", () => {
