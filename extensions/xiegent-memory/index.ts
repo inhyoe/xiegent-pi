@@ -349,6 +349,19 @@ export interface XiegentMemoryOptions {
 	wikiEveryToolCalls?: number;
 }
 
+const LEAD_PIN = Symbol.for("xiegent.memory.leadPin.v1");
+const leadPinSlot = globalThis as typeof globalThis & { [LEAD_PIN]?: { key: string; text: string } };
+
+/** Pin key (session id, cwd); undefined when the session id is unavailable. */
+function leadPinKey(ctx: { cwd: string; sessionManager?: { getSessionId?: () => unknown } }): string | undefined {
+	try {
+		const id = ctx.sessionManager?.getSessionId?.();
+		return typeof id === "string" && id ? JSON.stringify([id, ctx.cwd]) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptions = {}): void {
 	const env = opts.env ?? process.env;
 	if (isChild(env)) return; // sub-agent: no hooks, tools, commands, bridge
@@ -1006,9 +1019,15 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		sessionCwd = ctx.cwd;
 		registry = (ctx as any).modelRegistry ?? registry;
 		if (!orcaWorker) void recaller?.onPrompt(event.prompt);
-		ensureBuilt(ctx.cwd);
-		// The section is the base text only, byte-identical every turn so the prompt cache holds.
-		event.systemPromptOptions.sections.memory = (lead as { text: string }).text;
+		const pinKey = leadPinKey(ctx);
+		const pinned = pinKey ? leadPinSlot[LEAD_PIN] : undefined;
+		// ensureBuilt compares cwd only; a new session at the same cwd must read today's rules.
+		if (pinned && pinned.key !== pinKey) rebuild(ctx.cwd);
+		else ensureBuilt(ctx.cwd);
+		// Reuse the first emitted bytes even if a reloaded extension has built a different lead.
+		const text = pinned && pinned.key === pinKey ? pinned.text : (lead as { text: string }).text;
+		event.systemPromptOptions.sections.memory = text;
+		if (pinKey && pinned?.key !== pinKey) leadPinSlot[LEAD_PIN] = { key: pinKey, text };
 		if (orcaWorker) return undefined;
 		const notices: string[] = [];
 		if (!legacyNoticeShown) {
@@ -1103,6 +1122,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	});
 
 	pi.on("session_compact", () => {
+		delete leadPinSlot[LEAD_PIN];
 		lead = undefined;
 		roles = undefined;
 	});
@@ -1293,6 +1313,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			const trimmedArgs = args.trim();
 			if (trimmedArgs === "reload") {
 				rebuild(ctx.cwd);
+				const pinKey = leadPinKey(ctx);
+				if (pinKey) leadPinSlot[LEAD_PIN] = { key: pinKey, text: (lead as { text: string }).text };
 				ctx.ui.notify("memory: reloaded from HEAD", "info");
 				return;
 			}

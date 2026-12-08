@@ -261,3 +261,72 @@ process.stdin.on("end", () => {
 	assert.match(globalThis[BRIDGE_KEY].forRole("backend"), /TIDY_NEW_LINE/, "children see the tidied rules");
 	assert.doesNotMatch(globalThis[BRIDGE_KEY].forRole("backend"), /TIDY_OLD_LINE/);
 });
+
+// --------------------------------------------------------------- lead memory pin
+
+const PIN_KEY = Symbol.for("xiegent.memory.leadPin.v1");
+afterEach(() => {
+	delete globalThis[PIN_KEY];
+});
+
+/** A one-factory harness whose session id comes from `id` (a value, or a function to throw). */
+function pinned(cwd, id) {
+	const h = harness(cwd, [xiegentMemory]);
+	if (id !== undefined) h.ctx.sessionManager.getSessionId = typeof id === "function" ? id : () => id;
+	return h;
+}
+
+/** Turn 1 in session s1 with PIN_OLD_LINE, then the store gains PIN_NEW_LINE. */
+async function pinSetup() {
+	const home = freshStore();
+	const cwd = tmpDir("xmem-pin-work-");
+	delete globalThis[PIN_KEY];
+	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "PIN_OLD_LINE", cwd });
+	const first = pinned(cwd, "s1");
+	const t1 = await first.turn("첫 요청");
+	assert.match(sectionOf(t1.event), /PIN_OLD_LINE/);
+	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "PIN_NEW_LINE", cwd });
+	return { cwd, text: sectionOf(t1.event), first };
+}
+
+test("pin: a reloaded extension in the same session keeps the first memory text", async () => {
+	const { cwd, text } = await pinSetup();
+	const t2 = await pinned(cwd, "s1").turn("둘째 요청"); // second factory call = reload
+	assert.equal(sectionOf(t2.event), text);
+	assert.doesNotMatch(sectionOf(t2.event), /PIN_NEW_LINE/);
+});
+
+test("pin: session_compact, another session id, another cwd and /memory reload take the new text", async () => {
+	let s = await pinSetup();
+	const compacted = pinned(s.cwd, "s1");
+	await compacted.fire(compacted.parts[0], "session_compact", { type: "session_compact" });
+	assert.match(sectionOf((await compacted.turn("x")).event), /PIN_NEW_LINE/);
+
+	s = await pinSetup();
+	assert.match(sectionOf((await pinned(s.cwd, "s2").turn("x")).event), /PIN_NEW_LINE/);
+
+	s = await pinSetup();
+	assert.match(sectionOf((await pinned(tmpDir("xmem-pin-other-"), "s1").turn("x")).event), /PIN_NEW_LINE/);
+
+	s = await pinSetup();
+	const h = pinned(s.cwd, "s1");
+	await h.parts[0].commands.get("memory").handler("reload", h.ctx);
+	assert.match(sectionOf((await h.turn("x")).event), /PIN_NEW_LINE/);
+	assert.equal(globalThis[PIN_KEY].text, sectionOf((await h.turn("y")).event), "reload re-pins the new text");
+});
+
+test("pin: changing only the session id in a running extension reads the new rules", async () => {
+	const { first } = await pinSetup();
+	first.ctx.sessionManager.getSessionId = () => "s2";
+	assert.match(sectionOf((await first.turn("새 세션")).event), /PIN_NEW_LINE/);
+});
+
+test("pin: without a usable session id nothing is pinned", async () => {
+	for (const id of [undefined, "", () => { throw new Error("boom"); }]) {
+		const { cwd } = await pinSetup();
+		delete globalThis[PIN_KEY];
+		const t = await pinned(cwd, id).turn("x");
+		assert.match(sectionOf(t.event), /PIN_NEW_LINE/);
+		assert.equal(globalThis[PIN_KEY], undefined);
+	}
+});
