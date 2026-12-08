@@ -268,7 +268,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "1484a21f7e731c6ba22af409952485bdae9bd151fb697d008afcdeec5c3aef81"
+      "sha256": "551cb283dbb4540dffc797c0e166397e4d30301607abb3115db34b59e5c87b89"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -282,7 +282,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "39f38d1be3107102f47a789efb7a45eb8f13e60b84a15131af5907fe4a84b6b8"
+      "sha256": "2c42e6243f945a7ad5d80d6394fba8fca70fc94dd91d0d7237ee349f0a5ada4a"
     },
     {
       "id": "core-review-warden-rules",

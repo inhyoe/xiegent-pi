@@ -15,7 +15,7 @@ const INDEX_PATH = path.join(HERE, "..", "extensions", "xiegent-review", "replyc
 
 const logic = await import(pathToFileURL(LOGIC_PATH).href);
 const indexModule = await import(pathToFileURL(INDEX_PATH).href);
-const { KOREAN_NOTICE, KOREAN_DRIFT_NOTICE, toolResultNeedsNotice, needsKoreanRewrite } = logic;
+const { KOREAN_NOTICE, KOREAN_DRIFT_NOTICE, KOREAN_HEAD_NOTICE, toolResultNeedsNotice, needsKoreanRewrite } = logic;
 
 const ENGLISH =
 	"Here is a summary of the work done in this session. All existing tests still pass without any change.";
@@ -418,4 +418,64 @@ test("drift: without a usable ctx the drift notice is still appended and nothing
 	});
 	assert.ok(result, "the drift notice must still be appended");
 	assert.equal(result.content[result.content.length - 1].text, KOREAN_DRIFT_NOTICE);
+});
+
+const drifts = (handlers, body) => {
+	emit(handlers, "turn_start", { type: "turn_start" }, undefined);
+	emit(handlers, "message_end", assistantEnd([text(body)]), ctxFor("요약해 줘"));
+	return emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
+};
+
+test("english aside: a line starting with Wait/Hmm/Actually/Okay so inside Korean prose is drift", () => {
+	for (const aside of [
+		"Wait, let me check the file again",
+		"Hmm, that does not look right to me",
+		"Actually I should read the test first",
+		"Okay so the next step is the parser",
+		"Wait — let me check this",
+		"Wait - let me check this",
+		"Actually, no. Let me check this.",
+		"OK, so the test failed",
+	]) {
+		const result = drifts(wire({}), `확인 결과를 정리합니다.\n${aside}\n그래서 수정했습니다.`);
+		assert.ok(result, aside);
+		assert.equal(result.content[result.content.length - 1].text, KOREAN_DRIFT_NOTICE);
+	}
+});
+
+test("english aside: code blocks, quotes, inline code, and mid-sentence words are not drift", () => {
+	for (const body of [
+		"예시입니다.\n```\nWait, let me check the file again\n```\n끝입니다.",
+		"인용입니다.\n> Wait, let me check the file again\n끝입니다.",
+		"`Wait` 와 `Hmm` 는 식별자입니다. 한국어로 설명합니다.",
+		"Actually라는 변수 이름을 바꿨습니다. 한국어로 설명합니다.",
+		"변수 Actually 는 그대로 둡니다. Wait 함수도 마찬가지입니다.",
+	]) {
+		assert.equal(drifts(wire({}), body), undefined, body);
+	}
+});
+
+const LONG_ENGLISH = "diff --git a/Main.kt b/Main.kt\n+    val total = items.sumOf { it.price }\n".repeat(60);
+
+test("long foreign result: the first notice puts the head line first, then the original content", () => {
+	const handlers = wire({});
+	const result = emit(handlers, "tool_result", toolResult([text(LONG_ENGLISH)]), ctxFor("요약해 줘"));
+	assert.ok(result, "a long English result must be noticed");
+	assert.equal(result.content[0].text, KOREAN_HEAD_NOTICE);
+	assert.deepEqual(result.content[1], text(LONG_ENGLISH));
+	assert.equal(result.content.length, 2, "head only, no tail notice");
+});
+
+test("long foreign result: short English and long Korean results get no head line, bad content never throws", () => {
+	const short = emit(wire({}), "tool_result", toolResult([text(ENGLISH)]), ctxFor("요약해 줘"));
+	assert.deepEqual(short.content, [text(ENGLISH), text(KOREAN_NOTICE)]);
+	const longKorean = KOREAN.repeat(25);
+	assert.ok(longKorean.length >= logic.LONG_RESULT_CHARS);
+	assert.equal(emit(wire({}), "tool_result", toolResult([text(longKorean)]), ctxFor("요약해 줘")), undefined);
+	for (const bad of [undefined, null, []]) {
+		assert.equal(emit(wire({}), "tool_result", toolResult(bad), ctxFor("요약해 줘")), undefined);
+	}
+	// 경계: 1999자 단일 블록은 안 붙고 2000자는 붙는다.
+	assert.equal(logic.isLongForeignResult([text("a".repeat(1999))]), false);
+	assert.equal(logic.isLongForeignResult([text("a".repeat(2000))]), true);
 });

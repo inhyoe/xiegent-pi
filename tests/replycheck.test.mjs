@@ -391,6 +391,22 @@ test("pure: settledTurn only takes the assistant reply after the latest user mes
 	assert.equal(settledTurn([asst(ENGLISH)]), undefined, "no user message means no turn to judge");
 });
 
+test("R3 slash commands in backticks are not shell hand-offs; shell commands and paths still are", () => {
+	const msg = (cmd) => `새 확장은 TUI에서 실행해 보지 않았습니다.\n${cmd}를 실행해 주세요.`;
+	assert.equal(hasUnstartedAgentList(msg("`npm test`")), true);
+	assert.equal(hasUnstartedAgentList(msg("`/tmp/x.sh`")), true);
+	assert.equal(hasUnstartedAgentList(msg("`/reload`")), false);
+	assert.equal(hasUnstartedAgentList(msg("`/skill:foo`")), false);
+});
+
+test("OFFER_END does not cross a sentence boundary and stays linear", () => {
+	assert.equal(isPermissionAsk("원하시면 바로 진행하겠습니다."), true);
+	assert.equal(isPermissionAsk("원하시면 언제든 되돌릴 수 있습니다. 이상으로 보고를 마무리하겠습니다."), false);
+	const t0 = Date.now();
+	isPermissionAsk("원하면 ".repeat(4000));
+	assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0}ms`);
+});
+
 test("pure: permission asks and irreversible keywords", () => {
 	assert.equal(isPermissionAsk("테스트가 부족합니다. 테스트 추가할까?"), true);
 	assert.equal(isPermissionAsk("다음: 배포할까?"), true, "asking is separate from irreversibility");
@@ -676,4 +692,53 @@ test("R3 negative: non-string, empty, and null replies never throw", () => {
 		assert.equal(decideFollowup(bad, "진행해"), undefined, String(bad));
 	}
 	assert.deepEqual(checkReply(null, "진행해"), { lang: false, perm: false, unstarted: false, deferred: false });
+});
+
+test("R2 offer ending: '원하시면 …하겠습니다' is returned unless irreversible, decision-request, code or quote", () => {
+	assert.equal(checkReply("수정을 마쳤습니다.\n원하시면 문서도 정리하겠습니다.", "진행해").perm, true);
+	assert.equal(checkReply("끝.\n원하시면 시험을 더 붙여 드리겠습니다.", "진행해").perm, true);
+	assert.equal(checkReply("끝.\n원하시면 시험을 더 붙일게요.", "진행해").perm, true);
+	assert.equal(checkReply("끝.\n원하시면 머지하겠습니다.", "진행해").perm, false);
+	assert.equal(checkReply("끝.\n결정 요청: PR #12 병합 여부", "진행해").perm, false);
+	assert.equal(checkReply("끝.\n결정 요청: 원하시면 B안으로 하겠습니다.", "진행해").perm, false);
+	assert.equal(checkReply("끝.\n```\n원하시면 문서도 정리하겠습니다.\n```", "진행해").perm, false);
+	assert.equal(checkReply("끝.\n> 원하시면 문서도 정리하겠습니다.", "진행해").perm, false);
+});
+
+test("R3 not-run confession plus shell handoff is unstarted; confession alone is not", () => {
+	const bad = "시험은 실행하지 않았습니다.\n`npm test`를 실행하세요.";
+	assert.equal(hasUnstartedAgentList(bad), true);
+	assert.equal(checkReply(bad, "진행해").unstarted, true);
+	assert.equal(hasUnstartedAgentList("시험은 돌리지 않았습니다.\n`npm test` 한 번 돌려 주세요."), true);
+	assert.equal(hasUnstartedAgentList("시험은 실행하지 않았습니다: 서버가 없습니다."), false);
+	assert.equal(hasUnstartedAgentList("시험을 마쳤습니다.\n`npm test`를 실행하세요."), false);
+	assert.equal(hasUnstartedAgentList("시험은 실행하지 않았습니다.\n> `npm test`를 실행하세요."), false);
+	assert.equal(hasUnstartedAgentList("시험은 실행하지 않았습니다.\n```\n`npm test`를 실행하세요.\n```"), false);
+});
+
+test("R3 handoff: non-shell requests are not caught; '돌리세요'·'실행하십시오'·'해 보지 않았습니다' are", () => {
+	assert.equal(hasUnstartedAgentList("서버가 없어 시험은 실행하지 않았습니다.\n`README.md`를 확인해 주세요."), false);
+	assert.equal(hasUnstartedAgentList("시험은 실행하지 않았습니다.\n`npm test`를 돌리세요."), true);
+	assert.equal(hasUnstartedAgentList("시험은 실행하지 않았습니다.\n`npm test`를 실행하십시오."), true);
+	assert.equal(hasUnstartedAgentList("시험은 해 보지 않았습니다.\n`npm test`를 실행하세요."), true);
+});
+
+test("R2 offer ending regressions: decision-request variants, quotes, indented code, word boundary", () => {
+	for (const reply of [
+		"끝.\n결정 요청: 원하면 B안으로 진행하겠습니다.",
+		"끝.\n결정 요청: B안으로 진행할까요?",
+		"끝.\n**결정 요청**: 원하시면 B안으로 하겠습니다.",
+		"끝.\n> 원하면 바로 진행하겠습니다.",
+		"끝.\n    원하면 바로 진행하겠습니다.",
+		"파일을 복원하면 검증을 진행하겠습니다.",
+		"이 형식을 지원하면 바로 반영하겠습니다.",
+	]) {
+		assert.equal(isPermissionAsk(reply), false, reply);
+	}
+	for (const bad of ["", null, undefined, 123, {}, []]) assert.equal(isPermissionAsk(bad), false, String(bad));
+});
+
+test("R2/R3 new branches reach decideFollowup", () => {
+	assert.notEqual(decideFollowup("끝.\n원하시면 문서도 정리하겠습니다.", "진행해"), undefined);
+	assert.notEqual(decideFollowup("시험은 실행하지 않았습니다.\n`npm test`를 실행하세요.", "진행해"), undefined);
 });
