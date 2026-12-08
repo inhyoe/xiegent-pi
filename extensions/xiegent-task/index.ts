@@ -39,7 +39,7 @@ import { registerTaskChild } from "./child-entry.ts";
 import { toolPath } from "./child-guards.ts";
 import { createIdleCloser, type IdleCloser } from "./idle-closer.ts";
 import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions, type MailboxCursor } from "../shared/task-mailbox.ts";
-import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
+import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, followupScopeViolations, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
 import { askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
@@ -70,7 +70,7 @@ import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSess
 import { type WorktreeInfo, createWorktree, fastForwardReviewWorktree, git as worktreeGit, inspectWorktree, remapPaths, remapText, worktreeNote, worktreePrompt } from "./worktree.ts";
 import { type Scheduler, createScheduler, formatLocal, formatSpan } from "./schedule.ts";
 import { reviewRoundNotice, timeNotice } from "./review-rounds.ts";
-import { createStallWatcher, type StallDeps } from "./stall.ts";
+import { createStallWatcher, redispatchWarning, type StallDeps } from "./stall.ts";
 import { registerDocsMcp } from "./docs-mcp.ts";
 import { registerNarration } from "./narration.ts";
 import { registerWebSearch } from "./web-search.ts";
@@ -1264,7 +1264,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const recordFor = taskItem && !taskItem.state.worktree ? taskItem : undefined;
 		const prevEntries = recordFor?.leaseEntries;
 		let entries: { paths: string[]; branches: string[] } | undefined;
-		if (recordFor || (!taskItem && !target.worktree)) {
+		if (recordFor || !taskItem) {
 			entries = { paths: [...new Set([...(prevEntries?.paths ?? []), ...paths])], branches: [...new Set([...(prevEntries?.branches ?? []), ...(branch ? [branch] : [])])] };
 			if (recordFor) recordFor.leaseEntries = entries; else pendingLeaseEntries.add(entries);
 		}
@@ -1309,6 +1309,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		enabled: !isOff("XIEGENT_STALL_NOTICE"),
 		...testDeps?.stall,
 	});
+	const sessionStartedAt = nowFn();
 	const settle = tasks.settle;
 	/** Pre-timeout grace: steer a still-running child to stop starting work and report graceLeadMs(timeoutMs) (1-3 min, by run length) before its hard limit kills it. Child-run arms each run when its hard timeout starts; the timer store is process-wide so any instance can disarm after /reload. */
 	const graceOwner = owner();
@@ -1991,10 +1992,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// The same brief fills every delegation (R7/R8): task_send follow-ups below, and the Agent /
 	// steer_subagent / SubagentWorkflow tools of the subagents extension at the tool_call gate.
 	const briefGuardOn = (): boolean => !isOff("XIEGENT_BRIEF_GUARD") && config.briefGuard !== false;
-	const assertFollowupBrief = (message: string): void => {
+	// A follow-up keeps the first task's files: a path outside them in [범위]/[고칠 범위] belongs to a new task.
+	const assertFollowupScope = (message: string, files: readonly string[] | undefined, cwd: string | undefined): void => {
+		if (!briefGuardOn() || !cwd) return;
+		const outside = followupScopeViolations(message, files, cwd);
+		if (outside.length) throw new Error(`Brief guard: [범위] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. 새 task로 보내라: send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
+	};
+	const assertFollowupBrief = (message: string, files?: readonly string[], cwd?: string): void => {
 		if (!briefGuardOn()) return;
 		const missing = briefFollowupMissing(message);
-		if (!missing.length) return;
+		if (!missing.length) return assertFollowupScope(message, files, cwd);
 		throw new Error([
 			`Brief guard: a follow-up must fill one form in full (missing or empty: ${missing.map((f) => `[${f}]`).join(", ")}). Write \`없음\` with a reason when a field truly has no content, and send again. See skills/delegation-brief/SKILL.md.`,
 			...BRIEF_FIX_FIELDS.map((f) => `[${f}]`),
@@ -2753,7 +2760,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!isOff(FOLLOW_SUBS_ENV, baseEnv)) {
 			const id = ref.slice(baseSlash + 1);
 			const list = accountsOf(baseProvider, accounts);
-			if (list.length > 1) {
+			// One registered account that is not the base company name counts too: the base provider may be unknown to pi.
+			if (list.length > 1 || list[0] !== baseProvider) {
 				const blocks = list.map((a) => [a, subscriptionBlock(`${a}/${id}`)] as const);
 				if (blocks.some(([, b]) => b === undefined)) return undefined;
 				detail = ` (no usable account: ${blocks.map(([a, b]) => `${a} ${b}`).join(", ")})`;
@@ -3124,7 +3132,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * conversation: the item's role must name the recorded one, its effective cwd must be the recorded one,
 	 * and the role's current definition supplies the tools. Every failure is a tool error.
 	 */
-	type ResumePlan = { dir?: string; resume?: string; item: Item; model?: string; base?: TaskSessionRecord; key?: string };
+	type ResumePlan = { dir?: string; resume?: string; item: Item; model?: string; base?: TaskSessionRecord; key?: string; worktree?: WorktreeInfo };
+	// The disk index cannot redirect a prompt to another checkout. Only accept the layout createWorktree
+	// makes, with the explicitly checked resume cwd at or below the destination.
+	const recordedWorktree = (base: TaskSessionRecord): WorktreeInfo | undefined => {
+		const wt = base.worktree;
+		if (!wt || typeof wt.path !== "string" || typeof wt.repoRoot !== "string" || !path.isAbsolute(wt.path) || !path.isAbsolute(wt.repoRoot)) return undefined;
+		if (wt.branch !== undefined && typeof wt.branch !== "string") return undefined; // the branch goes into the lease file
+		const dest = path.resolve(wt.path), src = path.resolve(wt.repoRoot);
+		const rel = path.relative(dest, base.cwd);
+		if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+		if (dest !== path.join(path.dirname(src), ".xiegent-worktrees", path.basename(src), path.basename(dest))) return undefined;
+		return { ...wt, repoRoot: src, path: dest, cwd: base.cwd };
+	};
 	const planItem = (it: Item, explicitCallCwd?: string, fallbackCwd?: string): ResumePlan => {
 		const raw = typeof it.resume === "string" ? it.resume.trim() : "";
 		if (!raw) return { dir: sessionStore?.dir, item: it };
@@ -3205,10 +3225,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!sameCwd(effective, base.cwd)) {
 			throw new Error(`Resuming ${key} would move it from ${base.cwd}; a resume runs in the directory it recorded (got ${path.resolve(effective)}). Pass cwd: "${base.cwd}" to accept it.`);
 		}
+		// Check and deliver the same paths. A resume re-enters this checkout without creating another one.
+		const wt = trusted.find((t) => t.state.worktree)?.state.worktree ?? recordedWorktree(base);
 		// Tools come from the current role definition (buildSpecs), never from the record; files/scope/mustRead are
 		// the item's own, since the record's may name files a role can no longer touch.
 		const item: Item = {
 			...it,
+			...(wt ? { prompt: remapText(it.prompt, wt), files: remapPaths(it.files, wt), mustRead: remapPaths(it.mustRead, wt) } : {}),
 			description: it.description || base.description,
 			...(kind === "agent" ? { subagent_type: role, category: undefined } : { category: role, subagent_type: undefined }),
 			cwd: base.cwd,
@@ -3250,7 +3273,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		} else if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
 			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (독립성 낮음)`);
 		}
-		return { dir: sessionStore.dir, resume: file, item, model, base, key };
+		return { dir: sessionStore.dir, resume: file, item, model, base, key, worktree: wt };
 	};
 	/** The plan of one started child: the session it runs (new id, or the resumed file) and what to index. */
 	type PlannedSession = { sessionId: string; spec: ChildSpec; item: Item; model?: string; base?: TaskSessionRecord };
@@ -3296,6 +3319,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 
 	/** task id -> what to index once it settles: a new session's id, or the record a resume continued. */
 	const plannedSessions = new Map<string, PlannedSession>();
+	/** task id -> the files (and the cwd they resolve in) it started with; unlike plannedSessions it outlives the run and does not need the session store. */
+	const taskFiles = new Map<string, { files: string[]; cwd: string }>();
+	/** The follow-up brief check for a task: its first files, and the message moved into its worktree the way the delivered text is. */
+	const assertTaskFollowupBrief = (t: BgTask, message: string): void => {
+		const rec = t.state.resumeKey ? sessionStore?.get(t.state.resumeKey) : undefined;
+		const first = taskFiles.get(t.id) ?? (rec?.files?.length ? { files: t.state.worktree ? remapPaths(rec.files, t.state.worktree) ?? rec.files : rec.files, cwd: rec.cwd } : undefined);
+		assertFollowupBrief(t.state.worktree ? remapText(message, t.state.worktree) : message, first?.files, first?.cwd);
+	};
 	/** Records one finished task in the index, so a later `task` item can resume it by `<taskId>@<parent>`. */
 	const recordSession = (id: string, key: string | undefined, state?: ChildState): void => {
 		const p = plannedSessions.get(id);
@@ -3306,12 +3337,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Files are stored absolute (a trailing "/" keeps its meaning), so a resume re-applies them from any cwd.
 		const files = p.item.files?.length ? p.item.files.map((f) => {
 			const abs = path.resolve(p.spec.cwd, String(f));
-			return String(f).endsWith("/") ? `${abs}/` : abs;
+			return /[\\/]$/.test(String(f)) ? `${abs}/` : abs;
 		}) : undefined;
 		// The model the conversation last ran on (a limit or error handover moves it off p.spec.model), so a resume continues
 		// there (quality-first spec, Requirement 2). Only a model of the child's own chain counts (on any account); a masked,
 		// odd or foreign state.model keeps the planned one.
-		const lastModel = (state ?? tasks.get(id)?.state)?.model;
+		const liveState = state ?? tasks.get(id)?.state;
+		const worktree = liveState?.worktree ?? p.base?.worktree;
+		const lastModel = liveState?.model;
 		const subs = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 		const norm = (r: string): string => accountGroupOf(r, subs) ?? r;
 		const lr = p.spec.limitRoute;
@@ -3338,7 +3371,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			...(files ? { files } : {}),
 			...(p.item.scope ? { scope: p.item.scope } : {}),
 			...(p.spec.mustRead?.length ? { mustRead: p.spec.mustRead } : {}),
-			...(p.base?.worktree ? { worktree: p.base.worktree } : {}),
+			...(worktree ? { worktree } : {}),
 			parentSessionId: parentSessionId ?? "",
 			createdAt: p.base?.createdAt ?? Date.now(),
 			usedAt: Date.now(),
@@ -3498,15 +3531,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// after the lifecycle lease confirms it still exists; a refusal starts nothing.
 			for (const [planIdx, plan] of plans.entries()) {
 				if (!plan.resume) continue;
-				const priorTask = tasks.list().find((t) => t.state.resumeKey === plan.key);
-				const wt = plan.base?.worktree ?? priorTask?.state.worktree;
-				const lease = await leaseBarrier({ cwd: plan.item.cwd ?? plan.base?.cwd ?? ctx.cwd, worktree: wt }, priorTask && !priorTask.state.worktree ? undefined : priorTask?.id);
+				// The resumed child gets a new task id even in this session; its lease must not belong to the old task.
+				const lease = await leaseBarrier({ cwd: plan.item.cwd ?? plan.base?.cwd ?? ctx.cwd, worktree: plan.worktree });
 				if (!lease.ok) throw new Error(lease.error);
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
 			const checksValidation = await validateChecksCall(runItems, params.cwd, ctx.cwd);
-			checkCall(runItems, params.cwd);
+			checkCall(runItems, params.cwd, plans);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			const prepared = await prepareWorktrees(runItems, built);
 			await recheckWorktreeChecks(runItems, prepared);
@@ -3560,7 +3592,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
 						const spec = !inlineReads && prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt, piInlineReads: inlineReads };
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
-						return { spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
+						return { firstFiles: item.files?.length ? item.files : plans[i].base?.files, spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
 				.flat();
@@ -3588,6 +3620,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 				const started = routed.map((r) => {
 					const t = startBackground(r.spec, r.id, r.worktree, r.planned, r.checksInfo);
+					if (r.firstFiles?.length) taskFiles.set(t.id, { files: r.firstFiles, cwd: r.spec.cwd });
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
 				});
@@ -3633,6 +3666,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					lines.push(`  ${t.id} worktree: ${info.path} branch: ${info.branch} (isolated checkout; not the shared tree)`);
 					if (t.state.worktreeDirty) lines.push(`  ${t.id} note: the parent working tree has uncommitted changes; they are NOT carried into the worktree`);
 					for (const warn of t.state.worktreeWarnings ?? []) lines.push(`  ${t.id} warning: ${warn}`);
+				}
+				for (const [idx, t] of started.entries()) {
+					const w = redispatchWarning(routed[idx].spec.model, tasks.list(), sessionStartedAt, nowFn());
+					if (w) lines.push(`  ${t.id} ${w}`);
 				}
 				const unsplit = items.filter((it) => it.unsplittable?.trim()).map((it) => ({ description: redact(it.description).text, reason: redact(it.unsplittable!.trim()).text }));
 				for (const it of unsplit) lines.push(`  unsplittable "${it.description}": ${it.reason}`);
@@ -3818,7 +3855,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * A scheduled call runs them when it is scheduled, so a batch that could never start is refused
 	 * then instead of failing at fire time; the firing runs them again through this same path.
 	 */
-	const checkCall = (items: Item[], callCwd?: string): void => {
+	const checkCall = (items: Item[], callCwd?: string, plans: ResumePlan[] = []): void => {
 		if (items.length > MAX_BATCH) throw new Error(`At most ${MAX_BATCH} tasks per call.`);
 		const brief = isOff("XIEGENT_BRIEF_GUARD") || config.briefGuard === false ? [] : briefGuardViolations(items);
 		if (brief.length) {
@@ -3826,6 +3863,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				"Brief guard: missing or empty required field(s). Fill every field for the role (write `없음` with a reason when a field truly has no content) and call again. See skills/delegation-brief/SKILL.md.",
 				...brief.flatMap((v) => [`- "${v.description}" (${v.role}): missing or empty: ${v.missing.map((f) => `[${f}]`).join(", ")}`, ...v.fields.map((f) => `[${f}]`)]),
 			].join("\n"));
+		}
+		for (const { item, base, worktree } of plans) {
+			if (base) assertFollowupScope(item.prompt, worktree ? remapPaths(base.files, worktree) : base.files, base.cwd);
 		}
 		const tooBig = splitGuardViolations(items, config.splitGuard);
 		if (tooBig.length) {
@@ -4064,7 +4104,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						return hit(`Answered question ${c.q.id} of ${t.id}.`);
 					}
 				}
-				assertFollowupBrief(params.message);
+				assertTaskFollowupBrief(t, params.message);
 				interveneAutoReviewLoop(t.id, params.message);
 				return hit(`Applied lead instruction to auto-review loop ${t.id}.`);
 			}
@@ -4083,14 +4123,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// (balanced spec R3), on its agy model only. Without a binding it stays closed below.
 			const agyBound = !s && isDone(t.state) ? agyBindings.get(t.id) : undefined;
 			if (agyBound) {
-				assertFollowupBrief(params.message);
+				assertTaskFollowupBrief(t, params.message);
 				const error = await continueAgyTask(t, agyBound, params.message);
 				return hit(error ?? `Follow-up started on ${t.id} (its agy conversation continues).`);
 			}
 			// A closed session gets the closed-task text whatever the message looks like (R7 step 1):
 			// only a message that can actually be steered in or followed up is held to the brief.
 			if (!((s && !isDone(t.state)) || (s?.alive && s?.idle))) return hit(closedText(t.id));
-			assertFollowupBrief(params.message);
+			assertTaskFollowupBrief(t, params.message);
 			if (s && !isDone(t.state)) {
 				let delivered = false;
 				try {

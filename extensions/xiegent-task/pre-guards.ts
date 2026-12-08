@@ -115,18 +115,36 @@ function briefContentIsEmpty(lines: string[]): boolean {
 	if (!tokens.length) return true;
 	return tokens.every((tok) => BRIEF_PLACEHOLDERS.has(tok) || BRIEF_PLACEHOLDERS.has(tok.toUpperCase()) || /^\.+$/.test(tok) || /^\?+$/.test(tok));
 }
-/** Fields with real content in one prompt. Only a known field name starts a field: any other `[...]` line (e.g. `[1] ...`, `[Effective Requirement Contract]`) is content of the field above it. */
-function filledBriefFields(prompt: string): Set<string> {
-	const filled = new Set<string>();
+/** Lines of each field in one prompt. Only a known field name starts a field: any other `[...]` line (e.g. `[1] ...`, `[Effective Requirement Contract]`) is content of the field above it. */
+function briefFieldBodies(prompt: string): Map<string, string[]> {
+	const bodies = new Map<string, string[]>();
 	let current: string | undefined;
 	let content: string[] = [];
-	const flush = () => { if (current !== undefined && !briefContentIsEmpty(content)) filled.add(current); };
+	const flush = () => { if (current !== undefined) bodies.set(current, [...(bodies.get(current) ?? []), ...content]); };
 	for (const line of String(prompt ?? "").split(/\r\n|\n|\r/)) {
 		const m = line.match(BRIEF_LABEL_RE);
 		if (m && BRIEF_KNOWN_FIELDS.has(m[1].trim())) { flush(); current = m[1].trim(); content = [m[2]]; } else if (current !== undefined) content.push(line);
 	}
 	flush();
-	return filled;
+	return bodies;
+}
+/** Fields with real content in one prompt; a duplicated field counts when one occurrence has content. */
+function filledBriefFields(prompt: string): Set<string> {
+	return new Set([...briefFieldBodies(prompt)].filter(([, lines]) => !briefContentIsEmpty(lines)).map(([name]) => name));
+}
+export const BRIEF_BUDGET_MAX_MINUTES = 15;
+const BRIEF_RESEARCH_RE = /grep\s+-n\S*\s*새로\s*확인|직접\s*찾아|다시\s*찾아/;
+const BRIEF_ADB_RE = /(?:^|[^\w.-])adb(?:\.exe)?(?:\s+(?:-[de]|-[stHP]\s+\S+))*\s+(?:shell|logcat|devices|install|exec-out|pull|push)\b/m;
+/** Content checks on a filled first-send brief. Returns one fix-it line per problem. */
+function briefContentProblems(prompt: string, role: string | undefined): string[] {
+	const problems: string[] = [];
+	const budget = (briefFieldBodies(prompt).get("예산") ?? []).join("\n");
+	const firstMinutes = budget.match(/(\d+(?:\.\d+)?)\s*분/);
+	const over = firstMinutes && Number(firstMinutes[1]) > BRIEF_BUDGET_MAX_MINUTES ? Number(firstMinutes[1]) : undefined;
+	if (over !== undefined) problems.push(`[예산] ${over}분은 상한 ${BRIEF_BUDGET_MAX_MINUTES}분을 넘는다. 하네스 상한 20분의 70%인 14분 이하로 적고 일을 단계별 task로 나눠라`);
+	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("문서 역할 지시문에 재탐색 문구('grep -n으로 새로 확인', '직접 찾아', '다시 찾아')가 있다. [확인된 사실]에 path:line을 적고 그 문구를 지워라");
+	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger는 adb를 못 돌린다. 실기 읽기는 qa task로 나눠라");
+	return problems;
 }
 export function briefMissingFields(prompt: string, fields: string[]): string[] {
 	const filled = filledBriefFields(prompt);
@@ -140,6 +158,42 @@ export function briefFollowupMissing(prompt: string): string[] {
 	if (!fixMissing.length || !followMissing.length) return [];
 	return [...fixMissing, ...followMissing];
 }
+const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
+/**
+ * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [범위]/[고칠 범위] outside them
+ * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
+ * or exclude (SCOPE_NEGATION_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * Returns the paths outside.
+ * shortcut: a bare file name (`index.ts`) is never judged, and a sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
+ */
+export function followupScopeViolations(prompt: string, files: readonly string[] | undefined, cwd: string, platform: string = process.platform): string[] {
+	if (!files?.length) return [];
+	const norm = (p: string): string => {
+		const r = resolveScopePath(cwd, p.replace(/\\/g, "/")).replace(/\\/g, "/");
+		return platform === "win32" ? r.toLowerCase() : r;
+	};
+	const allowed = files.map((f) => ({ p: norm(f), dir: /[\\/]$/.test(f) }));
+	const bodies = briefFieldBodies(prompt);
+	const outside = new Set<string>();
+	for (const name of ["범위", "고칠 범위"]) {
+		let fenced = false;
+		for (const line of bodies.get(name) ?? []) {
+			if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) { fenced = !fenced; continue; }
+			if (fenced) continue;
+			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
+			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
+				if (SCOPE_NEGATION_RE.test(sentence)) continue;
+				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
+					const tok = m[0].replace(/\.+$/, "");
+					if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) || !/[\\/]/.test(tok)) continue;
+					const n = norm(tok);
+					if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
+				}
+			}
+		}
+	}
+	return [...outside];
+}
 export function briefGuardViolations(items: { description: string; prompt: string; subagent_type?: string; category?: string; resume?: string }[], cfg?: false): BriefViolation[] {
 	if (cfg === false) return [];
 	const refused: BriefViolation[] = [];
@@ -151,7 +205,9 @@ export function briefGuardViolations(items: { description: string; prompt: strin
 		}
 		const fields = briefRequiredFields(it);
 		const missing = briefMissingFields(it.prompt, fields);
-		if (missing.length) refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing, fields });
+		if (missing.length) { refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing, fields }); continue; }
+		const problems = briefContentProblems(it.prompt, it.subagent_type);
+		if (problems.length) refused.push({ description: it.description, role: it.subagent_type ?? it.category ?? "", missing: problems, fields });
 	}
 	return refused;
 }

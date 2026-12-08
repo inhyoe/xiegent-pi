@@ -256,8 +256,10 @@ const tableWithSecondAnthropic = () => {
 test("X1: 429 before any commit hands over to the next role-table candidate, with a one-line reason", async () => {
 	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 } } });
 	assert.deepEqual(models(r), [ASTRA, OPUS], "Astra hit the limit, the table's next candidate is Opus (not the config fallback Sonnet)");
-	const reasons = r.logs.filter((l) => /usage limit/.test(l));
+	// A bare 429 (no limit wording) is not reported as a confirmed quota (retro 2026-11-15 429-called-quota-exhausted).
+	const reasons = r.logs.filter((l) => /server rejected \(429\), not a confirmed quota on /.test(l));
 	assert.equal(reasons.length, 1, r.logs.join("\n"));
+	assert.equal(r.logs.filter((l) => /usage limit/.test(l)).length, 0, r.logs.join("\n"));
 	assert.match(reasons[0], /before any commit/);
 	assert.match(reasons[0], /anthropic\/claude-opus-5-5/);
 	assert.equal(commitCount(r.cwd), 1, "the fake child made no commit");

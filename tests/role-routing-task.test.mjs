@@ -652,6 +652,31 @@ test("account skip reason: a candidate whose every subscription account is unusa
 	}
 });
 
+test("account skip reason: a company registered with one OAuth account that is not its base still runs Astra on it (2026-12-07 codex review skipped)", async () => {
+	// accountsOf names only openai-codex-3 (no base entry): a one-item list once skipped the account check, and the bare
+	// `openai` provider, unknown to pi, made Astra `unknown-model` although the account was usable.
+	const KEY = Symbol.for("xiegent.task.accountHooks.v1");
+	const registry = (oauth) => ({
+		find: (provider, id) => (id && ["anthropic", "commandcode", "openai-codex-3"].includes(provider) ? { provider, id } : undefined),
+		hasConfiguredAuth: () => true,
+		isUsingOAuth: () => oauth,
+	});
+	globalThis[KEY] = {
+		readAccounts: () => new Map([["openai-codex-3", "openai"]]),
+		accountsOf: (base) => (base === "openai" ? ["openai-codex-3"] : [base]),
+		spreadChain: (spec, o) => ({ model: o.move(spec.model), fallback: (spec.fallback ?? []).map((m) => o.move(m)) }),
+	};
+	try {
+		const ok = await run({ jobs: [{ role: "backend", hard: true }], registry: registry(true) });
+		assert.deepEqual(ok.spawned.map((s) => s.model), ["openai-codex-3/gpt-6.2-astra"], ok.logs.join("\n"));
+		const keyOnly = await run({ jobs: [{ role: "backend", hard: true }], registry: registry(false) });
+		assert.deepEqual(keyOnly.spawned.map((s) => s.model), [OPUS], "an API key account stays out");
+		assert.match(keyOnly.logs.join("\n"), /skipped gpt-6\.2-astra: unknown-model \(no usable account: openai-codex-3 no-subscription\)/);
+	} finally {
+		delete globalThis[KEY];
+	}
+});
+
 test("XIEGENT_ROUTE_LOG=0 writes no route log file and nothing to stderr", async () => {
 	const file = path.join(tmpDir("xg-route-log-off-"), "route-log.jsonl");
 	const stderr = await withRouteLogEnv(file, "0", () =>

@@ -180,12 +180,71 @@ test("S1: 429 before any commit -> the next table candidate, with a one-line rea
 	const s = await r.runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
 	assert.equal(s.status, "completed");
 	assert.deepEqual(r.calls.map((c) => c.model), [ASTRA, SOL]);
-	const reasons = s.items.filter((i) => /limit/i.test(i.text ?? ""));
+	const reasons = s.items.filter((i) => /limit|server rejected/i.test(i.text ?? ""));
 	assert.equal(reasons.length, 1, "exactly one reason line per handover");
 	assert.match(reasons[0].text, /before any commit/);
+	assert.match(reasons[0].text, /server rejected \(429\), not a confirmed quota on /);
+	assert.doesNotMatch(reasons[0].text, /usage limit/);
 	assert.match(reasons[0].text, new RegExp(SOL));
 	assert.equal(r.notes.length, 1);
 	assert.match(r.calls[1].prompt, /usage limit/, "edits were made: the next child is told to check git status first");
+});
+
+test("S1b: a 429 body that states a quota and reset keeps the usage limit wording", async () => {
+	const r = makeRetrier([{ error: "429 quota exceeded, resets at 2026-12-09T00:00:00Z", tools: 2 }, { ok: true }]);
+	const s = await r.runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
+	assert.equal(s.status, "completed");
+	assert.deepEqual(r.calls.map((c) => c.model), [ASTRA, SOL]);
+	assert.match(r.notes[0], /usage limit on .*before any commit/);
+	assert.doesNotMatch(r.notes[0], /server rejected/);
+});
+
+test("S1c: limitRoute wording rules hold for RESOURCE_EXHAUSTED, quota_exceeded, missing error body, no-candidates and unreadable git HEAD", async () => {
+	// Unconfirmed RESOURCE_EXHAUSTED -> server rejected wording
+	const resEx = makeRetrier([{ error: "RESOURCE_EXHAUSTED", tools: 1 }, { ok: true }]);
+	const sResEx = await resEx.runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
+	assert.equal(sResEx.status, "completed");
+	assert.match(resEx.notes[0], /server rejected \(429\), not a confirmed quota on .*before any commit/);
+	assert.doesNotMatch(resEx.notes[0], /usage limit/);
+
+	// Confirmed quota_exceeded and missing error body (undefined) -> usage limit wording without throwing
+	for (const step of [{ error: "429 quota_exceeded", tools: 1 }, { error: "quota_exceeded", tools: 1 }, { error: undefined, limit: "quota", tools: 1 }]) {
+		const r = makeRetrier([step, { ok: true }]);
+		const s = await r.runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
+		assert.equal(s.status, "completed", String(step.error));
+		assert.match(r.notes[0], /usage limit on .*before any commit/, String(step.error));
+		assert.doesNotMatch(r.notes[0], /server rejected/, String(step.error));
+	}
+
+	// no-candidates with bare 429 -> server rejected wording
+	const empty = makeRetrier([{ error: E429 }]);
+	const sEmpty = await empty.runWithRetry(routed({ limitRoute: { role: "backend", candidates: [] } }), freshState(), 1, 0, undefined, () => {});
+	assert.equal(sEmpty.status, "error");
+	assert.match(empty.notes[0], /server rejected \(429\), not a confirmed quota on .*no other candidate/);
+	assert.doesNotMatch(empty.notes[0], /usage limit/);
+
+	// Unreadable git HEAD twice (commitCheckFailed): bare 429 -> server rejected; confirmed quota -> usage limit
+	for (const [error, want, forbid] of [
+		[E429, /server rejected \(429\), not a confirmed quota on .*커밋 여부 확인 불가/, /usage limit/],
+		["429 quota exceeded, resets at 2026-12-09T00:00:00Z", /usage limit on .*커밋 여부 확인 불가/, /server rejected/],
+	]) {
+		const heads = ["a".repeat(40), undefined, undefined];
+		let i = 0;
+		const notes = [];
+		const { runWithRetry } = createRetrier({
+			runChild: async (_spec, state) => Object.assign(state, { status: "error", error, limit: "quota" }),
+			rests: new Map(),
+			maskModel: (x) => x,
+			headOf: async () => heads[i++],
+			note: (line) => notes.push(line),
+		});
+		const s = await runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
+		assert.equal(s.status, "error");
+		assert.match(notes[0], want, error);
+		assert.doesNotMatch(notes[0], forbid, error);
+		assert.match(s.error, want, error);
+		assert.doesNotMatch(s.error, forbid, error);
+	}
 });
 
 test("S2: 429 after the child made a commit -> same company only; no same-company model left -> stop and tell a human", async () => {
@@ -194,6 +253,10 @@ test("S2: 429 after the child made a commit -> same company only; no same-compan
 	const s = await r.runWithRetry(routed(), freshState(), 1, 0, undefined, () => {});
 	assert.deepEqual(r.calls.map((c) => c.model), [ASTRA, SOL], "Opus (another company) is never tried after a commit");
 	assert.equal(s.status, "error");
+	assert.match(r.notes[0], /server rejected \(429\), not a confirmed quota on /);
+	assert.doesNotMatch(r.notes[0], /usage limit/);
+	assert.match(s.error, /server rejected \(429\), not a confirmed quota on /);
+	assert.doesNotMatch(s.error, /usage limit/);
 	assert.match(s.error, /commit/);
 	assert.match(s.error, /company/);
 	assert.match(s.error, /human|사람/);
@@ -221,6 +284,8 @@ test("S3: every candidate limited -> stop once; the run never loops", async () =
 	assert.deepEqual(r.calls.map((c) => c.model), [ASTRA, SOL, OPUS], "each candidate once, in order");
 	assert.equal(s.status, "error");
 	assert.match(s.error, /429/);
+	assert.match(s.error, /server rejected \(429\), not a confirmed quota on /);
+	assert.doesNotMatch(s.error, /usage limit/);
 	assert.ok(s.items.length >= 2);
 });
 

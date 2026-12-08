@@ -471,6 +471,7 @@ await new Promise((resolve) => {
 process.stdin.pause();
 let prompt = "";
 try { prompt = JSON.parse(first ?? "").message ?? ""; } catch { prompt = ""; }
+if (/diecode/.test(prompt)) process.exit(1);
 const ms = Number((/sleep:(\\d+)/.exec(prompt) ?? [])[1] ?? 0);
 const waitfile = (/waitfile:(\\S+)/.exec(prompt) ?? [])[1];
 const emit = () => {
@@ -593,4 +594,89 @@ test("Scenario 4-6 (iv): after /reload the new instance does not re-notify the s
 	await until(() => b.sent.some((s) => s.message.customType === "xiegent-task:completion"));
 	assert.equal(b.stallMsgs().length, 0, "completion after release still brings no stall notice");
 	await b.fire("session_shutdown", { reason: "quit" });
+});
+
+// Slow generation notice: running >= 3 min and output rate under 15 tok/s, once per task, injected clock.
+function slowSetup(usage, runMs) {
+	clearShared();
+	const nowRef = { value: 1_700_000_000_000 };
+	const now = nowRef.value;
+	// lastEventAt is fresh, so the idle notice cannot be what fires.
+	const t = task("t1", now, { state: { runStartedAt: now - runMs, lastEventAt: now - 1000, usage } });
+	const sent = [];
+	const { w } = makeWatcher({ list: () => [t], nowRef, sent });
+	w.start();
+	return { nowRef, w, sent, t };
+}
+
+test("slow notice: 3 min and 14 tok/s warns exactly once; the row carries the rate", () => {
+	const { nowRef, w, sent } = slowSetup({ output: 140, genMs: 10_000 }, 3 * MIN);
+	assert.deepEqual(w.scan(), ["t1"]);
+	assert.equal(sent.length, 1);
+	assert.ok(sent[0].includes('Slow generation (under 15 tok/s after 3 min of running):'));
+	assert.ok(sent[0].includes('- t1 "Work" [agent:explore] 14.0 tok/s, running 3m'));
+	assert.ok(!sent[0].includes("No output from these running tasks"));
+	nowRef.value += 30_000;
+	assert.deepEqual(w.scan(), [], "the same task is not warned twice");
+	assert.equal(sent.length, 1);
+	w.stop();
+});
+
+test("slow notice: 2m59s, 15 tok/s, and unknown rate (no tokens / no model time) stay quiet", () => {
+	const cases = [
+		["2m59s at 5 tok/s", { output: 50, genMs: 10_000 }, 3 * MIN - 1000],
+		["3m at exactly 15 tok/s", { output: 150, genMs: 10_000 }, 3 * MIN],
+		["3m at 164 tok/s", { output: 1640, genMs: 10_000 }, 3 * MIN],
+		["3m, zero output tokens", { output: 0, genMs: 10_000 }, 3 * MIN],
+		["3m, zero model time", { output: 100, genMs: 0 }, 3 * MIN],
+		["3m, no usage yet", undefined, 3 * MIN],
+	];
+	for (const [name, usage, runMs] of cases) {
+		const { w, sent } = slowSetup(usage, runMs);
+		assert.deepEqual(w.scan(), [], name);
+		assert.equal(sent.length, 0, name);
+		w.stop();
+	}
+});
+
+// Redispatch warning: a new task whose model already ended a task of this session in error or timeout.
+const { redispatchWarning } = stall;
+const failed = (id, model, endedAt, error) => ({ id, state: { status: "error", model, endedAt, error } });
+
+test("redispatch warning: names the task, minutes ago and reason; timeout reads as timeout", () => {
+	const now = 1_700_000_000_000;
+	assert.equal(
+		redispatchWarning("p/m", [failed("t2", "p/m", now - 4 * MIN, "exit code 1")], now - 60 * MIN, now),
+		"warning: p/m ended t2 4m ago (error: exit code 1); this task may fail the same way. Consider another model.",
+	);
+	assert.equal(
+		redispatchWarning("p/m", [failed("t2", "p/m", now - 2 * MIN, "timed out after 20 min")], now - 60 * MIN, now),
+		"warning: p/m ended t2 2m ago (timeout); this task may fail the same way. Consider another model.",
+	);
+});
+
+test("redispatch warning: other model, no failure, completed task, and failures before session start are ignored", () => {
+	const now = 1_700_000_000_000;
+	const sessionStart = now - 10 * MIN;
+	assert.equal(redispatchWarning("p/other", [failed("t2", "p/m", now - MIN, "x")], sessionStart, now), undefined);
+	assert.equal(redispatchWarning("p/m", [], sessionStart, now), undefined);
+	assert.equal(redispatchWarning("p/m", [{ id: "t2", state: { status: "completed", model: "p/m", endedAt: now - MIN } }], sessionStart, now), undefined);
+	assert.equal(redispatchWarning("p/m", [failed("t2", "p/m", sessionStart - 1, "x")], sessionStart, now), undefined, "older failure");
+	assert.ok(redispatchWarning("p/m", [failed("t2", "p/m", sessionStart, "x")], sessionStart, now), "failure exactly at session start counts");
+	assert.equal(redispatchWarning(undefined, [failed("t2", "p/m", now - MIN, "x")], sessionStart, now), undefined);
+});
+
+test("redispatch warning: the task intake adds one warning line after a same-model failure, none before", async () => {
+	clearShared();
+	const a = await instance(undefined);
+	await a.fire("session_start", { reason: "startup" });
+	const run = (prompt) => a.tools.task.execute("call", { description: "review", prompt, single_reason: "one review of one change; nothing to split", subagent_type: "reviewer" }, undefined, undefined, a.ctx);
+	const first = await run("diecode review the change");
+	assert.ok(!first.content[0].text.includes("may fail the same way"), "no failure yet: no warning");
+	await until(() => a.sent.some((s) => s.message.customType === "xiegent-task:completion"));
+	const second = await run("sleep:0 review the change");
+	const text = second.content[0].text;
+	assert.equal(text.match(/may fail the same way/g)?.length, 1);
+	assert.match(text, /warning: p\/m ended t1 \dm ago \(error: [^)]+\); this task may fail the same way/);
+	await a.fire("session_shutdown", { reason: "quit" });
 });
