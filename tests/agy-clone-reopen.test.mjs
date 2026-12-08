@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.ts";
 import { resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
 import { runAgyWriteTask } from "../extensions/xiegent-task/agy-write-task.ts";
-import { detachNodeModulesLink, prepareAgyClone } from "../extensions/xiegent-task/agy-clone.ts";
+import { detachNodeModulesLink, prepareAgyClone, reopenAgyClone } from "../extensions/xiegent-task/agy-clone.ts";
 import { createChildState } from "../extensions/xiegent-task/child-run.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
@@ -246,4 +246,89 @@ test("a reopen while the same clone is in use is refused as busy", async () => {
 	assert.match(busy.error, /사용 중/);
 	assert.equal(fake.readLog().length, 2, "the busy call spawned nothing");
 	assert.equal((await longRound).status, "completed");
+});
+
+test("recordVerified atomically creates or replaces the record and ignores stale temp files", async () => {
+	const { source, root, taskId, head } = fixture();
+	const clone = await prepareAgyClone({ source, root, taskId, baseOid: head });
+	assert.ok(clone.ok, clone.reason);
+	const parent = path.dirname(clone.dir);
+	const record = path.join(parent, `.${taskId}.git-verified`);
+	const staleTmp = `${record}.stale.tmp`;
+	const tmpEntries = () => fs.readdirSync(parent).filter((n) => n.startsWith(`.${taskId}.git-verified.`) && n !== path.basename(staleTmp));
+	try {
+		fs.writeFileSync(staleTmp, "old-temp\n");
+		assert.equal(fs.existsSync(record), false);
+		clone.recordVerified();
+		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
+		assert.equal(fs.lstatSync(record).nlink, 1);
+		assert.deepEqual(tmpEntries(), []);
+
+		fs.writeFileSync(record, "stale-digest\n");
+		clone.recordVerified();
+		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
+		assert.equal(fs.lstatSync(record).nlink, 1);
+		assert.deepEqual(tmpEntries(), []);
+
+		const hardTarget = path.join(path.dirname(root), "hard-target.txt");
+		fs.writeFileSync(hardTarget, "keep-hard\n");
+		fs.rmSync(record, { force: true });
+		fs.linkSync(hardTarget, record);
+		clone.recordVerified();
+		assert.equal(fs.readFileSync(hardTarget, "utf8"), "keep-hard\n");
+		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
+		assert.equal(fs.lstatSync(record).nlink, 1);
+		assert.deepEqual(tmpEntries(), []);
+	} finally { clone.release(); }
+
+	const reopened = await reopenAgyClone({ source, root, taskId, headOid: head });
+	assert.ok(reopened.ok, reopened.reason);
+	reopened.release();
+});
+
+test("recordVerified replaces a symlinked record without writing through the link", async (t) => {
+	const { source, root, taskId, head } = fixture();
+	const clone = await prepareAgyClone({ source, root, taskId, baseOid: head });
+	assert.ok(clone.ok, clone.reason);
+	const parent = path.dirname(clone.dir);
+	const record = path.join(parent, `.${taskId}.git-verified`);
+	const target = path.join(path.dirname(root), "sym-target.txt");
+	fs.writeFileSync(target, "keep-sym\n");
+	try {
+		try {
+			fs.symlinkSync(target, record);
+		} catch (err) {
+			if (err && (err.code === "EPERM" || err.code === "EACCES")) {
+				t.skip("symlink creation not permitted");
+				return;
+			}
+			throw err;
+		}
+		clone.recordVerified();
+		assert.equal(fs.readFileSync(target, "utf8"), "keep-sym\n");
+		const st = fs.lstatSync(record);
+		assert.equal(st.isSymbolicLink(), false);
+		assert.equal(st.isFile(), true);
+		assert.equal(st.nlink, 1);
+		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
+		assert.deepEqual(fs.readdirSync(parent).filter((n) => n.startsWith(`.${taskId}.git-verified.`)), []);
+	} finally { clone.release(); }
+
+	const reopened = await reopenAgyClone({ source, root, taskId, headOid: head });
+	assert.ok(reopened.ok, reopened.reason);
+	reopened.release();
+});
+
+test("recordVerified cleans up its temp file and rethrows when the record path is a directory", async () => {
+	const { source, root, taskId, head } = fixture();
+	const clone = await prepareAgyClone({ source, root, taskId, baseOid: head });
+	assert.ok(clone.ok, clone.reason);
+	const parent = path.dirname(clone.dir);
+	const record = path.join(parent, `.${taskId}.git-verified`);
+	try {
+		fs.mkdirSync(record);
+		assert.throws(() => clone.recordVerified());
+		assert.equal(fs.lstatSync(record).isDirectory(), true);
+		assert.deepEqual(fs.readdirSync(parent).filter((n) => n.startsWith(`.${taskId}.git-verified.`)), []);
+	} finally { clone.release(); }
 });
