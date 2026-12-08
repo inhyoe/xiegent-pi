@@ -70,7 +70,7 @@ import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSess
 import { type WorktreeInfo, createWorktree, fastForwardReviewWorktree, git as worktreeGit, inspectWorktree, remapPaths, remapText, worktreeNote, worktreePrompt } from "./worktree.ts";
 import { type Scheduler, createScheduler, formatLocal, formatSpan } from "./schedule.ts";
 import { reviewRoundNotice, timeNotice } from "./review-rounds.ts";
-import { createStallWatcher, type StallDeps } from "./stall.ts";
+import { createStallWatcher, redispatchWarning, type StallDeps } from "./stall.ts";
 import { registerDocsMcp } from "./docs-mcp.ts";
 import { registerNarration } from "./narration.ts";
 import { registerWebSearch } from "./web-search.ts";
@@ -1267,6 +1267,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		enabled: !isOff("XIEGENT_STALL_NOTICE"),
 		...testDeps?.stall,
 	});
+	const sessionStartedAt = nowFn();
 	const settle = tasks.settle;
 	/** Pre-timeout grace: steer a still-running child to stop starting work and report graceLeadMs(timeoutMs) (1-3 min, by run length) before its hard limit kills it. Child-run arms each run when its hard timeout starts; the timer store is process-wide so any instance can disarm after /reload. */
 	const graceOwner = owner();
@@ -3587,6 +3588,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					lines.push(`  ${t.id} worktree: ${info.path} branch: ${info.branch} (isolated checkout; not the shared tree)`);
 					if (t.state.worktreeDirty) lines.push(`  ${t.id} note: the parent working tree has uncommitted changes; they are NOT carried into the worktree`);
 					for (const warn of t.state.worktreeWarnings ?? []) lines.push(`  ${t.id} warning: ${warn}`);
+				}
+				for (const [idx, t] of started.entries()) {
+					const w = redispatchWarning(routed[idx].spec.model, tasks.list(), sessionStartedAt, nowFn());
+					if (w) lines.push(`  ${t.id} ${w}`);
 				}
 				const unsplit = items.filter((it) => it.unsplittable?.trim()).map((it) => ({ description: redact(it.description).text, reason: redact(it.unsplittable!.trim()).text }));
 				for (const it of unsplit) lines.push(`  unsplittable "${it.description}": ${it.reason}`);
