@@ -161,6 +161,7 @@ export interface ChildSpec {
 	routeThreshold?: number;
 	routeText?: string; // what Jev rates (the lead's prompt and scope, without the scope rules boilerplate)
 	files?: string[]; // absolute paths (a trailing "/" covers a directory) the child may edit; enforced inside the child
+	piInlineReads?: string; // validated before the task starts; only a pi attempt sends this block
 	mustRead?: string[]; // absolute paths the child must read in full before its first edit
 	mustReport?: string[]; // skill names the final report must mention
 	/** Where this child's pi session is kept, or undefined for --no-session (XIEGENT_TASK_RESUME=off). */
@@ -654,6 +655,8 @@ export interface RunChildOpts {
 	slots?: Slots;
 	/** Model rules for the shared controller, so that every attempt is admitted under the rule of its own model. */
 	modelRules?: ModelRule[];
+	/** For an agy-first chain, prepare its required reads only when a pi attempt actually runs. */
+	piFallbackReads?: (attempt: ChildSpec) => string;
 	onSession?: (s: ChildSession) => void;
 	/** Called synchronously when an active run's hard timeout starts, after its slot is acquired. */
 	onRunStart?: (startedAt: number, timeoutMs: number) => void;
@@ -1176,7 +1179,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			else closeSession();
 		});
 		opts?.onSession?.(session);
-		return startRun(spec.prompt);
+		const reads = spec.piInlineReads || opts?.piFallbackReads?.(spec);
+		return startRun(reads ? `${reads}\n\n${spec.prompt}` : spec.prompt);
 	}
 	await spawnProc(childExtensionArgs({ model: spec.model, cwd: spec.cwd, agentDir: codegraphOpts.agentDir, env: baseEnv }));
 	// A child that stopped at startup on an unknown built-in name gets one full-load restart (see finishRun).

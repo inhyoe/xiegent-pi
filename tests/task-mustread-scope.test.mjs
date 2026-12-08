@@ -256,7 +256,7 @@ test("an unreadable prompt doc is still required, and a read-free prompt stays e
 	const t = await instance();
 	const res = await t.run({
 		tasks: [
-			editor({ description: "unreadable", prompt: "read docs/unreadable.md\nthen report", cwd: da, subagent_type: "explore" }),
+			editor({ description: "unreadable", prompt: "read docs/unreadable.md\nthen report", cwd: da, subagent_type: "devops" }), // an editor: a read-only child would now be refused, a directory cannot be inlined (tests/task-inline-mustread.test.mjs)
 			editor({ description: "none", prompt: "just report what you see", cwd: db, subagent_type: "explore" }),
 		],
 	});
