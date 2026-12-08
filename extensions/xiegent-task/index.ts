@@ -39,7 +39,7 @@ import { registerTaskChild } from "./child-entry.ts";
 import { toolPath } from "./child-guards.ts";
 import { createIdleCloser, type IdleCloser } from "./idle-closer.ts";
 import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions, type MailboxCursor } from "../shared/task-mailbox.ts";
-import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
+import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, followupScopeViolations, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
 import { askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
@@ -1950,10 +1950,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// The same brief fills every delegation (R7/R8): task_send follow-ups below, and the Agent /
 	// steer_subagent / SubagentWorkflow tools of the subagents extension at the tool_call gate.
 	const briefGuardOn = (): boolean => !isOff("XIEGENT_BRIEF_GUARD") && config.briefGuard !== false;
-	const assertFollowupBrief = (message: string): void => {
+	// A follow-up keeps the first task's files: a path outside them in [범위]/[고칠 범위] belongs to a new task.
+	const assertFollowupScope = (message: string, files: readonly string[] | undefined, cwd: string | undefined): void => {
+		if (!briefGuardOn() || !cwd) return;
+		const outside = followupScopeViolations(message, files, cwd);
+		if (outside.length) throw new Error(`Brief guard: [범위] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. 새 task로 보내라: send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
+	};
+	const assertFollowupBrief = (message: string, files?: readonly string[], cwd?: string): void => {
 		if (!briefGuardOn()) return;
 		const missing = briefFollowupMissing(message);
-		if (!missing.length) return;
+		if (!missing.length) return assertFollowupScope(message, files, cwd);
 		throw new Error([
 			`Brief guard: a follow-up must fill one form in full (missing or empty: ${missing.map((f) => `[${f}]`).join(", ")}). Write \`없음\` with a reason when a field truly has no content, and send again. See skills/delegation-brief/SKILL.md.`,
 			...BRIEF_FIX_FIELDS.map((f) => `[${f}]`),
@@ -3256,6 +3262,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 
 	/** task id -> what to index once it settles: a new session's id, or the record a resume continued. */
 	const plannedSessions = new Map<string, PlannedSession>();
+	/** task id -> the files (and the cwd they resolve in) it started with; unlike plannedSessions it outlives the run and does not need the session store. */
+	const taskFiles = new Map<string, { files: string[]; cwd: string }>();
+	/** The follow-up brief check for a task: its first files, and the message moved into its worktree the way the delivered text is. */
+	const assertTaskFollowupBrief = (t: BgTask, message: string): void => {
+		const rec = t.state.resumeKey ? sessionStore?.get(t.state.resumeKey) : undefined;
+		const first = taskFiles.get(t.id) ?? (rec?.files?.length ? { files: t.state.worktree ? remapPaths(rec.files, t.state.worktree) ?? rec.files : rec.files, cwd: rec.cwd } : undefined);
+		assertFollowupBrief(t.state.worktree ? remapText(message, t.state.worktree) : message, first?.files, first?.cwd);
+	};
 	/** Records one finished task in the index, so a later `task` item can resume it by `<taskId>@<parent>`. */
 	const recordSession = (id: string, key: string | undefined, state?: ChildState): void => {
 		const p = plannedSessions.get(id);
@@ -3266,7 +3280,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Files are stored absolute (a trailing "/" keeps its meaning), so a resume re-applies them from any cwd.
 		const files = p.item.files?.length ? p.item.files.map((f) => {
 			const abs = path.resolve(p.spec.cwd, String(f));
-			return String(f).endsWith("/") ? `${abs}/` : abs;
+			return /[\\/]$/.test(String(f)) ? `${abs}/` : abs;
 		}) : undefined;
 		// The model the conversation last ran on (a limit or error handover moves it off p.spec.model), so a resume continues
 		// there (quality-first spec, Requirement 2). Only a model of the child's own chain counts (on any account); a masked,
@@ -3515,7 +3529,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
 						const spec = !inlineReads && prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt, piInlineReads: inlineReads };
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
-						return { spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
+						return { firstFiles: item.files?.length ? item.files : plans[i].base?.files, spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
 				.flat();
@@ -3543,6 +3557,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 				const started = routed.map((r) => {
 					const t = startBackground(r.spec, r.id, r.worktree, r.planned, r.checksInfo);
+					if (r.firstFiles?.length) taskFiles.set(t.id, { files: r.firstFiles, cwd: r.spec.cwd });
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
 				});
@@ -3786,6 +3801,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				...brief.flatMap((v) => [`- "${v.description}" (${v.role}): missing or empty: ${v.missing.map((f) => `[${f}]`).join(", ")}`, ...v.fields.map((f) => `[${f}]`)]),
 			].join("\n"));
 		}
+		for (const it of items) {
+			const raw = typeof it.resume === "string" ? it.resume.trim() : "";
+			const base = raw && sessionStore ? sessionStore.get(qualifyKey(raw, parentSessionId)) : undefined;
+			if (base) assertFollowupScope(it.prompt, base.files, base.cwd);
+		}
 		const tooBig = splitGuardViolations(items, config.splitGuard);
 		if (tooBig.length) {
 			throw new Error(
@@ -4023,7 +4043,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						return hit(`Answered question ${c.q.id} of ${t.id}.`);
 					}
 				}
-				assertFollowupBrief(params.message);
+				assertTaskFollowupBrief(t, params.message);
 				interveneAutoReviewLoop(t.id, params.message);
 				return hit(`Applied lead instruction to auto-review loop ${t.id}.`);
 			}
@@ -4042,14 +4062,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// (balanced spec R3), on its agy model only. Without a binding it stays closed below.
 			const agyBound = !s && isDone(t.state) ? agyBindings.get(t.id) : undefined;
 			if (agyBound) {
-				assertFollowupBrief(params.message);
+				assertTaskFollowupBrief(t, params.message);
 				const error = await continueAgyTask(t, agyBound, params.message);
 				return hit(error ?? `Follow-up started on ${t.id} (its agy conversation continues).`);
 			}
 			// A closed session gets the closed-task text whatever the message looks like (R7 step 1):
 			// only a message that can actually be steered in or followed up is held to the brief.
 			if (!((s && !isDone(t.state)) || (s?.alive && s?.idle))) return hit(closedText(t.id));
-			assertFollowupBrief(params.message);
+			assertTaskFollowupBrief(t, params.message);
 			if (s && !isDone(t.state)) {
 				let delivered = false;
 				try {

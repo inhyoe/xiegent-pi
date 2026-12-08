@@ -157,6 +157,37 @@ export function briefFollowupMissing(prompt: string): string[] {
 	if (!fixMissing.length || !followMissing.length) return [];
 	return [...fixMissing, ...followMissing];
 }
+/**
+ * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [범위]/[고칠 범위] outside them
+ * must go to a new task. Only extension-bearing ASCII tokens outside backticks and URLs count as paths; a `files` entry ending in
+ * / or \ allows its folder. No files means nothing to check. Returns the paths outside.
+ * shortcut: a word like `node.js` in the scope field reads as a path; upgrade if that gets refused in practice.
+ */
+export function followupScopeViolations(prompt: string, files: readonly string[] | undefined, cwd: string, platform: string = process.platform): string[] {
+	if (!files?.length) return [];
+	const norm = (p: string): string => {
+		const r = resolveScopePath(cwd, p.replace(/\\/g, "/")).replace(/\\/g, "/");
+		return platform === "win32" ? r.toLowerCase() : r;
+	};
+	const allowed = files.map((f) => ({ p: norm(f), dir: /[\\/]$/.test(f) }));
+	const bodies = briefFieldBodies(prompt);
+	const outside = new Set<string>();
+	for (const name of ["범위", "고칠 범위"]) {
+		let fenced = false;
+		for (const line of bodies.get(name) ?? []) {
+			if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) { fenced = !fenced; continue; }
+			if (fenced) continue;
+			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
+			for (const m of text.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
+				const tok = m[0].replace(/\.+$/, "");
+				if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok)) continue;
+				const n = norm(tok);
+				if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
+			}
+		}
+	}
+	return [...outside];
+}
 export function briefGuardViolations(items: { description: string; prompt: string; subagent_type?: string; category?: string; resume?: string }[], cfg?: false): BriefViolation[] {
 	if (cfg === false) return [];
 	const refused: BriefViolation[] = [];

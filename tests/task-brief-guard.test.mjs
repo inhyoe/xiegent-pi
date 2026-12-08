@@ -1,12 +1,14 @@
 // Brief guard (docs/specs/2026-11-16-delegation-brief-design.md R1-R5): a delegation prompt
 // with a missing or empty required field is refused before any child starts.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { buildChecksFailurePrompt, buildInvalidVerdictRetryPrompt, buildJevRecheckPrompt, buildReviewerFindingsPrompt, buildReviewerPrompt, buildTreeChangedPrompt } from "../extensions/xiegent-task/auto-review.ts";
-import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, briefFollowupMissing, briefGuardViolations, briefRequiredFields } from "../extensions/xiegent-task/pre-guards.ts";
+import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, briefFollowupMissing, briefGuardViolations, briefRequiredFields, followupScopeViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { pendingQuestions, postQuestion } from "../extensions/shared/task-mailbox.ts";
 import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
@@ -244,12 +246,15 @@ import path from "node:path";
 fs.appendFileSync(process.env.XG_SPAWN_LOG, "spawn\\n");
 const args = process.argv;
 const sdir = args[args.indexOf("--session-dir") + 1];
-const sid = args[args.indexOf("--session-id") + 1];
+const sid = args.includes("--session-id") ? args[args.indexOf("--session-id") + 1] : undefined;
 if (args.includes("--session-dir") && sid) { fs.mkdirSync(sdir, { recursive: true }); fs.writeFileSync(path.join(sdir, sid + ".jsonl"), "{}\\n"); }
 const ref = args[args.indexOf("--model") + 1] ?? "p/m";
 const cut = ref.indexOf("/");
 const message = { role: "assistant", content: [{ type: "text", text: "Done: fake child ran\\nVerified: fake\\nOpen: none" }], stopReason: "stop", provider: ref.slice(0, cut), model: ref.slice(cut + 1), usage: { input: 1, output: 1 } };
-if (process.env.XG_FAKE_HANG) setInterval(() => {}, 1000); else process.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");
+if (process.env.XG_FAKE_HANG) setInterval(() => {}, 1000); else {
+process.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");
+if (process.env.XG_FAKE_IDLE) { process.stdout.write(JSON.stringify({ type: "agent_settled" }) + "\\n"); process.stdin.on("data", () => {}); setInterval(() => {}, 1000); }
+}
 `,
 );
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -601,4 +606,157 @@ test("brief content checks: only the bad item of a batch is named", () => {
 		{ description: "나쁜", prompt: withField("devops", "예산", "30분"), subagent_type: "devops" },
 	]);
 	assert.deepEqual(out.map((v) => v.description), ["나쁜"]);
+});
+
+const scopeBrief = (scope, field = "범위") => `[목적] 이어 하기\n[${field}] ${scope}\n[종료 조건] 끝\n[출력 계약] 보고`;
+const FILES = ["extensions/a.ts", "tests/"];
+const CWD = path.resolve("/work");
+const outside = (scope, files = FILES, cwd = CWD, platform) => followupScopeViolations(scopeBrief(scope), files, cwd, platform);
+
+test("follow-up scope: files and a trailing-slash folder pass; a file outside is named", () => {
+	assert.deepEqual(outside("extensions/a.ts 와 tests/x.test.mjs"), []);
+	assert.deepEqual(outside("extensions/a.ts, extensions/b.ts"), ["extensions/b.ts"]);
+	assert.deepEqual(outside("tests.mjs"), ["tests.mjs"], "a folder entry does not allow a sibling sharing its prefix");
+});
+
+test("follow-up scope: ./, backslash and absolute paths normalize to the same path", () => {
+	assert.deepEqual(outside("./extensions/a.ts extensions\\a.ts tests\\x.test.mjs"), []);
+	assert.deepEqual(outside(`${CWD}/extensions/a.ts`), []);
+	assert.deepEqual(outside("./extensions/b.ts"), ["./extensions/b.ts"]);
+});
+
+test("follow-up scope: case is ignored only on win32", () => {
+	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "win32"), []);
+	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "linux"), ["Extensions/A.ts"]);
+});
+
+test("follow-up scope: backtick commands, URLs, fences, other fields and non-path words are not paths", () => {
+	assert.deepEqual(outside("`node --test other/x.test.mjs` 실행, https://example.com/a/b.html 참고, R2 구간 e.g. 예"), []);
+	assert.deepEqual(followupScopeViolations("[목적] other/z.ts\n[범위] extensions/a.ts\n[종료 조건] other/y.ts", FILES, CWD), []);
+	assert.deepEqual(followupScopeViolations("[범위]\n```\nother/f.ts\n```\nextensions/a.ts", FILES, CWD), []);
+});
+
+test("follow-up scope: a word with an extension outside the files is refused, and [고칠 범위] is checked too", () => {
+	assert.deepEqual(outside("replycheck.ts의 R2 구간"), ["replycheck.ts"]);
+	assert.deepEqual(followupScopeViolations(scopeBrief("other/b.ts", "고칠 범위"), FILES, CWD), ["other/b.ts"]);
+});
+
+test("follow-up scope: no files or no [범위] passes", () => {
+	assert.deepEqual(followupScopeViolations(scopeBrief("other/b.ts"), undefined, CWD), []);
+	assert.deepEqual(outside("other/b.ts", []), []);
+	assert.deepEqual(followupScopeViolations("[목적] other/b.ts", FILES, CWD), []);
+});
+
+test("follow-up scope: task_send names the outside path and says to send a new task; the inside path passes", async () => {
+	const t = await bgInstance();
+	process.env.XG_FAKE_HANG = "1";
+	let state;
+	try {
+		const res = await t.run({ description: "범위 작업", prompt: filledPrompt("devops"), subagent_type: "devops", files: FILES, single_reason: reason });
+		state = res.details.children[0];
+		for (let i = 0; i < 100 && state.status !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+		assert.equal(state.status, "running");
+	} finally {
+		delete process.env.XG_FAKE_HANG;
+	}
+	try {
+		const before = spawns().length;
+		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), (e) => {
+			assert.match(e.message, /extensions\/b\.ts/);
+			assert.match(e.message, /새 task로 보내라/);
+			return true;
+		});
+		assert.equal(spawns().length, before);
+		const ok = await t.send({ task_id: state.id, message: scopeBrief("extensions/a.ts, tests/x.test.mjs") });
+		assert.doesNotMatch(ok.content[0].text, /Brief guard/);
+	} finally {
+		await t.cancel(state.id);
+	}
+});
+
+test("follow-up scope: one-line triple backticks, double backticks, @ and ~/ forms, and a root folder", () => {
+	assert.deepEqual(outside("```node --test tests/x.test.mjs``` 그리고 extensions/b.ts"), ["extensions/b.ts"]);
+	assert.deepEqual(outside("``extensions/b.ts`` extensions/a.ts"), []);
+	assert.deepEqual(outside("@extensions/a.ts"), []);
+	assert.deepEqual(outside("@extensions/b.ts"), ["@extensions/b.ts"]);
+	assert.deepEqual(outside("~/x/b.ts"), ["~/x/b.ts"]);
+	assert.deepEqual(outside("~/x/b.ts", [path.join(os.homedir(), "x", "b.ts")]), []);
+	assert.deepEqual(outside("extensions/a.ts", [path.parse(CWD).root]), [], "a root folder covers everything under it");
+});
+
+async function waitFor(state, status) {
+	for (let i = 0; i < 100 && state.status !== status; i++) await new Promise((r) => setTimeout(r, 50));
+	assert.equal(state.status, status);
+}
+
+test("follow-up scope: a finished idle-open task still refuses a path outside its first files", async () => {
+	const t = await bgInstance();
+	process.env.XG_FAKE_IDLE = "1";
+	let state;
+	try {
+		const res = await t.run({ description: "끝난 작업", prompt: filledPrompt("devops"), subagent_type: "devops", files: ["extensions/a.ts"], single_reason: reason });
+		state = res.details.children[0];
+		await waitFor(state, "completed");
+	} finally {
+		delete process.env.XG_FAKE_IDLE;
+	}
+	try {
+		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /새 task로 보내라/);
+		const ok = await t.send({ task_id: state.id, message: scopeBrief("extensions/a.ts") });
+		assert.doesNotMatch(ok.content[0].text, /Brief guard|closed/);
+	} finally {
+		await t.close(state.id);
+	}
+});
+
+test("follow-up scope: with XIEGENT_TASK_RESUME=off a running task still refuses a path outside its first files", async () => {
+	const prev = process.env.XIEGENT_TASK_RESUME;
+	process.env.XIEGENT_TASK_RESUME = "off";
+	try {
+		const t = await bgInstance();
+		process.env.XG_FAKE_HANG = "1";
+		let state;
+		try {
+			const res = await t.run({ description: "저장소 없음", prompt: filledPrompt("devops"), subagent_type: "devops", files: ["extensions/a.ts"], single_reason: reason });
+			state = res.details.children[0];
+			await waitFor(state, "running");
+		} finally {
+			delete process.env.XG_FAKE_HANG;
+		}
+		try {
+			await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /새 task로 보내라/);
+		} finally {
+			await t.cancel(state.id);
+		}
+	} finally {
+		if (prev === undefined) delete process.env.XIEGENT_TASK_RESUME;
+		else process.env.XIEGENT_TASK_RESUME = prev;
+	}
+});
+
+test("follow-up scope: a worktree task takes the shared-tree path of its own file, and refuses another", async () => {
+	const root = path.join(tmpDir("xg-brief-wt-"), "repo").replace(/\\/g, "/");
+	fs.mkdirSync(path.join(root, "extensions"), { recursive: true });
+	fs.writeFileSync(path.join(root, "extensions", "a.ts"), "export const a = 1;\n");
+	const g = (...a) => execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...a], { cwd: root, stdio: "pipe", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+	g("init", "-q", "-b", "main");
+	g("add", ".");
+	g("commit", "-q", "-m", "base");
+	const t = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
+	process.env.XG_FAKE_HANG = "1";
+	let state;
+	try {
+		const res = await t.run({ description: "워크트리 작업", prompt: filledPrompt("backend"), subagent_type: "backend", files: [`${root}/extensions/a.ts`], worktree: true, single_reason: reason });
+		state = res.details.children[0];
+		await waitFor(state, "running");
+	} finally {
+		delete process.env.XG_FAKE_HANG;
+	}
+	try {
+		const ok = await t.send({ task_id: state.id, message: scopeBrief(`${root}/extensions/a.ts`) });
+		assert.doesNotMatch(ok.content[0].text, /Brief guard/);
+		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief(`${root}/extensions/b.ts`) }), /새 task로 보내라/);
+	} finally {
+		await t.cancel(state.id);
+	}
 });
