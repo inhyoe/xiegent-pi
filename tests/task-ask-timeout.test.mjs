@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { askTimeoutBlock } from "../extensions/xiegent-task/ask-timeout.ts";
+import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "../extensions/xiegent-task/ask-timeout.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 const blocked = (input, running, label) => {
@@ -151,43 +151,98 @@ async function instance() {
 	return { fire, ask, start, status, sent, tools, ctx };
 }
 
-test("through the factory: a running child blocks an ask_user without a timeout, and the passing call is let through", async () => {
+test("through the factory: an invalid timeout is blocked only while the child runs", async () => {
 	const a = await instance();
 	await a.fire("session_start", { reason: "startup" });
 	// No task yet: the same call passes, so the block below comes from the running child.
-	const before = await a.ask({ question: "승인할까요?" });
+	const before = await a.ask({ question: "승인할까요?", timeout: "300000" });
 	assert.equal(before.filter((r) => r && r.block).length, 0, "no running task: not blocked");
 	const id = await a.start("sleep:1000 look at the change");
 	assert.ok(id);
-	const results = await a.ask({ question: "승인할까요?" });
+	const results = await a.ask({ question: "승인할까요?", timeout: "300000" }); // an absent timeout is now filled, so a non-number is the unbounded call
 	const blockedResult = results.find((r) => r && r.block);
 	assert.ok(blockedResult, "blocked while the child runs");
 	assert.match(blockedResult.reason, /실행 중인 작업 1개/);
 	assert.match(blockedResult.reason, /timeout\(예: 300000\)/);
 	const ok = await a.ask({ question: "승인할까요?", timeout: 300_000 });
 	assert.equal(ok.filter((r) => r && r.block).length, 0, "a bounded timeout passes while the child runs");
-	const none = await a.ask({ question: "승인할까요?" });
+	const none = await a.ask({ question: "승인할까요?", timeout: 0 });
 	assert.ok(none.some((r) => r && r.block), "the next unbounded call is blocked again");
 	// The child finishes but stays open (idle-open): a completed task is not work in flight.
 	await until(() => a.sent.length >= 1, 15000);
 	assert.equal(a.sent[0].details.tasks[0].status, "completed");
-	const afterDone = await a.ask({ question: "승인할까요?" });
+	const afterDone = await a.ask({ question: "승인할까요?", timeout: "300000" });
 	assert.equal(afterDone.filter((r) => r && r.block).length, 0, "a finished (idle-open) child does not block");
 	await a.fire("session_shutdown", { reason: "quit" });
 });
 
-test("through the factory: a child waiting out its automatic retry blocks an ask_user without a timeout", async () => {
+test("through the factory: a child waiting out its automatic retry blocks an ask_user with a string timeout", async () => {
 	const a = await instance();
 	await a.fire("session_start", { reason: "startup" });
 	// The first attempt fails on p/m (exit 3, no answer), so the real retrier re-queues the task and waits
 	// 1.5 s before the fallback attempt. During that wait the task is `queued` but still going to work.
 	const id = await a.start("fail-once; sleep:0 look at the change");
 	await until(async () => (await a.status(id)) === "queued", 15000);
-	const during = await a.ask({ question: "승인할까요?" });
+	const during = await a.ask({ question: "승인할까요?", timeout: "300000" });
 	const blockedDuring = during.find((r) => r && r.block);
 	assert.ok(blockedDuring, "blocked while the only child waits to retry");
 	assert.match(blockedDuring.reason, /실행 중인 작업 1개/);
 	await until(() => a.sent.length >= 1, 20000);
 	assert.equal(a.sent[0].details.tasks[0].failures, 1, "the retry succeeded after the queued wait");
 	await a.fire("session_shutdown", { reason: "quit" });
+});
+
+// ---- default timeout and the no-answer note (real factory handlers)
+
+test("through the factory: a missing timeout is filled in place with the default, explicit values stay", async () => {
+	const a = await instance();
+	await a.fire("session_start", { reason: "startup" });
+	const bare = { question: "승인할까요?" };
+	const res = await a.ask(bare);
+	assert.equal(bare.timeout, 600000, "filled in place");
+	assert.equal(ASK_TIMEOUT_DEFAULT_MS, 600000);
+	assert.equal(res.filter((r) => r && r.block).length, 0, "filling is not a block");
+	const bundle = { questions: [{ question: "A?" }] };
+	await a.ask(bundle);
+	assert.equal(bundle.timeout, 600000, "questions form is filled too");
+	const own = { question: "q", timeout: 300000 };
+	await a.ask(own);
+	assert.equal(own.timeout, 300000, "an explicit number is kept");
+	await a.fire("session_shutdown", { reason: "quit" });
+});
+
+test("through the factory: string, zero and out-of-range timeouts are kept and still blocked while a child runs", async () => {
+	const a = await instance();
+	await a.fire("session_start", { reason: "startup" });
+	await a.start("sleep:1500 look at the change");
+	for (const timeout of ["300000", 0, 5000000]) {
+		const input = { question: "q", timeout };
+		const res = await a.ask(input);
+		assert.equal(input.timeout, timeout, `${JSON.stringify(timeout)} untouched`);
+		assert.ok(res.some((r) => r && r.block), `${JSON.stringify(timeout)} blocked`);
+	}
+	const none = await a.ask({ question: "q" });
+	assert.equal(none.filter((r) => r && r.block).length, 0, "positive control: the filled default passes while the child runs");
+	await until(() => a.sent.length >= 1, 15000);
+	await a.fire("session_shutdown", { reason: "quit" });
+});
+
+test("through the factory: a cancelled ask_user result gets the note, an answered one is unchanged", async () => {
+	const a = await instance();
+	const result = (details, content) => a.fire("tool_result", { toolName: "ask_user", input: {}, content, details });
+	const cancelled = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the question" }])).find(Boolean);
+	assert.deepEqual(cancelled.content, [{ type: "text", text: "User cancelled the question" }, { type: "text", text: ASK_NO_ANSWER_NOTE }]);
+	assert.match(ASK_NO_ANSWER_NOTE, /^\[xiegent\] 답이 없다.*병합.*결정 요청에 남겨라\.$/);
+	const bundle = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the questions" }])).find(Boolean);
+	assert.equal(bundle.content.at(-1).text, ASK_NO_ANSWER_NOTE);
+	const odd = (await result({ cancelled: true }, "not an array")).find(Boolean);
+	assert.deepEqual(odd.content, [{ type: "text", text: "not an array" }, { type: "text", text: ASK_NO_ANSWER_NOTE }], "append after the original text even if it is not an array");
+	const single = { type: "text", text: "User cancelled the question" };
+	assert.deepEqual((await result({ cancelled: true }, single)).find(Boolean).content, [single, { type: "text", text: ASK_NO_ANSWER_NOTE }]);
+	assert.deepEqual((await result({ cancelled: true }, undefined)).find(Boolean).content, [{ type: "text", text: ASK_NO_ANSWER_NOTE }]);
+	for (const details of [{ cancelled: false }, undefined, {}]) {
+		assert.equal((await result(details, [{ type: "text", text: "yes" }])).find(Boolean), undefined, `unchanged for ${JSON.stringify(details)}`);
+	}
+	const other = await a.fire("tool_result", { toolName: "bash", content: [], details: { cancelled: true } });
+	assert.equal(other.find(Boolean), undefined, "other tools untouched");
 });

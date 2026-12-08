@@ -40,7 +40,7 @@ import { toolPath } from "./child-guards.ts";
 import { createIdleCloser, type IdleCloser } from "./idle-closer.ts";
 import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions, type MailboxCursor } from "../shared/task-mailbox.ts";
 import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, followupScopeViolations, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
-import { askTimeoutBlock } from "./ask-timeout.ts";
+import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { isOff } from "../shared/flags.ts";
@@ -2019,8 +2019,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// delay (retry.ts) is still going to work. An idle-open completed child and a scheduled job are not.
 	pi.on("tool_call", (event: any) => {
 		if (event?.toolName !== "ask_user") return;
+		if (event.input && typeof event.input === "object" && event.input.timeout === undefined) event.input.timeout = ASK_TIMEOUT_DEFAULT_MS;
 		const reason = askTimeoutBlock(event.input, tasks.list().filter((t) => t.state.status === "running" || t.state.status === "queued").length);
 		if (reason) return { block: true, reason };
+	});
+	// No answer (timeout or cancel) must not read as consent to an irreversible step.
+	pi.on("tool_result", (event: any) => {
+		if (event?.toolName !== "ask_user" || event.details?.cancelled !== true) return;
+		const raw = typeof event.content === "string" ? { type: "text", text: event.content } : event.content;
+		const content = Array.isArray(raw) ? raw : (raw?.type === "text" || raw?.type === "image") ? [raw] : [];
+		return { content: [...content, { type: "text", text: ASK_NO_ANSWER_NOTE }] };
 	});
 	let matchesKeyFn: KeyMatcher | undefined;
 	let visibleWidthFn: WidthMeasurer | undefined;
