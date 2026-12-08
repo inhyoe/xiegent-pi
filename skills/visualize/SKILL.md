@@ -22,7 +22,7 @@ Follow these steps in order. Do not show a page you have not looked at.
    - change over time: a line;
    - distribution: a histogram;
    - part of a whole: a stacked bar, used only when the parts are few.
-2. **Build one self-contained page** under the constraints below.
+2. **Build one self-contained page** under the constraints below. When redrawing a screen from code, first make a table per button and input (widget type, width, height, alignment) and fit the classes to the table.
 3. **Preview and look.** Call `html_preview`. It returns screenshots in dark and light, at 800 px and at 390 px. Read all four and fix what you see:
    - clipped text;
    - unreadable colors;

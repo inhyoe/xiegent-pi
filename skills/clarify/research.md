@@ -23,6 +23,16 @@
 - `/clarify`를 칠 때만 동작한다. 일반 요청·후속 답변·피드백에는 아무것도 주입하지 않는다.
 - 답의 첫머리는 항상 판정 블록이다: `명확한가: 예/아니오 - N/10` → `부족한 것:` 빠진 축마다 요청 문구를 근거로 한 줄(축의 일반 정의 금지) → `스스로 채운 것:` 저장소·문맥에서 찾은 것(추정은 추정이라 표시) → `질문:` 1개(다 채워졌으면 "없음 - 바로 진행").
 
+## 회고 처방 근거
+
+- 조사 범위 좁힘 표기: existing-project-scope-pi-only
+- 질문형 제안은 답 먼저: question-taken-as-work-order
+- 상품명+금액 표현 두 뜻 확인: price-phrase-two-readings
+- 요청에 없는 열 빼기: stage-list-no-effort
+- 산출 형식 미정이면 Clear 아님: stage-table-not-timeline
+- 요구 대상 동작 표: target-not-working-proceeded
+- 리드가 채운 축은 Partial: clear-axis-self-filled
+
 ## 레퍼런스 대조(2026-10-13)
 
 정규식 점수기를 걷어내고 에이전트 판단으로 바꾸면서, 유사 도구의 방식을 대조했다.

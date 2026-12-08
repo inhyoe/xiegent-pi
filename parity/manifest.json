@@ -617,7 +617,7 @@
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "41e8dd40dd95c476d0b22ac0d58c826cf933fdd2809b45aa8e08fdc25a82d6bf"
+      "sha256": "83754b2c06d6edb995153a40b6947ae2891fa17725b2920a8f299e2d1bdf373c"
     },
     {
       "id": "skill-diagnosing-bugs",
@@ -659,7 +659,7 @@
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "87abef1a18fc762b2507dff75174bf309b97913b489478aa442feb332b5d7c54"
+      "sha256": "359ec5c2e53c412cd4321ac51dbde97c2920377e4578a1a41cb3277edcab32fe"
     },
     {
       "id": "skill-to-questionnaire",
@@ -673,7 +673,7 @@
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "2eaa46965e8d553ff2b696530ec57b416ae3d805e3de76a92527a23dea132fb5"
+      "sha256": "099690e17f419504a490259303be02341510335dc8f1d5e07b1e79ba635b6239"
     },
     {
       "id": "skill-worklog",
