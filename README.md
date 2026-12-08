@@ -29,6 +29,8 @@ pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획,
 - 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
 - `config/xiegent-task.json`에서 그 역할의 `model`을 빈 문자열(`""`)로 바꿉니다. 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
 
+CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합니다.
+
 `install.sh`는 다음 일을 합니다.
 - `config/xiegent-task.json`(역할별 모델 매핑), `config/xiegent-memory.json`, `config/xiegent-clarify.json`, `config/APPEND_SYSTEM.md`를 `~/.pi/agent`에 링크합니다.
 - `models.json`이 없을 때만 예시 파일을 복사합니다.
