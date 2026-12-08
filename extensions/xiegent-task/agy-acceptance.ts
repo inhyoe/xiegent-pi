@@ -652,17 +652,36 @@ export async function adoptAgyChanges(
 	}
 }
 
+const AGY_REPORT_MAX_PATHS = 20;
+const AGY_REPORT_MAX_PATH_CHARS = 200;
+
+/** Paths for a report line: first 20, each cut to 200 chars before JSON escaping, then `외 N개` for the rest. */
+function reportPaths(paths: string[]): string {
+	const cut = (p: string): string => {
+		if (p.length <= AGY_REPORT_MAX_PATH_CHARS) return p;
+		let end = 0, count = 0;
+		for (const char of p) {
+			if (count === AGY_REPORT_MAX_PATH_CHARS) return `${p.slice(0, end)}…`;
+			end += char.length;
+			count++;
+		}
+		return p;
+	};
+	const shown = paths.slice(0, AGY_REPORT_MAX_PATHS).map((p) => JSON.stringify(cut(p))).join(", ");
+	return paths.length > AGY_REPORT_MAX_PATHS ? `${shown} 외 ${paths.length - AGY_REPORT_MAX_PATHS}개` : shown;
+}
+
 /** The lines the task result reports for an adoption (Korean, like the other task report lines). */
 export function agyAdoptionReport(r: AdoptResult, cleanupCommand?: string): string {
 	const lines: string[] = [];
 	if (!r.ok) {
 		lines.push(`agy 변경 인수 0건: ${r.reason}`);
-		if (r.paths?.length) lines.push(`관련 경로: ${r.paths.map((p) => JSON.stringify(p)).join(", ")}`);
+		if (r.paths?.length) lines.push(`관련 경로: ${reportPaths(r.paths)}`);
 	} else if (!r.changed) {
 		lines.push("agy 변경 없음: 인수할 커밋이 없다.");
 	} else {
 		lines.push(`agy 변경 인수: ${r.ref} = ${r.oid}`);
-		lines.push(`변경 파일: ${r.paths.map((p) => JSON.stringify(p)).join(", ")}`);
+		lines.push(`변경 파일: ${reportPaths(r.paths)}`);
 		lines.push("라이브 브랜치는 그대로다. 리드가 이 ref를 검토해 병합한다.");
 	}
 	if (cleanupCommand) lines.push(`격리 사본 정리: ${cleanupCommand}`);

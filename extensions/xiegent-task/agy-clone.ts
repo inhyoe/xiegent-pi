@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -45,8 +45,14 @@ function readVerified(dir: string): string {
 const verifier = (dir: string): Verified => ({
 	recordVerified() {
 		const file = verifiedFile(dir), contents = `${gitDigest(dir)}\n`;
-		fs.rmSync(file, { force: true });
-		fs.writeFileSync(file, contents, { flag: "wx", mode: 0o600 });
+		const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+		fs.writeFileSync(tmp, contents, { flag: "wx", mode: 0o600 });
+		try {
+			fs.renameSync(tmp, file);
+		} catch (err) {
+			try { fs.rmSync(tmp, { force: true }); } catch {}
+			throw err;
+		}
 	},
 });
 
