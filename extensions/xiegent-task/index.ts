@@ -2711,7 +2711,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!isOff(FOLLOW_SUBS_ENV, baseEnv)) {
 			const id = ref.slice(baseSlash + 1);
 			const list = accountsOf(baseProvider, accounts);
-			if (list.length > 1) {
+			// One registered account that is not the base company name counts too: the base provider may be unknown to pi.
+			if (list.length > 1 || list[0] !== baseProvider) {
 				const blocks = list.map((a) => [a, subscriptionBlock(`${a}/${id}`)] as const);
 				if (blocks.some(([, b]) => b === undefined)) return undefined;
 				detail = ` (no usable account: ${blocks.map(([a, b]) => `${a} ${b}`).join(", ")})`;
