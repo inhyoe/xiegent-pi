@@ -35,7 +35,7 @@ import { classifyDifficulty, isLightDecision, type RouteDecision } from "../../x
 import { classifyJev } from "../../shared/jev-fallback.ts";
 import { readTodoState } from "../../xiegent-review/continue/continue.ts";
 import { branchMessages } from "../../xiegent-review/replycheck/replycheck.ts";
-import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, type LightDeps, type LightMemory } from "./light-verdict.ts";
+import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, restoreLightMemory, type LightDeps, type LightMemory } from "./light-verdict.ts";
 import { isOff } from "../../shared/flags.ts";
 import {
 	isOrcaWorker,
@@ -104,7 +104,7 @@ export const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 
 const GUIDELINES = [
 	"Before the first file change (edit, write, mutating bash) or a task call with two or more backend/frontend/designer/planner items in this request, call parallel_plan: list the parts with the role, files, and dependencies of each (one part is normal when the work is one feature). Reading, research, a single implementer task, devops/qa tasks, and plain git add/commit/push are never blocked.",
-	"가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다.",
+	"가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다. 단 마스킹한 글이 8000자를 넘거나, 앞 대화와 묶어 판정한 글이 2000자를 넘으면 가운데를 확인하지 못했으므로 light로 판정돼도 계획이 필요하다.",
 	"작은 작업(.md 제외 3파일 이하, 가드·비밀·인증 아님)은 조사 하위작업·설계 문서·리뷰어 없이 리드가 직접 고치고, 바꾼 모듈을 쓰는 시험과 typecheck만 돌린 뒤 올린다(전체 검증은 CI).",
 	"After the plan, dispatch every ready part (no dependency, another role) in one task call with [Pn] in each description before editing anything.",
 	"Edit only files of your own lead parts (at most 3 non-.md files in total) or of parts already dispatched; anything else needs a new parallel_plan call.",
@@ -179,6 +179,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 	// What the follow-up judging remembers: the task under way, its rating and the messages since (issue #49).
 	let lightMemory: LightMemory = emptyLightMemory();
 	let lightSeeded = false;
+	let lastLightEntry: string | undefined;
 	const lightFiles = new Set<string>();
 
 	function captureCtx(ctx: unknown): void {
@@ -202,32 +203,70 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		}
 	}
 
-	/**
-	 * A new extension instance (a resumed session, /reload, a fork) starts with no memory, but the session already holds the user's
-	 * earlier messages: they are the context of the first follow-up (a heavy request the model asked about before the reload).
-	 * They were never rated here, so they count as unrated messages. Once per instance, from the first prompt on.
-	 */
+	function checkpointData({ anchor, workLight }: LightMemory) {
+		return { v: 1, anchor, workLight };
+	}
+
+	/** Restore only a heavy checkpoint; otherwise seed from the branch's unrated user messages. */
 	function seedLightMemory(ctx: unknown): void {
 		if (lightSeeded) return;
-		lightSeeded = true;
 		try {
 			const branch = (ctx as { sessionManager?: { getBranch?: () => unknown } } | null | undefined)?.sessionManager?.getBranch?.();
 			if (!Array.isArray(branch)) return;
-			const earlier: string[] = [];
-			for (const entry of branch) {
-				const e = entry as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
+			let restored: LightMemory | undefined;
+			let start = 0;
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i];
+				if (entry?.type !== "custom" || entry.customType !== "xiegent-light") continue;
+				restored = restoreLightMemory(entry.data);
+				if (restored) start = i + 1;
+				break; // A newer invalid/light checkpoint supersedes older heavy ones too.
+			}
+			const recent: string[] = [];
+			let first: string | undefined;
+			for (let i = branch.length - 1; i >= start; i--) {
+				const e = branch[i] as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
 				if (e?.type !== "message" || e.message?.role !== "user") continue;
 				const c = e.message.content;
 				const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { type?: unknown; text?: unknown } | null) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("\n") : "";
 				if (text.trim() === "" || isSystemEnvelope(text)) continue;
-				earlier.push(text);
+				if (recent.length === RECENT_MAX) {
+					first = text; // Without a checkpoint, also protect the oldest unrated request.
+					continue;
+				}
+				const kept = keptMessage(text);
+				if (restored && kept === restored.anchor) continue;
+				recent.push(kept);
+				if (restored && recent.length === RECENT_MAX) break;
 			}
-			// Only the first message and the newest ones can stay within the budget: mask and cut just those (a long session
-			// costs O(messages) here, not O(messages squared) and not a masking pass over every message).
-			const picked = earlier.length > RECENT_MAX + 1 ? [earlier[0], ...earlier.slice(-RECENT_MAX)] : earlier;
-			if (picked.length > 0 && lightMemory.recent.length === 0 && lightMemory.anchor === "") lightMemory = { ...lightMemory, recent: keepRecent(picked.map(keptMessage), true) };
+			recent.reverse();
+			if (first !== undefined) recent.unshift(keptMessage(first));
+			// A late branch may already contain some local messages. Consume each matching tail entry only once.
+			const tail = recent.slice(Math.max(0, recent.length - lightMemory.recent.length));
+			for (const local of lightMemory.recent) {
+				const match = tail.indexOf(local);
+				if (match < 0) recent.push(local);
+				else tail.splice(match, 1);
+			}
+			const memory = restored ?? lightMemory;
+			lightMemory = { ...memory, recent: keepRecent(recent, memory.anchor === "") };
+			if (restored) lastLightEntry = JSON.stringify(checkpointData(restored));
+			lightSeeded = true;
 		} catch {
-			// Memory only: without it the first follow-up is rated like a first message (opens nothing).
+			// Keep local memory and retry the branch on the next prompt.
+		}
+	}
+
+	function commitLightMemory(): void {
+		if (!("appendEntry" in pi) || typeof pi.appendEntry !== "function") return;
+		const data = checkpointData(lightMemory);
+		const serialized = JSON.stringify(data);
+		if (serialized === lastLightEntry) return;
+		try {
+			pi.appendEntry("xiegent-light", data);
+			lastLightEntry = serialized;
+		} catch {
+			// A host that cannot save memory must not change this turn's verdict.
 		}
 	}
 
@@ -259,11 +298,17 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			lightDecision = null;
 			return;
 		}
+		let withheld: RouteDecision | null = null;
+		let heavySettled = false;
 		let p: Promise<RouteDecision | null>;
 		try {
 			// The prompt goes to an external classifier: it is masked over the whole text first, then cut (inside judgeLightMessage).
 			const deps: LightDeps = {
-				difficulty: (text, timeoutMs) => Promise.resolve(classifyOpt ? classifyOpt(text) : classifyDifficulty(text, { registry, timeoutMs })),
+				difficulty: (text, timeoutMs) => {
+					if (classifyOpt) return Promise.resolve(classifyOpt(text));
+					if (isOff("XIEGENT_DIFFICULTY", currentEnv())) return Promise.resolve(null);
+					return classifyDifficulty(text, { registry, timeoutMs, ignoreOff: true });
+				},
 				ask: (context, timeoutMs) => {
 					if (opts?.classifyContext) return opts.classifyContext(context, timeoutMs);
 					if (classifyOpt !== undefined || isOff("XIEGENT_DIFFICULTY", currentEnv()) || !registry) return Promise.resolve(null);
@@ -274,11 +319,15 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			p = judgeLightMessage(prompt, lightMemory, deps, startedAt, LIGHT_WAIT_MS).then((outcome) => {
 				// A rating that is late, or for an older request, changes nothing: neither the memory nor the file count.
 				if (gen === requestGen && nowFn() <= startedAt + LIGHT_WAIT_MS) {
+					withheld = outcome.withheld;
+					heavySettled = outcome.settledHeavy;
 					lightMemory = outcome.next;
+					if (lightSeeded) commitLightMemory();
 					// A new task ends the file count of the task before it; a follow-up goes on with it.
 					if (outcome.newTask) lightFiles.clear();
+					return outcome.decision;
 				}
-				return outcome.decision;
+				return null;
 			});
 		} catch {
 			lightDecision = null;
@@ -288,18 +337,15 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		void p.then(
 			(d) => {
 				if (gen !== requestGen) return;
-				// A verdict arriving after the prompt's 3-second deadline is discarded,
-				// however light it looks: it must not re-arm light mode for a later edit
-				// of the same request. (One arriving in time stays usable for the turn.)
-				if (nowFn() > startedAt + LIGHT_WAIT_MS) d = null;
 				lightDecision = d ?? null;
 				if (lightPending === p) lightPending = null;
-				if (d && !lightEnded) {
-					if (isLightDecision(d)) {
-						const hard = d.tierProbs?.hard;
+				if (!lightEnded) {
+					const rated = withheld ?? d;
+					if (rated && isLightDecision(rated)) {
+						const hard = rated.tierProbs?.hard;
 						const score = typeof hard === "number" && Number.isFinite(hard) ? (1 - hard).toFixed(2) : "0.00";
-						setPlanStatus(`plan: 생략(Jev ${score})`);
-					} else {
+						setPlanStatus(withheld ? `plan: 필요(길이 초과, Jev ${score})` : `plan: 생략(Jev ${score})`);
+					} else if (d || heavySettled) {
 						setPlanStatus("plan: 필요");
 					}
 				}

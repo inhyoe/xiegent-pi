@@ -7,6 +7,8 @@ description: Drives Android phones and emulators over adb to run QA checklists -
 
 For a real iPhone, or for repeatable Maestro flows on a real phone that must keep its data, read `flow.md` in this folder instead (maestro-runner; one automation session per iPhone run).
 
+The lead runs at most 3 state-reading commands itself; screen operation and checklists go to the qa role.
+
 `scripts/ui.py` reads the screen through `uiautomator dump`, so you act on labels instead of pixels. Flutter widgets expose their text as `desc=`.
 
 ## Setup per run

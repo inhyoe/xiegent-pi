@@ -39,6 +39,13 @@
       "reason": "ensure shell scripts use LF on Windows"
     },
     {
+      "id": "shared-search-nudge",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/search-nudge.ts",
+      "reason": "pi tool_result hook that suggests csearch after two empty keyword searches; agy has no tool_result rewrite"
+    },
+    {
       "id": "workflow-install",
       "kind": "platform-only",
       "platform": "pi",
@@ -92,7 +99,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/gate.ts",
       "agy": "core/guard/guardrails/gate.ts",
-      "sha256": "210897a406d5eaff30aaeaf938905b0e2b1fad47061b83cf6bfff9ec1b861e23"
+      "sha256": "fa98ec1a9c802d4702aeb8089f10037b893e59799827d5be00fe08989472bae1"
     },
     {
       "id": "core-guard-guardrails-network",
@@ -169,7 +176,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect.ts",
       "agy": "core/memory/reflect.ts",
-      "sha256": "80f427143fa08f3918c3562acb4de1ed1553608656837b777673c47671ceeddb"
+      "sha256": "e53d0e055c918411184f4d3281dab0002fba6b2a66fc64c9ef1e8485de9ae2af"
     },
     {
       "id": "core-memory-remote-guard",
@@ -261,7 +268,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "f450c37beacdd0519a4e3a2ea0e82e3e3267970c8f0122ca6fe2205b3a307577"
+      "sha256": "551cb283dbb4540dffc797c0e166397e4d30301607abb3115db34b59e5c87b89"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -275,7 +282,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "c3c62e2f16a7e13bba0368fc9708c8eb42e8eb449aa8cfab184bcfdf801cc1da"
+      "sha256": "2c42e6243f945a7ad5d80d6394fba8fca70fc94dd91d0d7237ee349f0a5ada4a"
     },
     {
       "id": "core-review-warden-rules",
@@ -617,7 +624,7 @@
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "41e8dd40dd95c476d0b22ac0d58c826cf933fdd2809b45aa8e08fdc25a82d6bf"
+      "sha256": "83754b2c06d6edb995153a40b6947ae2891fa17725b2920a8f299e2d1bdf373c"
     },
     {
       "id": "skill-diagnosing-bugs",
@@ -659,7 +666,7 @@
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "87abef1a18fc762b2507dff75174bf309b97913b489478aa442feb332b5d7c54"
+      "sha256": "359ec5c2e53c412cd4321ac51dbde97c2920377e4578a1a41cb3277edcab32fe"
     },
     {
       "id": "skill-to-questionnaire",
@@ -673,7 +680,7 @@
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "2eaa46965e8d553ff2b696530ec57b416ae3d805e3de76a92527a23dea132fb5"
+      "sha256": "099690e17f419504a490259303be02341510335dc8f1d5e07b1e79ba635b6239"
     },
     {
       "id": "skill-worklog",
