@@ -617,7 +617,7 @@
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "bb40f3dbd4ff417d9bd89d6d1d668676c36d5cebc82ade926e424fabe9dcd6eb"
+      "sha256": "83754b2c06d6edb995153a40b6947ae2891fa17725b2920a8f299e2d1bdf373c"
     },
     {
       "id": "skill-diagnosing-bugs",
