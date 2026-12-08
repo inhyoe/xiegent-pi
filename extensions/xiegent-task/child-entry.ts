@@ -10,6 +10,7 @@ import { registerChildComm } from "./child-comm.ts";
 import { registerChildGuards } from "./child-guards.ts";
 import { registerCodegraphMcp, type RegisterCodegraphMcpOpts } from "./codegraph-mcp.ts";
 import { registerDocsMcp, type RegisterDocsMcpOpts } from "./docs-mcp.ts";
+import { registerSearchNudge } from "../shared/search-nudge.ts";
 import { registerNarration } from "./narration.ts";
 import { registerWebSearch } from "./web-search.ts";
 
@@ -28,4 +29,5 @@ export function registerTaskChild(pi: ExtensionAPI, opts?: TaskChildOpts): void 
 	registerChildGuards(pi, baseEnv); // bash/git first, format second, scope last: a call blocked by an earlier guard never takes a file lock
 	registerChildComm(pi, baseEnv, { Type }); // ask_lead/report_lead via the lead mailbox
 	registerWebSearch(pi, baseEnv, { Type }); // keenable_search; only roles whose tools: line lists it can call it
+	registerSearchNudge(pi, baseEnv); // second empty keyword search in a request points at csearch
 }

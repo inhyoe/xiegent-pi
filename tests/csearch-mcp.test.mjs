@@ -519,7 +519,7 @@ test("uv missing, uv non-zero exit, and session_shutdown cleanup do not throw an
 
 test("R3.3: explore, debugger, planner, and reviewer prompts keep frontmatter tools and carry semantic_search guidance", () => {
 	const expectedSemanticGuidance =
-		"For natural-language searches where identifiers or file names are unknown (bug symptoms, cross-language design-to-code mapping, or related multi-file lookup), call `semantic_search` once first before guessing keywords repeatedly; if it fails, is unavailable, or returns insufficient results, continue with `codegraph_explore`, `grep`, `find`, and `read`.";
+		"For questions about behavior or flow (where something is handled, how a value moves, what happens when X), even when you know an identifier, and for natural-language searches where identifiers or file names are unknown (bug symptoms, cross-language design-to-code mapping, or related multi-file lookup), call `semantic_search` once first before guessing keywords; use `grep` or `find` first only to locate a definition you can name, and switch to `semantic_search` after two keyword searches return nothing; if it fails, is unavailable, or returns insufficient results, continue with `codegraph_explore`, `grep`, `find`, and `read`.";
 
 	const expectedToolsLine = {
 		"explore.md": "tools: read, grep, find, ls",
