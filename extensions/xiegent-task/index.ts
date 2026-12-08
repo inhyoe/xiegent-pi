@@ -1481,7 +1481,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (!bound || !isDone(implTask.state)) return "session-restore-failed";
 			const error = await continueAgyTask(implTask, bound, prompt);
 			if (error) {
-				implTask.state.output = `${redactText(error)}\n\n${implTask.state.output}`;
+				implTask.state.output = `${redactText(error).split(/\r?\n/, 1)[0] ?? ""}\n\n${implTask.state.output}`;
 				return "session-restore-failed";
 			}
 			loop.implTokensSeen = 0;
