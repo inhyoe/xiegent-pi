@@ -68,6 +68,17 @@ export const AGY_DENIED_HEADING = "읽기 전용이라 거절된 동작";
 export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 줄이 PASS/FAIL이 아님";
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
+/**
+ * Appended to a read-only review run's prompt. Such a run cannot run commands (the read-only settings deny them), so a
+ * check that needs running would otherwise read as a FAIL: every agy reviewer FAIL from 2026-12-05 to 12-08 (4 of 12
+ * runs) was a denied command, not a defect, and in the auto-review loop that FAIL spends a fix round. The lead runs the
+ * checks itself (decision 2026-12-07, agy stays a reviewer candidate).
+ */
+export const AGY_REVIEW_NO_COMMANDS =
+	"This review run is read-only: you cannot run commands, tests, git or MCP tools, and the lead runs the checks itself. " +
+	"Judge every criterion you can by reading the files, citing path:line. Mark a criterion that needs a command as NOT RUN, " +
+	"not as failed, and use results the prompt already gives. Answer FAIL only for a defect you found in the code or the " +
+	"documents, with its path:line; with no such defect, answer PASS and list the NOT RUN checks.";
 const VERDICT_LINES: ReadonlySet<string> = new Set(["PASS", "**PASS**", "FAIL", "**FAIL**"]);
 /**
  * agent_response text a reviewer run may collect in all, in characters (UTF-16 code units, as the strings hold them).
@@ -639,9 +650,10 @@ function softDenyNotices(stderr: string | undefined): string[] {
 }
 
 /** The prompt agy receives: the category's system text, the task prompt, and the copied input names. */
-function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[], inlineReads = ""): string {
+function agyPromptText(spec: Pick<ChildSpec, "systemPrompt" | "prompt">, inputs: AgyInput[], inlineReads = "", readOnlyReview = false): string {
 	const parts = [spec.systemPrompt, spec.prompt, inlineReads];
 	if (inputs.length) parts.push(`Input files (copied into your working folder; read them there):\n${inputs.map((i) => `- ${i.name}`).join("\n")}`);
+	if (readOnlyReview) parts.push(AGY_REVIEW_NO_COMMANDS);
 	return parts.filter((p) => p && p.trim()).join("\n\n");
 }
 
@@ -903,7 +915,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		});
 		proc.stdin?.on("error", () => {});
 		try {
-			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads)));
+			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads, review)));
 		} catch { /* the close handler reports it */ }
 		if (signal?.aborted) onAbort();
 		const exitCode = await closed;
