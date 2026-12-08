@@ -26,3 +26,21 @@ jobs:
           node-version: 24
       - run: bash scripts/install-smoke.sh
         shell: bash
+      - name: get.ps1 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'get-ps1'
+          New-Item -ItemType Directory -Force "$tmp/bin", "$tmp/agent", "$tmp/home" | Out-Null
+          git clone --quiet $PWD.Path "$tmp/upstream"
+          git -C "$tmp/upstream" branch smoke
+          [IO.File]::WriteAllText("$tmp/bin/pi", "#!/usr/bin/env bash`nexit 0`n")
+          $env:PATH = "$tmp/bin;$env:PATH"
+          $env:USERPROFILE = "$tmp/home"
+          $env:PI_CODING_AGENT_DIR = "$tmp/agent"
+          $env:XIEGENT_SOURCE = "$tmp/upstream"
+          $env:XIEGENT_REF = 'smoke'
+          $env:XIEGENT_DIR = "$tmp/home/xiegent-pi"
+          & ./scripts/get.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$tmp/agent/models.json")) { throw 'get.ps1 did not finish the install' }

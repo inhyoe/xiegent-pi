@@ -5,20 +5,48 @@ pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획,
 ## 준비물
 
 - pi 또는 Pi-Bolt
-- Node.js 22.18 이상, git, GitHub CLI(`gh`)
-- Windows: Git Bash에서 실행합니다. 설정 파일을 심볼릭 링크로 걸기 때문에 개발자 모드(설정 > 시스템 > 개발자용)를 켜거나 Git Bash를 관리자 권한으로 엽니다.
+- Node.js 22.18 이상, git
+- Windows: Git for Windows(Git Bash 포함). 설정 파일을 심볼릭 링크로 걸기 때문에 개발자 모드(설정 > 시스템 > 개발자용)를 켜거나 PowerShell을 관리자 권한으로 엽니다.
 - 모델 구독 하나 이상. 아래 표의 공급자를 다 갖추지 않아도 됩니다('구독이 적을 때' 참고).
 
 ## 설치 (새 컴퓨터)
 
-1. 저장소를 받아 설치합니다.
-   ```bash
-   gh repo clone inhyoe/xiegent-pi ~/xiegent-pi && ~/xiegent-pi/install.sh
-   ```
-   Pi-Bolt를 쓰면 `PI=pi-bolt ~/xiegent-pi/install.sh`로 실행합니다.
-   개인 저장소(비공개)가 있으면 설치 전에 `gh repo clone <계정>/xiegent-private ~/.xiegent/memory`로 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다.
-2. 아래 표를 보고 가진 구독에 로그인합니다.
-3. pi에서 `/reload`를 실행한 뒤 `/skill:xiegent-setup`으로 설치 상태 진단과 첫 사용 안내를 받습니다.
+### 1. macOS·Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.sh | bash
+```
+
+### 2. Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.ps1 | iex
+```
+
+### 3. AI에게 맡기기
+
+쓰고 있는 AI 에이전트에게 아래 한 문장을 붙여 넣습니다.
+
+```text
+Install xiegent-pi by following https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/docs/install-for-agents.md
+```
+
+### 4. 업데이트
+
+같은 줄을 다시 실행합니다. 설치 폴더에 커밋하지 않은 변경이 있거나 fast-forward가 되지 않으면 아무것도 지우지 않고 이유를 알려 준 뒤 멈춥니다.
+
+위 명령은 `~/xiegent-pi`에 저장소를 받고(`pi`가 없고 Pi-Bolt만 있으면 `pi-bolt`를 자동으로 씁니다) `install.sh`를 실행합니다. 환경변수로 바꿀 수 있습니다(모두 선택).
+- `XIEGENT_DIR`: 설치 폴더(기본 `~/xiegent-pi`)
+- `XIEGENT_REF`: 받을 브랜치나 태그(기본 `main`)
+- `PI`: 쓸 실행 파일(기본은 `pi`, 없으면 `pi-bolt`)
+- `XIEGENT_PRIVATE_REPO`: 개인 저장소(비공개, `계정/저장소` 또는 URL). `~/.xiegent/memory`가 없을 때만 거기에 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다.
+
+macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/xiegent-private bash`처럼 `bash` 앞에, Windows는 `$env:XIEGENT_PRIVATE_REPO = '<계정>/xiegent-private'`를 먼저 실행해 넘깁니다.
+
+### 설치 뒤
+
+1. 아래 표를 보고 가진 구독에 로그인합니다.
+2. pi를 다시 시작하거나 `/reload`를 실행한 뒤 `/skill:xiegent-setup`으로 설치 상태 진단과 첫 사용 안내를 받습니다.
 
 | 공급자 | 쓰는 곳 | 준비 |
 |---|---|---|
@@ -106,7 +134,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 ## 업데이트
 
-`git -C ~/xiegent-pi pull`을 실행한 뒤, pi에서 `/reload`를 실행합니다.
+위 설치 절에서 사용한 OS별 한 줄 명령을 다시 실행한 뒤, pi에서 `/reload`를 실행합니다.
 
 ## 구조
 
