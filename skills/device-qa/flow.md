@@ -48,6 +48,7 @@ appId: <bundle id or applicationId>
 ```
 - Selectors: Flutter `Semantics(identifier: 'x')` is matched by `id: x`, in release builds too. Find them with `rg "identifier: '" lib`. Match anything else by text regex: `tapOn: ".*(저장|Save).*"`.
 - System dialogs and screens that may or may not appear: `runFlow: {when: {visible: "<regex>"}, commands: [...]}`, or `optional: true` on the step, so one surprise does not abort the rest of the session.
+- Screens whose hierarchy you have never seen (system sheets, camera, payment): mark the step `optional: true` with a coordinate fallback. Right after a step that needs the owner's hand, do not make a guessed selector a required step.
 - iOS: `hideKeyboard` often fails. Tap a non-input area (a section title) instead.
 - Android with a Korean keyboard: typed Latin letters turn into Hangul. Use digit-only test data.
 - Repo flows that start with `clearState: true` (often `common/launch.yaml`) are for disposable emulators. Copy their steps, never run them as-is on a real phone.

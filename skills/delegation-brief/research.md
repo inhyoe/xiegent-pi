@@ -47,3 +47,11 @@
 - Anthropic "How we built our multi-agent research system"(2025-06-13): "Each subagent needs an objective, an output format, guidance on the tools and sources to use, and clear task boundaries." 강제는 없다.
 - oh-my-openagent Sisyphus(커밋 3975913), gptme(커밋 496f22e): TASK / EXPECTED OUTCOME / REQUIRED TOOLS / MUST DO / MUST NOT DO / CONTEXT. 안내만 한다.
 - xing-shuyin/pi-web-ui `server/delegate-task.ts`(커밋 6c78ed0): 같은 6칸을 도구 인자로 받고, 비거나 짧으면 거절한다(리드가 원본 확인).
+
+## 2026-12 회고 보강 근거
+
+- `[실행 환경]` WSL 이식 문장: wsl-tar-crlf-recipe
+- 문서 역할 `[종료 조건]` 쓰기 방식: planner-timeout-no-file
+- `[시험]` 편집 원본 렌더 증거: drawio-as-svg-byproduct-and-overdelete
+- 점검 5번 목록·개수 고정 시험: dispatch-missed-group-list-test
+- 점검 11번 debugger·adb 분리: debugger-adb-blocked
