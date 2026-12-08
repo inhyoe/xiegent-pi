@@ -1222,7 +1222,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const recordFor = taskItem && !taskItem.state.worktree ? taskItem : undefined;
 		const prevEntries = recordFor?.leaseEntries;
 		let entries: { paths: string[]; branches: string[] } | undefined;
-		if (recordFor || (!taskItem && !target.worktree)) {
+		if (recordFor || !taskItem) {
 			entries = { paths: [...new Set([...(prevEntries?.paths ?? []), ...paths])], branches: [...new Set([...(prevEntries?.branches ?? []), ...(branch ? [branch] : [])])] };
 			if (recordFor) recordFor.leaseEntries = entries; else pendingLeaseEntries.add(entries);
 		}
@@ -3285,7 +3285,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// The model the conversation last ran on (a limit or error handover moves it off p.spec.model), so a resume continues
 		// there (quality-first spec, Requirement 2). Only a model of the child's own chain counts (on any account); a masked,
 		// odd or foreign state.model keeps the planned one.
-		const lastModel = (state ?? tasks.get(id)?.state)?.model;
+		const liveState = state ?? tasks.get(id)?.state;
+		const worktree = liveState?.worktree ?? p.base?.worktree;
+		const lastModel = liveState?.model;
 		const subs = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 		const norm = (r: string): string => accountGroupOf(r, subs) ?? r;
 		const lr = p.spec.limitRoute;
@@ -3312,7 +3314,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			...(files ? { files } : {}),
 			...(p.item.scope ? { scope: p.item.scope } : {}),
 			...(p.spec.mustRead?.length ? { mustRead: p.spec.mustRead } : {}),
-			...(p.base?.worktree ? { worktree: p.base.worktree } : {}),
+			...(worktree ? { worktree } : {}),
 			parentSessionId: parentSessionId ?? "",
 			createdAt: p.base?.createdAt ?? Date.now(),
 			usedAt: Date.now(),
@@ -3803,8 +3805,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		for (const it of items) {
 			const raw = typeof it.resume === "string" ? it.resume.trim() : "";
-			const base = raw && sessionStore ? sessionStore.get(qualifyKey(raw, parentSessionId)) : undefined;
-			if (base) assertFollowupScope(it.prompt, base.files, base.cwd);
+			const key = raw && sessionStore ? qualifyKey(raw, parentSessionId) : undefined;
+			const base = key ? sessionStore?.get(key) : undefined;
+			const rawWt = tasks.list().find((t) => t.state.resumeKey === key && t.state.worktree)?.state.worktree ?? base?.worktree;
+			const wt = rawWt && typeof rawWt.repoRoot === "string" && typeof rawWt.path === "string" ? rawWt : undefined;
+			if (base) assertFollowupScope(wt ? remapText(it.prompt, wt) : it.prompt, wt ? remapPaths(base.files, wt) ?? base.files : base.files, base.cwd);
 		}
 		const tooBig = splitGuardViolations(items, config.splitGuard);
 		if (tooBig.length) {

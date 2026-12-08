@@ -238,6 +238,12 @@ const BASE_CONFIG = { agents: { backend: { model: "p/m" }, devops: { model: "p/m
 const spawnLog = path.join(tmp, "spawns.log");
 process.env.XG_SPAWN_LOG = spawnLog;
 const spawns = () => (fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : []);
+// The fake child writes its spawn line once node is up, later than state "running" (child-run.ts sets it before the spawn).
+// Wait for the lines of the children just started, so a later `before` count cannot pick one up late.
+async function untilSpawns(n) {
+	for (let i = 0; i < 200 && spawns().length < n; i++) await new Promise((r) => setTimeout(r, 25));
+	assert.ok(spawns().length >= n, `expected ${n} spawn lines, got ${spawns().length}`);
+}
 const child = path.join(tmp, "fake-pi.mjs");
 fs.writeFileSync(
 	child,
@@ -379,9 +385,11 @@ test("R7-1: a resume item whose prompt is only 이어서 해 is refused and rest
 });
 
 async function runningDevops(t) {
+	const pre = spawns().length;
 	process.env.XG_FAKE_HANG = "1";
 	try {
 		const res = await t.run({ description: "도는 작업", prompt: filledPrompt("devops"), subagent_type: "devops", single_reason: reason });
+		await untilSpawns(pre + 1);
 		return res.details.children[0];
 	} finally {
 		delete process.env.XG_FAKE_HANG;
@@ -451,6 +459,7 @@ test("R7-3: a field-less answer to a pending question is delivered as that answe
 });
 
 async function plantedLoop(t) {
+	const pre = spawns().length;
 	process.env.XG_FAKE_HANG = "1";
 	let res;
 	try {
@@ -460,6 +469,7 @@ async function plantedLoop(t) {
 				{ description: "리뷰 작업", prompt: filledPrompt("reviewer"), subagent_type: "reviewer" },
 			],
 		});
+		await untilSpawns(pre + 2);
 	} finally {
 		delete process.env.XG_FAKE_HANG;
 	}
@@ -573,6 +583,11 @@ test("brief budget: over 15 minutes in [예산] is refused with the fix, up to 1
 	for (const v of ["14분", "6분, grep 25회", "14분, read+grep 40회", "\n14분, read+grep 40회.", "read 40회"]) assert.deepEqual(briefGuardViolations(one(withField("devops", "예산", v))), [], v);
 });
 
+test("brief budget: only the first N분 of the field is the budget; a later reference number is not judged", () => {
+	for (const v of ["\n14분, read+grep 40회. (자동 리뷰 상한 45분)", "14분. 시험 2분×3+구현 8분, 자동 리뷰 상한 45분 이내", "시험 2분×3, 총 20분"]) assert.deepEqual(briefGuardViolations(one(withField("devops", "예산", v))), [], v);
+	assert.equal(briefGuardViolations(one(withField("devops", "예산", "30분 (참고 5분)"))).length, 1);
+});
+
 test("brief budget: minutes outside the [예산] field are ignored; list-prefixed labels judge the same", () => {
 	assert.deepEqual(briefGuardViolations(one(withField("devops", "목적", "시간 합 30분 넘으면 나눈다"))), []);
 	assert.equal(briefGuardViolations(one("- [목적] 내용\n- [확인된 사실] 내용\n- [범위] 내용\n## [예산] 30분\n- [종료 조건] 내용\n- [출력 계약] 내용")).length, 1);
@@ -616,13 +631,22 @@ const outside = (scope, files = FILES, cwd = CWD, platform) => followupScopeViol
 test("follow-up scope: files and a trailing-slash folder pass; a file outside is named", () => {
 	assert.deepEqual(outside("extensions/a.ts 와 tests/x.test.mjs"), []);
 	assert.deepEqual(outside("extensions/a.ts, extensions/b.ts"), ["extensions/b.ts"]);
-	assert.deepEqual(outside("tests.mjs"), ["tests.mjs"], "a folder entry does not allow a sibling sharing its prefix");
+	assert.deepEqual(outside("./tests.mjs"), ["./tests.mjs"], "a folder entry does not allow a sibling sharing its prefix");
 });
 
 test("follow-up scope: ./, backslash and absolute paths normalize to the same path", () => {
 	assert.deepEqual(outside("./extensions/a.ts extensions\\a.ts tests\\x.test.mjs"), []);
 	assert.deepEqual(outside(`${CWD}/extensions/a.ts`), []);
 	assert.deepEqual(outside("./extensions/b.ts"), ["./extensions/b.ts"]);
+});
+
+test("follow-up scope: a negated or read-only sentence is not judged, a bare file name is not a path", () => {
+	assert.deepEqual(outside("extensions/b.ts는 건드리지 않는다."), []);
+	assert.deepEqual(outside("extensions/a.ts를 고친다. extensions/b.ts는 읽기만 한다."), []);
+	assert.deepEqual(outside("extensions/b.ts 말고 extensions/a.ts\nother/c.ts 제외"), []);
+	assert.deepEqual(outside("extensions/b.ts를 고친다"), ["extensions/b.ts"]);
+	assert.deepEqual(outside("extensions/a.ts는 건드리지 않는다. extensions/b.ts를 고친다."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("index.ts만 바꾼다"), []);
 });
 
 test("follow-up scope: case is ignored only on win32", () => {
@@ -637,7 +661,7 @@ test("follow-up scope: backtick commands, URLs, fences, other fields and non-pat
 });
 
 test("follow-up scope: a word with an extension outside the files is refused, and [고칠 범위] is checked too", () => {
-	assert.deepEqual(outside("replycheck.ts의 R2 구간"), ["replycheck.ts"]);
+	assert.deepEqual(outside("src/replycheck.ts의 R2 구간"), ["src/replycheck.ts"]);
 	assert.deepEqual(followupScopeViolations(scopeBrief("other/b.ts", "고칠 범위"), FILES, CWD), ["other/b.ts"]);
 });
 
@@ -649,6 +673,7 @@ test("follow-up scope: no files or no [범위] passes", () => {
 
 test("follow-up scope: task_send names the outside path and says to send a new task; the inside path passes", async () => {
 	const t = await bgInstance();
+	const pre = spawns().length;
 	process.env.XG_FAKE_HANG = "1";
 	let state;
 	try {
@@ -656,6 +681,7 @@ test("follow-up scope: task_send names the outside path and says to send a new t
 		state = res.details.children[0];
 		for (let i = 0; i < 100 && state.status !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
 		assert.equal(state.status, "running");
+		await untilSpawns(pre + 1);
 	} finally {
 		delete process.env.XG_FAKE_HANG;
 	}
@@ -759,4 +785,29 @@ test("follow-up scope: a worktree task takes the shared-tree path of its own fil
 	} finally {
 		await t.cancel(state.id);
 	}
+});
+
+test("follow-up scope: resuming a worktree task takes the shared-tree path of its own file, and refuses another", async () => {
+	const root = path.join(tmpDir("xg-brief-wt-resume-"), "repo").replace(/\\/g, "/");
+	fs.mkdirSync(path.join(root, "extensions"), { recursive: true });
+	fs.writeFileSync(path.join(root, "extensions", "a.ts"), "export const a = 1;\n");
+	const g = (...a) => execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...a], { cwd: root, stdio: "pipe", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+	g("init", "-q", "-b", "main");
+	g("add", ".");
+	g("commit", "-q", "-m", "base");
+	const t = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
+	const res = await t.run({ description: "워크트리 작업", prompt: filledPrompt("backend"), subagent_type: "devops", files: [`${root}/extensions/a.ts`], worktree: true, single_reason: reason });
+	const state = res.details.children[0];
+	await waitFor(state, "completed");
+	const again = (scope) => t.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, subagent_type: "devops", single_reason: reason });
+	await assert.rejects(again(`${root}/extensions/b.ts`), /새 task로 보내라/);
+	const ok = await again(`${root}/extensions/a.ts`);
+	assert.equal(ok.details.children.length, 1);
+	await waitFor(ok.details.children[0], "completed");
+	// A new extension instance has no task list: the worktree must come from the stored record.
+	const t2 = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
+	const cross = (scope) => t2.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, cwd: state.cwd, subagent_type: "devops", single_reason: reason });
+	await assert.rejects(cross(`${root}/extensions/b.ts`), /새 task로 보내라/);
+	const ok2 = await cross(`${root}/extensions/a.ts`);
+	await waitFor(ok2.details.children[0], "completed");
 });

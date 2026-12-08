@@ -139,7 +139,8 @@ const BRIEF_ADB_RE = /(?:^|[^\w.-])adb(?:\.exe)?(?:\s+(?:-[de]|-[stHP]\s+\S+))*\
 function briefContentProblems(prompt: string, role: string | undefined): string[] {
 	const problems: string[] = [];
 	const budget = (briefFieldBodies(prompt).get("예산") ?? []).join("\n");
-	const over = [...budget.matchAll(/(\d+(?:\.\d+)?)\s*분/g)].map((m) => Number(m[1])).find((n) => n > BRIEF_BUDGET_MAX_MINUTES);
+	const firstMinutes = budget.match(/(\d+(?:\.\d+)?)\s*분/);
+	const over = firstMinutes && Number(firstMinutes[1]) > BRIEF_BUDGET_MAX_MINUTES ? Number(firstMinutes[1]) : undefined;
 	if (over !== undefined) problems.push(`[예산] ${over}분은 상한 ${BRIEF_BUDGET_MAX_MINUTES}분을 넘는다. 하네스 상한 20분의 70%인 14분 이하로 적고 일을 단계별 task로 나눠라`);
 	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("문서 역할 지시문에 재탐색 문구('grep -n으로 새로 확인', '직접 찾아', '다시 찾아')가 있다. [확인된 사실]에 path:line을 적고 그 문구를 지워라");
 	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger는 adb를 못 돌린다. 실기 읽기는 qa task로 나눠라");
@@ -157,11 +158,13 @@ export function briefFollowupMissing(prompt: string): string[] {
 	if (!fixMissing.length || !followMissing.length) return [];
 	return [...fixMissing, ...followMissing];
 }
+const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
 /**
  * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [범위]/[고칠 범위] outside them
- * must go to a new task. Only extension-bearing ASCII tokens outside backticks and URLs count as paths; a `files` entry ending in
- * / or \ allows its folder. No files means nothing to check. Returns the paths outside.
- * shortcut: a word like `node.js` in the scope field reads as a path; upgrade if that gets refused in practice.
+ * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
+ * or exclude (SCOPE_NEGATION_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * Returns the paths outside.
+ * shortcut: a bare file name (`index.ts`) is never judged, and a sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
  */
 export function followupScopeViolations(prompt: string, files: readonly string[] | undefined, cwd: string, platform: string = process.platform): string[] {
 	if (!files?.length) return [];
@@ -178,11 +181,14 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 			if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) { fenced = !fenced; continue; }
 			if (fenced) continue;
 			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
-			for (const m of text.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
-				const tok = m[0].replace(/\.+$/, "");
-				if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok)) continue;
-				const n = norm(tok);
-				if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
+			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
+				if (SCOPE_NEGATION_RE.test(sentence)) continue;
+				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
+					const tok = m[0].replace(/\.+$/, "");
+					if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) || !/[\\/]/.test(tok)) continue;
+					const n = norm(tok);
+					if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
+				}
 			}
 		}
 	}
