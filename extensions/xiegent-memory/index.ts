@@ -51,7 +51,7 @@ import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-
 import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
 import { createIngester, type Ingester } from "./ingest.ts";
 import { buildIngestPrompt, parseIngestProposals, runIngest } from "./ingest-run.ts";
-import { createTidier, type TidyConfig, type Tidier } from "./tidy.ts";
+import { createTidier, type TidyCapGoal, type TidyConfig, type Tidier } from "./tidy.ts";
 import { parseTidyProposals, runTidyModel } from "./tidy-run.ts";
 import {
 	clearColabProposals,
@@ -212,6 +212,8 @@ const WIKI_LOG = "wiki-log.jsonl"; // same directory as reflection-log.jsonl, ne
 /** Reflection and tidy model when xiegent-memory.json names none: the cheap tier (C3) of the role mapping, as config/xiegent-memory.json ships. */
 const DEFAULT_REFLECTION_MODEL = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 const LAST_TIDY_FILE = "xiegent-memory.last-tidy"; // inside <home>/.git, next to the lock file
+/** Shortest gap between two cap-triggered tidies started by Reflection (the scheduled tidy keeps its own cooldown). */
+const REFLECT_CAP_TIDY_GAP_MS = 3_600_000;
 /** One line per tidy run for the tidy log. Never throws. */
 function appendLogLine(file: string, line: string): void {
 	try {
@@ -542,6 +544,22 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	// spans, not just their child-model calls. Each runner exposes that span as
 	// running/whenIdle; every entry point below serializes against the other.
 	const reflectionLogFile = path.join(path.dirname(home), REFLECTION_LOG);
+	// A Reflection batch over the rules cap tidies that scope once after Reflection
+	// (runForCap skips the cooldown, like the memory tool's path), at most once an hour.
+	let reflectCapGoal: TidyCapGoal | undefined;
+	let reflectCapTidyAt = 0;
+	const runTidyAfterReflection = () => {
+		if (!tidier || tidier.running) return; // a pending cap goal waits for the next Reflection
+		const goal = reflectCapGoal;
+		reflectCapGoal = undefined;
+		const nowMs = Date.now();
+		if (goal && nowMs - reflectCapTidyAt >= REFLECT_CAP_TIDY_GAP_MS) {
+			reflectCapTidyAt = nowMs;
+			void tidier.runForCap(goal);
+			return;
+		}
+		void tidier.maybeRun("reflection");
+	};
 	const reflector = createReflector(
 		{
 			buildPrompt: buildReflectionPrompt,
@@ -555,16 +573,32 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			listNotes: () => (["global", "project"] as Scope[]).flatMap((scope) => listNotes(home, scope, cwdNow()).map((n) => ({ scope, name: n.name, description: n.description }))),
 			relPath: (scope, target) => relPath(scope, target, cwdNow()),
 			hashes: (rels) => fileHashes(home, rels),
-			applyBatch: (items, expect, message) =>
-				recordBatch("reflection", changeFile, home, readHead, () =>
-					autoApplyBatch(
-						home,
-						items.map((p) => ({ scope: p.scope, target: p.target, action: p.action, text: p.text, old: p.old, cwd: cwdNow() })),
-						// Background write: a busier store (multi-process contention) may need
-						// longer than the default lock wait.
-						{ expect, message, lockWaitMs: 30_000, onDowngrade: (n) => notifyLine?.(consentNotify(n)) },
-					),
-				),
+			applyBatch: async (items, expect, message) => {
+				try {
+					return await recordBatch("reflection", changeFile, home, readHead, () =>
+						autoApplyBatch(
+							home,
+							items.map((p) => ({ scope: p.scope, target: p.target, action: p.action, text: p.text, old: p.old, cwd: cwdNow() })),
+							// Background write: a busier store (multi-process contention) may need
+							// longer than the default lock wait.
+							{ expect, message, lockWaitMs: 30_000, onDowngrade: (n) => notifyLine?.(consentNotify(n)) },
+						),
+					);
+				} catch (e: unknown) {
+					// The rejected proposals are not retried: the next Reflection proposes them again from the conversation.
+					if (CAP_ERROR.test((e as Error).message ?? String(e))) {
+						try {
+							for (const scope of new Set(items.filter((p) => p.target.startsWith("rules:")).map((p) => p.scope))) {
+								const chars = rulesChars(home, scope, cwdNow());
+								if (!reflectCapGoal || chars > reflectCapGoal.chars) reflectCapGoal = { scope, chars };
+							}
+						} catch {
+							/* the cap goal is best-effort; the original error still reaches the log */
+						}
+					}
+					throw e;
+				}
+			},
 			appendLog: (line) => appendLogLine(reflectionLogFile, line),
 			diagnosticLogFile: path.join(path.dirname(home), REFLECTION_DIAGNOSTIC_LOG),
 			notify: (line) => {
@@ -576,12 +610,12 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				// maybeRun is gated and silent when a tidy run is in progress.
 				if (!tidier || tidier.running) return;
 				if (!reflector.running) {
-					void tidier.maybeRun("reflection");
+					runTidyAfterReflection();
 					return;
 				}
 				void (async () => {
 					while (reflector.running) await reflector.whenIdle();
-					void tidier?.maybeRun("reflection");
+					runTidyAfterReflection();
 				})();
 			},
 			home,
