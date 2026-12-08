@@ -39,6 +39,13 @@
       "reason": "ensure shell scripts use LF on Windows"
     },
     {
+      "id": "shared-search-nudge",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/search-nudge.ts",
+      "reason": "pi tool_result hook that suggests csearch after two empty keyword searches; agy has no tool_result rewrite"
+    },
+    {
       "id": "workflow-install",
       "kind": "platform-only",
       "platform": "pi",
