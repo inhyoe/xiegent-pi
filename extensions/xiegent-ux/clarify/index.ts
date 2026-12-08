@@ -151,21 +151,21 @@ export function clarifyInstructions(
 	const factualSkip = ` 해석 하나뿐인 사실 질문(읽기·탐색만, 파일 변경·다단계 작업·제품/설계 결정 아님)은 판정 블록·${hasTool ? "이 제출" : "이 판정 줄"}을 생략.`;
 	const firstAction =
 		(hasTool
-			? "첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 내고 텍스트 첫 줄에도 쓴다. 그전 edit·write·변경 bash·parallel_plan·ask_user·구현 task는 gate가 차단."
-			: "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄.") +
+			? "첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 내고 텍스트 첫 줄에도 쓴다. 질문형 제안이면 첫 줄은 답, 판정은 아래. 그전 변경·parallel_plan·ask_user·구현 task는 gate가 차단."
+			: "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄. 질문형 제안이면 첫 줄은 답, 판정은 아래.") +
 		(factual ? factualSkip : "");
 	return [
 		firstAction,
 		"저장소·문맥 먼저 읽고 직접 판정: 5축 목표/범위·비목표/입출력 예시/제약·금지/검증 = Clear 2/Partial 1/Missing 0, N/10(예=10/10만).",
 		...(factual ? [] : ["답 첫머리는 항상 판정 블록."]),
-		"할 일: 번호별 무엇→끝 기준, 안 할 것 / 부족한 것: Clear 아닌 축마다 요청 근거 한 줄(정의 금지) / 스스로 채운 것: 저장소·문맥에서 찾은 것(추정 표시) / 경계선: 답 갈리면 작업 갈림 / 질문: 라운드 2~4개.",
-		"전부 Clear면 질문 없이 같은 턴 진행, 판정(명확한가: 예 - 10/10)+할 일.",
-		"ask_user questions 배열로 라운드당 경계선 2~4개. 권장안 먼저·제목 끝 ' (추천)'·이유는 설명, 마지막은 기본값을 설명에 적은 '스킵', 주관식 허용. 저장소가 답할 것·근거 없는 선택지 금지.",
-		"경계선 재계산, 비면 진행(직전 답이면 이어감).",
-		"목표 없는 수단이면 focus-lens.",
-		`크기 quick(요청 자체가 명세, 채팅으로 끝)/small(합의 한 줄 요약)/project(설계 문서 ${designDir}/YYYY-MM-DD-<slug>-design.md: 요구사항마다 Requirement + SHALL + Scenario(WHEN/THEN)). Q/A는 '## Clarifications'에 '- Q: … → A: …'.`,
-		"HARD-GATE: 승인 전 제품 코드·스캐폴딩·의존성 설치 금지, 읽기·탐색만.",
-		"builder-check: Answered=요구 충족 / Minor=사소한 차이(그냥 진행) / Theirs=내 판단 밖(이것만 다시 질문). 스킵이면 기본값을 한 줄 고지하고 진행.",
+		"할 일: 번호별 무엇→끝 기준, 안 할 것; 부족한 것: Clear 아닌 축별 근거; 스스로 채운 것: 사실·추천안(추정 표시·Partial); 경계선: 번복 어려운 갈림; 질문: 경계선만.",
+		"전부 Clear면 명확한가: 예 - 10/10. 경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'.",
+		"ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드. 권장안 먼저·제목 끝 ' (추천)'·이유는 설명, 마지막은 기본값을 설명에 적은 '스킵', 주관식 허용.",
+		"경계선 재계산, 비면 진행(직전 답이면 이어감). 2라운드 뒤 남은 경계선은 추천안 채택으로 닫고 진행·보고.",
+		"목표 없는 수단→focus-lens.",
+		`quick(요청 자체가 명세, 채팅으로 끝)/small(합의 한 줄 요약)/project(설계: ${designDir}/YYYY-MM-DD-<slug>-design.md). ## Clarifications: - Q: …`,
+		"project만 HARD-GATE: 승인 전 제품 코드 금지.",
+		"builder-check: Answered=요구 충족 / Minor=사소한 차이(그냥 진행) / Theirs=내 판단 밖·되돌리기 어려운 결정(라운드 남으면 질문, 아니면 결정 요청에 남김). 스킵이면 기본값을 한 줄 고지하고 진행.",
 	].join("\n");
 }
 

@@ -25,10 +25,12 @@ const REQUIRED_LINES = [
 	"부족한 것:",
 	"스스로 채운 것:",
 	"경계선:",
-	"질문: 라운드 2~4개",
-	"전부 Clear면 질문 없이 같은 턴 진행",
+	"질문: 경계선만",
+	"경계선: 번복 어려운 갈림",
+	"전부 Clear면 명확한가: 예 - 10/10",
+	"경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'",
 	"명확한가: 예 - 10/10",
-	"ask_user questions 배열로 라운드당 경계선 2~4개",
+	"ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드",
 	"권장안 먼저",
 	"제목 끝 ' (추천)'",
 	"이유는 설명",
@@ -37,7 +39,6 @@ const REQUIRED_LINES = [
 	"경계선 재계산",
 	"비면 진행(직전 답이면 이어감)",
 	"focus-lens",
-	"요구사항마다 Requirement + SHALL + Scenario(WHEN/THEN)",
 	"quick(요청 자체가 명세, 채팅으로 끝)",
 	"small(합의 한 줄 요약)",
 	"## Clarifications",
@@ -46,7 +47,7 @@ const REQUIRED_LINES = [
 	"builder-check",
 	"Answered=요구 충족",
 	"Minor=사소한 차이(그냥 진행)",
-	"Theirs=내 판단 밖(이것만 다시 질문)",
+	"Theirs=내 판단 밖·되돌리기 어려운 결정(라운드 남으면 질문, 아니면 결정 요청에 남김)",
 	"추정 표시",
 	"기본값을 한 줄 고지하고 진행",
 ];
@@ -91,9 +92,9 @@ const INJECTED_BRANCH_TOOL =
 	" 해석 하나뿐인 사실 질문(읽기·탐색만, 파일 변경·다단계 작업·제품/설계 결정 아님)은 판정 블록·이 제출을 생략.";
 const COMMAND_BRANCH = "답 첫머리는 항상 판정 블록.";
 const TOOL_FIRST =
-	"첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 내고 텍스트 첫 줄에도 쓴다. 그전 edit·write·변경 bash·parallel_plan·ask_user·구현 task는 gate가 차단.";
+	"첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 내고 텍스트 첫 줄에도 쓴다. 질문형 제안이면 첫 줄은 답, 판정은 아래. 그전 변경·parallel_plan·ask_user·구현 task는 gate가 차단.";
 const TOOL_FIRST_INJECTED = `${TOOL_FIRST}${INJECTED_BRANCH_TOOL}`;
-const TEXT_FIRST = "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄.";
+const TEXT_FIRST = "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄. 질문형 제안이면 첫 줄은 답, 판정은 아래.";
 const TEXT_FIRST_INJECTED = `${TEXT_FIRST}${INJECTED_BRANCH}`;
 
 // 압축 전(HEAD ded3aa5) 바이트. 이 60%를 넘으면 주입 텍스트가 다시 비대해진 것이다.
@@ -192,7 +193,8 @@ test("every variant carries the required literals", () => {
 		"focus-lens",
 		"docs/specs/",
 		"## Clarifications",
-		"HARD-GATE",
+		"project만 HARD-GATE: 승인 전 제품 코드 금지",
+		"2라운드 뒤 남은 경계선은 추천안 채택으로 닫고 진행·보고",
 		"Answered",
 		"Minor",
 		"Theirs",
@@ -212,8 +214,8 @@ test("every variant carries the required literals", () => {
 	}
 });
 
-// 질문 규칙: ask_user의 questions 배열로 라운드당 경계선 2~4개. 구 '턴당 1개' 규칙은 폐지.
-const ASK_USER_LINE = "ask_user questions 배열로 라운드당 경계선 2~4개";
+// 질문 규칙: 라운드당 경계선 1~4개, 최대 2라운드. 구 '턴당 1개' 규칙은 폐지.
+const ASK_USER_LINE = "ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드";
 const ALL_CLEAR_PREFIX = "전부 Clear면";
 
 test("the ask_user questions rule follows the all-Clear line for default and custom designDir", () => {
@@ -248,10 +250,10 @@ test("a custom designDir flows into the design doc path", () => {
 // B3 계약: 바뀐 문구 다섯 개가 글자 그대로 들어가고, 뺀 문구는 들어가지 않는다.
 const B3_CHANGED_LINES = [
 	"저장소·문맥 먼저 읽고 직접 판정: 5축 목표/범위·비목표/입출력 예시/제약·금지/검증 = Clear 2/Partial 1/Missing 0, N/10(예=10/10만).",
-	"할 일: 번호별 무엇→끝 기준, 안 할 것 / 부족한 것: Clear 아닌 축마다 요청 근거 한 줄(정의 금지) / 스스로 채운 것: 저장소·문맥에서 찾은 것(추정 표시) / 경계선: 답 갈리면 작업 갈림 / 질문: 라운드 2~4개.",
-	"전부 Clear면 질문 없이 같은 턴 진행, 판정(명확한가: 예 - 10/10)+할 일.",
-	"ask_user questions 배열로 라운드당 경계선 2~4개. 권장안 먼저·제목 끝 ' (추천)'·이유는 설명, 마지막은 기본값을 설명에 적은 '스킵', 주관식 허용. 저장소가 답할 것·근거 없는 선택지 금지.",
-	"builder-check: Answered=요구 충족 / Minor=사소한 차이(그냥 진행) / Theirs=내 판단 밖(이것만 다시 질문). 스킵이면 기본값을 한 줄 고지하고 진행.",
+	"할 일: 번호별 무엇→끝 기준, 안 할 것; 부족한 것: Clear 아닌 축별 근거; 스스로 채운 것: 사실·추천안(추정 표시·Partial); 경계선: 번복 어려운 갈림; 질문: 경계선만.",
+	"전부 Clear면 명확한가: 예 - 10/10. 경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'.",
+	"ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드. 권장안 먼저·제목 끝 ' (추천)'·이유는 설명, 마지막은 기본값을 설명에 적은 '스킵', 주관식 허용.",
+	"builder-check: Answered=요구 충족 / Minor=사소한 차이(그냥 진행) / Theirs=내 판단 밖·되돌리기 어려운 결정(라운드 남으면 질문, 아니면 결정 요청에 남김). 스킵이면 기본값을 한 줄 고지하고 진행.",
 ];
 const B3_REMOVED_LINES = ["(정규식 아님)", "(넘으면 다음)", "ask_user 없으면 채팅", "추정 표시, 스킵"];
 
@@ -275,6 +277,24 @@ test("B3-1: every variant carries the five changed lines verbatim and drops the 
 	assert.equal(instructionText(clarifyInstructions("docs/specs", { mode: "injected", verdictTool: false })).split("\n")[0], TEXT_FIRST_INJECTED);
 });
 
+test("SKILL.md: asks only on hard-to-reverse boundaries, 1~4 per round, at most 2 rounds", () => {
+	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	for (const literal of [
+		"경계선이 하나도 없으면 '아니오 - N/10'이어도 질문 없이 같은 턴에 추천안으로 진행하고",
+		"라운드는 최대 2번이다.",
+		"조사 범위만 달라지면 추천한 해석을 (추정)으로 적고 조사한다.",
+		"입출력 예시 축에 경계선이 있을 때만",
+		"**라운드에 1~4개만.**",
+		"project 규모(설계 문서가 필요한 일)에만 적용한다",
+		"quick·small은 승인 없이 진행한다.",
+		"되돌리기 어려운 경계선이 있는데 질문 없이 진행",
+	]) {
+		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
+	}
+	assert.ok(!skill.includes("라운드 수에 상한은 없다"), "the unlimited-rounds wording must be gone");
+	assert.ok(!skill.includes("경계선 2~4개"), "the old 2~4 wording must be gone");
+});
+
 // B4: 스킬 문서는 할 일 목록과 점수·판정 일치 규칙을 담고, 전부 Clear 블록은 여기서만 정의된다.
 const SKILL_PATH = path.join(HERE, "..", "skills", "clarify", "SKILL.md");
 const USAGE_PATH = path.join(HERE, "..", "skills", "clarify", "usage.md");
@@ -288,16 +308,41 @@ function firstFencedBlock(markdown) {
 	return lines.slice(start + 1, end < 0 ? undefined : end);
 }
 
+test("F1: after two rounds the leftover boundaries close on recommendations, in injection and SKILL.md", () => {
+	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	for (const mode of ["injected", "command"]) {
+		assert.ok(instructionText(clarifyInstructions("docs/specs", { mode })).includes("2라운드 뒤 남은 경계선은 추천안 채택으로 닫고 진행·보고"));
+	}
+	assert.ok(skill.includes("남은 경계선은 추천안을 채택해 보고에 적고 3단계로 넘어간다"));
+	assert.ok(!instructionText(clarifyInstructions("docs/specs")).includes("2회 뒤 잔여"));
+});
+
+test("F2: Theirs is limited to hard-to-reverse decisions and the round cap, in injection and SKILL.md", () => {
+	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	assert.ok(instructionText(clarifyInstructions("docs/specs")).includes("Theirs=내 판단 밖·되돌리기 어려운 결정(라운드 남으면 질문, 아니면 결정 요청에 남김)"));
+	assert.ok(skill.includes("되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 2라운드를 쎨으면 보고의 결정 요청에 남기고 진행한다."));
+	assert.ok(!skill.includes("**이것만** 다시 질문한다"));
+});
+
+test("F3: a question-form proposal answers first and the verdict line follows, tool and text variants", () => {
+	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	for (const verdictTool of [true, false]) {
+		const first = instructionText(clarifyInstructions("docs/specs", { mode: "injected", verdictTool })).split("\n")[0];
+		assert.ok(first.includes("질문형 제안이면 첫 줄은 답, 판정은 아래."), `verdictTool=${verdictTool}: ${first}`);
+	}
+	assert.ok(skill.includes("질문형 제안이면 보이는 첫 줄은 답이고 판정 줄은 그 아래에 쓴다(`clarify_verdict` 선제출은 그대로)"));
+});
+
 test("B4-1: SKILL.md carries the score rule, the 할 일 line, and the all-Clear block", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
 	for (const literal of [
 		"판정과 점수는 맞아야 한다. 예는 10/10만, 아니오는 0~9/10이다. 게이트는 점수가 없거나 어긋난 판정 줄을 받지 않는다.",
 		"'할 일'은 판정 줄 바로 다음에 번호 목록으로 쓴다. 번호마다 무엇을 하는지와 끝났다고 아는 방법을 한 줄로 쓰고, 요청 문구를 복사하지 않으며, 저장소·문맥으로 채운 부분은 (추정)으로 표시한다. 바로 아래에 '안 할 것:' 한 줄을 쓴다. 사용자는 번호를 짚어 해석을 바로잡는다. 게이트는 이 목록을 검사하지 않는다.",
-		"다 채워졌으면 `명확한가: 예 - 10/10`, `할 일:` 목록, `질문: 없음 - 바로 진행` 세 가지를 쓰고 수행한다.",
+		"다 채워졌으면 `명확한가: 예 - 10/10`, `할 일:` 목록, `질문: 없음 - 추천안으로 진행` 세 가지를 쓰고 수행한다.",
 	]) {
 		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
 	}
-	assert.ok(!skill.includes("`질문: 없음 - 바로 진행`으로 끝내고"), "the old all-Clear wording must be gone");
+	assert.ok(!skill.includes("질문: 없음 - 바로 진행"), "the old all-Clear wording must be gone");
 	const block = firstFencedBlock(skill);
 	assert.ok(block.length > 1, `SKILL.md must show the verdict block example: ${JSON.stringify(block)}`);
 	assert.equal(block[0], "명확한가: 아니오 - 7/10", `the example must start with the verdict line: ${JSON.stringify(block)}`);

@@ -108,7 +108,7 @@ test("empty args notify once and send nothing", async () => {
 });
 
 // /clarify는 점수에 관계없이 에이전트에 위임해 명확해질 때까지 이어간다.
-// 새 지시문 기준: 마커, 판정 블록, 라운드당 경계선 2~4개, ask_user questions, designDir 경로.
+// 새 지시문 기준: 마커, 판정 블록, 라운드당 경계선 1~4개, ask_user, designDir 경로.
 const REQUIRED_SNIPPETS = [
 	"[xiegent-clarify]",
 	"명확해질 때까지",
@@ -116,14 +116,14 @@ const REQUIRED_SNIPPETS = [
 	"명확한가: 예/아니오 - N/10",
 	"부족한 것:",
 	"스스로 채운 것:",
-	"라운드당 경계선 2~4개",
+	"라운드당 1~4개",
 	"ask_user",
 	"questions",
 	"설계 문서 위치: docs/specs/YYYY-MM-DD-<slug>-design.md",
 	"## Clarifications",
 	"스킵",
 ];
-// 구 지시문의 '턴당 1개' 규칙은 폐지됐다: 라운드당 2~4개를 묻는다.
+// 구 지시문의 '턴당 1개' 규칙은 폐지됐다: 경계선만 라운드당 1~4개를 묻는다.
 const REMOVED_SNIPPETS = ["한 번에 질문 하나", "ONE question per turn", "exactly ONE question"];
 
 test("any non-empty request delegates exactly once with the full protocol", async () => {
@@ -151,10 +151,10 @@ test("any non-empty request delegates exactly once with the full protocol", asyn
 	}
 });
 
-// 새 지시문의 질문 규칙: ask_user의 questions 배열로 라운드당 경계선 2~4개.
+// 경계선 하나면 question, 둘 이상이면 questions 배열을 쓴다.
 // 권장안·스킵·주관식 허용이 같은 블록에 들어간다.
-const ASK_USER_BLOCK = "ask_user questions 배열로 라운드당 경계선 2~4개";
-const ALL_CLEAR_BLOCK = "전부 Clear면 질문 없이 같은 턴 진행";
+const ASK_USER_BLOCK = "ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드";
+const ALL_CLEAR_BLOCK = "경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'";
 
 test("the delegation embeds the ask_user questions rule after the all-Clear block", async () => {
 	const { clarifyExtension } = indexModule;

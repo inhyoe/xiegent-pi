@@ -52,3 +52,9 @@
 - 출처: spec-kit clarify https://github.com/github/spec-kit/blob/6c62e10d5ab1d676c557eb2d0cee86be52c893d2/templates/commands/clarify.md
 - superpowers brainstorming https://github.com/obra/superpowers/blob/bb92a77741419a4ab5f06e711a283343f1ada0c3/skills/brainstorming/SKILL.md
 - OpenSpec https://github.com/Fission-AI/OpenSpec/blob/9111a7654d7800391459431fff4eaf66e33a3d2e/README.md, schemas/spec-driven/schema.yaml
+
+## 2026-12-09 경계선 질문 축소
+
+- 분석: clarify 경계선 질문이 2주간 82회, 사용자 답 대기 17.3시간으로 대기 시간 최대 항목이다.
+- 타 하네스 관행: superpowers SDD "Do not pause to check in", oh-my-claudecode AFK assumption protocol(가정을 적고 계속 진행).
+- 결정: 되돌리기 어려운 경계선(배포·공개·삭제·외부 전송·결제·제품 방향)만 묻고, 나머지는 추천안을 채택해 '스스로 채운 것'에 (추정)으로 적는다. 라운드 최대 2번, 질문 1~4개.
