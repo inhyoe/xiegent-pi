@@ -102,6 +102,19 @@ test("after a writer exits inside a real commit the next write waits for the sur
 	try {
 		await waitForFile(ready);
 		assert.equal(await exited, 0);
+		if (process.platform === "win32") {
+			// Windows has no detached survivor: the dead writer takes its git (and the hook) down, so nothing owns the index.
+			fs.writeFileSync(release, "");
+			await applyWrite(home, note(home, "two"), 90_000);
+			assert.equal(readLock(home), undefined);
+			const files = git(home, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n");
+			for (const name of ["one", "two"]) {
+				assert.ok(files.includes(`global/notes/${name}.md`), `${name}.md committed`);
+				assert.match(fs.readFileSync(path.join(home, "global/notes", `${name}.md`), "utf8"), new RegExp(name));
+			}
+			assert.equal(git(home, ["status", "--porcelain", "--", "global"]), "");
+			return;
+		}
 		assert.ok(fs.existsSync(path.join(home, ".git/index.lock")));
 		// The dead host's memory lock must remain while its child still owns the index.
 		const next = applyWrite(home, note(home, "two"), 20);
