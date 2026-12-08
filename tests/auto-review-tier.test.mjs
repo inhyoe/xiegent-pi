@@ -45,8 +45,8 @@ fs.writeFileSync(
 );
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.XIEGENT_ROUTE_LOG = "0";
-// Difficulty routing stays ON: scenarios that want the tier fallback classifier call pass an
-// explicit `thinking`, which makes routing skip its own Jev call without any env seam.
+// Difficulty routing stays ON, so Scenario 2-3 can show the review stage itself never asks Jev:
+// task routing's own Jev call is the only classifier call.
 delete process.env.XIEGENT_DIFFICULTY;
 delete process.env.PI_TASK_DEPTH;
 delete process.env.XIEGENT_AUTO_REVIEW;
