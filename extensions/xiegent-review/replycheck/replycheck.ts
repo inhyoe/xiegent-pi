@@ -333,7 +333,7 @@ function stripEdgeEmphasis(line: string): string {
 
 /** '원하시면 …하겠습니다/드리겠습니다/할게요' 꼴 제안 끝줄. */
 const OFFER_END = new RegExp(
-	`${CLAUSE_BOUNDARY}(?:원하시면|원하신다면|원하면).*(?:하겠습니다|드리겠습니다|드릴게요|게요)[.!！\\s]*$`,
+	`${CLAUSE_BOUNDARY}(?:원하시면|원하신다면|원하면)[^.!?。！？]*(?:하겠습니다|드리겠습니다|드릴게요|게요)[.!！\\s]*$`,
 );
 /** '결정 요청:' 줄(강조 표기 포함)은 config/completion-gate.md가 사용자 결정용으로 정한 줄이다. */
 const DECISION_REQUEST_LINE = /^(?:[-*]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]/;
@@ -349,7 +349,7 @@ export function isPermissionAsk(reply: unknown): boolean {
 	const clean = stripEdgeEmphasis(last);
 	if (DECISION_REQUEST_LINE.test(last) || DECISION_REQUEST_LINE.test(clean)) return false;
 	if (PERM_KO.test(last) || PERM_EN.test(last)) return true;
-	return OFFER_END.test(clean) || CONDITIONAL_START.test(clean);
+	return OFFER_END.test(clean.slice(-300)) || CONDITIONAL_START.test(clean);
 }
 
 // 에이전트가 할 수 있는 일을 목록 제목으로만 적어 둔 줄(R3)과 실제 착수를 알리는 줄.
@@ -359,7 +359,8 @@ const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?진행\s
 
 // 미실행 고백과, 사용자에게 백틱 셸 명령을 실행시키는 줄(R3).
 const NOT_RUN_CONFESSION = /(?:실행하|수행하|검증하|돌리|해\s?보)지\s?(?:는\s?)?않았(?:습니다|어요|다)/;
-const INLINE_CODE_CMD = /`[^`\n]+`/;
+// 슬래시 명령(`/reload`, `/skill:foo`)은 셸 명령이 아니다. 두 번째 `/`가 있는 경로는 셸로 본다.
+const INLINE_CODE_CMD = /`(?!\/[A-Za-z0-9:-]+(?:\s[^`\n]*)?`)[^`\n]+`/;
 const SHELL_RUN_REQUEST =
 	/(?:(?:실행|수행|구동)\s?(?:하세요|하십시오|해\s?주세요|해\s?주십시오|해\s?보세요|하시면\s?(?:됩니다|돼요))|돌(?:리세요|리십시오|려\s?주세요|려\s?주십시오|려\s?보세요|려\s?보시면\s?(?:됩니다|돼요)))/;
 

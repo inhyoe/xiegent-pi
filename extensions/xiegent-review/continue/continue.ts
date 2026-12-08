@@ -259,6 +259,7 @@ const FIRST_SENTENCE_SKIP_RE = /^(?:```|~~~|#|\||>)/;
 
 function trimRequestEnd(s: string): string {
 	return s
+		.slice(-500)
 		.replace(REQUEST_TRAILING_WRAPPER_RE, "")
 		.replace(REQUEST_TRAILING_PUNCT_RE, "")
 		.replace(REQUEST_TRAILING_WRAPPER_RE, "");
@@ -276,7 +277,7 @@ function firstSentenceIsUserRequest(lines: string[]): boolean {
 		}
 		paragraph.push(l);
 	}
-	const first = paragraph.join(" ").split(/(?<=[.!?。！？][*_`"'”’)\]」』»]*)\s+/)[0] ?? "";
+	const first = paragraph.join(" ").slice(0, 500).split(/(?<=[.!?。！？][*_`"'”’)\]」』»]*)\s+/)[0] ?? "";
 	const stripped = trimRequestEnd(first);
 	return USER_REQUEST_ENDINGS.slice(2).some((ending) => stripped.endsWith(ending));
 }

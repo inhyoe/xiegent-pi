@@ -391,6 +391,22 @@ test("pure: settledTurn only takes the assistant reply after the latest user mes
 	assert.equal(settledTurn([asst(ENGLISH)]), undefined, "no user message means no turn to judge");
 });
 
+test("R3 slash commands in backticks are not shell hand-offs; shell commands and paths still are", () => {
+	const msg = (cmd) => `새 확장은 TUI에서 실행해 보지 않았습니다.\n${cmd}를 실행해 주세요.`;
+	assert.equal(hasUnstartedAgentList(msg("`npm test`")), true);
+	assert.equal(hasUnstartedAgentList(msg("`/tmp/x.sh`")), true);
+	assert.equal(hasUnstartedAgentList(msg("`/reload`")), false);
+	assert.equal(hasUnstartedAgentList(msg("`/skill:foo`")), false);
+});
+
+test("OFFER_END does not cross a sentence boundary and stays linear", () => {
+	assert.equal(isPermissionAsk("원하시면 바로 진행하겠습니다."), true);
+	assert.equal(isPermissionAsk("원하시면 언제든 되돌릴 수 있습니다. 이상으로 보고를 마무리하겠습니다."), false);
+	const t0 = Date.now();
+	isPermissionAsk("원하면 ".repeat(4000));
+	assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0}ms`);
+});
+
 test("pure: permission asks and irreversible keywords", () => {
 	assert.equal(isPermissionAsk("테스트가 부족합니다. 테스트 추가할까?"), true);
 	assert.equal(isPermissionAsk("다음: 배포할까?"), true, "asking is separate from irreversibility");

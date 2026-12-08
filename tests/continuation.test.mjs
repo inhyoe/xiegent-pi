@@ -1243,6 +1243,12 @@ test("S9c first-sentence check ignores '?', later sentences, fences, headings, t
 	}
 });
 
+test("endsWithUserRequest first-sentence split stays linear on long wrapper runs", () => {
+	const t0 = Date.now();
+	endsWithUserRequest(`확인했습니다.${"*_`\"')".repeat(4000)}x`);
+	assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0}ms`);
+});
+
 test("S9d endsWithUserRequest tolerates empty and non-string input", () => {
 	assert.equal(endsWithUserRequest(""), false);
 	assert.equal(endsWithUserRequest(undefined), false);
