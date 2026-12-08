@@ -4,7 +4,9 @@
  *
  * The child runs in its own checkout — `<repoParent>/.xiegent-worktrees/<repoName>/<taskId>` on
  * branch `xiegent/task-<taskId>` created at HEAD or an explicit commit — so its edits never land in the parent's
- * working tree. The parent's `node_modules` is linked in (a junction on Windows) when it exists.
+ * working tree. The parent's `node_modules` is linked in (a junction on Windows) when it exists; a parent
+ * without one links a real `node_modules` of another worktree of the same repository with the same
+ * package-lock.json instead (nodeModulesSource).
  *
  * Everything here fails closed: a cwd outside a git repository, a detached HEAD (with no start commit given), an existing
  * branch or worktree path, or a failed `git worktree add` returns an error and the caller starts
@@ -268,9 +270,12 @@ export async function createWorktree(opts: {
 	}
 	const warnings: string[] = [];
 	try {
-		const target = path.join(repoRoot, "node_modules");
+		const source = await nodeModulesSource(repoRoot, wtPath);
 		const link = path.join(wtPath, "node_modules");
-		if (fs.existsSync(target) && !fs.existsSync(link)) fs.symlinkSync(target, link, "junction");
+		if (source && !fs.existsSync(link)) {
+			fs.symlinkSync(source.path, link, "junction");
+			if (source.from) warnings.push(`node_modules linked from the worktree ${source.from}: ${repoRoot} has none, and both have the same package-lock.json`);
+		}
 	} catch (e) {
 		warnings.push(`node_modules was not linked into ${wtPath}: ${message(e)}`);
 	}
@@ -283,6 +288,47 @@ export async function createWorktree(opts: {
 	}
 	const dirty = (await git(repoRoot, ["status", "--porcelain"])).stdout.trim().length > 0;
 	return { ok: true, info: { repoRoot, path: wtPath, branch, base, cwd: childCwd }, dirty, warnings };
+}
+
+const samePath = (a: string, b: string): boolean => {
+	const x = path.resolve(a);
+	const y = path.resolve(b);
+	return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+};
+
+/**
+ * The node_modules a new worktree links to. The repository's own comes first. A main checkout kept without
+ * dependencies (the live pi package, so pi never loads them) falls back to a real node_modules directory of
+ * another worktree of the same repository whose package-lock.json has the same bytes, so the child's typecheck
+ * and tests find their dependencies. A node_modules that is itself a link, a different or missing lock file, or a
+ * git failure gives no fallback (undefined): the worktree then has no node_modules, as before.
+ */
+async function nodeModulesSource(repoRoot: string, wtPath: string): Promise<{ path: string; from?: string } | undefined> {
+	const own = path.join(repoRoot, "node_modules");
+	if (fs.existsSync(own)) return { path: own };
+	let lock: Buffer;
+	try {
+		lock = fs.readFileSync(path.join(repoRoot, "package-lock.json"));
+	} catch {
+		return undefined;
+	}
+	const list = await git(repoRoot, ["worktree", "list", "--porcelain"]);
+	if (list.code !== 0) return undefined;
+	for (const line of list.stdout.split(/\r?\n/)) {
+		if (!line.startsWith("worktree ")) continue;
+		const wt = line.slice("worktree ".length);
+		if (samePath(wt, repoRoot) || samePath(wt, wtPath)) continue;
+		const candidate = path.join(wt, "node_modules");
+		try {
+			const st = fs.lstatSync(candidate);
+			if (st.isSymbolicLink() || !st.isDirectory()) continue;
+			if (!fs.readFileSync(path.join(wt, "package-lock.json")).equals(lock)) continue;
+		} catch {
+			continue;
+		}
+		return { path: path.resolve(candidate), from: path.resolve(wt) };
+	}
+	return undefined;
 }
 
 /**
