@@ -16,7 +16,10 @@ const workflow = fs.readFileSync(path.join(repo, ".github", "workflows", "test.y
 function steps() {
 	const lines = workflow.split("\n");
 	const starts = lines.flatMap((l, i) => (/^ {6}- /.test(l) ? [i] : []));
-	return starts.map((s, k) => lines.slice(s, starts[k + 1] ?? lines.length));
+	return starts.map((s, k) => {
+		const end = lines.findIndex((l, i) => i > s && /^ {2}[\w-]+:$/.test(l));
+		return lines.slice(s, Math.min(starts[k + 1] ?? lines.length, end < 0 ? lines.length : end));
+	});
 }
 
 /** The live (not comment) text of the one step whose live text matches `re`. */
@@ -29,7 +32,18 @@ function stepMatching(re) {
 
 test("the job runs on ubuntu-latest with a read-only token that checkout does not keep, and the same limits", () => {
 	const runsOn = workflow.split("\n").filter((l) => /^ {4}runs-on:/.test(l));
-	assert.deepEqual(runsOn, ["    runs-on: ubuntu-latest"]);
+	assert.deepEqual(runsOn, Array(4).fill("    runs-on: ubuntu-latest"));
+	assert.deepEqual([...workflow.matchAll(/^ {2}(lint|typecheck|test|checks):$/gm)].map(m => m[1]), ["lint", "typecheck", "test", "checks"]);
+	assert.doesNotMatch(workflow, /^ {4}(?:needs|if|continue-on-error):/m);
+	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], test: ["node --test --test-concurrency=2"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
+		const body = workflow.split(new RegExp(`^  ${job}:$`, "m"))[1].split(/^  [\\w-]+:$/m)[0];
+		for (const command of commands) assert.ok(body.includes(command), `${job} must contain ${command}`);
+	}
+	assert.equal((workflow.match(/^ {4}timeout-minutes: (?:10|15)$/gm) || []).length, 4);
+	assert.equal((workflow.match(/^ {10}persist-credentials: false$/gm) || []).length, 4);
+	assert.equal((workflow.match(/^ {10}fetch-depth: 0$/gm) || []).length, 4);
+	assert.equal((workflow.match(/^ {10}node-version: 24$/gm) || []).length, 4);
+	assert.match(workflow, /cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
 	assert.match(workflow, /^permissions:\n {2}contents: read\n(?! {2})/m, "the whole workflow's token reads the repository only");
 	assert.match(workflow, /^ {10}persist-credentials: false$/m);
 	assert.doesNotMatch(workflow, /self-hosted|secrets\./);
@@ -40,7 +54,10 @@ test("the job runs on ubuntu-latest with a read-only token that checkout does no
 });
 
 test("the checks stay checks: the blocking steps block, lint and deadcode stay advisory", () => {
-	const blocking = [/run: npm ci\b/, /run: npm run typecheck$/m, /run: node --test --test-concurrency=2 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
+	const installs = steps().filter(lines => /run: npm ci --legacy-peer-deps --ignore-scripts/.test(lines.join("\n")));
+	assert.equal(installs.length, 4);
+	for (const step of installs) assert.doesNotMatch(step.join("\n"), /continue-on-error|^\s+if:/m);
+	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=2 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
 	for (const re of blocking) {
 		const step = stepMatching(re);
 		assert.doesNotMatch(step, /continue-on-error/, `${re} must block`);
@@ -70,6 +87,23 @@ test("no step uses sudo: the runner has none", () => {
 		code.filter((l) => /\bsudo\b/.test(l)),
 		[],
 	);
+});
+
+test("install workflow runs isolated smoke on all three operating systems", () => {
+	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8").replace(/\r\n/g, "\n");
+	const smoke = fs.readFileSync(path.join(repo, "scripts/install-smoke.sh"), "utf8");
+	assert.match(install, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+	for (const re of [/push:/, /branches: \[main\]/, /pull_request:/, /workflow_dispatch:/, /shell: bash/, /bash scripts\/install-smoke\.sh/, /timeout-minutes: 10/, /contents: read/, /persist-credentials: false/]) assert.match(install, re);
+	assert.doesNotMatch(install, /continue-on-error|secrets\.|\bsudo\b|\bgh (?:api|pr|run|auth|repo)\b/);
+	for (const re of [/mktemp -d/, /HOME="\$tmp\/home"/, /PI_CODING_AGENT_DIR="\$tmp\/agent"/, /for run in 1 2/, /done\./, /readlink/, /models\.json/, /install \$REPO/, /--version/, /USERPROFILE=/, /XIEGENT_PRIVATE_DIR=/]) assert.match(smoke, re);
+});
+
+test("workflow lint is pinned and limited to workflow changes", () => {
+	const lint = fs.readFileSync(path.join(repo, ".github/workflows/lint-workflows.yml"), "utf8");
+	assert.equal((lint.match(/paths: \['\.github\/workflows\/\*\*'\]/g) || []).length, 2);
+	assert.match(lint, /download-actionlint\.bash\) 1\.7\.10/);
+	assert.match(lint, /\.\/actionlint -color -shellcheck=""/);
+	assert.match(lint, /timeout-minutes: 5/);
 });
 
 test("no step calls gh: the runner has none", () => {
