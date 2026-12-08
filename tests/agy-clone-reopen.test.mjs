@@ -4,6 +4,7 @@ import "./hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.ts";
@@ -248,7 +249,7 @@ test("a reopen while the same clone is in use is refused as busy", async () => {
 	assert.equal((await longRound).status, "completed");
 });
 
-test("recordVerified atomically creates or replaces the record and ignores stale temp files", async () => {
+test("recordVerified atomically creates or replaces the record and ignores stale temp files", async (t) => {
 	const { source, root, taskId, head } = fixture();
 	const clone = await prepareAgyClone({ source, root, taskId, baseOid: head });
 	assert.ok(clone.ok, clone.reason);
@@ -274,7 +275,24 @@ test("recordVerified atomically creates or replaces the record and ignores stale
 		fs.writeFileSync(hardTarget, "keep-hard\n");
 		fs.rmSync(record, { force: true });
 		fs.linkSync(hardTarget, record);
-		clone.recordVerified();
+		// At the replacement boundary the old hardlink must still be visible, alongside the complete new record.
+		const rename = fs.renameSync;
+		const observed = t.mock.method(fs, "renameSync", (from, to) => {
+			assert.equal(to, record);
+			assert.equal(path.dirname(from), parent);
+			assert.equal(fs.lstatSync(record).nlink, 2);
+			assert.equal(fs.readFileSync(record, "utf8"), "keep-hard\n");
+			assert.match(fs.readFileSync(from, "utf8"), /^[0-9a-f]{64}\n$/);
+			return rename(from, to);
+		});
+		try {
+			syncBuiltinESMExports(); // recordVerified imports the named fs functions.
+			clone.recordVerified();
+			assert.equal(observed.mock.callCount(), 1);
+		} finally {
+			observed.mock.restore();
+			syncBuiltinESMExports();
+		}
 		assert.equal(fs.readFileSync(hardTarget, "utf8"), "keep-hard\n");
 		assert.match(fs.readFileSync(record, "utf8"), /^[0-9a-f]{64}\n$/);
 		assert.equal(fs.lstatSync(record).nlink, 1);
@@ -327,8 +345,9 @@ test("recordVerified cleans up its temp file and rethrows when the record path i
 	const record = path.join(parent, `.${taskId}.git-verified`);
 	try {
 		fs.mkdirSync(record);
-		assert.throws(() => clone.recordVerified());
+		const before = fs.readdirSync(parent).sort();
+		assert.throws(() => clone.recordVerified(), { syscall: "rename", dest: record });
 		assert.equal(fs.lstatSync(record).isDirectory(), true);
-		assert.deepEqual(fs.readdirSync(parent).filter((n) => n.startsWith(`.${taskId}.git-verified.`)), []);
+		assert.deepEqual(fs.readdirSync(parent).sort(), before);
 	} finally { clone.release(); }
 });
