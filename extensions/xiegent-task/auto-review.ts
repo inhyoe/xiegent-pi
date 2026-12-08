@@ -12,7 +12,6 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isLightDecision, type classifyDifficulty, type RouteDecision } from "../xiegent-review/jev/difficulty.ts";
 import { isOff } from "../shared/flags.ts";
 import type { classifyJev, ClassifierRegistry } from "../shared/jev-fallback.ts";
 import { stripInvisible } from "../shared/invisible.ts";
@@ -54,7 +53,6 @@ export type RelayKind =
 export type AutoReviewOutcome =
 	| { status: "pass"; round: number; jev: VerifyMark }
 	| { status: "skipped-no-changes"; round: number }
-	| { status: "checks-only"; round: number; files: number; lines: number }
 	| { status: "blocked"; round: number }
 	| { status: "escalated"; round: number; reason: "max-rounds" | "wall-timeout" | "invalid-verdict" | "session-restore-failed" | "reaper-timeout" | "tree-changed" | "no-reviewer" }
 	| { status: "checks-failed"; round: number; attempts: number; fatalReason?: string }
@@ -98,11 +96,6 @@ export interface AutoReviewLoopRecord {
 	reviewWorktreeSetup?: Promise<AutoReviewOutcome | undefined>;
 	/** True once the loop's single tier decision (after the first implementer run) has been taken; later runs keep the tier-2 flow. */
 	tierDecided?: boolean;
-	/** A pending tier-1 (checks-only) finish: settled when the post-checks fingerprint is compared with `endFingerprint`. */
-	checksOnly?: { files: number; lines: number; endFingerprint: string };
-	/** The Jev difficulty decision task routing made for this loop's item (`routeClassified` false: routing never called the classifier). */
-	routeClassified?: boolean;
-	routeDecision?: RouteDecision | null;
 	relookUsed: boolean;
 	/** Set while the second, read-only reviewer re-checks the first reviewer's fixes: the model the first reviewer ran on. */
 	recheckOf?: string;
@@ -223,7 +216,6 @@ export function applyIntervention(loop: AutoReviewLoopRecord, text: string, at: 
 	loop.relookUsed = false;
 	loop.recheckOf = undefined;
 	loop.treeFingerprint = undefined;
-	loop.checksOnly = undefined;
 }
 
 export function recordLeadAnswer(loop: AutoReviewLoopRecord, from: "implementer" | "reviewer", question: string, answer: string): void {
@@ -265,8 +257,6 @@ export type NewLoopFields = Pick<
 	| "scope"
 	| "checks"
 	| "startFingerprint"
-	| "routeClassified"
-	| "routeDecision"
 	| "implResumeKey"
 	| "implSpec"
 >;
@@ -286,8 +276,6 @@ export function openLoop(f: NewLoopFields, startedAt: number): AutoReviewLoopRec
 		scope: f.scope,
 		checks: f.checks,
 		startFingerprint: f.startFingerprint,
-		routeClassified: f.routeClassified,
-		routeDecision: f.routeDecision,
 		relookUsed: false,
 		phase: "implementing",
 		lastPhaseChangeAt: startedAt,
@@ -712,8 +700,6 @@ export function renderAutoReviewNotification(args: {
 		? `auto-review: PASS (round ${round}/${MAX_AUTO_REVIEW_ROUNDS}) · jev:${outcome.jev}`
 		: outcome.status === "skipped-no-changes"
 			? "auto-review: SKIPPED (no repo changes)"
-			: outcome.status === "checks-only"
-				? `auto-review: CHECKS-ONLY (${outcome.files} files, ${outcome.lines} lines)`
 		: outcome.status === "blocked"
 			? `auto-review: BLOCKED (needs a lead decision at round ${round}/${MAX_AUTO_REVIEW_ROUNDS})`
 			: outcome.status === "escalated"
@@ -845,105 +831,9 @@ export async function diffTreeNames(cwd: string, from: string, to: string): Prom
 	return r.code === 0 ? r.stdout : "(unavailable)";
 }
 
-/** `git diff --numstat` between two tree fingerprints; null when either tree is unknown or git fails. */
-export async function diffTreeNumstat(cwd: string, from: string, to: string): Promise<string | null> {
-	if (!isKnownTreeFingerprint(from) || !isKnownTreeFingerprint(to)) return null;
-	const r = await runGit(cwd, ["diff", "--numstat", from, to], 5000);
-	return r.code === 0 ? r.stdout : null;
-}
-
-// ------------------------------------------------------------------ tier decision (R2)
-
-/** Estimated thresholds: a tier-1 (checks-only) change touches at most this many files / changed lines. */
-export const AUTO_REVIEW_TIER1_MAX_FILES = 2;
-export const AUTO_REVIEW_TIER1_MAX_LINES = 40;
-
 /** A fingerprint is known when it is a real tree id, not the "unknown" fallback (or missing). */
 export function isKnownTreeFingerprint(fp: string | undefined): fp is string {
 	return typeof fp === "string" && fp !== "" && fp !== "unknown";
-}
-
-const SENSITIVE_DIR_SEGMENTS = new Set([".github", "config"]);
-const SENSITIVE_BASENAMES = new Set(["package.json", "package-lock.json", "tsconfig.json"]);
-const SENSITIVE_SEGMENT_WORDS = ["guard", "gate", "auth", "secret", "security", "permission", "credential"];
-
-/**
- * A changed path that always keeps the full review (tier 2): under a `.github/` or `config/`
- * directory, a package/tsconfig manifest, or any path segment carrying a guard/auth word.
- * Deliberately broad: a false positive only costs the heavier tier.
- */
-export function isSensitivePath(p: string): boolean {
-	const segments = String(p).replace(/\\/g, "/").toLowerCase().split("/").filter((s) => s !== "");
-	if (segments.length === 0) return false;
-	if (SENSITIVE_BASENAMES.has(segments[segments.length - 1])) return true;
-	if (segments.slice(0, -1).some((s) => SENSITIVE_DIR_SEGMENTS.has(s))) return true;
-	return segments.some((s) => SENSITIVE_SEGMENT_WORDS.some((w) => s.includes(w)));
-}
-
-/** Changed file names from diffTreeNames output; null when the diff was unavailable. */
-export function parseDiffTreeNames(raw: string): string[] | null {
-	if (typeof raw !== "string" || raw.trim() === "(unavailable)") return null;
-	return raw.split(/\r?\n/).filter((line) => line !== "");
-}
-
-/**
- * Total added+deleted lines from `git diff --numstat` output. Null when the command failed
- * (null input), a line does not parse, or a file is binary (`-` counts, which the tier
- * decision treats as over the line limit by falling to tier 2).
- */
-export function numstatTotalLines(raw: string | null | undefined): number | null {
-	if (typeof raw !== "string") return null;
-	let total = 0;
-	for (const line of raw.split(/\r?\n/)) {
-		if (line === "") continue;
-		const [added, deleted] = line.split("\t");
-		if (added === "-" || deleted === "-" || added === undefined || deleted === undefined) return null;
-		const a = Number(added);
-		const d = Number(deleted);
-		if (!Number.isInteger(a) || !Number.isInteger(d) || a < 0 || d < 0) return null;
-		total += a + d;
-	}
-	return total;
-}
-
-export interface AutoReviewTierInput {
-	implTarget: string;
-	hasChecks: boolean;
-	batched: boolean;
-	startFingerprint?: string;
-	endFingerprint: string;
-	/** Changed files between the trees; null when the name diff failed. */
-	changedFiles: string[] | null;
-	/** Added+deleted line total; null when numstat failed or a changed file is binary. */
-	changedLines: number | null;
-}
-
-/** Every tier-1 condition except the Jev light verdict (callers ask Jev only for candidates). */
-export function isTier1Candidate(input: AutoReviewTierInput): boolean {
-	if (input.implTarget !== "agent:backend" && input.implTarget !== "agent:frontend") return false;
-	if (!input.hasChecks || input.batched) return false;
-	if (!isKnownTreeFingerprint(input.startFingerprint) || !isKnownTreeFingerprint(input.endFingerprint)) return false;
-	if (input.startFingerprint === input.endFingerprint) return false;
-	if (!input.changedFiles || input.changedFiles.length < 1 || input.changedFiles.length > AUTO_REVIEW_TIER1_MAX_FILES) return false;
-	if (input.changedFiles.some(isSensitivePath)) return false;
-	if (input.changedLines === null || input.changedLines > AUTO_REVIEW_TIER1_MAX_LINES) return false;
-	return true;
-}
-
-export type AutoReviewTierDecision = { tier: 0 } | { tier: 1; files: number; lines: number } | { tier: 2 };
-
-/**
- * The one-time tier choice after the first implementer run: tier 0 when both fingerprints are
- * known and equal, tier 1 for a small light change, tier 2 (today's flow) for everything else.
- * A tier-1 result is still provisional: the caller finishes checks-only only when the
- * post-checks fingerprint equals `endFingerprint`.
- */
-export function decideAutoReviewTier(input: AutoReviewTierInput & { light: boolean }): AutoReviewTierDecision {
-	if (isKnownTreeFingerprint(input.startFingerprint) && isKnownTreeFingerprint(input.endFingerprint) && input.startFingerprint === input.endFingerprint) return { tier: 0 };
-	if (input.light && input.changedFiles && input.changedLines !== null && isTier1Candidate(input)) {
-		return { tier: 1, files: input.changedFiles.length, lines: input.changedLines };
-	}
-	return { tier: 2 };
 }
 
 // ------------------------------------------------------------------ batch scheduler
@@ -1703,12 +1593,10 @@ export interface LoopDriverDeps {
 		computeTreeFingerprintRetry: (cwd: string) => Promise<string>;
 		runGitSummary: (cwd: string, base?: string) => Promise<string>;
 		diffTreeNames: (cwd: string, from: string, to: string) => Promise<string>;
-		diffTreeNumstat: (cwd: string, from: string, to: string) => Promise<string | null>;
 	};
 	classifiers: {
 		classifyJev: typeof classifyJev;
 		hasTestClassifyJev?: boolean;
-		classifyDifficulty: typeof classifyDifficulty;
 		getRegistry: () => unknown;
 	};
 }
@@ -1722,7 +1610,6 @@ export interface LoopDriver {
 
 const VERIFY_TIMEOUT_MS = 10_000;
 const VERIFY_STATE_CHARS = 6000;
-const ROUTE_STATE_CHARS = 8000;
 
 export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 	const lifecycle = deps.lifecycle;
@@ -1739,9 +1626,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 	const computeTreeFingerprintRetryFn = deps.git.computeTreeFingerprintRetry;
 	const runGitSummaryFn = deps.git.runGitSummary;
 	const diffTreeNamesFn = deps.git.diffTreeNames;
-	const diffTreeNumstatFn = deps.git.diffTreeNumstat;
 	const classifyJevFn = deps.classifiers.classifyJev;
-	const classifyDifficultyFn = deps.classifiers.classifyDifficulty;
 
 	const verifyLoopReviewer = async (revTask: BgTask): Promise<{ choice?: string; mark: VerifyMark }> => {
 		const s = revTask.state;
@@ -1782,8 +1667,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 	 * The one-time tier decision, at the top of the first post-implementer checks stage: the end
 	 * fingerprint is taken now, before checks run. Returns false when this drive must stop
 	 * (tier 0 finalized, or the loop went stale). An agy write's setup must finish before
-	 * `tierDecided` can let an adopted drive proceed with checks. The tier decision itself
-	 * stays one-time; a provisional tier 1 is settled after checks pass.
+	 * `tierDecided` can let an adopted drive proceed with checks.
 	 */
 	const decideTierOnce = async (loop: AutoReviewLoopRecord, implTask: BgTask, g: number): Promise<boolean> => {
 		if (deps.moveToReviewWorktree && implTask.state.agyAdopted) {
@@ -1798,49 +1682,10 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		loop.tierDecided = true;
 		const endFingerprint = await computeTreeFingerprintRetryFn(loop.cwd);
 		if (isStaleLoop(loop, g)) return false;
-		const tierInput = {
-			implTarget: loop.implTarget,
-			hasChecks: Boolean(implTask.checks?.length),
-			batched: Boolean(loop.batchId),
-			startFingerprint: loop.startFingerprint,
-			endFingerprint,
-		};
-		if (decideAutoReviewTier({ ...tierInput, changedFiles: null, changedLines: null, light: false }).tier === 0) {
+		if (isKnownTreeFingerprint(endFingerprint) && loop.startFingerprint === endFingerprint) {
 			await finalizeLoop(loop, { status: "skipped-no-changes", round: loop.round });
 			return false;
 		}
-		// Git and Jev are consulted only while tier 1 is still possible; any failure stays tier 2.
-		let changedFiles: string[] | null = null;
-		let changedLines: number | null = null;
-		const tier1Shaped = (loop.implTarget === "agent:backend" || loop.implTarget === "agent:frontend")
-			&& tierInput.hasChecks && !tierInput.batched
-			&& isKnownTreeFingerprint(tierInput.startFingerprint) && isKnownTreeFingerprint(endFingerprint);
-		if (tier1Shaped) {
-			try { changedFiles = parseDiffTreeNames(await diffTreeNamesFn(loop.cwd, tierInput.startFingerprint!, endFingerprint)); } catch { changedFiles = null; }
-			if (isStaleLoop(loop, g)) return false;
-			if (changedFiles && changedFiles.length >= 1 && changedFiles.length <= AUTO_REVIEW_TIER1_MAX_FILES) {
-				try { changedLines = numstatTotalLines(await diffTreeNumstatFn(loop.cwd, tierInput.startFingerprint!, endFingerprint)); } catch { changedLines = null; }
-				if (isStaleLoop(loop, g)) return false;
-			}
-		}
-		let light = false;
-		if (isTier1Candidate({ ...tierInput, changedFiles, changedLines })) {
-			let decision: RouteDecision | null;
-			if (loop.routeClassified) {
-				decision = loop.routeDecision ?? null;
-			} else {
-				const routeText = loop.implSpec?.routeText ?? loop.implSpec?.prompt ?? loop.effectiveContract;
-				try {
-					decision = await classifyDifficultyFn(redactText(routeText).slice(0, ROUTE_STATE_CHARS), { registry: deps.classifiers.getRegistry(), timeoutMs: 3000 });
-				} catch { decision = null; }
-				loop.routeClassified = true;
-				loop.routeDecision = decision;
-				if (isStaleLoop(loop, g)) return false;
-			}
-			light = isLightDecision(decision);
-		}
-		const decided = decideAutoReviewTier({ ...tierInput, changedFiles, changedLines, light });
-		if (decided.tier === 1) loop.checksOnly = { files: decided.files, lines: decided.lines, endFingerprint };
 		return true;
 	};
 	const runChecksAndProceed = async (loop: AutoReviewLoopRecord, g: number): Promise<boolean> => {
@@ -1867,7 +1712,6 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 				return false;
 			}
 			if (res?.status !== "pass") {
-				loop.checksOnly = undefined; // a tier-1 checks failure is sent back, and the next run keeps the tier-2 flow
 				loop.checksFailStreak += 1;
 				if (loop.checksFailStreak >= MAX_CONSECUTIVE_CHECKS_FAILS) {
 					await finalizeLoop(loop, { status: "checks-failed", round: loop.round, attempts: loop.checksFailStreak });
@@ -1885,15 +1729,6 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		loop.checksFailStreak = 0;
 		loop.treeFingerprint = await computeTreeFingerprintRetryFn(loop.cwd);
 		if (isStaleLoop(loop, g)) return false;
-		if (loop.checksOnly) {
-			const pending = loop.checksOnly;
-			loop.checksOnly = undefined;
-			if (isKnownTreeFingerprint(loop.treeFingerprint) && loop.treeFingerprint === pending.endFingerprint) {
-				await finalizeLoop(loop, { status: "checks-only", round: loop.round, files: pending.files, lines: pending.lines });
-				return false;
-			}
-			// checks changed the tree (or it is unknown): fall through to the tier-2 review below
-		}
 		// Enter batch barrier if in a same-cwd batch and not already holding the batch lock
 		if (loop.batchId) {
 			const batch = arState.batches.get(loop.batchId);

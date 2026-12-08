@@ -34,12 +34,9 @@ const fields = (implId) => ({
 	scope: undefined,
 	checks: undefined,
 	startFingerprint: FP_A,
-	routeClassified: false,
-	routeDecision: null,
 	implResumeKey: `${implId}@12345678`,
 	implSpec: undefined,
 });
-const lightDecision = { thinking: "low", tier: "mechanical", confidence: 0.9, risky: false, tierProbs: { mechanical: 0.8, ordinary: 0.1, hard: 0.1 }, hardReported: true, log: "" };
 
 function makeWorld(opts = {}) {
 	reset();
@@ -78,7 +75,7 @@ function makeWorld(opts = {}) {
 		taskMap.set(id, t);
 		return t;
 	};
-	const calls = { checks: 0, abortChecks: [], impl: [], rev: [], revSends: [], difficulty: 0, jev: 0, fingerprint: 0 };
+	const calls = { checks: 0, abortChecks: [], impl: [], rev: [], revSends: [], jev: 0, fingerprint: 0 };
 	const tasks = {
 		get: (id) => taskMap.get(id),
 		abortChecksStage: (t) => {
@@ -150,7 +147,6 @@ function makeWorld(opts = {}) {
 				}),
 			runGitSummary: async () => "## main",
 			diffTreeNames: opts.diffTreeNames ?? (async () => "a.ts\n"),
-			diffTreeNumstat: async () => "1\t1\ta.ts\n",
 		},
 		classifiers: {
 			classifyJev: async () => {
@@ -159,10 +155,6 @@ function makeWorld(opts = {}) {
 				return { answers: { verdict: { choice, confidence: 1 }, grounded: { probability: 1 } } };
 			},
 			hasTestClassifyJev: true,
-			classifyDifficulty: async (...args) => {
-				calls.difficulty += 1;
-				return opts.classifyDifficulty ? opts.classifyDifficulty(...args) : null;
-			},
 			getRegistry: () => ({}),
 		},
 	});
@@ -220,37 +212,6 @@ test("tier decision: a generation change during the fingerprint await stops the 
 	assert.equal(loop.outcome, undefined, "no finalize after going stale");
 	assert.equal(w.calls.checks, 0, "checks never run");
 	assert.equal(w.calls.rev.length, 0, "the reviewer is never sent");
-});
-
-test("tier decision: stale during classifyDifficulty, and a later drive does not decide again", async () => {
-	let loop;
-	let fingerprints = 0;
-	const w = makeWorld({
-		fingerprint: async () => {
-			fingerprints += 1;
-			return FP_B;
-		},
-		classifyDifficulty: async () => {
-			loop.gen += 1; // ownership/generation moves on while Jev answers
-			return lightDecision;
-		},
-	});
-	w.makeTask("t1", { task: { checks: ["npm test"] } });
-	loop = openLoop(fields("t1"), w.now);
-	await w.driver.drive(loop, loop.gen, "after-checks");
-	assert.equal(loop.tierDecided, true);
-	assert.equal(loop.checksOnly, undefined, "the provisional tier-1 finish is not stashed after going stale");
-	assert.equal(loop.outcome, undefined);
-	assert.equal(w.calls.difficulty, 1);
-
-	// A re-drive at the new generation keeps the tier-2 flow: checks, fingerprint, review, PASS.
-	loop.revId = "t-rev";
-	w.makeTask("t-rev");
-	await w.driver.drive(loop, loop.gen, "after-checks");
-	assert.equal(w.calls.difficulty, 1, "the tier is decided once per loop");
-	assert.equal(loop.phase, "done");
-	assert.equal(loop.outcome.status, "pass");
-	assert.ok(fingerprints >= 2);
 });
 
 // 2026-12-07 user decision: one review round, the reviewer fixes defects itself. A tree change after the reviewer's PASS
@@ -426,6 +387,7 @@ test("resumeAdopted: checks loops continue through review to PASS", async () => 
 	w.makeTask("t-rev");
 	const loop = openLoop(fields("t1"), w.now);
 	loop.tierDecided = true;
+	loop.checksOnly = { files: 1, lines: 10, endFingerprint: FP_A }; // persisted by a pre-reload driver
 	loop.phase = "checks";
 	loop.revId = "t-rev";
 	await w.driver.resumeAdopted(loop);

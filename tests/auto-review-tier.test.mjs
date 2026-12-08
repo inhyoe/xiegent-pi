@@ -1,7 +1,5 @@
-// Auto-review tier decision tests (docs/specs/2026-11-16-lightweight-path-design.md R2,
-// Scenarios 2-1..2-13). Every scenario drives the real entry points: the xiegentTask factory
-// and its registered `task` tool, with fake tree fingerprints, a fake numstat, and a fake Jev
-// difficulty classifier injected through TaskTestDeps (no env-var seams). The fake fingerprint
+// Auto-review tier scenarios drive the xiegentTask factory and its registered task tool.
+// The injected difficulty classifier returns light for implementation routing. The fingerprint
 // returns a mutable "tree" value that the fake implementer / checks flip to model repo changes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -313,8 +311,6 @@ async function startScenario(opts = {}) {
 		fingerprintCalls: [],
 		checksRuns: 0,
 		classifierCalls: [],
-		diffCalls: [],
-		numstatCalls: [],
 		implPrompts: [],
 	};
 	const { spawnFn, spawns } = createFakeSpawn(({ rec, message }) => {
@@ -329,7 +325,6 @@ async function startScenario(opts = {}) {
 		else state.tree = FP_B;
 		rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
 	});
-	const pick = (value, fallback, args) => (typeof value === "function" ? value(...args) : value === undefined ? fallback : value);
 	const inst = await createInstance({
 		now: clock.now,
 		setTimer: clock.setTimer,
@@ -341,17 +336,12 @@ async function startScenario(opts = {}) {
 			state.events.push(`fingerprint:${fp}`);
 			return fp;
 		},
-		diffTreeNames: async (_cwd, from, to) => {
-			state.diffCalls.push({ from, to });
-			return pick(opts.diffNames, "src/a.ts\n", [state, from, to]);
-		},
-		diffTreeNumstat: async (_cwd, from, to) => {
-			state.numstatCalls.push({ from, to });
-			return pick(opts.numstat, "6\t4\tsrc/a.ts\n", [state, from, to]);
-		},
-		classifyDifficulty: async (text, deps) => {
-			state.classifierCalls.push({ text, timeoutMs: deps?.timeoutMs });
-			return opts.classifier ? opts.classifier(state, text, deps) : lightDecision();
+		// Keep the original small diff as input: restoring the old decision must fail Scenario 2-3.
+		diffTreeNames: async () => "src/a.ts\n",
+		diffTreeNumstat: async () => "6\t4\tsrc/a.ts\n",
+		classifyDifficulty: async (_text, deps) => {
+			state.classifierCalls.push(deps?.timeoutMs);
+			return lightDecision();
 		},
 		runTaskChecks: async () => {
 			state.checksRuns++;
@@ -450,7 +440,7 @@ test("Scenario 2-2: unknown start or end fingerprint -> tier 2 (reviewer runs)",
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
 			// 2026-12-07 user decision: one review round, so the denominator is 1 (every "round 1/1" below).
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED");
 			assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 		} finally {
 			await sc.shutdown();
@@ -464,103 +454,24 @@ test("Scenario 2-2: unknown start or end fingerprint -> tier 2 (reviewer runs)",
 			const res = await sc.run(backendTask());
 			const note = sc.noteFor(res.details.background[0]);
 			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED/CHECKS-ONLY");
+			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "reviewer flow, not SKIPPED");
 			assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
-			assert.equal(sc.state.classifierCalls.length, 0, "unknown fingerprint is not a tier-1 candidate");
+			assert.equal(sc.state.classifierCalls.length, 0, "reviewing unknown trees does not classify difficulty");
 		} finally {
 			await sc.shutdown();
 		}
 	}
 });
 
-test("Scenario 2-3: one file, 10 lines, checks pass without changing files, light Jev -> CHECKS-ONLY (1 files, 10 lines)", async () => {
-	// Fallback classifier call (routing made none: explicit thinking).
-	{
+test("Scenario 2-3: one file, 10 lines, passing checks and light Jev still get a reviewer", async () => {
+	for (const thinking of ["low", undefined]) {
 		const sc = await startScenario();
 		try {
-			const res = await sc.run(backendTask());
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.ok(note.content.includes("auto-review: CHECKS-ONLY (1 files, 10 lines)"), note.content);
-			assert.equal(sc.state.checksRuns, 1, "checks ran once");
-			assert.equal(sc.reviewerSpawns().length, 0, "no reviewer session was created");
-			assert.equal(sc.state.classifierCalls.length, 1, "tier fallback classified once");
-			assert.equal(sc.state.classifierCalls[0].timeoutMs, 3000, "fallback call is capped at 3s");
-		} finally {
-			await sc.shutdown();
-		}
-	}
-	// Routing already classified (no explicit thinking): its decision is reused, no second call.
-	{
-		const sc = await startScenario();
-		try {
-			const res = await sc.run(backendTask({ thinking: undefined }));
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.ok(note.content.includes("auto-review: CHECKS-ONLY (1 files, 10 lines)"), note.content);
-			assert.equal(sc.reviewerSpawns().length, 0, "no reviewer session was created");
-			assert.equal(sc.state.classifierCalls.length, 1, "only the routing classifier call happened");
-			assert.equal(sc.state.classifierCalls[0].timeoutMs, 5000, "the one call was the routing call (5s cap)");
-		} finally {
-			await sc.shutdown();
-		}
-	}
-});
-
-// Regression guard: pins today's tier-2 behavior for a sensitive path.
-test("Scenario 2-4: changed file is a guard/gate path -> tier 2 (reviewer runs)", async () => {
-	const sc = await startScenario({ diffNames: "extensions/xiegent-guard/gate/gate.ts\n", numstat: "1\t0\textensions/xiegent-guard/gate/gate.ts\n" });
-	try {
-		const res = await sc.run(backendTask());
-		const note = sc.noteFor(res.details.background[0]);
-		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-		assert.equal(note.content.includes("CHECKS-ONLY"), false);
-		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
-		assert.equal(sc.state.classifierCalls.length, 0, "a sensitive path is not a tier-1 candidate, so Jev is never asked");
-	} finally {
-		await sc.shutdown();
-	}
-});
-
-// Regression guard: pins today's tier-2 behavior when Jev fails/times out (null).
-test("Scenario 2-5: Jev returns null -> tier 2 (reviewer runs)", async () => {
-	const sc = await startScenario({ classifier: () => null });
-	try {
-		const res = await sc.run(backendTask());
-		const note = sc.noteFor(res.details.background[0]);
-		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
-		assert.equal(sc.state.classifierCalls.length, 1, "the candidate was classified once");
-	} finally {
-		await sc.shutdown();
-	}
-});
-
-// Regression guard: pins today's tier-2 behavior past the size limits.
-test("Scenario 2-6: 41 changed lines or 3 changed files -> tier 2 (reviewer runs)", async () => {
-	{
-		const sc = await startScenario({ numstat: "30\t11\tsrc/a.ts\n" }); // 41 lines, one file
-		try {
-			const res = await sc.run(backendTask());
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-			assert.equal(sc.reviewerSpawns().length, 1, "41 lines: reviewer ran");
-			assert.equal(sc.state.classifierCalls.length, 0, "over the line limit is not a candidate");
-		} finally {
-			await sc.shutdown();
-		}
-	}
-	{
-		const sc = await startScenario({ diffNames: "src/a.ts\nsrc/b.ts\nsrc/c.ts\n", numstat: "1\t0\tsrc/a.ts\n1\t0\tsrc/b.ts\n1\t0\tsrc/c.ts\n" });
-		try {
-			const res = await sc.run(backendTask());
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-			assert.equal(sc.reviewerSpawns().length, 1, "3 files: reviewer ran");
+			const res = await sc.run(backendTask({ thinking }));
+			assert.equal(sc.state.checksRuns, 1);
+			assert.equal(sc.reviewerSpawns().length, 1, "the reviewer session ran");
+			assert.match(sc.noteFor(res.details.background[0]).content, /auto-review: PASS \(round 1\/1\)/);
+			assert.deepEqual(sc.state.classifierCalls, thinking ? [] : [5000], "only implementation routing may classify");
 		} finally {
 			await sc.shutdown();
 		}
@@ -582,14 +493,14 @@ test("Scenario 2-7: implementer writes in its first turn -> start fingerprint pr
 		const firstImplPrompt = sc.state.events.indexOf("impl-prompt");
 		assert.ok(firstFp >= 0 && firstImplPrompt > firstFp, `start fingerprint was captured before the implementer was started: ${sc.state.events.join(",")}`);
 		assert.equal(note.content.includes("SKIPPED"), false, "the first-turn write is not mistaken for no changes");
-		assert.ok(note.content.includes("auto-review: CHECKS-ONLY (1 files, 10 lines)"), note.content);
+		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(sc.state.checksRuns, 1, "checks ran (tier 0 would have skipped them)");
 	} finally {
 		await sc.shutdown();
 	}
 });
 
-test("Scenario 2-8: checks fail in tier 1 -> sent back to implementer, no re-decision, reviewer runs next", async () => {
+test("Scenario 2-8: checks fail -> sent back to implementer, no re-decision, reviewer runs next", async () => {
 	const sc = await startScenario({
 		onChecks: (state) =>
 			state.checksRuns === 1
@@ -604,8 +515,7 @@ test("Scenario 2-8: checks fail in tier 1 -> sent back to implementer, no re-dec
 		assert.ok(sc.state.implPrompts[1].includes("checks-failure"), "second implementer prompt carries the checks failure");
 		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, "same round number, but now through the reviewer");
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran on the next run");
-		assert.equal(sc.state.classifierCalls.length, 1, "no second tier decision classified again");
-		assert.equal(sc.state.diffCalls.length, 1, "no second tier decision diffed again");
+		assert.equal(sc.state.classifierCalls.length, 0, "retrying checks does not classify difficulty");
 	} finally {
 		await sc.shutdown();
 	}
@@ -623,7 +533,6 @@ test("Scenario 2-9: checks rewrite a tracked fixture (post-checks fingerprint di
 		const note = sc.noteFor(res.details.background[0]);
 		assert.ok(note);
 		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-		assert.equal(note.content.includes("CHECKS-ONLY"), false, "checks changed the tree, so no checks-only finish");
 		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
 	} finally {
 		await sc.shutdown();
@@ -631,7 +540,7 @@ test("Scenario 2-9: checks rewrite a tracked fixture (post-checks fingerprint di
 });
 
 // Regression guard: pins today's tier-2 behavior for same-cwd batches.
-test("Scenario 2-10: same-cwd batch member that would fit tier 1 -> no tier 1, tier 2", async () => {
+test("Scenario 2-10: both changed same-cwd batch members get reviewed", async () => {
 	const sc = await startScenario();
 	try {
 		const res = await sc.run(
@@ -648,84 +557,9 @@ test("Scenario 2-10: same-cwd batch member that would fit tier 1 -> no tier 1, t
 			const note = sc.noteFor(id);
 			assert.ok(note, `notification for ${id}`);
 			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-			assert.equal(note.content.includes("CHECKS-ONLY"), false, "batch members never finish checks-only");
 		}
 		assert.equal(sc.reviewerSpawns().length, 2, "both loops ran their reviewer");
-		assert.equal(sc.state.classifierCalls.length, 0, "a batched loop is not a tier-1 candidate");
-	} finally {
-		await sc.shutdown();
-	}
-});
-
-// Regression guard: pins today's tier-2 behavior when a tier git command fails.
-test("Scenario 2-11: diffTreeNames unavailable or numstat fails -> tier 2 (reviewer runs)", async () => {
-	{
-		const sc = await startScenario({ diffNames: "(unavailable)" }); // diffTreeNames' failure sentinel
-		try {
-			const res = await sc.run(backendTask());
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-			assert.equal(sc.reviewerSpawns().length, 1, "name diff failed: reviewer ran");
-			assert.equal(sc.state.classifierCalls.length, 0);
-		} finally {
-			await sc.shutdown();
-		}
-	}
-	{
-		const sc = await startScenario({ numstat: null }); // git diff --numstat failed
-		try {
-			const res = await sc.run(backendTask());
-			const note = sc.noteFor(res.details.background[0]);
-			assert.ok(note);
-			assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-			assert.equal(sc.reviewerSpawns().length, 1, "numstat failed: reviewer ran");
-			assert.equal(sc.state.classifierCalls.length, 0);
-		} finally {
-			await sc.shutdown();
-		}
-	}
-});
-
-// Regression guard: pins today's tier-2 behavior for a binary change (numstat "-").
-test("Scenario 2-12: changed file is binary (numstat -) -> tier 2 (reviewer runs)", async () => {
-	const sc = await startScenario({ diffNames: "assets/logo.png\n", numstat: "-\t-\tassets/logo.png\n" });
-	try {
-		const res = await sc.run(backendTask());
-		const note = sc.noteFor(res.details.background[0]);
-		assert.ok(note);
-		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
-		assert.equal(sc.reviewerSpawns().length, 1, "reviewer ran");
-		assert.equal(sc.state.classifierCalls.length, 0, "a binary change is not a tier-1 candidate");
-	} finally {
-		await sc.shutdown();
-	}
-});
-
-test("Scenario 2-13: key straddling the 8000-char cut is redacted before truncation", async () => {
-	// The key starts 10 chars before the cut. Redact-first turns the whole key into a masking
-	// marker, of which only its first 10 chars survive the slice; slice-first would leave the
-	// first 10 chars of the key itself in the text (too short for the redaction pattern to match
-	// afterwards), which fails this test. The key and the marker head are assembled at runtime so
-	// this source file never carries a literal key or masking placeholder.
-	const key = ["sk", "proj", "A".repeat(48)].join("-");
-	const markerHead = "[" + "REDACTED" + ":";
-	const head = "fix src/a.ts ";
-	// The space before the key is the word boundary the redaction pattern anchors on.
-	const prompt = head + "x".repeat(7990 - head.length - 1) + " " + key + " and keep the tests green";
-	assert.equal(prompt.indexOf(key), 7990);
-	const sc = await startScenario();
-	try {
-		const res = await sc.run(backendTask({ prompt }));
-		const note = sc.noteFor(res.details.background[0]);
-		assert.ok(note);
-		assert.ok(note.content.includes("auto-review: CHECKS-ONLY (1 files, 10 lines)"), "the fake classifier's light verdict was used");
-		assert.equal(sc.state.classifierCalls.length, 1, "fallback classifier called once");
-		const text = sc.state.classifierCalls[0].text;
-		assert.equal(text.length, 8000, "classifier text is cut at 8000 chars");
-		assert.equal(text.includes("sk-" + "proj"), false, "no key fragment reaches the classifier");
-		assert.equal(text.includes("AAAA"), false, "no key body fragment reaches the classifier");
-		assert.ok(text.endsWith(markerHead), `the key was masked before the cut; text ends with: ${text.slice(-20)}`);
+		assert.equal(sc.state.classifierCalls.length, 0, "reviewing a batch does not classify difficulty");
 	} finally {
 		await sc.shutdown();
 	}
@@ -815,8 +649,6 @@ test("fingerprint H1: one unknown at the post-relook compare is recomputed once 
 			return fp;
 		},
 		diffTreeNames: async () => "src/a.ts\n",
-		diffTreeNumstat: async () => null,
-		classifyDifficulty: async () => null,
 	});
 	try {
 		const res = await inst.tools.task.execute(
