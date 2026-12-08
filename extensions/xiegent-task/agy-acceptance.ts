@@ -574,9 +574,10 @@ export async function applyAgyReviewChanges(snap: AgySnapshot, check: CheckResul
 			if (dirs.get(dir) !== id || (!st && dir === top)) throw new Error("live file changed during apply");
 			if (!st && stage !== "plan") {
 				if (stage !== "write") throw new Error("live file changed during apply");
-				fs.mkdirSync(dir); st = stat(dir);
+				// Record the folder before any check can throw, so a failed check still rolls it back or reports it.
+				fs.mkdirSync(dir); createdDirs.push(dir); st = stat(dir);
 				if (!st?.isDirectory()) throw new Error("ancestor is a link");
-				literal(dir); dirs.set(dir, `${st.dev}:${st.ino}`); createdDirs.push(dir);
+				literal(dir); dirs.set(dir, `${st.dev}:${st.ino}`);
 			}
 		}
 	};
