@@ -66,6 +66,13 @@ export function emptyLightMemory(): LightMemory {
 	return { anchor: "", workLight: null, recent: [] };
 }
 
+export function restoreLightMemory(data: unknown): LightMemory | undefined {
+	if (typeof data !== "object" || data === null) return undefined;
+	const { v, anchor, workLight } = data as { v?: unknown; anchor?: unknown; workLight?: unknown };
+	if (v !== 1 || typeof anchor !== "string" || anchor.length === 0 || anchor.length > 2016 || anchor.includes("\u0000") || workLight !== false) return undefined;
+	return { anchor: maskedPrompt(anchor), workLight, recent: [] };
+}
+
 export interface LightDeps {
 	/** The rating of one text (pi's classifyDifficulty), or null. */
 	difficulty(text: string, timeoutMs: number): Promise<RouteDecision | null>;

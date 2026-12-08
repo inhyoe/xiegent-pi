@@ -518,6 +518,33 @@ test("widget: TUI bg_run mounts belowEditor lines, reflects stopped/done, cleare
 	assert.ok(fake.clearAfterMountCount >= 1, "widget was cleared after having been mounted");
 });
 
+test("widget: registered on start, cleared on finish, re-registered after a reload while a job remains", async () => {
+	const fake1 = fakeUi();
+	const c1 = tuiCtx(fake1.ui);
+	const h1 = harness(c1);
+	await h1.fire("session_start", {});
+	await h1.tools.get("bg_run").execute("c", { command: "sleep 30", label: "long-job" }, undefined, undefined, c1);
+	assert.ok(fake1.calls.some((x) => x.key === "xiegent-bg" && typeof x.content === "function"), "widget registered on start");
+	assert.match(fake1.render(120).join("\n"), /long-job/);
+	await h1.fire("session_shutdown", { reason: "reload" });
+	assert.equal(fake1.isMounted(), false, "old copy releases the widget on reload");
+	const fake2 = fakeUi();
+	const c2 = tuiCtx(fake2.ui);
+	const h2 = harness(c2);
+	await h2.fire("session_start", { reason: "reload" });
+	assert.equal(fake2.isMounted(), true, "widget registered again after reload");
+	assert.match(fake2.render(120).join("\n"), /long-job/);
+	await h2.tools.get("bg_stop").execute("c", { id: "b1" }, undefined, undefined, c2);
+	await until(() => h2.notifications().length === 1, 8000, "stopped notice");
+	const realNow = Date.now;
+	Date.now = () => realNow() + 9000;
+	try {
+		await until(() => !fake2.isMounted(), 3000, "widget released when the job is done");
+	} finally {
+		Date.now = realNow;
+	}
+});
+
 test("widget: finished job expires after RECENT_MS and widget is cleared", async () => {
 	const fake = fakeUi();
 	const c = tuiCtx(fake.ui);

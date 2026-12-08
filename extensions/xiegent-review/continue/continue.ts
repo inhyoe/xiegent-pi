@@ -255,6 +255,32 @@ export function isLegitimateWait(reply: string): boolean {
 const REQUEST_TRAILING_WRAPPER_RE = /[\s*_`"'“”‘’)\]}>」』»）〉》〕】｝]+$/;
 const REQUEST_TRAILING_PUNCT_RE = /[\s.!~。…]+$/;
 const USER_REQUEST_ENDINGS = ["?", "？", "주세요", "주십시오", "부탁드립니다", "부탁드려요", "부탁해요"];
+const FIRST_SENTENCE_SKIP_RE = /^(?:```|~~~|#|\||>)/;
+
+function trimRequestEnd(s: string): string {
+	return s
+		.slice(-500)
+		.replace(REQUEST_TRAILING_WRAPPER_RE, "")
+		.replace(REQUEST_TRAILING_PUNCT_RE, "")
+		.replace(REQUEST_TRAILING_WRAPPER_RE, "");
+}
+
+// First sentence of the first paragraph; a rhetorical "?" ending does not count (explanations often open with one).
+function firstSentenceIsUserRequest(lines: string[]): boolean {
+	const start = lines.findIndex((l) => l.length > 0);
+	if (start < 0 || FIRST_SENTENCE_SKIP_RE.test(lines[start])) return false;
+	const paragraph: string[] = [];
+	for (const l of lines) {
+		if (l.length === 0) {
+			if (paragraph.length > 0) break;
+			continue;
+		}
+		paragraph.push(l);
+	}
+	const first = paragraph.join(" ").slice(0, 500).split(/(?<=[.!?。！？][*_`"'”’)\]」』»]*)\s+/)[0] ?? "";
+	const stripped = trimRequestEnd(first);
+	return USER_REQUEST_ENDINGS.slice(2).some((ending) => stripped.endsWith(ending));
+}
 
 export function endsWithUserRequest(reply: string): boolean {
 	try {
@@ -265,11 +291,9 @@ export function endsWithUserRequest(reply: string): boolean {
 			.filter((l) => l.length > 0);
 		const last = lines.length > 0 ? lines[lines.length - 1] : undefined;
 		if (last === undefined) return false;
-		const stripped = last
-			.replace(REQUEST_TRAILING_WRAPPER_RE, "")
-			.replace(REQUEST_TRAILING_PUNCT_RE, "")
-			.replace(REQUEST_TRAILING_WRAPPER_RE, "");
-		return USER_REQUEST_ENDINGS.some((ending) => stripped.endsWith(ending));
+		const stripped = trimRequestEnd(last);
+		if (USER_REQUEST_ENDINGS.some((ending) => stripped.endsWith(ending))) return true;
+		return firstSentenceIsUserRequest(reply.split(/\r?\n/).map((l) => l.trim()));
 	} catch {
 		return false;
 	}

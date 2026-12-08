@@ -159,6 +159,54 @@ export function repeatedDriftNotice(count: number, englishText: unknown): string
 	return `[xiegent-replycheck] 이번 실행에서 영어 글이 ${nth}번째다. 직전 글: "${quote}". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n`;
 }
 
+/** 긴 도구 결과 앞에 붙이는 한국어 한 줄(영어·코드 diff 뒤 영어 드리프트 예방). */
+export const KOREAN_HEAD_NOTICE = "[xiegent-replycheck] 다음 사용자 글은 한국어로 쓴다.\n";
+
+/** 앞머리 알림을 붙이는 도구 결과의 최소 길이(글자 수, 약 2KB). */
+export const LONG_RESULT_CHARS = 2000;
+
+/**
+ * text 블록이 이어 붙여 2000자 이상이고 원문 글자 중 한글이 0.3 미만이면 true.
+ * 코드 diff도 세야 하므로 stripForLangCheck를 쓰지 않는다. 배열이 아니면 false. 절대 던지지 않는다.
+ */
+export function isLongForeignResult(content: unknown): boolean {
+	try {
+		if (!Array.isArray(content)) return false;
+		const parts: string[] = [];
+		for (const block of content) {
+			if (block === null || typeof block !== "object" || Array.isArray(block)) continue;
+			const rec = block as Record<string, unknown>;
+			if (rec.type === "text" && typeof rec.text === "string") parts.push(rec.text);
+		}
+		const joined = parts.join("\n");
+		if (joined.length < LONG_RESULT_CHARS) return false;
+		const letters = joined.match(/\p{L}/gu) ?? [];
+		if (letters.length === 0) return false;
+		return letters.filter(isHangul).length / letters.length < HANGUL_MIN_SHARE;
+	} catch {
+		return false;
+	}
+}
+
+/** 줄 첫머리 영어 혼잣말: Wait·Hmm·Actually·Okay so 뒤에 영어 낱말 3개 이상. */
+const ENGLISH_ASIDE_LINE =
+	/^[ ]{0,3}(?:Wait|Hmm+|Actually|(?:Okay|OK|Ok),? so)\b(?:[ ]*[,.…:!?—–-]+)?[ ]+[A-Za-z']+(?:[ ,.!?—–-]+[A-Za-z']+){2,}/;
+
+/**
+ * 한국어 본문 속 줄 첫머리 영어 혼잣말이면 true. 코드 블록·인용·들여쓴 줄은 먼저 지우고,
+ * 인라인 코드는 줄 첫머리가 아니므로 걸리지 않는다. 절대 던지지 않는다.
+ */
+export function hasEnglishAside(text: unknown): boolean {
+	try {
+		if (typeof text !== "string") return false;
+		return stripCodeAndQuotes(text)
+			.split("\n")
+			.some((line) => ENGLISH_ASIDE_LINE.test(line));
+	} catch {
+		return false;
+	}
+}
+
 /** 남은 글자가 40자 이상인데 한글 비중이 0.3 미만이면 true. */
 export function needsKoreanRewrite(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
@@ -283,16 +331,25 @@ function stripEdgeEmphasis(line: string): string {
 	return line.replace(/^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$/g, "").trim();
 }
 
+/** '원하시면 …하겠습니다/드리겠습니다/할게요' 꼴 제안 끝줄. */
+const OFFER_END = new RegExp(
+	`${CLAUSE_BOUNDARY}(?:원하시면|원하신다면|원하면)[^.!?。！？]*(?:하겠습니다|드리겠습니다|드릴게요|게요)[.!！\\s]*$`,
+);
+/** '결정 요청:' 줄(강조 표기 포함)은 config/completion-gate.md가 사용자 결정용으로 정한 줄이다. */
+const DECISION_REQUEST_LINE = /^(?:[-*]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]/;
+
 /**
  * 마지막 비어 있지 않은 줄이 허락 구문으로 끝나거나, 사용자 행동을 조건으로
- * 착수를 미루는 문장이면 true.
+ * 착수를 미루는 문장이면 true. '결정 요청:' 줄과 코드·인용 안 문구는 제외.
  */
 export function isPermissionAsk(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
-	const last = lastLine(reply);
+	const last = lastLine(stripCodeAndQuotes(reply));
 	if (!last) return false;
+	const clean = stripEdgeEmphasis(last);
+	if (DECISION_REQUEST_LINE.test(last) || DECISION_REQUEST_LINE.test(clean)) return false;
 	if (PERM_KO.test(last) || PERM_EN.test(last)) return true;
-	return CONDITIONAL_START.test(stripEdgeEmphasis(last));
+	return OFFER_END.test(clean.slice(-300)) || CONDITIONAL_START.test(clean);
 }
 
 // 에이전트가 할 수 있는 일을 목록 제목으로만 적어 둔 줄(R3)과 실제 착수를 알리는 줄.
@@ -300,13 +357,22 @@ const LISTED_AGENT_WORK_HEADING =
 	/^(?:\s*(?:#{1,6}|\d+[.)]|[-*])\s*)?(?:\*\*|__)?(?:에이전트가\s*(?:이어서\s*|바로\s*|직접\s*)?할\s*수\s*있는|(?:남은\s*)?손댈\s*일)[^\n]{0,40}?(?:\*\*|__)?\s*:?\s*$/m;
 const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?진행\s*중(?:\*\*|__)?\s*:/;
 
+// 미실행 고백과, 사용자에게 백틱 셸 명령을 실행시키는 줄(R3).
+const NOT_RUN_CONFESSION = /(?:실행하|수행하|검증하|돌리|해\s?보)지\s?(?:는\s?)?않았(?:습니다|어요|다)/;
+// 슬래시 명령(`/reload`, `/skill:foo`)은 셸 명령이 아니다. 두 번째 `/`가 있는 경로는 셸로 본다.
+const INLINE_CODE_CMD = /`(?!\/[A-Za-z0-9:-]+(?:\s[^`\n]*)?`)[^`\n]+`/;
+const SHELL_RUN_REQUEST =
+	/(?:(?:실행|수행|구동)\s?(?:하세요|하십시오|해\s?주세요|해\s?주십시오|해\s?보세요|하시면\s?(?:됩니다|돼요))|돌(?:리세요|리십시오|려\s?주세요|려\s?주십시오|려\s?보세요|려\s?보시면\s?(?:됩니다|돼요)))/;
+
 /**
- * 코드(펜스·들여쓰기)와 인용 줄을 지운 뒤, 에이전트 작업 목록 제목은 있는데
- * `진행 중:` 줄이 없으면 true.
+ * 코드(펜스·들여쓰기)와 인용 줄을 지운 뒤 true인 경우:
+ * (1) 미실행 고백과 함께, 백틱 명령을 사용자에게 실행시키는 줄이 있다(셸 명령 넘김).
+ * (2) 에이전트 작업 목록 제목은 있는데 `진행 중:` 줄이 없다.
  */
 export function hasUnstartedAgentList(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
 	const stripped = stripCodeAndQuotes(reply);
+	if (NOT_RUN_CONFESSION.test(stripped) && stripped.split("\n").some((l) => INLINE_CODE_CMD.test(l) && SHELL_RUN_REQUEST.test(l))) return true;
 	return LISTED_AGENT_WORK_HEADING.test(stripped) && !IN_PROGRESS_LINE.test(stripped);
 }
 

@@ -22,6 +22,7 @@ import {
 	WORKLOG_MARKER,
 	WORKLOG_MESSAGE,
 	buildContinueMessage,
+	endsWithUserRequest,
 	findUserAnchor,
 	rememberWorklogKey,
 	worklogAnchorKey,
@@ -1212,9 +1213,47 @@ test("S9 request word not at the end of the last line -> continue fires", () => 
 	const sent = runOnce(baseBranch("주세요라고 하셨지만 진행합니다."));
 	assert.equal(sent.length, 1);
 	assert.ok(sent[0].startsWith(CONTINUE_MARKER));
-	const multiline = runOnce(baseBranch("확인해 주세요.\n진행 중: t85."));
+	const multiline = runOnce(baseBranch("진행 중: t85.\n확인해 주세요. 그리고 진행합니다."));
 	assert.equal(multiline.length, 1);
 	assert.ok(multiline[0].startsWith(CONTINUE_MARKER));
+});
+
+test("S9b first sentence of first paragraph ending in a request stops continue", () => {
+	for (const reply of [
+		"로그인 후 버튼을 눌러 주세요. 그다음 진행합니다.",
+		"확인해 주세요.\n진행 중: t85.",
+		"\n\n**확인 부탁드립니다.** 이후 진행합니다.",
+	]) {
+		assert.deepEqual(runOnce(baseBranch(reply)), [], reply);
+	}
+});
+
+test("S9c first-sentence check ignores '?', later sentences, fences, headings, tables and quotes", () => {
+	for (const reply of [
+		"원인은? 초기화 순서다. 진행합니다.",
+		"진행합니다. 확인해 주세요 라고 했지만 계속합니다.",
+		"```\n눌러 주세요. 그다음 진행\n```\n진행 중.",
+		"# 눌러 주세요. 그다음 진행\n진행 중.",
+		"| 눌러 주세요. | 다음 |\n진행 중.",
+		"> 눌러 주세요. 그다음\n진행 중.",
+	]) {
+		const sent = runOnce(baseBranch(reply));
+		assert.equal(sent.length, 1, reply);
+		assert.ok(sent[0].startsWith(CONTINUE_MARKER), reply);
+	}
+});
+
+test("endsWithUserRequest first-sentence split stays linear on long wrapper runs", () => {
+	const t0 = Date.now();
+	endsWithUserRequest(`확인했습니다.${"*_`\"')".repeat(4000)}x`);
+	assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0}ms`);
+});
+
+test("S9d endsWithUserRequest tolerates empty and non-string input", () => {
+	assert.equal(endsWithUserRequest(""), false);
+	assert.equal(endsWithUserRequest(undefined), false);
+	assert.equal(endsWithUserRequest(42), false);
+	assert.equal(endsWithUserRequest("진행 중."), false);
 });
 
 test("S10 audit branch is unaffected when all todos complete this turn despite R1/R2", () => {

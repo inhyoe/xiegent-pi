@@ -48,7 +48,7 @@ import {
 import { createRecaller } from "./recall.ts";
 import { clearRecall, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
-import { createReflector, toConversation } from "./reflect.ts";
+import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
 import { createIngester, type Ingester } from "./ingest.ts";
 import { buildIngestPrompt, parseIngestProposals, runIngest } from "./ingest-run.ts";
 import { createTidier, type TidyConfig, type Tidier } from "./tidy.ts";
@@ -553,6 +553,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					),
 				),
 			appendLog: (line) => appendLogLine(reflectionLogFile, line),
+			diagnosticLogFile: path.join(path.dirname(home), REFLECTION_DIAGNOSTIC_LOG),
 			notify: (line) => {
 				notifyLine?.(line);
 				// Let tidy check its gate after Reflection, but never inside its

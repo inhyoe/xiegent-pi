@@ -1,0 +1,190 @@
+// Search nudge (extensions/shared/search-nudge.ts): the second empty keyword search in one request
+// gets a csearch hint appended to its result. Driven through a fake pi and the registered handlers.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { registerSearchNudge } from "../extensions/shared/search-nudge.ts";
+import { registerTaskChild } from "../extensions/xiegent-task/child-entry.ts";
+
+const CSEARCH = "mcp__csearch__semantic_search";
+const SEARCH_NUDGE = "[xiegent-search-nudge] 키워드 검색이 두 번 빗나갔다. 찾는 것이 동작·흐름·'어디서 처리하나'라면 mcp__csearch__semantic_search에 자연어로 한 번 물어 줄 번호를 좁혀라.";
+const NO_MATCH = "No matches found for pattern: foo";
+const NO_FILES = "No files found matching pattern: *.zz";
+
+function fakePi({ tools = [{ name: CSEARCH }], getAllTools } = {}) {
+	const handlers = {};
+	const pi = {
+		on(event, handler) { (handlers[event] ??= []).push(handler); },
+		registerTool() {},
+		registerCommand() {},
+		getAllTools: getAllTools ?? (() => tools),
+	};
+	const emit = (event, payload) => {
+		let out;
+		for (const h of handlers[event] ?? []) out = h(payload, {}) ?? out;
+		return out;
+	};
+	return { pi, handlers, emit };
+}
+
+function setup(opts, env = {}) {
+	const f = fakePi(opts);
+	registerSearchNudge(f.pi, env);
+	return f;
+}
+
+const result = (toolName, text, extra = {}) => ({ toolName, content: [{ type: "text", text }], ...extra });
+const nudged = (out) => out?.content?.at(-1)?.text === SEARCH_NUDGE;
+
+test("second empty grep in a request gets the nudge appended after its content", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	const out = emit("tool_result", result("ffgrep", NO_MATCH));
+	assert.equal(out.content.length, 2);
+	assert.equal(out.content[0].text, NO_MATCH);
+	assert.equal(out.content[1].type, "text");
+	assert.equal(out.content[1].text, SEARCH_NUDGE);
+});
+
+test("empty find and fffind count, mixed with grep", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	emit("tool_result", result("find", NO_FILES));
+	assert.ok(nudged(emit("tool_result", result("fffind", NO_FILES))));
+	const g = setup();
+	g.emit("agent_start", {});
+	g.emit("tool_result", result("grep", NO_MATCH));
+	assert.ok(nudged(g.emit("tool_result", result("find", NO_FILES))));
+});
+
+test("nudge comes once per request", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))));
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+});
+
+test("no nudge after csearch was already called in the request", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	emit("tool_result", result(CSEARCH, "hits"));
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+});
+
+test("a pending csearch call suppresses the hint before its result arrives", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	assert.equal(emit("tool_call", { toolName: CSEARCH }), undefined);
+	assert.equal(emit("tool_result", result("find", NO_FILES)), undefined);
+	emit("tool_result", result(CSEARCH, "hits"));
+});
+
+test("counter and once-flag start over with the next request", () => {
+	const { emit } = setup();
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	emit("agent_end", {});
+	emit("agent_start", {});
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined, "one miss per request is not two");
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))));
+	emit("agent_end", {});
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))), "nudge allowed again in a new request");
+});
+
+test("tool results outside agent_start..agent_end leave content and the next request alone", () => {
+	const { emit } = setup();
+	const miss = () => emit("tool_result", result("grep", NO_MATCH));
+	assert.equal(miss(), undefined);
+	assert.equal(miss(), undefined);
+	emit("agent_start", {});
+	assert.equal(miss(), undefined);
+	assert.ok(nudged(miss()));
+	emit("agent_end", {});
+	assert.equal(miss(), undefined);
+	assert.equal(miss(), undefined);
+});
+
+test("nothing happens when the session has no csearch tool", () => {
+	for (const opts of [{ tools: [{ name: "grep" }] }, { tools: [] }, { tools: "x" }]) {
+		const { emit } = setup(opts);
+		emit("agent_start", {});
+		emit("tool_result", result("grep", NO_MATCH));
+		assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	}
+});
+
+test("getAllTools missing or throwing leaves the result unchanged", () => {
+	const missing = fakePi();
+	delete missing.pi.getAllTools;
+	const throwing = fakePi({ getAllTools: () => { throw new Error("boom"); } });
+	for (const f of [missing, throwing]) {
+		registerSearchNudge(f.pi, {});
+		f.emit("agent_start", {});
+		f.emit("tool_result", result("grep", NO_MATCH));
+		assert.equal(f.emit("tool_result", result("grep", NO_MATCH)), undefined);
+	}
+});
+
+test("a tool lookup failure on the second miss does not move the hint to a later result", () => {
+	let unavailable = true;
+	const { emit } = setup({ getAllTools() {
+		if (unavailable) throw new Error("tool list unavailable");
+		return [{ name: CSEARCH }];
+	} });
+	emit("agent_start", {});
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	unavailable = false;
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+});
+
+test("XIEGENT_SEARCH_NUDGE=0 or off turns it off", () => {
+	for (const v of ["0", "off", " OFF "]) {
+		const { emit } = setup({}, { XIEGENT_SEARCH_NUDGE: v });
+		emit("agent_start", {});
+		emit("tool_result", result("grep", NO_MATCH));
+		assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined, v);
+	}
+	const { emit } = setup({}, { XIEGENT_SEARCH_NUDGE: "1" });
+	emit("agent_start", {});
+	emit("tool_result", result("grep", NO_MATCH));
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))));
+});
+
+test("malformed results are not counted and never throw", () => {
+	const bad = [
+		{ toolName: "grep", content: "No matches found" },
+		{ toolName: "grep", content: [] },
+		{ toolName: "grep", content: [{ type: "image", data: "x" }] },
+		{ toolName: "grep" },
+		{ toolName: "grep", content: [{ type: "text", text: 5 }] },
+		null,
+		undefined,
+		result("grep", NO_MATCH, { isError: true }),
+		result("grep", "3 matches\nNo matches found"),
+		result("read", NO_MATCH),
+		result("grep", NO_FILES),
+		result("find", NO_MATCH),
+	];
+	const { emit } = setup();
+	emit("agent_start", {});
+	for (const b of bad) assert.equal(emit("tool_result", b), undefined);
+	// none of them counted: the first real miss is still only the first
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))));
+});
+
+test("registerTaskChild registers the nudge handler (lead and child both call it)", () => {
+	const f = fakePi();
+	registerTaskChild(f.pi, { baseEnv: { ...process.env, XIEGENT_SEARCH_NUDGE: "" } });
+	f.emit("agent_start", {});
+	f.emit("tool_result", result("grep", NO_MATCH));
+	assert.ok(nudged(f.emit("tool_result", result("grep", NO_MATCH))));
+});

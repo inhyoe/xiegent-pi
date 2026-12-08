@@ -27,6 +27,7 @@
 | 보내기 전 점검 5번 확장: 바뀐 진입점을 가짜로 만드는 test/ 파일(검사 안 함) | 1 | 호출자 시험을 돌리지 않음 |
 | 보내기 전 점검 6번: 작업 종류별 스킬 `mustRead`(검사 안 함) | 1 | 위임에 스킬을 넣지 않음 |
 | 수정 재지시 양식(검사 안 함) | 2 | 리드가 지시문을 다시 쓰며 리뷰어 프로브를 뺌, 리뷰 중 유휴 자식을 닫고 결과를 직접 전달 |
+| 재확인 범위 문장(검사 안 함) | 1 | 범위 없는 재확인이 매번 새 FAIL을 내 라운드가 이어짐(2026-12-08: 하위 작업 93건 중 재확인 19건·72분, #1 설계 스펙 리뷰 4회, global/notes/retro-2026-12-08-session-705min-recheck-loops.md). 범위를 묶은 3차 확인부터 지적이 2건·0건으로 줄었다 |
 
 ## 보내기 전 점검의 근거
 
@@ -47,3 +48,11 @@
 - Anthropic "How we built our multi-agent research system"(2025-06-13): "Each subagent needs an objective, an output format, guidance on the tools and sources to use, and clear task boundaries." 강제는 없다.
 - oh-my-openagent Sisyphus(커밋 3975913), gptme(커밋 496f22e): TASK / EXPECTED OUTCOME / REQUIRED TOOLS / MUST DO / MUST NOT DO / CONTEXT. 안내만 한다.
 - xing-shuyin/pi-web-ui `server/delegate-task.ts`(커밋 6c78ed0): 같은 6칸을 도구 인자로 받고, 비거나 짧으면 거절한다(리드가 원본 확인).
+
+## 2026-12 회고 보강 근거
+
+- `[실행 환경]` WSL 이식 문장: wsl-tar-crlf-recipe
+- 문서 역할 `[종료 조건]` 쓰기 방식: planner-timeout-no-file
+- `[시험]` 편집 원본 렌더 증거: drawio-as-svg-byproduct-and-overdelete
+- 점검 5번 목록·개수 고정 시험: dispatch-missed-group-list-test
+- 점검 11번 debugger·adb 분리: debugger-adb-blocked

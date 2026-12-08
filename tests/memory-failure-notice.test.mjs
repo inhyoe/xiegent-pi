@@ -576,3 +576,44 @@ test("S7: announcing 25 distinct failures keeps only the 20 most recent keys in 
 		assert.deepEqual(seen.keys, keys.slice(5));
 	});
 });
+
+test("entry: a failing /reflect writes the masked diagnostic log beside reflection-log.jsonl", async () => {
+	await withMemoryDir(undefined, async ({ parent }) => {
+		const events = {};
+		const handlers = {};
+		const pi = {
+			on: (e, h) => {
+				events[e] = h;
+				return () => {};
+			},
+			registerTool: () => {},
+			registerCommand: (n, c) => {
+				handlers[n] = c.handler;
+			},
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+		};
+		const token = ["ghp", "A".repeat(36)].join("_");
+		mod.default(pi, {
+			wikiRunner: async () => "[]", // the wiki ingest after /reflect must not spawn a real child
+			reflectionRunner: async () => {
+				throw new Error(`boom ${token} tail-detail`);
+			},
+		});
+		const notes = [];
+		const ctx = {
+			cwd: tmpDir("xmem-fn-work-"),
+			modelRegistry: undefined,
+			ui: { notify: (m) => notes.push(m) },
+			sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "hello there" } }] },
+		};
+		await events.session_start({ reason: "startup" }, ctx);
+		await handlers.reflect({}, ctx);
+		const text = fs.readFileSync(path.join(parent, "reflection-diagnostic.jsonl"), "utf8");
+		assert.equal(text.includes(token), false);
+		assert.equal(JSON.parse(text.trim().split("\n")[0]).error, `boom ${MASKED} tail-detail`);
+		const failNote = notes.find((n) => n.startsWith("memory: reflection failed:"));
+		assert.equal(failNote, `memory: reflection failed: boom ${MASKED} tail-detail`);
+		assert.equal(notes.some((n) => n.includes(token)), false);
+	});
+});

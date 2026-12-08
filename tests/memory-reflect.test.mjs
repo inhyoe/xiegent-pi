@@ -2,6 +2,8 @@
 // shutdown, summary, and nearCap. Fakes only; no store or child.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { autoApplyBatch } from "../extensions/xiegent-memory/index.ts";
 import { createReflector, toConversation } from "../extensions/xiegent-memory/reflect.ts";
@@ -823,6 +825,68 @@ test("log safety: a secret crossing the 300-char cut leaves no prefix behind (ma
 	assert.ok(err.startsWith(`${"x".repeat(296)}[ma`), err);
 });
 
+// ---------------------------------------------------------------- diagnostic log: whole masked error, local only
+const diagFile = () => path.join(tmpDir("reflect-diag-"), "sub", "reflection-diagnostic.jsonl");
+const diagLines = (file) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const failWith = (err, file, extra = {}) => {
+	const fake = makeFake({ run: async () => { throw err; }, mask: secretMask, ...extra });
+	fake.diagnosticLogFile = file;
+	return { fake, r: createReflector(fake, { everyToolCalls: 25 }) };
+};
+
+test("diagnostic: the whole masked error is kept while the notify line stays at 300 chars", async () => {
+	const file = diagFile();
+	const secret = ["SECRET", "VALUE"].join("");
+	// The secret straddles the 300-char notify cut and the 200-char proposal cut.
+	const msg = `${"x".repeat(297)}${secret} tail-detail: This model is unavailable right now (Request id 42)`;
+	const { fake, r } = failWith(new Error(msg), file);
+	const line = await r.reflectNow([U("hi")]);
+	assert.ok(line.length <= "memory: reflection failed: ".length + 301);
+	const [e] = diagLines(file);
+	assert.equal(e.trigger, "manual");
+	assert.equal(e.error, `${"x".repeat(297)}[masked] tail-detail: This model is unavailable right now (Request id 42)`);
+	assert.equal(fs.readFileSync(file, "utf8").includes("SECRET"), false);
+	assert.equal(fake.calls.appendLog.length, 1);
+});
+
+test("diagnostic: NUL/control characters and a 100 KB error stay inside the line cap", async () => {
+	const file = diagFile();
+	const { r } = failWith(new Error(`a\u0000b\u0007c\nd${"é".repeat(100_000)}`), file);
+	await r.reflectNow([U("hi")]);
+	const raw = fs.readFileSync(file, "utf8");
+	assert.ok(Buffer.byteLength(raw) <= 16 * 1024, String(Buffer.byteLength(raw)));
+	assert.equal(raw.includes("\u0000"), false);
+	assert.ok(diagLines(file)[0].error.startsWith("a b c\ndé"));
+});
+
+test("diagnostic: non-Error throw values are recorded", async () => {
+	const file = diagFile();
+	await failWith("plain string", file).r.reflectNow([U("hi")]);
+	await failWith(undefined, file).r.reflectNow([U("hi")]);
+	assert.deepEqual(diagLines(file).map((e) => e.error), ["plain string", "undefined"]);
+});
+
+test("diagnostic: the file drops its oldest lines past the size cap", async () => {
+	const file = diagFile();
+	for (let i = 0; i < 80; i++) {
+		await failWith(new Error(`n${i} ${"y".repeat(14_000)}`), file).r.reflectNow([U("hi")]);
+	}
+	const errs = diagLines(file).map((e) => e.error.split(" ")[0]);
+	assert.ok(fs.statSync(file).size <= 256 * 1024);
+	assert.equal(errs.at(-1), "n79");
+	assert.equal(errs.includes("n0"), false);
+});
+
+test("diagnostic: an unwritable log leaves the result and notify unchanged", async () => {
+	const dir = tmpDir("reflect-diag-bad-");
+	const blocker = path.join(dir, "file");
+	fs.writeFileSync(blocker, "x");
+	const { fake, r } = failWith(new Error("boom"), path.join(blocker, "d.jsonl"));
+	assert.equal(await r.reflectNow([U("hi")]), "memory: reflection failed: boom");
+	assert.deepEqual(fake.calls.notify, ["memory: reflection failed: boom"]);
+	assert.equal(JSON.parse(fake.calls.appendLog[0]).error, "boom");
+});
+
 test("log: a throwing appendLog neither changes the outcome nor consumed", async () => {
 	let boom = true;
 	const fake = makeFake({
@@ -860,4 +924,15 @@ test("R5: autoApplyBatch itself refuses a protected-line remove and leaves the f
 	assert.equal(readRules(home, "global", cwd), before);
 	assert.equal(git(home, "rev-parse", "HEAD"), head0);
 	assert.equal(git(home, "status", "--porcelain"), "");
+});
+
+test("notify line: the error is masked before the 300-char cut, so a straddling secret leaves no fragment", async () => {
+	const secret = ["SECRET", "VALUE"].join("");
+	const msg = `${"x".repeat(296)} ${secret} tail`;
+	const fake = makeFake({ run: async () => { throw new Error(msg); }, mask: secretMask });
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const line = await r.reflectNow([U("hi")]);
+	assert.equal(line, `memory: reflection failed: ${"x".repeat(296)} [ma…`); // masked whole, then cut at 300
+	assert.deepEqual(fake.calls.notify, [line]);
+	assert.equal(fake.calls.notify.some((n) => n.includes("SEC")), false);
 });

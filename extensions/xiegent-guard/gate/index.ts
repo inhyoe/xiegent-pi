@@ -35,7 +35,7 @@ import { classifyDifficulty, isLightDecision, type RouteDecision } from "../../x
 import { classifyJev } from "../../shared/jev-fallback.ts";
 import { readTodoState } from "../../xiegent-review/continue/continue.ts";
 import { branchMessages } from "../../xiegent-review/replycheck/replycheck.ts";
-import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, type LightDeps, type LightMemory } from "./light-verdict.ts";
+import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, restoreLightMemory, type LightDeps, type LightMemory } from "./light-verdict.ts";
 import { isOff } from "../../shared/flags.ts";
 import {
 	isOrcaWorker,
@@ -179,6 +179,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 	// What the follow-up judging remembers: the task under way, its rating and the messages since (issue #49).
 	let lightMemory: LightMemory = emptyLightMemory();
 	let lightSeeded = false;
+	let lastLightEntry: string | undefined;
 	const lightFiles = new Set<string>();
 
 	function captureCtx(ctx: unknown): void {
@@ -202,32 +203,70 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		}
 	}
 
-	/**
-	 * A new extension instance (a resumed session, /reload, a fork) starts with no memory, but the session already holds the user's
-	 * earlier messages: they are the context of the first follow-up (a heavy request the model asked about before the reload).
-	 * They were never rated here, so they count as unrated messages. Once per instance, from the first prompt on.
-	 */
+	function checkpointData({ anchor, workLight }: LightMemory) {
+		return { v: 1, anchor, workLight };
+	}
+
+	/** Restore only a heavy checkpoint; otherwise seed from the branch's unrated user messages. */
 	function seedLightMemory(ctx: unknown): void {
 		if (lightSeeded) return;
-		lightSeeded = true;
 		try {
 			const branch = (ctx as { sessionManager?: { getBranch?: () => unknown } } | null | undefined)?.sessionManager?.getBranch?.();
 			if (!Array.isArray(branch)) return;
-			const earlier: string[] = [];
-			for (const entry of branch) {
-				const e = entry as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
+			let restored: LightMemory | undefined;
+			let start = 0;
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i];
+				if (entry?.type !== "custom" || entry.customType !== "xiegent-light") continue;
+				restored = restoreLightMemory(entry.data);
+				if (restored) start = i + 1;
+				break; // A newer invalid/light checkpoint supersedes older heavy ones too.
+			}
+			const recent: string[] = [];
+			let first: string | undefined;
+			for (let i = branch.length - 1; i >= start; i--) {
+				const e = branch[i] as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
 				if (e?.type !== "message" || e.message?.role !== "user") continue;
 				const c = e.message.content;
 				const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { type?: unknown; text?: unknown } | null) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("\n") : "";
 				if (text.trim() === "" || isSystemEnvelope(text)) continue;
-				earlier.push(text);
+				if (recent.length === RECENT_MAX) {
+					first = text; // Without a checkpoint, also protect the oldest unrated request.
+					continue;
+				}
+				const kept = keptMessage(text);
+				if (restored && kept === restored.anchor) continue;
+				recent.push(kept);
+				if (restored && recent.length === RECENT_MAX) break;
 			}
-			// Only the first message and the newest ones can stay within the budget: mask and cut just those (a long session
-			// costs O(messages) here, not O(messages squared) and not a masking pass over every message).
-			const picked = earlier.length > RECENT_MAX + 1 ? [earlier[0], ...earlier.slice(-RECENT_MAX)] : earlier;
-			if (picked.length > 0 && lightMemory.recent.length === 0 && lightMemory.anchor === "") lightMemory = { ...lightMemory, recent: keepRecent(picked.map(keptMessage), true) };
+			recent.reverse();
+			if (first !== undefined) recent.unshift(keptMessage(first));
+			// A late branch may already contain some local messages. Consume each matching tail entry only once.
+			const tail = recent.slice(Math.max(0, recent.length - lightMemory.recent.length));
+			for (const local of lightMemory.recent) {
+				const match = tail.indexOf(local);
+				if (match < 0) recent.push(local);
+				else tail.splice(match, 1);
+			}
+			const memory = restored ?? lightMemory;
+			lightMemory = { ...memory, recent: keepRecent(recent, memory.anchor === "") };
+			if (restored) lastLightEntry = JSON.stringify(checkpointData(restored));
+			lightSeeded = true;
 		} catch {
-			// Memory only: without it the first follow-up is rated like a first message (opens nothing).
+			// Keep local memory and retry the branch on the next prompt.
+		}
+	}
+
+	function commitLightMemory(): void {
+		if (!("appendEntry" in pi) || typeof pi.appendEntry !== "function") return;
+		const data = checkpointData(lightMemory);
+		const serialized = JSON.stringify(data);
+		if (serialized === lastLightEntry) return;
+		try {
+			pi.appendEntry("xiegent-light", data);
+			lastLightEntry = serialized;
+		} catch {
+			// A host that cannot save memory must not change this turn's verdict.
 		}
 	}
 
@@ -283,6 +322,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 					withheld = outcome.withheld;
 					heavySettled = outcome.settledHeavy;
 					lightMemory = outcome.next;
+					if (lightSeeded) commitLightMemory();
 					// A new task ends the file count of the task before it; a follow-up goes on with it.
 					if (outcome.newTask) lightFiles.clear();
 					return outcome.decision;
