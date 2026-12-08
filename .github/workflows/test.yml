@@ -41,9 +41,14 @@ jobs:
           node-version: 24
       - run: npm ci --legacy-peer-deps --ignore-scripts
       - run: npm run typecheck
-  test:
+  test-shard:
+    name: test-shard (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,7 +60,16 @@ jobs:
       - run: npm ci --legacy-peer-deps --ignore-scripts
       # Public repository runners have 4 CPUs: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
       # Earlier failures ran 4 tests on 2 CPUs, oversubscribing the runner.
-      - run: node --test --test-concurrency=4 --import ./tests/hermetic-env.mjs tests/*.test.mjs
+      - run: node --test --test-concurrency=4 --test-shard=${{ matrix.shard }}/3 --import ./tests/hermetic-env.mjs tests/*.test.mjs
+  test:
+    needs: test-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          SHARD_RESULT: ${{ needs.test-shard.result }}
+        run: test "$SHARD_RESULT" = success
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
