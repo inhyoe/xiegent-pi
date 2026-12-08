@@ -283,16 +283,25 @@ function stripEdgeEmphasis(line: string): string {
 	return line.replace(/^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$/g, "").trim();
 }
 
+/** '원하시면 …하겠습니다/드리겠습니다/할게요' 꼴 제안 끝줄. */
+const OFFER_END = new RegExp(
+	`${CLAUSE_BOUNDARY}(?:원하시면|원하신다면|원하면).*(?:하겠습니다|드리겠습니다|드릴게요|게요)[.!！\\s]*$`,
+);
+/** '결정 요청:' 줄(강조 표기 포함)은 config/completion-gate.md가 사용자 결정용으로 정한 줄이다. */
+const DECISION_REQUEST_LINE = /^(?:[-*]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]/;
+
 /**
  * 마지막 비어 있지 않은 줄이 허락 구문으로 끝나거나, 사용자 행동을 조건으로
- * 착수를 미루는 문장이면 true.
+ * 착수를 미루는 문장이면 true. '결정 요청:' 줄과 코드·인용 안 문구는 제외.
  */
 export function isPermissionAsk(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
-	const last = lastLine(reply);
+	const last = lastLine(stripCodeAndQuotes(reply));
 	if (!last) return false;
+	const clean = stripEdgeEmphasis(last);
+	if (DECISION_REQUEST_LINE.test(last) || DECISION_REQUEST_LINE.test(clean)) return false;
 	if (PERM_KO.test(last) || PERM_EN.test(last)) return true;
-	return CONDITIONAL_START.test(stripEdgeEmphasis(last));
+	return OFFER_END.test(clean) || CONDITIONAL_START.test(clean);
 }
 
 // 에이전트가 할 수 있는 일을 목록 제목으로만 적어 둔 줄(R3)과 실제 착수를 알리는 줄.
@@ -300,13 +309,21 @@ const LISTED_AGENT_WORK_HEADING =
 	/^(?:\s*(?:#{1,6}|\d+[.)]|[-*])\s*)?(?:\*\*|__)?(?:에이전트가\s*(?:이어서\s*|바로\s*|직접\s*)?할\s*수\s*있는|(?:남은\s*)?손댈\s*일)[^\n]{0,40}?(?:\*\*|__)?\s*:?\s*$/m;
 const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?진행\s*중(?:\*\*|__)?\s*:/;
 
+// 미실행 고백과, 사용자에게 백틱 셸 명령을 실행시키는 줄(R3).
+const NOT_RUN_CONFESSION = /(?:실행하|수행하|검증하|돌리|해\s?보)지\s?(?:는\s?)?않았(?:습니다|어요|다)/;
+const INLINE_CODE_CMD = /`[^`\n]+`/;
+const SHELL_RUN_REQUEST =
+	/(?:(?:실행|수행|구동)\s?(?:하세요|하십시오|해\s?주세요|해\s?주십시오|해\s?보세요|하시면\s?(?:됩니다|돼요))|돌(?:리세요|리십시오|려\s?주세요|려\s?주십시오|려\s?보세요|려\s?보시면\s?(?:됩니다|돼요)))/;
+
 /**
- * 코드(펜스·들여쓰기)와 인용 줄을 지운 뒤, 에이전트 작업 목록 제목은 있는데
- * `진행 중:` 줄이 없으면 true.
+ * 코드(펜스·들여쓰기)와 인용 줄을 지운 뒤 true인 경우:
+ * (1) 미실행 고백과 함께, 백틱 명령을 사용자에게 실행시키는 줄이 있다(셸 명령 넘김).
+ * (2) 에이전트 작업 목록 제목은 있는데 `진행 중:` 줄이 없다.
  */
 export function hasUnstartedAgentList(reply: unknown): boolean {
 	if (typeof reply !== "string") return false;
 	const stripped = stripCodeAndQuotes(reply);
+	if (NOT_RUN_CONFESSION.test(stripped) && stripped.split("\n").some((l) => INLINE_CODE_CMD.test(l) && SHELL_RUN_REQUEST.test(l))) return true;
 	return LISTED_AGENT_WORK_HEADING.test(stripped) && !IN_PROGRESS_LINE.test(stripped);
 }
 
