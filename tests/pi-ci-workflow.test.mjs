@@ -32,10 +32,10 @@ function stepMatching(re) {
 
 test("the job runs on ubuntu-latest with a read-only token that checkout does not keep, and the same limits", () => {
 	const runsOn = workflow.split("\n").filter((l) => /^ {4}runs-on:/.test(l));
-	assert.deepEqual(runsOn, Array(4).fill("    runs-on: ubuntu-latest"));
-	assert.deepEqual([...workflow.matchAll(/^ {2}(lint|typecheck|test|checks):$/gm)].map(m => m[1]), ["lint", "typecheck", "test", "checks"]);
-	assert.doesNotMatch(workflow, /^ {4}(?:needs|if|continue-on-error):/m);
-	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], test: ["node --test --test-concurrency=4"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
+	assert.deepEqual(runsOn, Array(5).fill("    runs-on: ubuntu-latest"));
+	assert.deepEqual([...workflow.matchAll(/^ {2}(lint|typecheck|test-shard|test|checks):$/gm)].map(m => m[1]), ["lint", "typecheck", "test-shard", "test", "checks"]);
+	assert.doesNotMatch(workflow, /^ {4}continue-on-error:/m);
+	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], "test-shard": ["node --test --test-concurrency=4"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
 		const body = workflow.split(new RegExp(`^  ${job}:$`, "m"))[1].split(/^  [\w-]+:$/m)[0];
 		for (const command of commands) assert.ok(body.includes(command), `${job} must contain ${command}`);
 	}
@@ -48,16 +48,33 @@ test("the job runs on ubuntu-latest with a read-only token that checkout does no
 	assert.match(workflow, /^ {10}persist-credentials: false$/m);
 	assert.doesNotMatch(workflow, /self-hosted|secrets\./);
 	assert.match(workflow, /^ {4}timeout-minutes: 15$/m);
-	assert.match(workflow, /node --test --test-concurrency=4 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs/);
+	assert.match(workflow, /node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs/);
 	assert.match(workflow, /node-version: 24\b/);
 	assert.match(workflow, /fetch-depth: 0\b/);
+});
+
+test("test shards are aggregated under the required test check", () => {
+	const shard = workflow.split(/^  test-shard:$/m)[1].split(/^  [\w-]+:$/m)[0];
+	const aggregate = workflow.split(/^  test:$/m)[1].split(/^  [\w-]+:$/m)[0];
+	assert.match(shard, /^    name: test-shard \(\$\{\{ matrix\.shard \}\}\/3\)$/m);
+	assert.match(shard, /^      fail-fast: false\n      matrix:\n        shard: \[1, 2, 3\]$/m);
+	assert.match(aggregate, /^    needs: test-shard$/m);
+	assert.match(aggregate, /^    if: always\(\)$/m);
+	assert.match(aggregate, /^    timeout-minutes: 5$/m);
+	assert.match(aggregate, /^          SHARD_RESULT: \$\{\{ needs\.test-shard\.result \}\}\n        run: test "\$SHARD_RESULT" = success$/m);
+	assert.equal((aggregate.match(/^      - /gm) || []).length, 1);
+	assert.doesNotMatch(aggregate, /continue-on-error|actions\/checkout/);
+	for (const job of ["lint", "typecheck", "test-shard", "checks"]) {
+		const body = workflow.split(new RegExp(`^  ${job}:$`, "m"))[1].split(/^  [\w-]+:$/m)[0];
+		assert.doesNotMatch(body, /^ {4}(?:needs|if):/m);
+	}
 });
 
 test("the checks stay checks: the blocking steps block, lint and deadcode stay advisory", () => {
 	const installs = steps().filter(lines => /run: npm ci --legacy-peer-deps --ignore-scripts/.test(lines.join("\n")));
 	assert.equal(installs.length, 4);
 	for (const step of installs) assert.doesNotMatch(step.join("\n"), /continue-on-error|^\s+if:/m);
-	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
+	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
 	for (const re of blocking) {
 		const step = stepMatching(re);
 		assert.doesNotMatch(step, /continue-on-error/, `${re} must block`);
