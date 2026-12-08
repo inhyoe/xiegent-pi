@@ -267,6 +267,26 @@ for (const [name, over, extra] of [["write run", {}, {}], ["reviewer run", revie
 		}
 	});
 
+	test(`${name} reports the file name even when one file exceeds the aggregate byte limit`, async (t) => {
+		const f = fixture({ ...over, mustRead: ["input.txt"] });
+		const target = fs.realpathSync.native(path.join(f.cwd, "input.txt"));
+		const origStat = fs.statSync;
+		const stat = t.mock.method(fs, "statSync", (file, ...args) => {
+			const st = origStat(file, ...args);
+			if (file === target) st.size = 512 * 1024 * 1024 + 1;
+			return st;
+		});
+		syncBuiltinESMExports();
+		try {
+			const state = await f.run(f.clone, extra);
+			assert.equal(state.error, "inline read file too large: input.txt");
+			assert.deepEqual(f.fake.readLog(), []);
+		} finally {
+			stat.mock.restore();
+			syncBuiltinESMExports();
+		}
+	});
+
 	test(`${name} passes the 4 MiB size check at exactly 4 MiB and hits the 256K char cap instead`, async () => {
 		const f = fixture({ ...over, mustRead: ["exact4m.txt"] });
 		const exactPath = path.join(f.cwd, "exact4m.txt");

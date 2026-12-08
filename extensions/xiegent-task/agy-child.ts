@@ -428,7 +428,7 @@ function resolveAgyInputPath(raw: string, baseCwd: string, homeDirs: readonly st
  * Resolves relative paths against `opts.baseCwd` (never process.cwd()). Throws a one-line error with only the file
  * basename when a file is blocked or missing.
  */
-function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string; source: string; base: string; size: number }[] {
+function planAgyInputs(files: string[], opts: CopyAgyInputsOpts, maxFileBytes = Infinity): { real: string; source: string; base: string }[] {
 	const explicitList = opts.explicit ?? [];
 	if (files.length === 0 && explicitList.length === 0) return [];
 	const homeDirs = agyHomeDirs(opts.env);
@@ -449,7 +449,7 @@ function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string
 		...files.map((raw) => ({ raw, required: opts.explicit === undefined })),
 	];
 	const seenResolved = new Set<string>();
-	const planned: { real: string; source: string; base: string; size: number }[] = [];
+	const planned: { real: string; source: string; base: string }[] = [];
 	let total = 0;
 	for (const { raw, required } of candidates) {
 		const resolved = resolveAgyInputPath(raw, opts.baseCwd, homeDirs);
@@ -479,9 +479,10 @@ function planAgyInputs(files: string[], opts: CopyAgyInputsOpts): { real: string
 			throw new Error(`${AGY_SECRET_INPUT_BLOCKED}: ${displayName}`);
 		}
 		if (!st.isFile()) throw new Error(`input is not a regular file: ${displayName}`);
+		if (st.size > maxFileBytes) throw new Error(`${AGY_INLINE_TOO_LARGE}: ${displayName}`);
 		total += st.size;
 		if (total > AGY_INPUT_MAX_BYTES) throw new Error(`input files exceed ${AGY_INPUT_MAX_BYTES} bytes`);
-		planned.push({ real, source: resolved, base: fileName, size: st.size });
+		planned.push({ real, source: resolved, base: fileName });
 	}
 	return planned;
 }
@@ -517,13 +518,9 @@ function decodeAgyInlineInput(raw: Buffer, name: string): string {
 
 /**
  * Reads one validated inline-read file up to `AGY_INLINE_READ_MAX_FILE_BYTES + 1` bytes through a single fd.
- * Rejects before reading when the planned or fstat size exceeds the limit, and stops as soon as the read passes it
- * so a file that grows between stat and read cannot fill memory.
+ * Rechecks size on the open fd and stops as soon as the read passes the limit if the file grows again.
  */
-function readAgyInlineFile(file: string, name: string, plannedSize: number): Buffer {
-	if (plannedSize > AGY_INLINE_READ_MAX_FILE_BYTES) {
-		throw new Error(`${AGY_INLINE_TOO_LARGE}: ${name}`);
-	}
+function readAgyInlineFile(file: string, name: string): Buffer {
 	let fd: number;
 	try {
 		fd = fs.openSync(file, "r");
@@ -543,8 +540,8 @@ function readAgyInlineFile(file: string, name: string, plannedSize: number): Buf
 			throw new Error(`${AGY_INLINE_TOO_LARGE}: ${name}`);
 		}
 		const limit = AGY_INLINE_READ_MAX_FILE_BYTES;
-		// Keep a 64 KiB buffer even for a 0-byte file in case it grows between fstat and read.
-		const buf = Buffer.allocUnsafe(st.size === 0 ? 64 * 1024 : Math.min(st.size, 64 * 1024));
+		// A small file may grow after fstat; keep the chunk size independent of its initial size.
+		const buf = Buffer.allocUnsafe(64 * 1024);
 		const chunks: Buffer[] = [];
 		let total = 0;
 		for (;;) {
@@ -572,7 +569,7 @@ function readAgyInlineFile(file: string, name: string, plannedSize: number): Buf
  * the text sent; do not truncate. Every section is fenced by a fresh random nonce.
  */
 function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts, repoRead: boolean): string {
-	const planned = planAgyInputs(files, opts);
+	const planned = planAgyInputs(files, opts, AGY_INLINE_READ_MAX_FILE_BYTES);
 	if (planned.length === 0) return "";
 	const nonce = randomBytes(12).toString("hex");
 	let total = 0;
@@ -588,7 +585,7 @@ function agyInlineReadsText(files: string[], opts: CopyAgyInputsOpts, repoRead: 
 		let label = wide;
 		for (let i = 2; usedLabels.has(label.toLowerCase()); i++) label = `${i}-${wide}`;
 		usedLabels.add(label.toLowerCase());
-		const raw = readAgyInlineFile(item.real, name, item.size);
+		const raw = readAgyInlineFile(item.real, name);
 		const decoded = decodeAgyInlineInput(raw, name);
 		if (sanitizeAgyText(decoded) !== decoded) throw new Error(`${AGY_INLINE_CONTROL}: ${name}`);
 		const body = redactText(decoded);
