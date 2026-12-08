@@ -3132,7 +3132,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * conversation: the item's role must name the recorded one, its effective cwd must be the recorded one,
 	 * and the role's current definition supplies the tools. Every failure is a tool error.
 	 */
-	type ResumePlan = { dir?: string; resume?: string; item: Item; model?: string; base?: TaskSessionRecord; key?: string };
+	type ResumePlan = { dir?: string; resume?: string; item: Item; model?: string; base?: TaskSessionRecord; key?: string; worktree?: WorktreeInfo };
+	// The disk index cannot redirect a prompt to another checkout. Only accept the layout createWorktree
+	// makes, with the explicitly checked resume cwd at or below the destination.
+	const recordedWorktree = (base: TaskSessionRecord): WorktreeInfo | undefined => {
+		const wt = base.worktree;
+		if (!wt || typeof wt.path !== "string" || typeof wt.repoRoot !== "string" || !path.isAbsolute(wt.path) || !path.isAbsolute(wt.repoRoot)) return undefined;
+		if (wt.branch !== undefined && typeof wt.branch !== "string") return undefined; // the branch goes into the lease file
+		const dest = path.resolve(wt.path), src = path.resolve(wt.repoRoot);
+		const rel = path.relative(dest, base.cwd);
+		if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+		if (dest !== path.join(path.dirname(src), ".xiegent-worktrees", path.basename(src), path.basename(dest))) return undefined;
+		return { ...wt, repoRoot: src, path: dest, cwd: base.cwd };
+	};
 	const planItem = (it: Item, explicitCallCwd?: string, fallbackCwd?: string): ResumePlan => {
 		const raw = typeof it.resume === "string" ? it.resume.trim() : "";
 		if (!raw) return { dir: sessionStore?.dir, item: it };
@@ -3213,10 +3225,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!sameCwd(effective, base.cwd)) {
 			throw new Error(`Resuming ${key} would move it from ${base.cwd}; a resume runs in the directory it recorded (got ${path.resolve(effective)}). Pass cwd: "${base.cwd}" to accept it.`);
 		}
+		// Check and deliver the same paths. A resume re-enters this checkout without creating another one.
+		const wt = trusted.find((t) => t.state.worktree)?.state.worktree ?? recordedWorktree(base);
 		// Tools come from the current role definition (buildSpecs), never from the record; files/scope/mustRead are
 		// the item's own, since the record's may name files a role can no longer touch.
 		const item: Item = {
 			...it,
+			...(wt ? { prompt: remapText(it.prompt, wt), files: remapPaths(it.files, wt), mustRead: remapPaths(it.mustRead, wt) } : {}),
 			description: it.description || base.description,
 			...(kind === "agent" ? { subagent_type: role, category: undefined } : { category: role, subagent_type: undefined }),
 			cwd: base.cwd,
@@ -3258,7 +3273,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		} else if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
 			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (독립성 낮음)`);
 		}
-		return { dir: sessionStore.dir, resume: file, item, model, base, key };
+		return { dir: sessionStore.dir, resume: file, item, model, base, key, worktree: wt };
 	};
 	/** The plan of one started child: the session it runs (new id, or the resumed file) and what to index. */
 	type PlannedSession = { sessionId: string; spec: ChildSpec; item: Item; model?: string; base?: TaskSessionRecord };
@@ -3516,15 +3531,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// after the lifecycle lease confirms it still exists; a refusal starts nothing.
 			for (const [planIdx, plan] of plans.entries()) {
 				if (!plan.resume) continue;
-				const priorTask = tasks.list().find((t) => t.state.resumeKey === plan.key);
-				const wt = plan.base?.worktree ?? priorTask?.state.worktree;
-				const lease = await leaseBarrier({ cwd: plan.item.cwd ?? plan.base?.cwd ?? ctx.cwd, worktree: wt }, priorTask && !priorTask.state.worktree ? undefined : priorTask?.id);
+				// The resumed child gets a new task id even in this session; its lease must not belong to the old task.
+				const lease = await leaseBarrier({ cwd: plan.item.cwd ?? plan.base?.cwd ?? ctx.cwd, worktree: plan.worktree });
 				if (!lease.ok) throw new Error(lease.error);
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
 			const checksValidation = await validateChecksCall(runItems, params.cwd, ctx.cwd);
-			checkCall(runItems, params.cwd);
+			checkCall(runItems, params.cwd, plans);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			const prepared = await prepareWorktrees(runItems, built);
 			await recheckWorktreeChecks(runItems, prepared);
@@ -3841,7 +3855,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * A scheduled call runs them when it is scheduled, so a batch that could never start is refused
 	 * then instead of failing at fire time; the firing runs them again through this same path.
 	 */
-	const checkCall = (items: Item[], callCwd?: string): void => {
+	const checkCall = (items: Item[], callCwd?: string, plans: ResumePlan[] = []): void => {
 		if (items.length > MAX_BATCH) throw new Error(`At most ${MAX_BATCH} tasks per call.`);
 		const brief = isOff("XIEGENT_BRIEF_GUARD") || config.briefGuard === false ? [] : briefGuardViolations(items);
 		if (brief.length) {
@@ -3850,13 +3864,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				...brief.flatMap((v) => [`- "${v.description}" (${v.role}): missing or empty: ${v.missing.map((f) => `[${f}]`).join(", ")}`, ...v.fields.map((f) => `[${f}]`)]),
 			].join("\n"));
 		}
-		for (const it of items) {
-			const raw = typeof it.resume === "string" ? it.resume.trim() : "";
-			const key = raw && sessionStore ? qualifyKey(raw, parentSessionId) : undefined;
-			const base = key ? sessionStore?.get(key) : undefined;
-			const rawWt = tasks.list().find((t) => t.state.resumeKey === key && t.state.worktree)?.state.worktree ?? base?.worktree;
-			const wt = rawWt && typeof rawWt.repoRoot === "string" && typeof rawWt.path === "string" ? rawWt : undefined;
-			if (base) assertFollowupScope(wt ? remapText(it.prompt, wt) : it.prompt, wt ? remapPaths(base.files, wt) ?? base.files : base.files, base.cwd);
+		for (const { item, base, worktree } of plans) {
+			if (base) assertFollowupScope(item.prompt, worktree ? remapPaths(base.files, worktree) : base.files, base.cwd);
 		}
 		const tooBig = splitGuardViolations(items, config.splitGuard);
 		if (tooBig.length) {

@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { buildChecksFailurePrompt, buildInvalidVerdictRetryPrompt, buildJevRecheckPrompt, buildReviewerFindingsPrompt, buildReviewerPrompt, buildTreeChangedPrompt } from "../extensions/xiegent-task/auto-review.ts";
 import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, briefFollowupMissing, briefGuardViolations, briefRequiredFields, followupScopeViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { pendingQuestions, postQuestion } from "../extensions/shared/task-mailbox.ts";
+import { getGitLifecycleState } from "../extensions/shared/git-lifecycle.ts";
 import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
@@ -801,13 +802,31 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 	await waitFor(state, "completed");
 	const again = (scope) => t.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, subagent_type: "devops", single_reason: reason });
 	await assert.rejects(again(`${root}/extensions/b.ts`), /새 task로 보내라/);
-	const ok = await again(`${root}/extensions/a.ts`);
-	assert.equal(ok.details.children.length, 1);
-	await waitFor(ok.details.children[0], "completed");
+	await t.close(state.id);
+	const checkResume = async (inst, resume) => {
+		let resumed;
+		process.env.XG_FAKE_IDLE = "1";
+		try {
+			const ok = await resume(`${root}/extensions/a.ts`);
+			assert.equal(ok.details.children.length, 1);
+			resumed = ok.details.children[0];
+			await waitFor(resumed, "completed");
+			const wt = state.worktree.path;
+			const snap = getGitLifecycleState().taskProvider.snapshot();
+			assert.deepEqual({
+				promptInWorktree: resumed.prompt.replace(/\\/g, "/").includes(`[범위] ${wt.replace(/\\/g, "/")}/extensions/a.ts`),
+				leasedWhileOpen: snap.paths.includes(wt) && snap.branches.includes(state.worktree.branch),
+			}, { promptInWorktree: true, leasedWhileOpen: true });
+		} finally {
+			delete process.env.XG_FAKE_IDLE;
+			if (resumed) await inst.close(resumed.id);
+		}
+		assert.ok(!getGitLifecycleState().taskProvider.snapshot().paths.includes(state.worktree.path));
+	};
+	await checkResume(t, again);
 	// A new extension instance has no task list: the worktree must come from the stored record.
 	const t2 = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
 	const cross = (scope) => t2.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, cwd: state.cwd, subagent_type: "devops", single_reason: reason });
 	await assert.rejects(cross(`${root}/extensions/b.ts`), /새 task로 보내라/);
-	const ok2 = await cross(`${root}/extensions/a.ts`);
-	await waitFor(ok2.details.children[0], "completed");
+	await checkResume(t2, cross);
 });
