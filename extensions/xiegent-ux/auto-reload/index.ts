@@ -52,7 +52,12 @@ export interface AutoReloadState {
 	 * (앞 핸들러가 오래 걸려 간격이 풀려도 두 번 보내지 않는다).
 	 */
 	externalSent?: boolean;
+	/** 기준 지문을 잡은 모듈 평가(MODULE_ID). 같은 모듈을 재사용하는 /new·resume·fork는 기준을 덮어쓰지 않는다. */
+	baselineModule?: symbol;
 }
+
+/** 이 모듈이 평가될 때마다 새로 생긴다(진짜 다시 로드나 ?copy= 사본). pi-bolt가 같은 폴더 세션 전환에서 모듈을 재사용하면 그대로다. */
+const MODULE_ID = Symbol("xiegent.auto-reload.module");
 
 export interface AutoReloadDeps {
 	/** xiegent 저장소 루트(기본: 이 파일에서 세 단계 위). */
@@ -85,6 +90,7 @@ export function getAutoReloadState(store: Record<symbol, unknown> = globalThis a
 	if (raw.sendIfDue !== undefined && typeof raw.sendIfDue !== "function") delete raw.sendIfDue;
 	if (raw.unconfirmed !== undefined && typeof raw.unconfirmed !== "boolean") delete raw.unconfirmed;
 	if (raw.externalSent !== undefined && typeof raw.externalSent !== "boolean") delete raw.externalSent;
+	if (raw.baselineModule !== undefined && typeof raw.baselineModule !== "symbol") delete raw.baselineModule;
 	return raw as unknown as AutoReloadState;
 }
 
@@ -236,8 +242,12 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 				const reason = event && typeof event === "object" ? event.reason : undefined;
 				const now = resolved.now();
 				// 기준과 확인 표식을 알림보다 먼저 둔다: 알림이 실패해도 성공한 다시 로드를 같은 변화로 다시 보내지 않는다.
-				// 어느 reason이든 session_start는 확장을 새로 불러온 뒤다(new·resume·fork도, pi-bolt docs/extensions.md:512·529).
-				state.fingerprint = currentFingerprint({ ...deps, env: resolved.env });
+				// 기준은 모듈이 새로 평가된 뒤에만 다시 잡는다: pi-bolt는 같은 폴더의 new·resume·fork에서 불러 둔 모듈을 재사용하므로(#5905)
+				// 그때 디스크 현재값으로 덮으면 옛 코드가 계속 돈다.
+				if (reason === "reload" || state.fingerprint === null || state.baselineModule !== MODULE_ID) {
+					state.fingerprint = currentFingerprint({ ...deps, env: resolved.env });
+					state.baselineModule = MODULE_ID;
+				}
 				state.unconfirmed = false;
 				const notify = reason === "reload" && state.pendingAt !== null && now - state.pendingAt <= PENDING_WINDOW_MS;
 				if (notify || reason !== "reload") state.pendingAt = null;
@@ -261,6 +271,7 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 				const forced = state.forced === true || state.unconfirmed === true;
 				if (state.fingerprint === null) {
 					state.fingerprint = fingerprint;
+					state.baselineModule = MODULE_ID;
 					if (!forced) return false;
 				}
 				if (!forced && fingerprint === state.fingerprint) return false;
