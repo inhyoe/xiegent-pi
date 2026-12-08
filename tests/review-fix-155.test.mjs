@@ -523,7 +523,7 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 			}, undefined, undefined, ext.ctx);
 			assert.deepEqual(readAgySpawns().slice(a0).map((s) => s.model), [NEON]);
 			assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [ASTRA, "anthropic/claude-fable-5-2"]);
-			assert.match(ext.logs.join("\n"), /usage limit on agy\/gemini-4-neon-xhigh.*독립성 낮음/);
+			assert.match(ext.logs.join("\n"), /server rejected \(429\), not a confirmed quota on agy\/gemini-4-neon-xhigh.*독립성 낮음/);
 		} finally {
 			await ext.cleanup();
 		}

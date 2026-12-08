@@ -404,14 +404,15 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 						}
 					}
 				}
+				const wording = limit === "quota" ? quotaWording(state.error) : "usage limit";
 				if (commitCheckFailed) {
-					const unknownLine = `usage limit on ${model}: 커밋 여부 확인 불가 (git HEAD/rev-list check failed twice); stopping so a human can decide instead of switching company`;
+					const unknownLine = `${wording} on ${model}: 커밋 여부 확인 불가 (git HEAD/rev-list check failed twice); stopping so a human can decide instead of switching company`;
 					deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${unknownLine}`);
 					state.error = `${state.error ?? "usage limit"}\n[xiegent] ${unknownLine}`;
 					state.items.push({ type: "text", text: unknownLine });
 					return state;
 				}
-				const h = nextOnLimit({ candidates: spec.limitRoute.candidates, fallback: spec.limitRoute.fallback, current: model, committed, resting: (m) => !available(m) });
+				const h = nextOnLimit({ candidates: spec.limitRoute.candidates, fallback: spec.limitRoute.fallback, current: model, committed, resting: (m) => !available(m), wording });
 				deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${h.line}`);
 				if (!h.ok) {
 					state.error = `${state.error ?? "usage limit"}\n[xiegent] ${h.line}`;

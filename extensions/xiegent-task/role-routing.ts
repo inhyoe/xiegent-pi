@@ -389,12 +389,15 @@ export function nextOnLimit(input: {
 	current: string | undefined;
 	committed: boolean;
 	resting: (model: string) => boolean;
+	/** Lead words of every line (default "usage limit"); retry.ts passes quotaWording(error) so a bare 429 is not called a quota. */
+	wording?: string;
 }): LimitHandoff {
+	const w = input.wording ?? "usage limit";
 	const clean = (arr: readonly (LimitCandidate | null | undefined)[] | undefined): LimitCandidate[] =>
 		(Array.isArray(arr) ? arr : []).filter((c): c is LimitCandidate => isRecord(c) && typeof c.model === "string" && c.model !== "");
 	const list = clean(input.candidates);
 	const fbList = clean(input.fallback);
-	if (list.length === 0 && fbList.length === 0) return { ok: false, reason: "no-candidates", line: `usage limit on ${input.current ?? "the model"}: no other candidate in the role table` };
+	if (list.length === 0 && fbList.length === 0) return { ok: false, reason: "no-candidates", line: `${w} on ${input.current ?? "the model"}: no other candidate in the role table` };
 	const at = input.current === undefined ? -1 : list.findIndex((c) => c.model === input.current);
 	const fbAt = at >= 0 || input.current === undefined ? -1 : fbList.findIndex((c) => c.model === input.current);
 	const currentCompany = at >= 0 ? list[at].company : fbAt >= 0 ? fbList[fbAt].company : undefined;
@@ -412,16 +415,16 @@ export function nextOnLimit(input: {
 	if (input.committed) {
 		const same = open.find((c) => c.company !== undefined && c.company === currentCompany);
 		if (same) {
-			return { ok: true, model: same.model, company: same.company, low: same.low === true, line: `usage limit on ${input.current}: the child already made a commit, so the company stays ${same.company}; switching to ${same.model}${same.low ? " (독립성 낮음)" : ""}` };
+			return { ok: true, model: same.model, company: same.company, low: same.low === true, line: `${w} on ${input.current}: the child already made a commit, so the company stays ${same.company}; switching to ${same.model}${same.low ? " (독립성 낮음)" : ""}` };
 		}
 		if (open.length > 0) {
-			return { ok: false, reason: "committed-no-same-company", line: `usage limit on ${input.current}: the child already made a commit and no other ${currentCompany ?? "same-company"} candidate is left; the company is not changed after a commit, stopping so a human can decide (wait for the limit to reset or hand over)` };
+			return { ok: false, reason: "committed-no-same-company", line: `${w} on ${input.current}: the child already made a commit and no other ${currentCompany ?? "same-company"} candidate is left; the company is not changed after a commit, stopping so a human can decide (wait for the limit to reset or hand over)` };
 		}
-		return { ok: false, reason: "all-limited", line: `usage limit on ${input.current}: the child already made a commit and no candidate is left in the role table; stopping so a human can decide` };
+		return { ok: false, reason: "all-limited", line: `${w} on ${input.current}: the child already made a commit and no candidate is left in the role table; stopping so a human can decide` };
 	}
 	const next = open[0];
 	if (next) {
-		return { ok: true, model: next.model, company: next.company, low: next.low === true, line: `usage limit on ${input.current} before any commit; switching to the next role-table candidate ${next.model}${next.company ? ` (${next.company})` : ""}${next.low ? " (독립성 낮음)" : ""}` };
+		return { ok: true, model: next.model, company: next.company, low: next.low === true, line: `${w} on ${input.current} before any commit; switching to the next role-table candidate ${next.model}${next.company ? ` (${next.company})` : ""}${next.low ? " (독립성 낮음)" : ""}` };
 	}
 	const openFb = fbLater.filter(isOpen);
 	const fb = openFb[0];
@@ -437,10 +440,10 @@ export function nextOnLimit(input: {
 			model: fb.model,
 			company: fb.company,
 			low: fb.low === true,
-			line: `usage limit on ${input.current} before any commit (no more role-table candidates); switching to configured fallback ${fb.model}${companyInfo}${fb.low ? " (독립성 낮음)" : ""}`,
+			line: `${w} on ${input.current} before any commit (no more role-table candidates); switching to configured fallback ${fb.model}${companyInfo}${fb.low ? " (독립성 낮음)" : ""}`,
 		};
 	}
-	return { ok: false, reason: "all-limited", line: `usage limit on ${input.current}: every other candidate in the role table is at its limit or already tried; stopping` };
+	return { ok: false, reason: "all-limited", line: `${w} on ${input.current}: every other candidate in the role table is at its limit or already tried; stopping` };
 }
 
 // ---- company pairs (spec 2-1)
