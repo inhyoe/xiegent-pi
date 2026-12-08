@@ -178,6 +178,66 @@ test("a repository with status.showUntrackedFiles=no still counts a new file", a
 	assert.ok(fs.existsSync(wt.info.path));
 });
 
+/**
+ * A repository whose main checkout has no node_modules (a live pi package is kept without dependencies) and a
+ * second worktree of it that has a real one: `lock` writes package-lock.json in both, `otherLock` overrides the
+ * second worktree's copy.
+ */
+function repoWithoutDeps({ lock = "{\"lockfileVersion\":3}\n", otherLock, otherLink = false } = {}) {
+	const { root, g } = repo();
+	fs.rmSync(path.join(root, "node_modules"), { recursive: true, force: true });
+	if (lock !== null) fs.writeFileSync(path.join(root, "package-lock.json"), lock);
+	const other = path.join(tmp, `other${seq}`);
+	g("worktree", "add", "-q", "-b", `deps${seq}`, other);
+	if (lock !== null || otherLock !== undefined) fs.writeFileSync(path.join(other, "package-lock.json"), otherLock ?? lock);
+	const deps = path.join(other, "node_modules");
+	if (otherLink) {
+		const elsewhere = path.join(tmp, `elsewhere${seq}`, "node_modules");
+		fs.mkdirSync(path.join(elsewhere, "pkg"), { recursive: true });
+		fs.symlinkSync(elsewhere, deps, "junction");
+	} else {
+		fs.mkdirSync(path.join(deps, "pkg"), { recursive: true });
+		fs.writeFileSync(path.join(deps, "sentinel.txt"), "the other worktree's dependency tree\n");
+	}
+	return { root, other, deps };
+}
+
+test("a main checkout without node_modules links a real node_modules of another worktree with the same package-lock.json", async () => {
+	const { root, other, deps } = repoWithoutDeps();
+	const made = await createWorktree({ cwd: root, taskId: "nm-fallback" });
+	assert.equal(made.ok, true, made.ok ? "" : made.error);
+	const link = path.join(made.info.path, "node_modules");
+	assert.ok(fs.lstatSync(link).isSymbolicLink(), "the worktree gets a link, not a copy");
+	assert.equal(fs.realpathSync(link), fs.realpathSync(deps), "the link points at the other worktree's node_modules");
+	assert.ok(fs.existsSync(path.join(link, "sentinel.txt")));
+	assert.ok(made.warnings.some((w) => w.includes("node_modules linked from") && w.includes(path.basename(other))), `the source is named: ${JSON.stringify(made.warnings)}`);
+	assert.deepEqual(await inspectWorktree(made.info), { ok: true, changed: 0, commits: 0 }, "the link is not counted as the child's work");
+	assert.match(worktreeNote(made.info, await inspectWorktree(made.info)), /unlink it first/, "the removal hint still unlinks it first");
+});
+
+test("no fallback link when the other worktree's package-lock.json differs, the repository has none, or its node_modules is itself a link", async () => {
+	for (const [name, opts] of [["lockdiff", { otherLock: "{\"lockfileVersion\":2}\n" }], ["nolock", { lock: null }], ["linked", { otherLink: true }]]) {
+		const { root } = repoWithoutDeps(opts);
+		const made = await createWorktree({ cwd: root, taskId: `nm-${name}` });
+		assert.equal(made.ok, true, made.ok ? "" : made.error);
+		assert.equal(fs.existsSync(path.join(made.info.path, "node_modules")), false, `${name}: no node_modules link`);
+		assert.equal(made.warnings.some((w) => w.includes("node_modules linked from")), false, `${name}: no fallback note`);
+	}
+});
+
+test("the repository's own node_modules still wins over another worktree's", async () => {
+	const { root, g, nodeModules } = repo();
+	fs.writeFileSync(path.join(root, "package-lock.json"), "{}\n");
+	const other = path.join(tmp, `own-other${seq}`);
+	g("worktree", "add", "-q", "-b", `own-deps${seq}`, other);
+	fs.writeFileSync(path.join(other, "package-lock.json"), "{}\n");
+	fs.mkdirSync(path.join(other, "node_modules"), { recursive: true });
+	const made = await createWorktree({ cwd: root, taskId: "nm-own" });
+	assert.equal(made.ok, true, made.ok ? "" : made.error);
+	assert.equal(fs.realpathSync(path.join(made.info.path, "node_modules")), fs.realpathSync(nodeModules));
+	assert.equal(made.warnings.some((w) => w.includes("node_modules linked from")), false);
+});
+
 test("a real node_modules directory in the worktree is the child's work and counts", async () => {
 	const wt = await worktree("realnode");
 	const link = path.join(wt.info.path, "node_modules");
