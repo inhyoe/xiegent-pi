@@ -142,7 +142,7 @@ export function remapPaths(entries: string[] | undefined, info: WorktreeInfo): s
  * the root are matched too: a prompt saying `~/repo/a.ts` names the shared tree exactly as the absolute
  * form does.
  */
-export function remapText(text: string, info: WorktreeInfo): string {
+export function remapText(text: string, info: Pick<WorktreeInfo, "repoRoot" | "path">): string {
 	const root = String(info.repoRoot ?? "");
 	if (!root) return text;
 	// Every slash style of a path, which is what the text may hold.

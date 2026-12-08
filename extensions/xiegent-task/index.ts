@@ -50,6 +50,7 @@ import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, g
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
 import { createRetrier, gitHasNewCommits, gitHeadOf, modelKnown, unknownConfiguredModels } from "./retry.ts";
+import { isAgyReviewerFixAttempt, planAgyReviewerFix, runAgyReviewerFix } from "./agy-review-fix.ts";
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
 import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
@@ -584,6 +585,7 @@ export interface TaskTestDeps {
 	agyWritePolicy?: { list?: unknown; deps: AgyWriteDeps };
 	/** Where agy write clones are made (agy-write-task.ts); default ~/.xiegent/agy-clones. */
 	agyCloneRoot?: string;
+	agyReviewFix?: Pick<Parameters<typeof runAgyReviewerFix>[6], "fingerprint" | "beforeApply" | "beforeWrite">;
 	/** Mode A role routing seams (role-routing.ts): where the table and the shipped config are, which env decides the mode, where the log line goes. */
 	roleRouting?: { tablePath?: string; userTablePath?: string; shippedConfigPath?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void };
 }
@@ -725,6 +727,20 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		};
 		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
 		if (expected && expected !== bound) return refuseResume("닫혔거나 결속이 바뀐 작업");
+		if (!expected && spec.target === "agent:reviewer" && isAgyModel(spec.model)) {
+			const readOnly = (reason: string) => {
+				logRoute(redactText(`agy-review-fix: ${maskModel(spec.model)} read-only: ${reason}`));
+				return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
+			};
+			if (!isAgyReviewerFixAttempt(spec)) return readOnly("not an editable first reviewer");
+			const t = loadTable(), policy = testDeps?.agyWritePolicy;
+			if (!t.ok) return readOnly("role table unreadable");
+			const decision = agyWriteDecision(t.table.models, { ...policy?.deps, resolveBin: () => resolveAgyBin({ env: opts?.codegraphOpts?.baseEnv ?? baseEnv, platform: opts?.platform }) }, policy?.list);
+			if (decision.reason) return readOnly(decision.reason);
+			const plan = await planAgyReviewerFix({ spec, taskId: state.id, models: t.table.models, allow: decision.allow, root: testDeps?.agyCloneRoot });
+			if (!plan.ok) return readOnly(plan.reason);
+			return runAgyReviewerFix(spec, state, maxConcurrent, signal, onChange, opts, { ...plan.target, ...testDeps?.agyReviewFix, logRoute }, readOnly);
+		}
 		if (!isAgyModel(spec.model) || !isAgyWriteAttempt(spec)) {
 			if (expected) return refuseResume("역할 또는 쓰기 모델이 다름");
 			return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
@@ -1576,8 +1592,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		let spec: ChildSpec;
 		if (agents.has("reviewer")) {
 			// impl_model: in pi alone the paired reviewer runs on another company than the implementer (spec 2-1); elsewhere ignored.
-			// Auto-review prompts require reading the repository directly (only git diff --stat is relayed): an agy reviewer runs
-			// read-only in the repository folder (balanced spec 2026-12-06, Requirement 4; agy-child.ts runAgyChild).
+			// The first agy reviewer may fix the current tree in a private clone; otherwise it reads the review cwd.
 			// The second reviewer's re-check (loop.recheckOf) asks for a verifier: a third company, different from the first reviewer
 			// too; when the table has none it falls back to a plain reviewer in a fresh session.
 			const ctx = callCtx ?? { cwd: loop.cwd };
@@ -1658,7 +1673,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const recheck = loop.recheckOf !== undefined;
 		return {
 			...spec,
-			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : {}),
+			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
 			files: undefined,
 		};
 	};
@@ -2573,7 +2588,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				state,
 				signal,
 				notify,
-				(s) => runAgyChild(s, state, maxConcurrent, signal, notify, childOpts),
+				(s) => runChildOrAgyWrite(s, state, maxConcurrent, signal, notify, childOpts),
 				(s) => retrier.runWithRetry(s, state, maxConcurrent, retries, signal, notify, childOpts),
 			);
 			if (skipped !== undefined) record(`${skipped}; no other model could run`);
