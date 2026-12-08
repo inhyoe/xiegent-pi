@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { loadRoleModelTable, overlayDecidesRole, pickRoleModel } from "../extensions/xiegent-task/role-routing.ts";
+import { loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel } from "../extensions/xiegent-task/role-routing.ts";
 import * as roleRoutingMod from "../extensions/xiegent-task/role-routing.ts";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,6 +30,25 @@ const NO_ANTHROPIC = login(["openai", "commandcode"]);
 
 const pick = (role, hard, check) => pickRoleModel({ table: TABLE, role, hard, check });
 const model = (r) => (r.ok ? r.model : undefined);
+
+test("company-pair routes report the fixed review effort, including a last-resort reviewer", () => {
+	for (const [role, check] of [["reviewer", WITH_OPENAI], ["verifier", WITH_OPENAI], ["reviewer", login([])]]) {
+		const route = pickReviewModel({ table: TABLE, role, implModel: "anthropic/claude-sonnet-5-5", reviewerModel: "agy/gemini-4-neon", check });
+		assert.equal(route.thinking, "xhigh");
+		assert.match(route.line, /; thinking xhigh$/);
+	}
+});
+
+test("company-pair routes leave thinking unset without a string fixed effort", () => {
+	for (const effort of [undefined, { rule: "jev" }, { rule: "fixed", value: 42 }]) {
+		const table = structuredClone(TABLE);
+		table.roles.reviewer.effort = effort;
+		const route = pickReviewModel({ table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-5", check: WITH_OPENAI });
+		assert.equal(route.ok, true);
+		assert.equal("thinking" in route, false);
+		assert.doesNotMatch(route.line, / thinking /);
+	}
+});
 
 // ---------------------------------------------------------------- spec scenarios (table in the task brief)
 

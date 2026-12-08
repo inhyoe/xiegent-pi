@@ -581,7 +581,12 @@ export function pickReviewModel(input: {
 	const entry = roles[role];
 	const order = isRecord(entry) ? entry[stage] : undefined;
 	if (!Array.isArray(order) || order.length === 0) return fail(role, stage, "role entry has no order list", skipped);
-	if (role === "reviewer") return pickReviewer(input, stage, order);
+	const effort = isRecord(entry) && isRecord(entry.effort) ? entry.effort : undefined;
+	const withEffort = (route: RoleRoute): RoleRoute =>
+		route.ok && effort?.rule === "fixed" && typeof effort.value === "string" && effort.value !== ""
+			? { ...route, thinking: effort.value, line: `${route.line}; thinking ${effort.value}` }
+			: route;
+	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order));
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
 	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (독립성 낮음)`, skipped);
 
@@ -640,8 +645,8 @@ export function pickReviewModel(input: {
 	const chosen = candidates[0];
 	const pairText = `implementation ${implCompany} -> ${role} ${chosen.company}`;
 	if (!chosen.low && lowReasons.length === 0) {
-		return { ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}${skipText(skipped)}`, candidates };
+		return withEffort({ ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}${skipText(skipped)}`, candidates });
 	}
 	const why = chosen.low ? [`no usable model of ${independent.join(" or ") || "another company"}`, ...lowReasons] : lowReasons;
-	return { ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}; 독립성 낮음: ${why.join("; ")}${skipText(skipped)}`, candidates };
+	return withEffort({ ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}; 독립성 낮음: ${why.join("; ")}${skipText(skipped)}`, candidates });
 }

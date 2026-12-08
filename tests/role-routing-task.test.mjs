@@ -51,6 +51,8 @@ fs.writeFileSync(
 	].join("\n"),
 );
 const agyLog = path.join(tmp, "agy-spawns.log");
+/** While this file exists the fake agy exits 1 after logging, so the chain moves on to its next model. */
+const agyFailFlag = path.join(tmp, "fake-agy-fail");
 // An agy child gets an allow-listed environment (design R2 ‘환경 경계’): the fake carries its log path as a literal.
 const agySpawns = () =>
 	fs.existsSync(agyLog)
@@ -65,6 +67,7 @@ fs.writeFileSync(
 		"const argv = process.argv;",
 		"const at = (flag) => { const i = argv.indexOf(flag); return i < 0 ? null : argv[i + 1]; };",
 		`fs.appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ model: at("--model") }) + "\\n");`,
+		`if (fs.existsSync(${JSON.stringify(agyFailFlag)})) process.exit(1);`,
 		'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c1", init: { cwd: process.cwd(), tools: ["view_file"], permission_mode: "request-review" } }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fake agy ok", duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) + "\\n");',
 		USAGE_END,
@@ -184,6 +187,8 @@ async function run(args) {
 					...(job.role ? { subagent_type: job.role } : { category: job.category }),
 					...(job.hard !== undefined ? { hard: job.hard } : {}),
 					...(job.thinking !== undefined ? { thinking: job.thinking } : {}),
+					...(job.impl_model !== undefined ? { impl_model: job.impl_model } : {}),
+					...(job.reviewer_model !== undefined ? { reviewer_model: job.reviewer_model } : {}),
 					...(job.resume !== undefined ? { resume: job.resume } : {}),
 					single_reason: "one prompt check of one task; nothing to split",
 				},
@@ -193,6 +198,8 @@ async function run(args) {
 			);
 			await until(() => spawns().length + agySpawns().length > totalBefore + i, 20000, `a spawn of ${job.role ?? job.category}`);
 			if (job.waitSettleMs) await sleep(job.waitSettleMs);
+			// A job whose first attempt is agy and fails: wait for the pi child the chain moves on to.
+			if (job.waitPiSpawn) await until(() => spawns().length > before, 20000, `a pi spawn after the agy attempt of ${job.role}`);
 		}
 		await Promise.all((handlers.session_shutdown ?? []).map((h) => h({ reason: "quit" }, ctx)));
 		return { spawned: spawns().slice(before), agySpawned: agySpawns().slice(beforeAgy), logs };
@@ -465,6 +472,12 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 		jobs: [
 			{ role: "planner" },
 			{ role: "security-reviewer" },
+			{ role: "reviewer", impl_model: SONNET },
+			{ role: "reviewer", impl_model: SONNET, thinking: "medium" },
+			// verifier (reviewer_model given): OpenAI implementation + Google reviewer -> the third company, Opus
+			{ role: "reviewer", impl_model: ASTRA, reviewer_model: "agy/gemini-4-neon-xhigh" },
+			// verifier without impl_model: the table cannot route it, so the config mapping runs, and Jev still does not lower it
+			{ role: "reviewer", reviewer_model: OPUS },
 			{ role: "planner", thinking: "low" },
 			{ role: "backend", hard: true },
 		],
@@ -472,9 +485,25 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 	assert.deepEqual(spawned, [
 		{ model: SONNET, thinking: "xhigh" },
 		{ model: FABLE, thinking: "xhigh" },
+		{ model: ASTRA, thinking: "xhigh" },
+		{ model: ASTRA, thinking: "medium" },
+		{ model: OPUS, thinking: "xhigh" },
+		{ model: OPUS, thinking: "xhigh" },
 		{ model: SONNET, thinking: "low" },
 		{ model: ASTRA, thinking: "low" },
 	]);
+});
+
+test("T16b: a reviewer whose first model is agy (Gemini) and fails moves to Opus at xhigh, not at the Gemini cap (high)", async () => {
+	const mockLow = async () => ({ thinking: "low", tier: "mechanical", confidence: 0.9, risky: false, tierProbs: { mechanical: 0.9, ordinary: 0.1, hard: 0 }, hardReported: true, log: "jev: mock -> low" });
+	fs.writeFileSync(agyFailFlag, "fail\n");
+	try {
+		const { spawned, agySpawned } = await run({ providers: WITH_OPENAI, difficulty: mockLow, jobs: [{ role: "reviewer", impl_model: ASTRA, waitPiSpawn: true }] });
+		assert.deepEqual(agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "the OpenAI implementation's reviewer starts on agy Neon");
+		assert.deepEqual(spawned, [{ model: OPUS, thinking: "xhigh" }], "after agy fails, Opus runs at the fixed reviewer effort");
+	} finally {
+		fs.rmSync(agyFailFlag, { force: true });
+	}
 });
 
 test("T17: capThinking caps thinking: max to xhigh on OpenAI table models (Astra and Sol)", async () => {

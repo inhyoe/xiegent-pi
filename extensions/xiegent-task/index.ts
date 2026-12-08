@@ -2811,7 +2811,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			ref?.model ? { model: ref.model, thinking: ref.thinking, fallback: ref.fallback } : inherited;
 		// A per-role timeoutMinutes (agents.<role>.timeoutMinutes, likewise per category) overrides both the global limit and the max-effort limit for that role's children.
 		const withTimeout = <T extends { model?: string; thinking?: string }>(m: T, roleTimeoutMinutes?: number) => {
-			const thinking = capThinking(m.model, m.thinking ?? defaultThinkingAtMax(cwd ?? ctx.cwd));
+			// An agy head takes no thinking level (its effort is in the model name), so its Gemini cap is not applied here:
+			// the level stays for the chain's next model, and runChild caps each attempt by the model it really runs.
+			const thinking = capThinking(isAgyModel(m.model) ? undefined : m.model, m.thinking ?? defaultThinkingAtMax(cwd ?? ctx.cwd));
 			return { ...m, thinking, timeoutMs: roleTimeoutMinutes !== undefined ? roleTimeoutMinutes * 60_000 : thinking === "max" ? maxEffortTimeoutMs : timeoutMs };
 		};
 		const allowOf = (list?: string[]) => (list?.length ? list.join(",") : undefined);
@@ -2844,7 +2846,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
-			if (routed?.thinking !== undefined) fixedEffortItems.add(item);
+			// A reviewer or verifier never takes Jev's level, also when the table cannot route it (mode C or D, a verifier
+			// without impl_model, an overlay) and the config mapping runs instead (user decision 2026-12-08).
+			if (routed?.thinking !== undefined || a.name === "reviewer") fixedEffortItems.add(item);
 			const limitRoute = (() => {
 				if (!routed) return undefined;
 				const candidates = routed.candidates.map((c) => ({ model: c.model, company: c.company, ...(c.low ? { low: true } : {}) }));
