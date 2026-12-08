@@ -33,6 +33,8 @@ import {
 } from "./gate.ts";
 import { classifyDifficulty, isLightDecision, type RouteDecision } from "../../xiegent-review/jev/difficulty.ts";
 import { classifyJev } from "../../shared/jev-fallback.ts";
+import { readTodoState } from "../../xiegent-review/continue/continue.ts";
+import { branchMessages } from "../../xiegent-review/replycheck/replycheck.ts";
 import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, type LightDeps, type LightMemory } from "./light-verdict.ts";
 import { isOff } from "../../shared/flags.ts";
 import {
@@ -124,6 +126,25 @@ export interface GateOptions {
 	realpath?: (p: string) => string;
 	setTimeout?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
 	clearTimeout?: (handle: ReturnType<typeof setTimeout>) => void;
+}
+
+/**
+ * Added to a parallel_plan result with two or more parts when no todo is open (retro 2026-12-08: the third time the
+ * lead tracked a multi-step request with the plan and prose only, so the user saw no progress list). The plan does not
+ * show progress; the todo list does.
+ */
+export const TODO_HINT = "[todo-hint] 열린 todo가 0개다: 이 계획의 파트와 남은 단계를 todo로 하나씩 만들고, 단계가 끝날 때마다 completed로 바꿔라.";
+
+/** True when the session's last todo snapshot has no pending or in_progress item; false when the session cannot be read. */
+function noOpenTodo(ctx: unknown): boolean {
+	try {
+		const manager = (ctx as { sessionManager?: { getBranch?: unknown } } | null | undefined)?.sessionManager;
+		if (!manager || typeof manager.getBranch !== "function") return false;
+		const messages = branchMessages((manager.getBranch as () => unknown).call(manager));
+		return readTodoState(messages, messages.length - 1).open.length === 0;
+	} catch {
+		return false;
+	}
 }
 
 /** A verdict is awaited at most until 3 s after its prompt arrived. */
@@ -391,7 +412,8 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			lightEnded = true;
 			setPlanStatus(undefined);
 			const text = formatPlan(res.plan, []);
-			return { content: [{ type: "text", text }], details: undefined };
+			const hint = res.plan.parts.length >= 2 && !isOrcaWorker(currentEnv()) && noOpenTodo(ctx) ? `\n\n${TODO_HINT}` : "";
+			return { content: [{ type: "text", text: text + hint }], details: undefined };
 		},
 	});
 
