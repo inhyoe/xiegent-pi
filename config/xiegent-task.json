@@ -74,5 +74,15 @@
       "tools": ["read", "grep", "find", "ls", "bash"]
     }
   },
-  "maxEffortTimeoutMinutes": 30
+  "maxEffortTimeoutMinutes": 30,
+  "roleSkills": [
+    { "role": "backend", "skill": "tdd" },
+    { "role": "frontend", "skill": "tdd" },
+    { "role": "debugger", "skill": "diagnosing-bugs" },
+    { "role": "librarian", "skill": "source-driven-development" },
+    { "role": "reviewer", "skill": "writing-for-agents", "when": ["skills/", "agents/", "AGENTS.md", "CLAUDE.md"] },
+    { "role": "planner", "skill": "writing-for-agents", "when": ["skills/", "agents/", "AGENTS.md", "CLAUDE.md"] },
+    { "role": "reviewer", "skill": "guard-runtime-input-review", "when": ["extensions/xiegent-guard/"] },
+    { "role": "security-reviewer", "skill": "guard-runtime-input-review", "when": ["extensions/xiegent-guard/"] }
+  ]
 }
