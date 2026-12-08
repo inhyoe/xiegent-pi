@@ -184,6 +184,7 @@ async function run(args) {
 					...(job.role ? { subagent_type: job.role } : { category: job.category }),
 					...(job.hard !== undefined ? { hard: job.hard } : {}),
 					...(job.thinking !== undefined ? { thinking: job.thinking } : {}),
+					...(job.impl_model !== undefined ? { impl_model: job.impl_model } : {}),
 					...(job.resume !== undefined ? { resume: job.resume } : {}),
 					single_reason: "one prompt check of one task; nothing to split",
 				},
@@ -465,6 +466,8 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 		jobs: [
 			{ role: "planner" },
 			{ role: "security-reviewer" },
+			{ role: "reviewer", impl_model: SONNET },
+			{ role: "reviewer", impl_model: SONNET, thinking: "medium" },
 			{ role: "planner", thinking: "low" },
 			{ role: "backend", hard: true },
 		],
@@ -472,6 +475,8 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 	assert.deepEqual(spawned, [
 		{ model: SONNET, thinking: "xhigh" },
 		{ model: FABLE, thinking: "xhigh" },
+		{ model: ASTRA, thinking: "xhigh" },
+		{ model: ASTRA, thinking: "medium" },
 		{ model: SONNET, thinking: "low" },
 		{ model: ASTRA, thinking: "low" },
 	]);

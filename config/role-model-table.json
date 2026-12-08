@@ -96,7 +96,7 @@
       "selection": "company-pair",
       "hard": ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
       "other": ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon", "deepseek-v4.1-flash-fast"],
-      "effort": { "rule": "jev" },
+      "effort": { "rule": "fixed", "value": "xhigh" },
       "rule": "upper models only, another company than the implementation model's first, DeepSeek last (quality-first spec 2026-12-05, Requirement 4; order in role-routing.ts pickReviewer); candidates, not an order"
     },
     "verifier": {
@@ -104,7 +104,7 @@
       "selection": "company-pair",
       "hard": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol"],
       "other": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol"],
-      "effort": { "rule": "jev" },
+      "effort": { "rule": "fixed", "value": "xhigh" },
       "rule": "the third company: neither the implementation model's nor the reviewer's (spec section 2); candidates, not an order"
     },
     "security-reviewer": {

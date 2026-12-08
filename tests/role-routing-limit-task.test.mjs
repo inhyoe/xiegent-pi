@@ -338,7 +338,7 @@ test("Y2: verifier is the third company: OpenAI implementation + Opus reviewer -
 test("Y3: no impl_model: the reviewer routes Opus (Max, then agy) -> Astra -> Fable and logs 구현 모델 모름 (quality-first Requirement 4)", async () => {
 	const r = await run({ jobs: [review({})], providers: WITH_OPENAI });
 	assert.deepEqual(models(r), [OPUS]);
-	assert.deepEqual(r.logs, ["role-model reviewer (hard): anthropic/claude-opus-5-5; reviewer anthropic; 구현 모델 모름: implementation model not given"]);
+	assert.deepEqual(r.logs, ["role-model reviewer (hard): anthropic/claude-opus-5-5; reviewer anthropic; 구현 모델 모름: implementation model not given; thinking xhigh"]);
 	const blank = await run({ jobs: [review({ impl_model: "   " })], providers: WITH_OPENAI });
 	assert.deepEqual(models(blank), [OPUS]);
 	const unknown = await run({ jobs: [review({ impl_model: "mystery/model-1" })], providers: NO_OPENAI.filter((p) => p !== "anthropic").concat("openai") });
