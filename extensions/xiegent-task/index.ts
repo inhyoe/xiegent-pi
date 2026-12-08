@@ -54,7 +54,8 @@ import { isAgyReviewerFixAttempt, planAgyReviewerFix, runAgyReviewerFix } from "
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
 import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
-import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReadsBody } from "./inline-reads.ts";
 import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, makeAgyBinding } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
@@ -285,6 +286,33 @@ function writeRouteLog(line: string, env: NodeJS.ProcessEnv = process.env): void
 		fs.appendFileSync(file, `${JSON.stringify({ t: new Date().toISOString(), line: redactText(line) })}\n`);
 	} catch {
 		/* the route log is best-effort */
+	}
+}
+
+const plannedOf = (s: Pick<ChildSpec, "model" | "fallback" | "limitRoute">): string[] => [
+	...[s.model, ...(s.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== ""),
+	...[...(s.limitRoute?.candidates ?? []), ...(s.limitRoute?.fallback ?? [])].map((c) => c.model),
+];
+
+/** Review roles get the required-read text in their instruction even when their tools include edit and write (a reviewer may end without editing). */
+const INLINE_MUST_READ_TARGETS = new Set(["agent:reviewer", "agent:security-reviewer"]);
+
+/**
+ * The required-read file text to put before the instruction of a pi child that can end without editing: one without edit and
+ * write at run time, or a review role. Empty for every other child and when nothing is required. A secret or credential
+ * file is shown as its name and the secret-file mark; a control character or a passed size limit throws, naming the file; nothing is cut.
+ * Agy children inline their own.
+ */
+function inlineMustReadBlock(spec: ChildSpec, mustRead: string[], env: NodeJS.ProcessEnv, platform: string): string {
+	// An agy first model has its own copy of the files; its pi fallback builds the block when it is reached (runRouted).
+	if (mustRead.length === 0 || isAgyModel(spec.model)) return "";
+	if (spec.tools.some((t) => t === "edit" || t === "write") && !INLINE_MUST_READ_TARGETS.has(spec.target)) return "";
+	try {
+		const planned = planAgyInputs(mustRead, { baseCwd: spec.cwd, env, platform }, AGY_INLINE_READ_MAX_FILE_BYTES, "mask");
+		return planned.length === 0 ? "" : ["Read the required-read file text below in full before you answer; it is the same text as the listed paths.", ...inlineReadsBody(planned)].join("\n");
+	} catch (e) {
+		const file = (e as { inlineFile?: string }).inlineFile;
+		throw new Error(`mustRead file cannot be put into the instruction of ${spec.target}: ${(e as Error).message}${file ? `: ${file}` : ""}`);
 	}
 }
 
@@ -1480,10 +1508,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 */
 	const restoreRef = (ref: string, planned: ReadonlyArray<string | undefined>): string =>
 		isOff(FOLLOW_SUBS_ENV, baseEnv) || planned.includes(ref) ? ref : (accountGroupOf(ref, readAccounts()) ?? ref);
-	const plannedOf = (s: { model?: string; fallback?: string[]; limitRoute?: ChildSpec["limitRoute"] }): string[] => [
-		...[s.model, ...(s.fallback ?? [])].filter((m): m is string => typeof m === "string" && m !== ""),
-		...[...(s.limitRoute?.candidates ?? []), ...(s.limitRoute?.fallback ?? [])].map((c) => c.model),
-	];
 	const sendToImplementer = async (loop: AutoReviewLoopRecord, prompt: string): Promise<"ok" | "steered" | "session-restore-failed"> => {
 		const implTask = tasks.get(loop.implId);
 		if (!implTask) return "session-restore-failed";
@@ -2589,7 +2613,22 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				signal,
 				notify,
 				(s) => runChildOrAgyWrite(s, state, maxConcurrent, signal, notify, childOpts),
-				(s) => retrier.runWithRetry(s, state, maxConcurrent, retries, signal, notify, childOpts),
+				(s) => {
+					// With a role table, runRest still has the agy head: the retrier chooses the actual pi model later.
+					if (isAgyModel(spec.model) && !s.piInlineReads) {
+						let block: string | undefined;
+						childOpts.piFallbackReads = (attempt) => {
+							if (block !== undefined) return block;
+							try {
+								block = inlineMustReadBlock(attempt, attempt.mustRead ?? [], baseEnv, testDeps?.platform ?? process.platform);
+							} catch {
+								block = ""; // A file agy could copy but pi cannot inline (e.g. a PNG): keep the paths.
+							}
+							return block;
+						};
+					}
+					return retrier.runWithRetry(s, state, maxConcurrent, retries, signal, notify, childOpts);
+				},
 			);
 			if (skipped !== undefined) record(`${skipped}; no other model could run`);
 			return result;
@@ -3468,9 +3507,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						// apply), and only when the file actually attached: the skill asks its reader to confirm seams
 						// with the user, so the block also states the lead's [시험] field already agreed them.
 						let prompt = attached.spec.prompt;
+						// A child that can end without editing never meets the first-edit read rule, so its required reads come as text first.
+						const inlineReads = inlineMustReadBlock(attached.spec, env.mustRead, baseEnv, testDeps?.platform ?? process.platform);
 						if (tddSkill && env.mustRead.includes(path.resolve(tddSkill))) prompt = `${prompt}\n\n<skills>\nThe tdd skill is attached (${tddSkill}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.\n</skills>`;
 						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
-						const spec = prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt };
+						const spec = !inlineReads && prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt, piInlineReads: inlineReads };
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
 						return { spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
