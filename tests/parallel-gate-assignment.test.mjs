@@ -103,6 +103,9 @@ test("the lead guideline is added verbatim, always, and never tells the lead to 
 		for (const line of guidelines) {
 			assert.ok(!line.includes("ask_user로"), `no "ask_user로" in: ${line.slice(0, 40)}`);
 			assert.ok(!line.includes("물어"), `no "물어" in: ${line.slice(0, 40)}`);
+			// The guidelines are English now: the same guarantee in English.
+			assert.ok(!line.includes("ask_user"), `no "ask_user" in: ${line.slice(0, 40)}`);
+			assert.ok(!/\bask the user\b/i.test(line), `no "ask the user" in: ${line.slice(0, 40)}`);
 		}
 	}
 });
