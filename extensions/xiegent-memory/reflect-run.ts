@@ -83,7 +83,16 @@ export function buildReflectionPrompt(input: ReflectionInput): string {
 	].join("\n");
 }
 
-function isValidTarget(target: unknown): boolean {
+/**
+ * Collapses repeated leading `notes/` prefixes (`notes/notes/x.md`,
+ * `notes/notes/notes/x.md`) to a single `notes/` prefix, leaving
+ * `notes/notes.md` and non-notes targets untouched.
+ */
+export function normalizeProposalTarget(target: string): string {
+	return target.replace(/^(?:notes\/){2,}/, "notes/");
+}
+
+export function isValidTarget(target: unknown): target is string {
 	if (typeof target !== "string") return false;
 	if (/^rules:(all|coding|review)$/.test(target)) return true;
 	const m = target.match(/^notes\/(.+)$/);
@@ -134,9 +143,11 @@ export function parseProposals(text: string): Proposal[] {
 		if (p.action !== "add" && p.action !== "replace" && p.action !== "remove") {
 			throw new Error(`reflection: proposal ${i}: unknown action ${JSON.stringify(p.action)}`);
 		}
-		if (!isValidTarget(p.target)) {
+		const target = typeof p.target === "string" ? normalizeProposalTarget(p.target) : p.target;
+		if (!isValidTarget(target)) {
 			throw new Error(`reflection: proposal ${i}: bad target ${JSON.stringify(p.target)}`);
 		}
+		p.target = target;
 		if (p.action === "add" && (typeof p.text !== "string" || !p.text.trim())) {
 			throw new Error(`reflection: proposal ${i}: add needs "text"`);
 		}

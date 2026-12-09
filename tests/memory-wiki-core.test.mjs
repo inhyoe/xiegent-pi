@@ -454,6 +454,65 @@ test("sources: a one-line value is one source, an unindented block list is a lis
 	assert.match(broken.error, /invalid sources list/);
 });
 
+test("sources: duplicate sources keys merge in order with duplicates removed; duplicate title/summary still rejected", () => {
+	const head = "---\ntitle: Sample Page\ntype: topic\nupdated: 2026-12-06\nsummary: One line summary\n";
+	const body = "trust: session\n---\n## 요약\n핵심 요약\n\n## 내용\n본문 (session:s1.jsonl)\n";
+
+	// Two block lists merge in order and deduplicate repeated values
+	const twoBlocks = validateWikiPage(
+		"wiki/topics/a.md",
+		`${head}sources:\n  - session:s1.jsonl\n  - notes/a.md\nsources:\n  - notes/a.md\n  - notes/b.md\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(twoBlocks.ok, true, JSON.stringify(twoBlocks));
+	assert.deepEqual(twoBlocks.page.frontmatter.sources, ["session:s1.jsonl", "notes/a.md", "notes/b.md"]);
+	assert.equal((twoBlocks.finalText.match(/^sources:/gm) ?? []).length, 1);
+
+	// One-line value + block list (and reverse order) merge in order and deduplicate
+	const mixedOneThenBlock = validateWikiPage(
+		"wiki/topics/a.md",
+		`${head}sources: session:s1.jsonl\nsources:\n  - notes/a.md\n  - session:s1.jsonl\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(mixedOneThenBlock.ok, true, JSON.stringify(mixedOneThenBlock));
+	assert.deepEqual(mixedOneThenBlock.page.frontmatter.sources, ["session:s1.jsonl", "notes/a.md"]);
+
+	const mixedBlockThenOne = validateWikiPage(
+		"wiki/topics/a.md",
+		`${head}sources:\n  - notes/a.md\nsources: session:s2.jsonl\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(mixedBlockThenOne.ok, true, JSON.stringify(mixedBlockThenOne));
+	assert.deepEqual(mixedBlockThenOne.page.frontmatter.sources, ["notes/a.md", "session:s2.jsonl"]);
+
+	// Inline list + block list with external source promotes trust to external
+	const inlineAndExternal = validateWikiPage(
+		"wiki/topics/a.md",
+		`${head}sources: [session:s1.jsonl, notes/a.md]\nsources:\n  - notes/a.md\n  - raw/ext.md\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(inlineAndExternal.ok, true, JSON.stringify(inlineAndExternal));
+	assert.deepEqual(inlineAndExternal.page.frontmatter.sources, ["session:s1.jsonl", "notes/a.md", "raw/ext.md"]);
+	assert.equal(inlineAndExternal.trust, "external");
+
+	// Duplicate non-sources keys are still rejected
+	const dupTitle = validateWikiPage(
+		"wiki/topics/a.md",
+		`---\ntitle: First\ntitle: Second\ntype: topic\nupdated: 2026-12-06\nsummary: One line summary\nsources:\n  - session:s1.jsonl\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(dupTitle.ok, false);
+	assert.match(dupTitle.error, /duplicate frontmatter key title/);
+
+	const dupSummary = validateWikiPage(
+		"wiki/topics/a.md",
+		`${head}summary: Second summary\nsources:\n  - session:s1.jsonl\n${body}`,
+		{ hasRawInRun: false },
+	);
+	assert.equal(dupSummary.ok, false);
+	assert.match(dupSummary.error, /duplicate frontmatter key summary/);
+});
+
 // 2026-12-07 wiki-log: `title must be a single line` dropped whole ingest batches. Indented continuations fold with one space.
 test("frontmatter: indented continuation lines of title/summary fold into one line value", () => {
 	const tail = "type: topic\nupdated: 2026-12-06\nsources:\n  - session:s1.jsonl\ntrust: session\n---\n## 요약\n핵심 요약\n\n## 내용\n본문 (session:s1.jsonl)\n";
