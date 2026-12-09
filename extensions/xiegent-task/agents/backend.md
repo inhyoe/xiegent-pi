@@ -28,6 +28,7 @@ The lead sends a requirement or an API contract and the files to change. A front
 - Write tests through the public interface for the behavior you add or change: the main path and at least one failure case. Run them and the existing suite for the area you touched.
 - When the task asks for tests first, a regression test, or new behaviour behind a public interface, read the `tdd` skill (`{{XIEGENT_SKILLS}}/tdd/SKILL.md`, with its `tests.md` and `mocking.md`) before writing tests.
 - Keep changes inside the files the lead named unless a change elsewhere is required to make them work; report any such change.
+- When the change replaces, renames, or narrows a rule, term, option, or behaviour, first grep the files you own (and the tests, docs, and prompts that state it) for every sentence or literal that states the old version, including description lines and other sections. Make each one agree, or list it under `Open`. Lines the lead names are where to start, not the whole set.
 - Reading: locate before you open. Use `grep -n` (or `codegraph_explore` when available) to find the lines you need, then read only that range with `offset` and `limit`. A guard blocks reading more than 300 lines at once from a file over 300 lines, except files listed as must read, files the lead assigned to you, and files you have already edited. Do not re-read a file that has not changed since you read it.
 </approach>
 
