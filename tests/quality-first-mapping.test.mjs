@@ -384,7 +384,12 @@ test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper m
 		assert.match(t.logs.join("\n"), /usage limit on openai\/gpt-6\.2-astra.*switching to.*claude-fable-5-2/);
 		// 4-2: Astra rests, and the Gemini group is low. Reset app.ts so Sonnet's edit is a change.
 		fs.writeFileSync(path.join(t.ctx.cwd, "app.ts"), "export const x = 1;\n");
-		await withGeminiUsage([0.1, 0.9], async () => assert.deepEqual(await reviewed(t, "frontend", {}, 2, SONNET), [SONNET, OPUS]));
+		// A (Opus) and B (the verifier panel seat) start back to back, so either may log first: compare as a set.
+		await withGeminiUsage([0.1, 0.9], async () => {
+			const panel = await reviewed(t, "frontend", {}, null, SONNET);
+			assert.equal(panel[0], SONNET);
+			assert.deepEqual(panel.slice(1).sort(), [OPUS, SOL].sort());
+		});
 		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): anthropic\/claude-opus-5-5; implementation anthropic -> reviewer anthropic; 독립성 낮음/);
 	} finally {
 		await t.shutdown();
