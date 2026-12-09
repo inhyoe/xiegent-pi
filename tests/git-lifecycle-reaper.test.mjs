@@ -604,8 +604,8 @@ test("R3-2 core: behind + unpushed worktree badge and context block", async () =
 	assert.ok(drift.contextBlock.startsWith("<xiegent-git-drift>"));
 	assert.ok(drift.contextBlock.endsWith("</xiegent-git-drift>"));
 	assert.ok(Buffer.byteLength(drift.contextBlock, "utf8") <= MAX_DRIFT_BLOCK_BYTES);
-	assert.ok(drift.contextBlock.includes("(feat/login): 미푸시 1커밋"), drift.contextBlock);
-	assert.ok(drift.contextBlock.includes("(main): 뒤처짐 1커밋"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("(feat/login): 1 unpushed commit"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("(main): 1 commit behind"), drift.contextBlock);
 });
 
 test("R3-5 core: corrupt .git/index counts unknownWt and the scan continues", SLOW, async () => {
@@ -625,10 +625,10 @@ test("R3-5 core: corrupt .git/index counts unknownWt and the scan continues", SL
 	assert.equal(drift.dirtyWt, 1, JSON.stringify(drift));
 	assert.equal(drift.unknownWt, 1, JSON.stringify(drift));
 	assert.equal(drift.badgeText, "git: 미커밋 wt 1 · 확인실패 wt 1");
-	assert.ok(drift.contextBlock.includes("확인 실패 워크트리 1개"), drift.contextBlock);
-	assert.ok(drift.contextBlock.includes(`(${path.basename(wtBroken)})`) || drift.contextBlock.includes("(feat/corrupt): 상태 확인 실패"), drift.contextBlock);
-	assert.ok(drift.contextBlock.includes("(feat/corrupt): 상태 확인 실패"), drift.contextBlock);
-	assert.ok(drift.contextBlock.includes("(feat/ok): 미커밋 1건"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("1 check-failed worktree"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes(`(${path.basename(wtBroken)})`) || drift.contextBlock.includes("(feat/corrupt): status check failed"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("(feat/corrupt): status check failed"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("(feat/ok): 1 uncommitted file"), drift.contextBlock);
 });
 
 test("R3: failed worktree list surfaces as unknownWt=1 instead of silent zero", async () => {
@@ -638,7 +638,7 @@ test("R3: failed worktree list surfaces as unknownWt=1 instead of silent zero", 
 	const drift = await detectGitDrift({ cwd: repo.root, exec });
 	assert.equal(drift.unknownWt, 1, JSON.stringify(drift));
 	assert.equal(drift.hasDrift, true);
-	assert.ok(drift.contextBlock.includes("상태 확인 실패"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("status check failed"), drift.contextBlock);
 });
 
 test("R3: more than MAX_DRIFT_ITEMS dirty worktrees fold into the omitted line under 600 bytes", SLOW, async () => {
@@ -651,9 +651,9 @@ test("R3: more than MAX_DRIFT_ITEMS dirty worktrees fold into the omitted line u
 	}
 	const drift = await detectGitDrift({ cwd: repo.root, exec: fakeExec() });
 	assert.equal(drift.dirtyWt, 6, JSON.stringify(drift));
-	const itemLines = drift.contextBlock.split("\n").filter((l) => l.startsWith("- ") && !l.startsWith("- 외 "));
+	const itemLines = drift.contextBlock.split("\n").filter((l) => l.startsWith("- ") && !/^- \d+ more worktrees?$/.test(l));
 	assert.ok(itemLines.length <= MAX_DRIFT_ITEMS, drift.contextBlock);
-	assert.ok(drift.contextBlock.includes("- 외 1개 워크트리"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("- 1 more worktree"), drift.contextBlock);
 	assert.ok(Buffer.byteLength(drift.contextBlock, "utf8") <= MAX_DRIFT_BLOCK_BYTES, drift.contextBlock);
 	assert.ok(drift.contextBlock.endsWith("</xiegent-git-drift>"));
 });
@@ -686,7 +686,7 @@ test("R3: current-worktree behind-probe failure counts unknownWt even beyond the
 	assert.equal(drift.dirtyWt, 0);
 	assert.equal(drift.unpushedWt, 0);
 	assert.ok(drift.badgeText.includes("확인실패 wt 1"), drift.badgeText);
-	assert.ok(drift.contextBlock.includes("(feat/w21): 상태 확인 실패"), drift.contextBlock);
+	assert.ok(drift.contextBlock.includes("(feat/w21): status check failed"), drift.contextBlock);
 	// Deduplicated when the current worktree is inside the scanned window: still exactly one.
 	const driftScanned = await detectGitDrift({ cwd: wtPath(1), exec: fakeDriftExec });
 	assert.equal(driftScanned.unknownWt, 1, JSON.stringify(driftScanned));
