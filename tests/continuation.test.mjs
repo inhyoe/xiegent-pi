@@ -582,7 +582,7 @@ test("S3-2 루프 없음: 사용자 턴당 한 번", () => {
 	let branch = [...auditBranch(), user(AUDIT_MESSAGE), asst("모두 끝났습니다.")];
 	w.settle(branch);
 	assert.deepEqual(w.sent, [], "audit already sent this user turn");
-	branch = [...branch, user("[xiegent-replycheck] 한국어로 다시 써라"), asst("모두 끝났습니다.")];
+	branch = [...branch, user("[xiegent-replycheck] Your last reply to the user was not in Korean. Rewrite the same content in Korean."), asst("모두 끝났습니다.")];
 	w.settle(branch);
 	assert.deepEqual(w.sent, [], "a replycheck marker does not move the anchor");
 
