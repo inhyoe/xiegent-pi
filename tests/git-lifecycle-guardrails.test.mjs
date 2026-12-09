@@ -11,7 +11,10 @@ const gate = await import(pathToFileURL(path.join(HERE, "..", "extensions", "xie
 const indexModule = await import(pathToFileURL(path.join(HERE, "..", "extensions", "xiegent-guard", "guardrails", "index.ts")).href);
 const REAL_TMP = fs.realpathSync.native(os.tmpdir());
 const PLAIN_DIR = fs.realpathSync.native(fs.mkdtempSync(path.join(REAL_TMP, "git-lifecycle-guard-")));
-const GUIDE = "gh pr checks <n> --watch --fail-fast; gh pr checks <n> --json bucket --jq 'length>0 and all(.[]; .bucket==\"pass\" or .bucket==\"skipping\")' | grep -qx true && gh pr merge <n> --squash";
+const HELPER_GUIDE_PATH = path.resolve(HERE, "..", "scripts", "pr-merge-ready.mjs").replaceAll("\\", "/");
+const GUIDE =
+	"node <절대 경로>/scripts/pr-merge-ready.mjs <n> --repo <owner/name> && gh pr merge <n> --repo <owner/name> --squash\n" +
+	"  gh pr checks <n> --watch --fail-fast; gh pr checks <n> --json bucket --jq 'length>0 and all(.[]; .bucket==\"pass\" or .bucket==\"skipping\")' | grep -qx true && gh pr merge <n> --squash";
 function harness({ liveRoot = PLAIN_DIR, child = false } = {}) {
 	const handlers = {}; const commands = {};
 	const pi = { on: (name, handler) => { (handlers[name] ??= []).push(handler); return () => {}; }, registerCommand: (name, spec) => { commands[name] = spec; } };
@@ -23,7 +26,7 @@ function blocked(result, label) { assert.ok(result?.block === true, `${label}: $
 function blockedBoth(h, command, cwd) { blocked(h.bash(command, cwd), `bash ${command}`); blocked(h.bgRun(command, cwd), `bg_run ${command}`); }
 function allowedBoth(h, command, cwd) { assert.equal(h.bash(command, cwd), undefined, command); assert.equal(h.bgRun(command, cwd), undefined, command); }
 // The bucket block has its own reason (no --auto mention), so it needs its own helper.
-function blockedBucket(result, label) { assert.ok(result?.block === true, `${label}: ${JSON.stringify(result)}`); assert.equal(result.reason, gate.buildGhPrMergeBucketReason(), label); }
+function blockedBucket(result, label) { assert.ok(result?.block === true, `${label}: ${JSON.stringify(result)}`); assert.equal(result.reason, gate.buildGhPrMergeBucketReason(HELPER_GUIDE_PATH), label); }
 function blockedBucketBoth(h, command, cwd) { blockedBucket(h.bash(command, cwd), `bash ${command}`); blockedBucket(h.bgRun(command, cwd), `bg_run ${command}`); }
 test("public symbols", () => {
 	assert.equal(gate.GH_PR_MERGE_AUTO_GUIDE, GUIDE);
@@ -38,7 +41,8 @@ test("public symbols", () => {
 	assert.doesNotThrow(() => gate.findGhPrMergeBucketBlock("gh pr merge 170\u0000"));
 	assert.doesNotThrow(() => gate.findGhPrMergeBucketBlock("echo " + "x".repeat(40000)));
 	// Requirement 1 Scenario 3: the fixed reason text.
-	assert.equal(gate.findGhPrMergeBucketBlock("gh pr merge 170 --squash")?.reason, "[xiegent-guardrails] Blocked `gh pr merge` without a check-bucket verification earlier in the same command: `gh pr checks` exits 0 when checks were cancelled (bucket `cancel`), so a cancelled-CI PR can merge. Verify every bucket is pass or skipping and chain the merge with `&&`:\n  " + GUIDE);
+	assert.equal(gate.findGhPrMergeBucketBlock("gh pr merge 170 --squash")?.reason, "[xiegent-guardrails] Blocked `gh pr merge` without a check-bucket verification earlier in the same command: `gh pr checks` exits 0 when checks were cancelled (bucket `cancel`), so a cancelled-CI PR can merge. Verify required checks with the helper (or every bucket is pass or skipping) and chain the merge with `&&`:\n  " + GUIDE);
+	assert.ok(gate.buildGhPrMergeBucketReason(HELPER_GUIDE_PATH).includes(`node ${HELPER_GUIDE_PATH} <n> --repo <owner/name> && gh pr merge <n> --repo <owner/name> --squash`));
 });
 test("R2-1 blocked", () => { const h = harness(); for (const c of ["gh pr merge 170 --squash --auto","gh pr merge 170 --au","gh pr merge 170 --aut","gh pr merge --auto=true 170","gh pr merge --enable-auto-merge=true 170","gh -Rowner/repo pr --auto merge 170","gh -R owner/repo pr merge 170 --auto","gh --repo=a/b pr merge 170 --auto","gh pr merge 170 -sd -auto","gh pr merge 170 -auto=1"]) blockedBoth(h, c); });
 test("R2-2 blocked", (t) => {

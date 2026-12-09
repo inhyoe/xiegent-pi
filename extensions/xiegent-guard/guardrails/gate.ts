@@ -569,8 +569,31 @@ export function walkSegments(
 // gh pr merge --auto hard block (Requirement 2).
 // ---------------------------------------------------------------------------
 
-export const GH_PR_MERGE_AUTO_GUIDE =
+const GH_PR_MERGE_JQ_GUIDE =
 	"gh pr checks <n> --watch --fail-fast; gh pr checks <n> --json bucket --jq 'length>0 and all(.[]; .bucket==\"pass\" or .bucket==\"skipping\")' | grep -qx true && gh pr merge <n> --squash";
+
+export const GH_PR_MERGE_AUTO_GUIDE =
+	"node <절대 경로>/scripts/pr-merge-ready.mjs <n> --repo <owner/name> && gh pr merge <n> --repo <owner/name> --squash\n" +
+	`  ${GH_PR_MERGE_JQ_GUIDE}`;
+
+function helperMergeLine(helperPath: string, pr: string, repo: string): string {
+	const norm = helperPath.replaceAll("\\", "/");
+	const word = /^[A-Za-z0-9_./:-]+$/.test(norm) ? norm : `'${norm.replaceAll("'", "'\\''")}'`;
+	return `node ${word} ${pr} --repo ${repo} && gh pr merge ${pr} --repo ${repo} --squash`;
+}
+
+function formatGhPrMergeGuide(helperPath?: string): string {
+	if (helperPath === undefined || helperPath === "") return GH_PR_MERGE_AUTO_GUIDE;
+	return `${helperMergeLine(helperPath, "<n>", "<owner/name>")}\n  ${GH_PR_MERGE_JQ_GUIDE}`;
+}
+
+/** Only the exact documented line reads the installed helper without writing its checkout.
+ * Keep inspecting the merge itself, and inspect every byte of any other command as before. */
+export function liveScanMergeCommand(command: string, helperPath: string): string {
+	const match = / && (gh pr merge ([1-9][0-9]*) --repo ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+) --squash)$/.exec(command);
+	if (!match || command !== helperMergeLine(helperPath, match[2], match[3])) return command;
+	return match[1];
+}
 
 export function buildGhPrMergeAutoReason(): string {
 	return (
@@ -899,8 +922,12 @@ function bucketScanCommand(command: string, inherited: AutoVars, depth: number, 
 	let lastScopeKey = "0";
 	let prevChecks: BucketTarget | undefined;
 	let prev: AutoPrev | undefined; let controlDepth = 0;
-	const scanNested = (code: string, v: AutoVars, d: number): boolean => bucketScanCommand(code, v, d, helperOpts);
+	const scanNested = (code: string, v: AutoVars, d: number): boolean => bucketScanCommand(code, v, d);
+	let segIndex = 0;
 	for (const seg of autoLex(prepared)) {
+		// A helper chain starts only at the very first top-level segment: an earlier segment can
+		// shadow `node` (function, alias, hash -p) so the helper never runs (security review, 2026-12-09).
+		const firstTopSegment = segIndex++ === 0 && seg.scopePath.length === 1;
 		let common = 0;
 		while (common < activeScopePath.length && common < seg.scopePath.length && activeScopePath[common] === seg.scopePath[common]) common++;
 		while (activeScopePath.length > common) { vars = scopeStack.pop() ?? vars; chain = chainStack.pop(); activeScopePath.pop(); }
@@ -922,7 +949,7 @@ function bucketScanCommand(command: string, inherited: AutoVars, depth: number, 
 		// `!` negates the pipeline (it flips the grep's exit status).
 		let checksAll = variants.length > 0;
 		let grepAll = variants.length > 0;
-		let helperAll = helperOpts !== undefined && variants.length === 1;
+		let helperAll = depth === 0 && firstTopSegment && helperOpts !== undefined && variants.length === 1;
 		for (const variant of variants) {
 			const peeled = autoPeelSimple(variant, seg, prev, vars, depth, scanNested);
 			if ("blocked" in peeled) { if (peeled.blocked) return true; checksAll = false; grepAll = false; helperAll = false; continue; }
@@ -966,12 +993,12 @@ function bucketScanCommand(command: string, inherited: AutoVars, depth: number, 
 	return false;
 }
 
-export function buildGhPrMergeBucketReason(): string {
+export function buildGhPrMergeBucketReason(helperPath?: string): string {
 	return (
 		`[xiegent-guardrails] Blocked \`gh pr merge\` without a check-bucket verification earlier in the same command: ` +
 		`\`gh pr checks\` exits 0 when checks were cancelled (bucket \`cancel\`), so a cancelled-CI PR can merge. ` +
-		`Verify every bucket is pass or skipping and chain the merge with \`&&\`:\n` +
-		`  ${GH_PR_MERGE_AUTO_GUIDE}`
+		`Verify required checks with the helper (or every bucket is pass or skipping) and chain the merge with \`&&\`:\n` +
+		`  ${formatGhPrMergeGuide(helperPath)}`
 	);
 }
 
@@ -981,9 +1008,9 @@ export function findGhPrMergeBucketBlock(
 	scan: (command: string, inherited: AutoVars, depth: number, helperOpts?: BucketHelperOpts) => boolean = bucketScanCommand,
 ): { reason: string } | undefined {
 	try {
-		return scan(command, new Map(), 0, helperOpts) ? { reason: buildGhPrMergeBucketReason() } : undefined;
+		return scan(command, new Map(), 0, helperOpts) ? { reason: buildGhPrMergeBucketReason(helperOpts?.helperPath) } : undefined;
 	} catch {
-		return hasGhAndMergeExceptionFallback(command) ? { reason: buildGhPrMergeBucketReason() } : undefined;
+		return hasGhAndMergeExceptionFallback(command) ? { reason: buildGhPrMergeBucketReason(helperOpts?.helperPath) } : undefined;
 	}
 }
 
