@@ -42,10 +42,12 @@ import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions
 import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, followupScopeViolations, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
 import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
+import { clearOnReviewerPass, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
+import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { companyOfRef, HARD_TURN_ROLES, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
+import { companyOfRef, HARD_TURN_ROLES, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -114,6 +116,7 @@ import {
 	isAutoReviewEnabled,
 	isAutoReviewTarget,
 	openLoop,
+	parseReviewVerdict,
 	recordLeadAnswer,
 	resolveRunWaiters,
 	runGitSummary,
@@ -173,6 +176,11 @@ function builtinAgentsDir(): string {
 	} catch {
 		return path.join(getAgentDir(), "extensions", "xiegent-task", "agents");
 	}
+}
+
+/** The shipped config/xiegent-task.json of the package that holds this extension (three levels above the built-in agents folder). */
+function shippedTaskConfigPath(): string {
+	return path.join(path.resolve(builtinAgentsDir(), "..", "..", ".."), "config", "xiegent-task.json");
 }
 
 /**
@@ -255,10 +263,21 @@ interface AgentDef {
 	editLimit?: "small";
 }
 
-function loadConfig(): { config: NormalizedTaskConfig; error?: string; warnings: string[] } {
+/**
+ * The config the lead runs on: ~/.pi/agent/xiegent-task.json holds its differences over the shipped config/xiegent-task.json
+ * (objects merge key by key, an array or scalar of the owner's wins, an `agents.<role>` entry replaces the shipped role as a whole;
+ * extensions/shared/config-overlay.ts). No owner file gives the defaults, a broken one the defaults and an error, as always;
+ * the shipped file only adds to an owner file that exists, and is left out when it is missing or unusable (`shippedPath` is the
+ * test seam). A warning line names the shipped values the owner's file overrides.
+ */
+function loadConfig(shippedPath: string = shippedTaskConfigPath()): { config: NormalizedTaskConfig; error?: string; warnings: string[] } {
 	try {
 		if (!fs.existsSync(CONFIG_PATH)) return { config: parseTaskConfig({}).config, warnings: [] };
-		const { config, warnings } = parseTaskConfig(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")));
+		const { raw, overridden, shippedProblem } = loadTaskConfigRaw(CONFIG_PATH, shippedPath);
+		const { config, warnings } = parseTaskConfig(raw);
+		if (shippedProblem) warnings.push(`config/xiegent-task.json not usable (${shippedProblem}); only your xiegent-task.json is read`);
+		const overrides = formatOverrides(overridden, "xiegent-task.json");
+		if (overrides) warnings.push(overrides);
 		return { config, warnings };
 	} catch (e) {
 		return { config: parseTaskConfig({}).config, warnings: [], error: `${CONFIG_PATH}: ${(e as Error).message}` };
@@ -714,7 +733,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		arState.relayDeps.redactFn = testDeps.redactFn;
 	}
 
-	const { config, error: configError, warnings: configWarnings } = loadConfig();
+	const { config, error: configError, warnings: configWarnings } = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
 	/** XIEGENT_TASK_RESUME=off: children stay --no-session and `resume` is rejected (see ./session-store.ts). */
 	const resumeWarnings: string[] = [];
 	const sessionStore = isOff("XIEGENT_TASK_RESUME")
@@ -843,7 +862,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const role = spec.limitRoute?.role;
 			const agent = role && loadAgents().get(role);
 			const shipped = loadShippedAgents();
-			const current = loadConfig();
+			const current = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
 			if (!state.id || agyBindings.get(state.id) !== bound || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
 				!(agent.tools.includes("edit") || agent.tools.includes("write")) || (agent.editLimit === "small" && !readOnlyIsOff()) ||
 				!routesByTable() || !hasRegistryAuthApi() || current.error || !shipped || overlayDecidesRole(current.config.agents, shipped, role)) {
@@ -1153,14 +1172,60 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const task = agyBindings.has(id) ? tasks.get(id) : undefined;
 		return !!task && isDone(task.state);
 	};
+	/** End review (design 2026-12-09 §4.2): start fingerprints of backend/frontend tasks, and the one-line notices owed to their completion notifications. */
+	// Start fingerprints live on globalThis, keyed by the task object: /reload hands the same BgTask objects to the adopting
+	// instance, which settles a task started before the reload. Ids (`t1`...) restart per session, so they are not the key.
+	const END_REVIEW_STARTS_KEY = Symbol.for("xiegent-task.end-review-starts");
+	const endReviewStarts: WeakMap<BgTask, string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, string>());
+	const endReviewNotes = new Map<string, string>();
+	const isEndReviewImplTarget = (target: string | undefined): boolean => target === "agent:backend" || target === "agent:frontend";
+	/** One async step of a settling task: an implementer that changed the tree marks its repository pending (cancelled and error runs too), a reviewer that passed clears the mark. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
+	const recordEndReview = async (t: BgTask): Promise<void> => {
+		try {
+			if (!isEndReviewEnabled()) return;
+			const s = t.state;
+			if (s.target === "agent:reviewer") {
+				if (s.status !== "completed" || s.startedAt === undefined || parseReviewVerdict(s.output) !== "pass") return;
+				const repo = resolveRepo(s.cwd);
+				if (repo) clearOnReviewerPass(repo, s.startedAt);
+				return;
+			}
+			const start = endReviewStarts.get(t);
+			if (start === undefined || !isDone(s)) return;
+			const end = await computeTreeFingerprintRetryFn(s.cwd);
+			if (start !== "unknown" && end !== "unknown" && start === end) return; // an unreadable fingerprint stays pending: the safe side
+			const repo = resolveRepo(s.cwd);
+			if (!repo) return; // outside a repository no reviewer could clear a mark
+			markPending(repo, { at: nowFn(), taskId: t.id });
+			const entry = pendingFor(repo);
+			if (entry) endReviewNotes.set(t.id, endReviewPendingNote(entry));
+		} catch { /* a bookkeeping failure never blocks delivery */ }
+	};
+	/** Appends the owed end-review line inside the completion notification of each task that made a mark. */
+	const withEndReviewNotes = (content: string, states: ChildState[]): string => {
+		let text = content;
+		for (const st of states) {
+			const note = st.id ? endReviewNotes.get(st.id) : undefined;
+			if (!st.id || !note) continue;
+			const open = text.indexOf(`<task-notification task_id="${st.id}" `);
+			const close = open < 0 ? -1 : text.indexOf("\n</task-notification>", open);
+			if (close < 0) continue;
+			text = `${text.slice(0, close)}\n${leadText(note)}${text.slice(close)}`;
+			endReviewNotes.delete(st.id);
+		}
+		return text;
+	};
 	const tasks = createTaskRegistry({
 		send: ({ content, tasks: states, quiet }) =>
 			void pi.sendMessage<CompletionDetails>(
 				// A firing's children carry a `[schedule jN fired]` line above their notifications.
-				{ customType: "xiegent-task:completion", content: scheduler.annotate(content), display: true, details: { tasks: states } },
+				{ customType: "xiegent-task:completion", content: scheduler.annotate(withEndReviewNotes(content, states)), display: true, details: { tasks: states } },
 				quiet ? { triggerTurn: false } : busy ? { deliverAs: "steer" } : { triggerTurn: true },
 			),
-		verifyReviewer: markReviewerVerdict,
+		verifyReviewer: async (t) => {
+			await recordEndReview(t);
+			await markReviewerVerdict(t);
+		},
 		runChecks: (t, run, signal) => runChecksFor({ checks: [...(t.checks ?? [])], cwd: t.state.cwd, taskId: t.id, run, roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [], isStale: () => (t.run ?? 0) !== run, signal }),
 		gitStatus: testDeps?.gitStatus ?? runGitStatus,
 		// End of a worktree task: report it (path, branch, counts, removal command). Nothing is removed.
@@ -1170,7 +1235,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		isOpen: isOpenTask,
 		onDelivered: (ids) => owner().closer?.notified(ids),
 		interceptSettle: (t) => t.hidden === true || (arState.loops.has(t.id) && arState.loops.get(t.id)!.phase !== "done"),
-		onLoopSettle: (t) => resolveRunWaiters(t.id),
+		onLoopSettle: (t) => {
+			resolveRunWaiters(t.id);
+			void recordEndReview(t);
+		},
 		onTaskGone: (t) => {
 			agyBindings.delete(t.id);
 			activeAgyWrites.delete(t.state);
@@ -2785,12 +2853,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const packageRoot = path.resolve(builtinAgentsDir(), "..", "..", "..");
 	let roleTable: TableLoad | undefined;
 	let shippedAgents: unknown | null | undefined;
-	/** ~/.pi/agent/role-model-table.json when it is a usable table, else the package's table. */
+	/** The package's table with ~/.pi/agent/role-model-table.json merged over it (its differences only); the package's table alone when that file is not usable. */
 	const readRoleTable = (): TableLoad => {
 		// A test's own tablePath is not overridden by the real agent dir unless it names userTablePath too.
 		const userPath = roleRouting?.userTablePath ?? (roleRouting?.tablePath ? undefined : path.join(getAgentDir(), "role-model-table.json"));
-		const user = userPath ? loadRoleModelTable(() => fs.readFileSync(userPath, "utf8")) : undefined;
-		return user?.ok ? user : loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"));
+		return loadMergedRoleModelTable(
+			() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"),
+			userPath ? () => fs.readFileSync(userPath, "utf8") : undefined,
+		);
 	};
 	const loadTable = (): TableLoad => roleTable ??= readRoleTable();
 	const loadShippedAgents = (): unknown | null => {
@@ -2913,7 +2983,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * pickReviewModel). Same "no" cases as routeRole (not mode A, no registry auth API, bad table, owner overlay). An agy model
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
-	/** null: a reviewer the table routes found no usable model (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
+	/** null: a reviewer the table routes found no usable model, or a verifier with no candidate left (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
 	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
 		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
@@ -2941,7 +3011,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
 		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
-		if (!r.ok) return stage === "reviewer" ? null : undefined;
+		// A verifier with no candidate left (the implementation's and the reviewer's models are excluded) is refused like a reviewer with
+		// none: the mapping would run the reviewer's own model. Its other failures keep the mapping.
+		if (!r.ok) return stage === "reviewer" || r.noCandidate ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
 		return { route: r, implCompany: companyOfRef(t.table, item.impl_model, accounts), reviewerCompany, companyOf: (ref) => companyOfRef(t.table, ref, accounts) };
 	};
@@ -3137,6 +3209,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		});
 		const state = worktree ? worktreeState(spec, worktree) : newState(spec);
 		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, checksExtraRoots: checksInfo?.checksExtraRoots, sessionId: planned?.sessionId });
+		rememberTask(t.id, { target: state.target, cwd: state.cwd });
 		if (planned && sessionStore && spec.session) {
 			state.resumeKey = freeKey(t.id, planned.sessionId);
 			plannedSessions.set(t.id, planned);
@@ -3494,7 +3567,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		),
 		hard: Type.Optional(Type.Boolean({ description: "Only when pi runs alone (not inside Orca): true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
 		impl_model: Type.Optional(Type.String({ description: "Only when pi runs alone and subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
-		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on the third company, different from both." })),
+		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
 		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 		mustRead: Type.Optional(
 			Type.Array(Type.String(), {
@@ -3691,9 +3764,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				// spawns, the fingerprint could already include its first-turn edits and read as
 				// "no repo changes". A failed capture is "unknown" (the tier decision then keeps tier 2).
 				const startFingerprints = new Map<number, string>();
-				if (autoReviewOn) {
+				const endReviewOn = isEndReviewEnabled();
+				if (autoReviewOn || endReviewOn) {
 					await Promise.all(routed.map(async (r, idx) => {
-						if (!isAutoReviewTarget(r.spec.target)) return;
+						if (!(autoReviewOn && isAutoReviewTarget(r.spec.target)) && !(endReviewOn && isEndReviewImplTarget(r.spec.target))) return;
 						startFingerprints.set(idx, await computeTreeFingerprintRetryFn(r.spec.cwd));
 					}));
 					const endedDuringFingerprint = firingStopped(params);
@@ -3705,6 +3779,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
 				});
+				for (const [idx, t] of started.entries()) {
+					const fp = startFingerprints.get(idx);
+					if (endReviewOn && fp !== undefined && isEndReviewImplTarget(t.state.target)) endReviewStarts.set(t, fp);
+				}
 				if (autoReviewOn) {
 					const newLoops: AutoReviewLoopRecord[] = [];
 					const startNow = nowFn();

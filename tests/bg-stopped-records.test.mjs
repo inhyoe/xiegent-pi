@@ -161,8 +161,8 @@ test("S11(c) 9 stopped jobs show 8 plus '외 1개' and writing splits at 48 KB",
 	assert.match(notice.user, /b8 'job-8'/);
 	assert.doesNotMatch(notice.user, /b9/);
 	assert.match(notice.user, /외 1개$/);
-	assert.match(notice.agent, /bg 작업 9개가 중단됨/);
-	assert.match(notice.agent, /외 1개 완료 알림은 오지 않는다/);
+	assert.match(notice.agent, /9 bg job\(s\) stopped when the previous session closed/);
+	assert.match(notice.agent, /\(\+1 more\) No completion notice will arrive/);
 
 	// Verify 48 KB chunk splitting on write (60 jobs * ~1 KB > 48 KB).
 	const bigBatch = Array.from({ length: 60 }, (_, i) => ({

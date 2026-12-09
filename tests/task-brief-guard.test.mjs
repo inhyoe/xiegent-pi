@@ -578,7 +578,7 @@ test("brief budget: over 15 minutes in [예산] is refused with the fix, up to 1
 	for (const v of ["30분", "\n120분"]) {
 		const out = briefGuardViolations(one(withField("devops", "예산", v)));
 		assert.equal(out.length, 1, v);
-		assert.match(reasonOf(out), /상한 15분/);
+		assert.match(reasonOf(out), /exceeds the limit of 15 minutes/);
 		assert.equal(out[0].description, "작업");
 	}
 	for (const v of ["14분", "6분, grep 25회", "14분, read+grep 40회", "\n14분, read+grep 40회.", "read 40회"]) assert.deepEqual(briefGuardViolations(one(withField("devops", "예산", v))), [], v);
@@ -599,7 +599,7 @@ test("brief research: planner/designer re-search phrases are refused, other role
 	for (const role of ["planner", "designer"]) for (const phrase of ["grep -n으로 새로 확인한다", "직접 찾아 쓴다", "다시 찾아 본다"]) {
 		const out = briefGuardViolations(one(withField(role, "확인된 사실", phrase), { subagent_type: role }));
 		assert.equal(out.length, 1, `${role} ${phrase}`);
-		assert.match(reasonOf(out), /재탐색/);
+		assert.match(reasonOf(out), /re-search phrase/);
 	}
 	for (const role of ["explore", "backend"]) assert.deepEqual(briefGuardViolations(one(withField(role, "확인된 사실", "직접 찾아 쓴다"), { subagent_type: role })), [], role);
 	assert.deepEqual(briefGuardViolations(one(withField("planner", "확인된 사실", "다시 찾지 말고 그대로 쓴다"), { subagent_type: "planner" })), []);
@@ -609,7 +609,7 @@ test("brief adb: a debugger adb command is refused; prose, qa and backend pass",
 	for (const cmd of ["adb shell dumpsys", "`adb logcat -d`", "adb devices", "adb install a.apk", "adb exec-out screencap", "adb pull /sdcard/a", "adb push a /sdcard/", "adb -s emulator-5560 shell dumpsys", "adb -s R3CR123 logcat -d", "adb -d pull /sdcard/a", "adb -e exec-out screencap"]) {
 		const out = briefGuardViolations(one(withField("debugger", "범위", cmd), { subagent_type: "debugger" }));
 		assert.equal(out.length, 1, cmd);
-		assert.match(reasonOf(out), /qa task로 나눠라/);
+		assert.match(reasonOf(out), /Split device reads into a qa task/);
 	}
 	assert.deepEqual(briefGuardViolations(one(withField("debugger", "범위", "실기 확인은 qa가 adb로 한다"), { subagent_type: "debugger" })), []);
 	assert.deepEqual(briefGuardViolations(one(withField("debugger", "범위", "qa가 adb -s serial로 확인한다"), { subagent_type: "debugger" })), []);

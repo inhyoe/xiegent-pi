@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { classifyJev, defaultShadowLogFile } from "../extensions/shared/jev-fallback.ts";
+import { classifyJev, defaultShadowLogFile, resolveColabJudgeMode } from "../extensions/shared/jev-fallback.ts";
 import { publishColabStatus, resetColabOnlineBusForTest } from "../extensions/shared/colab-client.ts";
 import { tmpDir } from "./tmp.mjs";
 
@@ -355,7 +355,7 @@ test("Scenario 8-2: primary mode uses Colab with 0 Jev calls, and falls back to 
 	assert.equal(reg.calls.length, 2);
 });
 
-test("primary mode: aborted signal stops immediately without fallback; invalid XIEGENT_COLAB_JUDGE_MODE stays shadow", async () => {
+test("primary mode: aborted signal stops immediately without fallback; invalid XIEGENT_COLAB_JUDGE_MODE means off", async () => {
 	const dir = tmpDir("jev-primary-abort-");
 	const shadowLogFile = path.join(dir, "shadow.jsonl");
 	const ctx = { state: "hi", questions: { q: { type: "bool", instructions: "ok" } } };
@@ -394,28 +394,94 @@ test("primary mode: aborted signal stops immediately without fallback; invalid X
 	assert.equal(r2.stopReason, "aborted");
 	assert.equal(reg1.calls.length, 0);
 
-	// Invalid XIEGENT_COLAB_JUDGE_MODE values ("PRIMARY ", "foo", "") fall back to shadow
+	// Invalid XIEGENT_COLAB_JUDGE_MODE values ("PRIMARY ", "foo", "") fall back to off (2026-12-09: shadow is opt-in):
+	// the Jev chain runs once, Colab is never called and no shadow line is written.
 	const prev = process.env.XIEGENT_COLAB_JUDGE_MODE;
 	try {
 		for (const badMode of ["PRIMARY ", "foo", ""]) {
 			process.env.XIEGENT_COLAB_JUDGE_MODE = badMode;
+			let badModeColabCalls = 0;
 			const regMode = makeRegistry({
 				commandcode: { answers: { q: { type: "bool", probability: 0.25 } }, stopReason: "stop" },
 			});
 			const rMode = await classifyJev(regMode, ctx, {
 				shadowLogFile,
 				colabClient: {
-					postJudge: async () => ({
-						ok: true,
-						body: { answers: { q: { type: "noul", noul: 0.9 } } },
-					}),
+					postJudge: async () => {
+						badModeColabCalls += 1;
+						return { ok: true, body: { answers: { q: { type: "noul", noul: 0.9 } } } };
+					},
 				},
 			});
-			assert.equal(rMode.provider, "commandcode/typesafe/jev", `mode=${JSON.stringify(badMode)} should stay shadow`);
+			assert.equal(rMode.provider, "commandcode/typesafe/jev", `mode=${JSON.stringify(badMode)} should use the Jev chain`);
+			assert.equal(rMode.answers.q.probability, 0.25);
 			assert.equal(regMode.calls.length, 1);
+			await new Promise((r) => setTimeout(r, 30));
+			assert.equal(badModeColabCalls, 0, `mode=${JSON.stringify(badMode)} must not call Colab`);
 		}
-		await waitForLogLines(shadowLogFile, 3);
+		assert.equal(fs.existsSync(shadowLogFile), false, "an unknown mode must not write a shadow log");
 	} finally {
+		if (prev === undefined) delete process.env.XIEGENT_COLAB_JUDGE_MODE;
+		else process.env.XIEGENT_COLAB_JUDGE_MODE = prev;
+	}
+});
+
+test("XIEGENT_COLAB_JUDGE_MODE unset: no Colab call even with an online bus and a session file; shadow and primary stay opt-in", async () => {
+	const dir = tmpDir("jev-unset-mode-");
+	const shadowLogFile = path.join(dir, "shadow.jsonl");
+	const ctx = { state: "hello", questions: { q: { type: "bool", instructions: "ok" } } };
+	const home = writeSession(path.join(dir, "csearch"), "unset-mode-secret-key");
+	const prev = process.env.XIEGENT_COLAB_JUDGE_MODE;
+	delete process.env.XIEGENT_COLAB_JUDGE_MODE;
+	const calls = [];
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = async (url) => {
+		calls.push(String(url));
+		return new Response(JSON.stringify({ model: "Qwen/Qwen3-Reranker-4B", answers: { q: { type: "noul", noul: 0.65 } } }), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		});
+	};
+	publishColabStatus(true, ONLINE_EVENT);
+	try {
+		assert.equal(resolveColabJudgeMode(), "off");
+		// Default client path: bus online + valid session file, but no mode -> nothing reaches the network.
+		const reg = makeRegistry({ commandcode: { answers: { q: { type: "bool", probability: 0.7 } }, stopReason: "stop" } });
+		const res = await classifyJev(reg, ctx, { csearchHome: home, shadowLogFile });
+		assert.equal(res.provider, "commandcode/typesafe/jev");
+		assert.equal(res.answers.q.probability, 0.7);
+		assert.equal(reg.calls.length, 1);
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(calls.length, 0, "no Colab request may be sent when the variable is unset");
+		assert.equal(fs.existsSync(shadowLogFile), false);
+
+		// An injected client is not called either.
+		let injectedCalls = 0;
+		const reg2 = makeRegistry({ commandcode: { answers: { q: { type: "bool", probability: 0.7 } }, stopReason: "stop" } });
+		await classifyJev(reg2, ctx, {
+			shadowLogFile,
+			colabClient: {
+				postJudge: async () => {
+					injectedCalls += 1;
+					return { ok: true, body: { answers: { q: { type: "noul", noul: 0.9 } } } };
+				},
+			},
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(injectedCalls, 0);
+
+		// Opt-in still works: the same setup with the variable set to "shadow" calls Colab once and logs it.
+		process.env.XIEGENT_COLAB_JUDGE_MODE = "shadow";
+		assert.equal(resolveColabJudgeMode(), "shadow");
+		const reg3 = makeRegistry({ commandcode: { answers: { q: { type: "bool", probability: 0.7 } }, stopReason: "stop" } });
+		await classifyJev(reg3, ctx, { csearchHome: home, shadowLogFile });
+		await waitForLogLines(shadowLogFile, 1);
+		assert.equal(calls.length, 1);
+		process.env.XIEGENT_COLAB_JUDGE_MODE = "primary";
+		assert.equal(resolveColabJudgeMode(), "primary");
+	} finally {
+		globalThis.fetch = origFetch;
+		resetColabOnlineBusForTest();
 		if (prev === undefined) delete process.env.XIEGENT_COLAB_JUDGE_MODE;
 		else process.env.XIEGENT_COLAB_JUDGE_MODE = prev;
 	}

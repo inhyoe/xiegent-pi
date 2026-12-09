@@ -109,7 +109,7 @@ test("bg_run: sleep 2 then echo hi -> one completion, exit 0, output 'hi'", asyn
 	const res = await h.tools.get("bg_run").execute("c", { command: "sleep 2; echo hi", label: "t" }, undefined, undefined, ctx);
 	assert.ok(Date.now() - before < 1000, "bg_run must return at once");
 	const text = res.content[0].text;
-	assert.match(text, /끝나면 xiegent-bg:completion 알림이 온다\. sleep·tail로 폴링하지 말고 다른 일을 하라\./);
+	assert.match(text, /You will get an xiegent-bg:completion notice when it ends\. Do not poll with sleep or tail; do other work\./);
 	assert.match(res.details.id, /^b\d+$/);
 	assert.equal(fs.realpathSync(path.dirname(res.details.log)), fs.realpathSync(path.join(os.tmpdir(), "xiegent-bg")));
 

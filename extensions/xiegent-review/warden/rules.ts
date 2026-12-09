@@ -1,4 +1,4 @@
-import { posix as path } from "node:path";
+import { posix, win32 } from "node:path";
 
 export interface WardenRule {
 	title: string;
@@ -70,15 +70,28 @@ export function rulesForFile(rules: WardenRule[], relPath: string): WardenRule[]
 	return rules.filter((r) => r.paths.length === 0 || r.paths.some((g) => globToRegExp(g).test(relPath)));
 }
 
+/** A Windows absolute path: a drive letter (C:\ or C:/) or a UNC prefix (\\server\share). */
+const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+/**
+ * The nearest pi-warden.md from the file's directory up to `stopDirAbs` (inclusive), or undefined. The path flavor
+ * follows the file: a Windows path needs the win32 module, because posix dirname() cannot split a backslash and every
+ * file under a Windows cwd was "outside" the stop dir (the warden never ran on Windows). The result keeps that flavor.
+ */
 export function findWardenFile(fileAbs: string, stopDirAbs: string, exists: (p: string) => boolean): string | undefined {
-	const stop = path.normalize(stopDirAbs);
-	let dir = path.dirname(path.normalize(fileAbs));
+	const p = WINDOWS_ABSOLUTE.test(fileAbs) ? win32 : posix;
+	const stop = p.normalize(stopDirAbs);
+	const underStop = (dir: string): boolean => {
+		const rel = p.relative(stop, dir); // "" at the stop dir; "..", "../x" or an absolute path (other drive) when outside
+		return rel !== ".." && !rel.startsWith(".." + p.sep) && !p.isAbsolute(rel);
+	};
+	let dir = p.dirname(p.normalize(fileAbs));
 	for (;;) {
-		if (dir !== stop && !dir.startsWith(stop + "/")) return undefined;
-		const cand = path.join(dir, "pi-warden.md");
+		if (!underStop(dir)) return undefined;
+		const cand = p.join(dir, "pi-warden.md");
 		if (exists(cand)) return cand;
-		if (dir === stop) return undefined;
-		const parent = path.dirname(dir);
+		if (p.relative(stop, dir) === "") return undefined;
+		const parent = p.dirname(dir);
 		if (parent === dir) return undefined;
 		dir = parent;
 	}

@@ -92,7 +92,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/gate/gate.ts",
       "agy": "core/guard/gate/gate.ts",
-      "sha256": "5964f1da1baeb86bb53d0710ff49d4356773f9209667ef67d267eec552597090"
+      "sha256": "67df60749ceb7ec5d7f697fd4643009c824208cd52153f9caca9c63cf0160e9b"
     },
     {
       "id": "core-guard-guardrails-gate",
@@ -162,7 +162,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/consent.ts",
       "agy": "core/memory/consent.ts",
-      "sha256": "26358a0083ace419e855e45049aced38aefb818620c2547a69ac0b8bb6e64c74"
+      "sha256": "90d43ddccd3ef17b8155a36a2635dde3e08c2744abb5f0103008ce797dff46e2"
     },
     {
       "id": "core-memory-reflect-run",
@@ -190,7 +190,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-memory/retro/retro.ts",
       "agy": "core/memory/retro/retro.ts",
-      "piSha256": "ba32fef68f1874cf1218549da5d839cdbd48d8328f0bb09e37617404f2cd08aa",
+      "piSha256": "19ab2342c4d76f74eb7032e0f6596cdb4152130f5060c77e329c77ec15691525",
       "agySha256": "2f0f66122444e58777afcf1a2d1542ced7edd90527481c2901a2c34d05485819"
     },
     {
@@ -261,14 +261,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/completion-gate/completion-gate.ts",
       "agy": "core/review/completion-gate/completion-gate.ts",
-      "sha256": "9e00673ec44e820b74cf8fa792b832717464605bf3b3593a21e0069853335933"
+      "sha256": "7c749fbb485775f587ce46bc2a36d77bf41c9e4bb48f845d829092eabb04279c"
     },
     {
       "id": "core-review-continue-continue",
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "551cb283dbb4540dffc797c0e166397e4d30301607abb3115db34b59e5c87b89"
+      "sha256": "6ca0b045c306050dbdef9da3f0bfb1db110c1192d36dde38ca3686066dfc510e"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -289,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/warden/rules.ts",
       "agy": "core/review/warden/rules.ts",
-      "sha256": "b3137dbb87880bdce9608daf13098a672cb9e66fd0a4f88bc467aae194ebfac9"
+      "sha256": "24d70c88af5450b7c2b98c755f884ad338ec2089a13e0d2e48b6d9d2f5ae6d98"
     },
     {
       "id": "core-shared-bash-analyze",
@@ -352,7 +352,7 @@
       "kind": "same",
       "pi": "extensions/shared/jev-fallback.ts",
       "agy": "core/shared/jev-fallback.ts",
-      "sha256": "202c0567a936e4a17a35cc88122da55be38a4d34e86be86f4b292c639bf9d631"
+      "sha256": "e06e0375eafe4b102c3b130d78d5bb2191a07cb9f9ff6ac5054b4f239bf65724"
     },
     {
       "id": "core-shared-jev-wire",
@@ -373,7 +373,7 @@
       "kind": "same",
       "pi": "extensions/shared/orca-delegation.ts",
       "agy": "core/shared/orca-delegation.ts",
-      "sha256": "efbd77daf436bc9f9733555ee5a7651fc3b23ee9f85f89c15146e31c8bf066dc"
+      "sha256": "98a8b8def027302dbd06246b3676b74131bfb2167336df71a9a7c0609148606f"
     },
     {
       "id": "core-shared-orca-worker",
@@ -475,7 +475,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "20e6c10e61200f72ad0b1ae9358f7fbe5f979bc5fa72f78c899f7a330d403567"
+      "sha256": "c276e9d2b4ff8b9de58c67f6425e94a52f1e0f75160a743bea596a52111a1971"
     },
     {
       "id": "core-task-web-search",
@@ -525,7 +525,7 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "beb1525a20e39dd4d78c79be7a12052923b556cc4dee1c1015887daff778fe15"
+      "sha256": "84d502f99ea35bb4092f3b863671f412e66894469ca8d88df5a92b2bccd2753d"
     },
     {
       "id": "config-model-prompts",
@@ -550,11 +550,25 @@
       "reason": "pi maps each role to a model and thinking level; agy's invoke_subagent takes only a tier (pro or flash), so its file maps each role to a tier (spec section 5)"
     },
     {
+      "id": "shared-config-overlay",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/config-overlay.ts",
+      "reason": "merges the owner's installed ~/.pi/agent role-model-table.json and xiegent-task.json over the shipped pi files (docs/role-model-table.md); the role table is read by pi alone (config-role-model-table) and agy's role map config/role-models.json is a different file"
+    },
+    {
       "id": "shared-git-timeout-cleanup",
       "kind": "platform-only",
       "platform": "pi",
       "path": "extensions/shared/git-timeout-cleanup.ts",
       "reason": "cleanup after a memory or guard git call killed on its timeout (pi #150 items 1-2, agy #353 and #355, fixed in pi only); xiegent-agy is frozen and keeps its old cleanup"
+    },
+    {
+      "id": "shared-end-review-state",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/end-review-state.ts",
+      "reason": "end-review marks shared by xiegent-task and the pi gate: per-task auto review is off by default and one final reviewer must pass before the lead commits; agy has no task auto-review loop or commit gate"
     },
     {
       "id": "config-models-example",
@@ -645,7 +659,7 @@
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "b4ddcada4d7d881bfc74718cb30826dcbe253275ca4e67ef48a0bf24dbbab993"
+      "sha256": "64884222f09c7d92459471319afb5d974f348af07cfc96a0d0a0b339e5e5b3b2"
     },
     {
       "id": "skill-prototype",

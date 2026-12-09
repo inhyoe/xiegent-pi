@@ -47,8 +47,12 @@ const withOpenaiRefs = (t) => {
 };
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
 fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "role-model-table.json"), "utf8")))));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the tests of the multi-company reviewer chain (Astra, Neon,
+// DeepSeek) read it; they are about that behavior of role-routing.ts, which the shipped table no longer reaches.
+const REVIEW_TABLE = path.join(tmp, "role-model-table.review-chain.json");
+fs.writeFileSync(REVIEW_TABLE, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "..", "tests", "fixtures", "role-model-table.before-opus-fable.json"), "utf8")))));
 const SOLO_TABLE = path.join(tmp, "solo-review-table.json");
-const soloTable = JSON.parse(fs.readFileSync(TABLE_PATH, "utf8"));
+const soloTable = JSON.parse(fs.readFileSync(REVIEW_TABLE, "utf8"));
 soloTable.roles.verifier.other = [];
 fs.writeFileSync(SOLO_TABLE, JSON.stringify(soloTable));
 const SHIPPED_PATH = path.join(CONFIG_DIR, "xiegent-task.json");
@@ -105,7 +109,7 @@ async function instance({ env = {}, registry = fakeRegistry(), agents = SHIPPED.
 	fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ ...SHIPPED, agents }));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	if (autoReview) {
-		delete process.env.XIEGENT_AUTO_REVIEW;
+		process.env.XIEGENT_AUTO_REVIEW = "on";
 		delete globalThis[Symbol.for("xiegent.auto-review.v1")];
 	}
 	const { default: factory } = await import(`${href}?copy=${++copies}`);
@@ -334,7 +338,7 @@ const OPUS_BACKEND = { ...SHIPPED.agents, backend: { model: OPUS, thinking: "low
 test("Scenario 4-1: mode B, Opus implementation, the auto reviewer is Astra on the Codex account (never Sonnet)", async () => {
 	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n`);
-	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
+	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
 	try {
 		assert.deepEqual(await reviewed(t, "backend", {}, 2, OPUS), [OPUS, ASTRA]);
 	} finally {
@@ -346,7 +350,7 @@ test("Scenario 4-1: mode B, Opus implementation, the auto reviewer is Astra on t
 test("Scenario 4-3: Astra implementation, the auto reviewer is read-only Neon (agy, /usage checked) and independent Opus verifies", async () => {
 	presetTurn(0);
 	fs.writeFileSync(editFile, `${ASTRA}\n`);
-	const t = await instance({ autoReview: true, cwd: makeRepo() });
+	const t = await instance({ tablePath: REVIEW_TABLE, autoReview: true, cwd: makeRepo() });
 	try {
 		// A is Neon and B is Opus; either read-only judgment may start first.
 		const got = await withFakeAgy(() => reviewed(t, "backend", { hard: true }, null, ASTRA), { status: "SUCCESS", response: "PASS\napp.ts:1 verified" });
@@ -370,7 +374,7 @@ test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper m
 	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n${SONNET}\n`);
 	fs.writeFileSync(failFile, `${ASTRA}\n`);
-	const t = await instance({ agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
+	const t = await instance({ tablePath: REVIEW_TABLE, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
 	try {
 		// B owns Neon. Unlike a quota, B's plain error doesn't rest Neon, so duplicate attempts stay observable.
 		const got = await withFakeAgy(() => reviewed(t, "backend", {}, null, OPUS));
@@ -430,7 +434,7 @@ test("Finding 2: mode B, Opus implementation, Astra 429 on both Codex accounts: 
 	fs.writeFileSync(editFile, `${OPUS}\nanthropic-2/claude-opus-5-5\n`);
 	fs.writeFileSync(failFile, `${ASTRA}\nopenai-2/gpt-6.2-astra\n${SOL}\nopenai-2/gpt-6.2-sol\n`);
 	const accts = twoAccounts("anthropic", "openai");
-	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(ANTHROPIC_ACCTS) });
+	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
 		// A rotates through both Codex accounts while B judges on Neon independently.
 		const got = await withFakeAgy(() => reviewed(t, "backend", {}, null, OPUS));
@@ -450,7 +454,7 @@ test("Finding 5: no usable upper model for the auto review: DeepSeek as the last
 	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n`);
 	// Only anthropic is logged in and Fable is unknown: Astra and DeepSeek have no login, Neon cannot read the repository.
-	const t = await instance({ agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(["anthropic"], ["claude-fable-5-2"]) });
+	const t = await instance({ tablePath: REVIEW_TABLE, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(["anthropic"], ["claude-fable-5-2"]) });
 	try {
 		// The Gemini group is low, so Neon is skipped (agy-usage-low) and DeepSeek stays the last resort.
 		const got = await withGeminiUsage([0.1, 0.9], () => reviewed(t, "backend", {}, 2, OPUS));
@@ -524,7 +528,7 @@ test("Route shown: the auto reviewer of a Sonnet implementation that falls to Op
 	fs.writeFileSync(editFile, `${SONNET}\n`);
 	// Mode B as in the Orca pane; Astra has no login and the auto review leaves agy out, so the same company's Opus reviews
 	// (Requirement 4, step 2). Before the fix the reason reached stderr only (2026-12-05: the real auto reviewer ran on Opus).
-	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, registry: fakeRegistry(["anthropic", "commandcode"]), autoReview: true, cwd: makeRepo() });
+	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, registry: fakeRegistry(["anthropic", "commandcode"]), autoReview: true, cwd: makeRepo() });
 	try {
 		const got = await withGeminiUsage([0.1, 0.9], () => reviewed(t, "backend", {}, 2, SONNET));
 		assert.deepEqual(got, [SONNET, OPUS]);
@@ -544,7 +548,7 @@ test("Route shown: the auto reviewer of a Sonnet implementation that falls to Op
 
 test("Route shown only on a detour: a Sonnet implementation reviewed by Astra as usual adds no route line", async () => {
 	presetTurn(0);
-	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" } });
+	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" } });
 	try {
 		const got = await started(t, "reviewer", { impl_model: SONNET });
 		assert.deepEqual(got.calls, [ASTRA]);
@@ -556,7 +560,7 @@ test("Route shown only on a detour: a Sonnet implementation reviewed by Astra as
 
 test("Branch finding 5: a reviewer session recorded on the implementation's own model resumes on another company's upper model", async () => {
 	presetTurn(0);
-	const t = await instance();
+	const t = await instance({ tablePath: REVIEW_TABLE });
 	// Astra's reviewer is Neon first (R1); the Gemini group is low here, so Max Opus runs.
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
 	assert.deepEqual(first.calls, [OPUS]);
@@ -566,7 +570,7 @@ test("Branch finding 5: a reviewer session recorded on the implementation's own 
 
 test("#164-1: a reviewer session on Opus resumed for a Sonnet implementation moves to Astra (another company) while Astra can run", async () => {
 	presetTurn(0);
-	const t = await instance();
+	const t = await instance({ tablePath: REVIEW_TABLE });
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
 	assert.deepEqual(first.calls, [OPUS]);
 	// Opus is only a same-company stand-in for a Sonnet implementation (독립성 낮음): the recorded model is not kept.
@@ -582,7 +586,7 @@ test("#164-1 review: a resumed reviewer never moves to agy (no session there): t
 	const savedAgy = process.env.XIEGENT_AGY_BIN;
 	process.env.XIEGENT_AGY_BIN = fakeAgy;
 	try {
-		const t = await instance();
+		const t = await instance({ tablePath: REVIEW_TABLE });
 		const usageFile = path.join(tmp, "usage.json");
 		fs.writeFileSync(usageFile, usageJson([0.1, 0.9])); // Neon (first for an Astra implementation) is skipped for low usage
 		const opusSession = await started(t, "reviewer", { impl_model: ASTRA });
@@ -695,7 +699,7 @@ test("#164 low 1: a reviewer resumed without impl_model keeps its recorded model
 test("#164 low 2: a resumed reviewer's 429 is never handed over to agy (it keeps no session)", async () => {
 	presetTurn(0);
 	await withFakeAgy(async () => {
-		const t = await instance();
+		const t = await instance({ tablePath: REVIEW_TABLE });
 		// Opus implementation: Astra reviews; its limit candidates are Astra, Neon (agy), then Fable and DeepSeek (독립성 낮음).
 		const first = await started(t, "reviewer", { impl_model: OPUS });
 		assert.deepEqual(first.calls, [ASTRA]);
@@ -714,7 +718,7 @@ test("Branch finding 6: an auto review of a DeepSeek implementation with no usab
 	fs.writeFileSync(editFile, `${DEEPSEEK}\n`);
 	// The user's overlay puts backend on DeepSeek; Opus and Fable are unknown, Astra has no login, Neon cannot read the repository.
 	const agents = { ...SHIPPED.agents, backend: { model: DEEPSEEK, thinking: "low" } };
-	const t = await instance({ agents, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(["anthropic", "commandcode"], ["claude-opus-5-5", "claude-fable-5-2"]) });
+	const t = await instance({ tablePath: REVIEW_TABLE, agents, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(["anthropic", "commandcode"], ["claude-opus-5-5", "claude-fable-5-2"]) });
 	try {
 		// Neon would be the reviewer (it reads the repository now); the Gemini group is low, so it is skipped.
 		await withGeminiUsage([0.1, 0.9], async () => {
@@ -811,7 +815,7 @@ test("Branch finding 7 (one round): the re-check after the reviewer's own fixes 
 	// The overlay puts backend on Opus (a hard backend itself starts on Astra now); the reviewer stays table-routed. Sol is
 	// unknown, so after Neon the verifier's next model of the reviewer's company would be Astra itself (Sol comes first otherwise).
 	const agents = { ...SHIPPED.agents, backend: { model: OPUS, thinking: "low" } };
-	const t = await instance({ agents, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(undefined, ["gpt-6.2-sol"]) });
+	const t = await instance({ tablePath: REVIEW_TABLE, agents, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(undefined, ["gpt-6.2-sol"]) });
 	try {
 		// Opus edits app.ts, Astra reviews, writes fix.ts and answers PASS. The verifier's chain is the third company's Neon (agy;
 		// the fake fails it), then the reviewer's company, where Astra would come next: the fixer leaves the chain, so another

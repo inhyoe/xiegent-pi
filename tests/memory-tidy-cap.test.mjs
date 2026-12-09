@@ -184,7 +184,7 @@ test("cap: one automatic tidy shrinks the rules and the same write is saved agai
 		assert.match(readRules(h.home, "global", h.ctx.cwd), new RegExp(`${TRIMMED}\\n.*${ADDED}`));
 		// N is the size the tidy was told to shrink; M is the size it left BEFORE the save
 		// (not the post-save size, which adds the saved line back).
-		const [n, m] = /자동 정리로 global 규칙을 (\d+)바이트 → (\d+)바이트로 줄인 뒤 저장했다/.exec(text)?.slice(1) ?? [];
+		const [n, m] = /Auto-tidy trimmed global rules from (\d+) to (\d+) bytes before saving/.exec(text)?.slice(1) ?? [];
 		assert.ok(n !== undefined && m !== undefined, `the note must state N -> M, got ${text}`);
 		assert.equal(Number(n), capBytesStarted, "N is the on-disk size before the tidy");
 		// One remaining line; empty sections do not add join newlines.
@@ -217,7 +217,7 @@ test("cap: a tidy that proposes nothing keeps the original error, reports the si
 				(e) => e,
 			);
 		assert.match(err.message, /^xiegent-memory: rules for this scope are \d+ bytes \(cap 16000\); clean them up first/);
-		assert.match(err.message, new RegExp(`; 자동 정리 뒤에도 global 규칙이 ${onDisk}바이트다$`));
+		assert.match(err.message, new RegExp(`; even after auto-tidy, global rules are ${onDisk} bytes$`));
 		// One tidy run, no second attempt at the write.
 		assert.equal(prompts(log).length, 1);
 		assert.equal(tidyLog(h).length, 1);
@@ -237,7 +237,7 @@ test("cap: a failing tidy keeps the original error and appends the tidy's reason
 		);
 		assert.match(err.message, /rules for this scope are \d+ bytes \(cap 16000\)/);
 		assert.match(err.message, /tidy: invalid JSON/);
-		assert.doesNotMatch(err.message, /자동 정리로/);
+		assert.doesNotMatch(err.message, /Auto-tidy trimmed|cannot fix with auto-tidy/);
 		assert.equal(Number(git(h.home, "rev-list", "--count", "HEAD")), commitsBefore, "a failed tidy writes nothing");
 	});
 });
@@ -245,7 +245,7 @@ test("cap: a failing tidy keeps the original error and appends the tidy's reason
 test("cap: tidy.enabled false runs no tidy and says why in the error", async () => {
 	const h = memoryExtension({ enabled: false });
 	await withFakeModel((log) => fakeModel(log, "[]"), async ({ log }) => {
-		await assert.rejects(h.add(), /rules for this scope are \d+ bytes \(cap 16000\); clean them up first; 자동 정리로 고칠 수 없다: memory tidy is disabled \(tidy\.enabled false\)/);
+		await assert.rejects(h.add(), /rules for this scope are \d+ bytes \(cap 16000\); clean them up first; cannot fix with auto-tidy: memory tidy is disabled \(tidy\.enabled false\)/);
 		assert.equal(prompts(log).length, 0);
 		assert.equal(tidyLog(h).length, 0);
 	});
@@ -279,7 +279,7 @@ test("cap: a tidy already running is awaited, no second run starts, and the writ
 		await slow;
 		// One model call in total: no second tidy, and the write's single retry succeeded.
 		assert.equal(prompts(log).length, 1, "the waiting write must not start a second tidy");
-		assert.match(textOf(res), new RegExp(`자동 정리로 global 규칙을 ${before}바이트 → ${Buffer.byteLength(TRIMMED, "utf8")}바이트로 줄인 뒤 저장했다`));
+		assert.match(textOf(res), new RegExp(`Auto-tidy trimmed global rules from ${before} to ${Buffer.byteLength(TRIMMED, "utf8")} bytes before saving`));
 		assert.match(readRules(h.home, "global", h.ctx.cwd), new RegExp(`${TRIMMED}\\n.*${ADDED}`));
 		// The run that did the work logged under its own trigger; nothing logged a cap run.
 		assert.deepEqual(
@@ -301,7 +301,7 @@ test("cap: the note reports the tidy's M, not the post-save size, when the saved
 	await withFakeModel((log) => fakeModel(log, answer), async () => {
 		const text = textOf(await h.send({ action: "add", scope: "global", target: "rules:all", text: longAdd }));
 		const saved = bytesOf(parseRules(readRules(h.home, "global", h.ctx.cwd)));
-		const [gotN, gotM] = /자동 정리로 global 규칙을 (\d+)바이트 → (\d+)바이트로 줄인 뒤 저장했다/.exec(text)?.slice(1) ?? [];
+		const [gotN, gotM] = /Auto-tidy trimmed global rules from (\d+) to (\d+) bytes before saving/.exec(text)?.slice(1) ?? [];
 		assert.equal(Number(gotN), n);
 		assert.equal(Number(gotM), n - Buffer.byteLength(big, "utf8") + Buffer.byteLength("짧은 규칙", "utf8"));
 		assert.ok(saved > Number(gotM), `the saved rules (${saved}) include the new line, M (${gotM}) does not`);
@@ -316,10 +316,10 @@ test("cap: consent judgments are counted per attempt, not twice for the rejected
 	const answer = JSON.stringify([{ scope: "global", target: "rules:all", action: "replace", old: FILLER, text: TRIMMED, reason: "over the cap" }]);
 	await withFakeModel((log) => fakeModel(log, answer), async () => {
 		const text = textOf(await h.send({ action: "add", scope: "global", target: "rules:all", text: markedAdd }));
-		assert.match(text, /자동 정리로 global 규칙을/);
+		assert.match(text, /Auto-tidy trimmed global rules from/);
 		// One downgrade for the saved line, not two (the rejected attempt is not re-counted).
-		assert.match(text, /1개 줄의 '사용자 지시\/결정' 표식을/, text);
-		assert.doesNotMatch(text, /2개 줄의/);
+		assert.match(text, /marker to '에이전트 제안' on 1 line\(s\)/, text);
+		assert.doesNotMatch(text, /on 2 line\(s\)/);
 		const logFile = path.join(path.dirname(h.home), "consent-log.jsonl");
 		const lines = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").split("\n").filter((l) => l.trim()) : [];
 		assert.equal(lines.length, 1, `one judgment line, got ${JSON.stringify(lines)}`);

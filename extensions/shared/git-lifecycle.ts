@@ -1913,6 +1913,10 @@ interface DriftItem {
 	reasons: string[];
 }
 
+function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
+	return `${n} ${n === 1 ? singular : pluralForm}`;
+}
+
 function composeDriftSnapshot(p: {
 	behind: number;
 	unpushedWt: number;
@@ -1939,8 +1943,8 @@ function composeDriftSnapshot(p: {
 	if (p.unknownWt > 0) segments.push(`확인실패 wt ${p.unknownWt}`);
 	const badgeText = truncateBadge(`git: ${segments.join(" · ")}`);
 
-	const headerExtra = p.unknownWt > 0 ? `, 확인 실패 워크트리 ${p.unknownWt}개` : "";
-	const header = `드리프트 감지: 뒤처짐 ${p.behind}커밋, 미푸시 워크트리 ${p.unpushedWt}개, 미커밋 워크트리 ${p.dirtyWt}개${headerExtra}`;
+	const headerExtra = p.unknownWt > 0 ? `, ${plural(p.unknownWt, "check-failed worktree")}` : "";
+	const header = `Drift detected: ${plural(p.behind, "commit")} behind, ${plural(p.unpushedWt, "unpushed worktree")}, ${plural(p.dirtyWt, "uncommitted worktree")}${headerExtra}`;
 	let shown = Math.min(p.items.length, MAX_DRIFT_ITEMS);
 	let block = "";
 	for (;;) {
@@ -1951,7 +1955,7 @@ function composeDriftSnapshot(p: {
 			...p.items
 				.slice(0, shown)
 				.map((it) => `- ${sanitizeDriftField(it.name, 32)} (${sanitizeDriftField(it.branch, 40)}): ${it.reasons.join(", ")}`),
-			...(omitted > 0 ? [`- 외 ${omitted}개 워크트리`] : []),
+			...(omitted > 0 ? [`- ${plural(omitted, "more worktree")}`] : []),
 			"</xiegent-git-drift>",
 		];
 		block = lines.join("\n");
@@ -1996,7 +2000,7 @@ export async function detectGitDrift(opts: GitLifecycleOptions): Promise<DriftSn
 
 	const listRes = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], opts.cwd, 3000);
 	if (listRes.code !== 0) {
-		const reasons = [...(behind > 0 ? [`뒤처짐 ${behind}커밋`] : []), "상태 확인 실패"];
+		const reasons = [...(behind > 0 ? [`${plural(behind, "commit")} behind`] : []), "status check failed"];
 		return composeDriftSnapshot({
 			behind,
 			unpushedWt: 0,
@@ -2062,17 +2066,17 @@ export async function detectGitDrift(opts: GitLifecycleOptions): Promise<DriftSn
 		if (isCurrent && behindFailed) unknown = true;
 
 		const reasons: string[] = [];
-		if (isCurrent && behind > 0) reasons.push(`뒤처짐 ${behind}커밋`);
+		if (isCurrent && behind > 0) reasons.push(`${plural(behind, "commit")} behind`);
 		if (unpushed > 0) {
-			reasons.push(`미푸시 ${unpushed}커밋`);
+			reasons.push(plural(unpushed, "unpushed commit"));
 			unpushedWt += 1;
 		}
 		if (dirtyFiles > 0) {
-			reasons.push(`미커밋 ${dirtyFiles}건`);
+			reasons.push(plural(dirtyFiles, "uncommitted file"));
 			dirtyWt += 1;
 		}
 		if (unknown) {
-			reasons.push("상태 확인 실패");
+			reasons.push("status check failed");
 			unknownWt += 1;
 		}
 		if (reasons.length > 0)
@@ -2085,9 +2089,9 @@ export async function detectGitDrift(opts: GitLifecycleOptions): Promise<DriftSn
 	if (!sawCurrent && (behind > 0 || behindFailed)) {
 		const currentEntry = entries.find((e) => isInsideOrEqual(cwdCanon, canonicalPathForCompare(e.path, platform, F)));
 		const reasons: string[] = [];
-		if (behind > 0) reasons.push(`뒤처짐 ${behind}커밋`);
+		if (behind > 0) reasons.push(`${plural(behind, "commit")} behind`);
 		if (behindFailed) {
-			reasons.push("상태 확인 실패");
+			reasons.push("status check failed");
 			unknownWt += 1;
 		}
 		items.unshift({

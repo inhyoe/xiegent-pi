@@ -80,12 +80,12 @@ test("constants: tag, timeout limits, explanation minimum", () => {
 	assert.equal(FOREGROUND_TIMEOUT_LIMIT, 300);
 	assert.equal(SLEEP_ALWAYS_TOTAL, 120);
 	assert.equal(EXPLAIN_MIN, 10);
-	assert.ok(buildReason("x").startsWith("[longcall-gate] 30초를 넘을 수 있는 호출이다(x)."));
-	assert.ok(buildReason("x").includes("timeout 30초 이하"));
-	assert.ok(buildBackgroundReason("x", "gh run watch 1").startsWith("[longcall-gate] 포그라운드 대기 호출이다(x)."));
+	assert.ok(buildReason("x").startsWith("[longcall-gate] This call may exceed 30s (x)."));
+	assert.ok(buildReason("x").includes("timeout 30s or less"));
+	assert.ok(buildBackgroundReason("x", "gh run watch 1").startsWith("[longcall-gate] Foreground wait call (x)."));
 	assert.ok(buildBackgroundReason("x", "gh run watch 1").includes("bg_run({command:"));
 	assert.ok(buildBackgroundReason("x", "gh run watch 1").includes('"gh run watch 1"'));
-	assert.ok(buildBackgroundReason("x", "gh run watch 1").includes("폴링하지 마라"));
+	assert.ok(buildBackgroundReason("x", "gh run watch 1").includes("Do not poll with sleep or tail"));
 	assert.ok(!buildBackgroundReason("x", "gh run watch 1").includes("tail -n"));
 });
 
@@ -136,17 +136,17 @@ test("findLongcallCause: --watch anywhere (raw match)", () => {
 });
 
 test("findLongcallCause: sleep over 30 (raw match)", () => {
-	assert.deepEqual(commandCauses("sleep 31"), ["sleep 31초"]);
-	assert.deepEqual(commandCauses("sleep 60"), ["sleep 60초"]);
-	assert.deepEqual(commandCauses("sleep 45s"), ["sleep 45초"]);
-	assert.deepEqual(commandCauses("sleep 2m"), ["sleep 120초"]);
-	assert.deepEqual(commandCauses('sleep "31"'), ["sleep 31초"], "quotes are stripped, not parsed");
-	assert.deepEqual(commandCauses("sleep 0.6m"), ["sleep 36초"]);
-	assert.deepEqual(commandCauses("sleep 1e2"), ["sleep 100초"]);
+	assert.deepEqual(commandCauses("sleep 31"), ["sleep 31s"]);
+	assert.deepEqual(commandCauses("sleep 60"), ["sleep 60s"]);
+	assert.deepEqual(commandCauses("sleep 45s"), ["sleep 45s"]);
+	assert.deepEqual(commandCauses("sleep 2m"), ["sleep 120s"]);
+	assert.deepEqual(commandCauses('sleep "31"'), ["sleep 31s"], "quotes are stripped, not parsed");
+	assert.deepEqual(commandCauses("sleep 0.6m"), ["sleep 36s"]);
+	assert.deepEqual(commandCauses("sleep 1e2"), ["sleep 100s"]);
 	assert.deepEqual(commandCauses("sleep infinity"), ["sleep infinity"]);
 	assert.deepEqual(commandCauses("sleep inf"), ["sleep infinity"]);
-	assert.deepEqual(commandCauses('echo "$(echo "a # b")"; sleep 60'), ["sleep 60초"]);
-	assert.deepEqual(commandCauses("nice \"-n\" 5 bash <<EOF\nsleep 60\nEOF"), ["sleep 60초"]);
+	assert.deepEqual(commandCauses('echo "$(echo "a # b")"; sleep 60'), ["sleep 60s"]);
+	assert.deepEqual(commandCauses("nice \"-n\" 5 bash <<EOF\nsleep 60\nEOF"), ["sleep 60s"]);
 	assert.deepEqual(commandCauses("sleep 1 # <<EOF\nsleep 1 # 60\nEOF"), [], "'# ' ends the segment at 1s: allow");
 	assert.deepEqual(commandCauses("sleep 30"), []);
 	assert.deepEqual(commandCauses("sleep 5"), []);
@@ -157,12 +157,12 @@ test("findLongcallCause: sleep over 30 (raw match)", () => {
 
 test("findLongcallCause: a sleep segment ends at shell operators", () => {
 	// 차단: 어느 출현이든 같은 구간 합계가 30을 넘는다.
-	assert.deepEqual(commandCauses("sleep 60; echo done"), ["sleep 60초"]);
-	assert.deepEqual(commandCauses("sleep 31;"), ["sleep 31초"]);
-	assert.deepEqual(commandCauses("(sleep 45)"), ["sleep 45초"]);
-	assert.deepEqual(commandCauses("echo a; sleep 40"), ["sleep 40초"]);
-	assert.deepEqual(commandCauses("sleep 20 11"), ["sleep 31초"], "GNU처럼 인자를 합산한다");
-	assert.deepEqual(commandCauses("sleep 1; sleep 60"), ["sleep 60초"], "두 번째 출현만 길어도 차단");
+	assert.deepEqual(commandCauses("sleep 60; echo done"), ["sleep 60s"]);
+	assert.deepEqual(commandCauses("sleep 31;"), ["sleep 31s"]);
+	assert.deepEqual(commandCauses("(sleep 45)"), ["sleep 45s"]);
+	assert.deepEqual(commandCauses("echo a; sleep 40"), ["sleep 40s"]);
+	assert.deepEqual(commandCauses("sleep 20 11"), ["sleep 31s"], "GNU처럼 인자를 합산한다");
+	assert.deepEqual(commandCauses("sleep 1; sleep 60"), ["sleep 60s"], "두 번째 출현만 길어도 차단");
 	// 허용: 연산자·줄바꿈·기간 아님 뒤 숫자는 합산하지 않는다.
 	assert.deepEqual(commandCauses("sleep 2; git log -n 50"), []);
 	assert.deepEqual(commandCauses("sleep 1 && head -n 100 x"), []);
@@ -174,10 +174,10 @@ test("findLongcallCause: a sleep segment ends at shell operators", () => {
 
 test("findLongcallCause: sleep durations sum per segment; operators and newlines end it", () => {
 	// 차단: 같은 구간 안 기간 합계가 30을 넘는다.
-	assert.deepEqual(commandCauses("sleep 20 15"), ["sleep 35초"], "같은 구간 합계 35초라 차단");
-	assert.deepEqual(commandCauses("sleep 1\nsleep 40"), ["sleep 40초"], "두 번째 줄 출현만 길어도 차단");
-	assert.deepEqual(commandCauses("(sleep 40)"), ["sleep 40초"]);
-	assert.equal(findLongcallCause("sleep 20 15", undefined), "sleep 35초");
+	assert.deepEqual(commandCauses("sleep 20 15"), ["sleep 35s"], "같은 구간 합계 35초라 차단");
+	assert.deepEqual(commandCauses("sleep 1\nsleep 40"), ["sleep 40s"], "두 번째 줄 출현만 길어도 차단");
+	assert.deepEqual(commandCauses("(sleep 40)"), ["sleep 40s"]);
+	assert.equal(findLongcallCause("sleep 20 15", undefined), "sleep 35s");
 	// 허용: `;` `&` `|` `)` 줄바꿈 뒤 숫자는 합산하지 않는다.
 	assert.deepEqual(commandCauses("sleep 10 &&sleep 25"), [], "&& 뒤 숫자는 새 구간이라 허용");
 	assert.deepEqual(commandCauses("sleep 20\n15"), [], "줄바꿈 뒤 숫자는 합산하지 않아 허용");
@@ -185,7 +185,7 @@ test("findLongcallCause: sleep durations sum per segment; operators and newlines
 	assert.deepEqual(commandCauses("sleep 5; echo 60"), []);
 	assert.deepEqual(commandCauses("sleep $N"), [], "$N은 숫자가 아니라 허용");
 	assert.equal(findLongcallCause("sleep 10 &&sleep 25", undefined), undefined);
-	assert.equal(findLongcallCause("sleep 1\nsleep 40", undefined), "sleep 40초");
+	assert.equal(findLongcallCause("sleep 1\nsleep 40", undefined), "sleep 40s");
 });
 
 test("parseDuration: units", () => {
@@ -205,8 +205,8 @@ test("BLOCK: timeout 31 with no text", () => {
 	const v = gateToolCall("bash", { command: "ls -la", timeout: 31 }, s, { toolCallId: "c1" });
 	assert.ok(v, "must be blocked");
 	assert.ok(v.reason.includes("[longcall-gate]"));
-	assert.ok(v.reason.includes("timeout 31초"));
-	assert.ok(v.cause.includes("timeout 31초"));
+	assert.ok(v.reason.includes("timeout 31s"));
+	assert.ok(v.cause.includes("timeout 31s"));
 });
 
 test("BLOCK: gh run watch with no text", () => {
@@ -313,7 +313,7 @@ test("BLOCK: explained gh run watch stays blocked (rule 1: explanation never unb
 	assert.ok(v, "an explained foreground wait must still be blocked");
 	assert.ok(v.reason.includes("[longcall-gate]"));
 	assert.ok(v.reason.includes("bg_run"), "the reason must recommend the background tool");
-	assert.ok(v.reason.includes("폴링하지 마라"));
+	assert.ok(v.reason.includes("Do not poll with sleep or tail"));
 });
 
 test("ALLOW: non-bash tools are never gated", () => {
@@ -367,7 +367,7 @@ test("ALLOW: quoted/non-command gh-watch strings are data, not commands", () => 
 		toolCallId: "c1",
 	});
 	assert.ok(v, "the timeout still makes it a long call");
-	assert.ok(v.cause.includes("timeout 2400초"));
+	assert.ok(v.cause.includes("timeout 2400s"));
 });
 
 test("BOUNDARY: substitutions are scanned", () => {
@@ -403,8 +403,8 @@ test("commandCauses: leading wrappers do not hide a long call", () => {
 	]) {
 		assert.deepEqual(commandCauses(command), ["gh run watch"], command);
 	}
-	assert.deepEqual(commandCauses("env FOO=1 sleep 31"), ["sleep 31초"]);
-	assert.deepEqual(commandCauses("timeout 600 sleep 31"), ["sleep 31초"]);
+	assert.deepEqual(commandCauses("env FOO=1 sleep 31"), ["sleep 31s"]);
+	assert.deepEqual(commandCauses("timeout 600 sleep 31"), ["sleep 31s"]);
 });
 
 test("commandCauses: repo options and quoted wrapper options do not hide a long call", () => {
@@ -428,8 +428,8 @@ test("commandCauses: case-sensitive, whole words only", () => {
 test("commandCauses: comments do not hide a long call (raw match)", () => {
 	assert.deepEqual(commandCauses("sleep 1 # retry budget 60 seconds"), [], "'#'에서 구간이 끝나 1초라 허용");
 	assert.deepEqual(commandCauses("gh pr checks 57 # --watch is not needed"), ["gh pr checks --watch"], "conservative: --watch in a comment counts");
-	assert.deepEqual(commandCauses('echo "a # b"; sleep 60'), ["sleep 60초"]);
-	assert.deepEqual(commandCauses("echo a#b; sleep 60"), ["sleep 60초"]);
+	assert.deepEqual(commandCauses('echo "a # b"; sleep 60'), ["sleep 60s"]);
+	assert.deepEqual(commandCauses("echo a#b; sleep 60"), ["sleep 60s"]);
 });
 
 test("commandCauses: shell code strings are raw text too", () => {
@@ -442,7 +442,7 @@ test("commandCauses: shell code strings are raw text too", () => {
 	]) {
 		assert.deepEqual(commandCauses(command), ["gh run watch"], command);
 	}
-	assert.deepEqual(commandCauses('bash -c "sleep 31"'), ["sleep 31초"]);
+	assert.deepEqual(commandCauses('bash -c "sleep 31"'), ["sleep 31s"]);
 });
 
 test("commandCauses: data-only strings do not count; real code layers do", () => {
@@ -455,7 +455,7 @@ test("commandCauses: data-only strings do not count; real code layers do", () =>
 	]) {
 		assert.deepEqual(commandCauses(command), [], `data, not a gh command: ${command}`);
 	}
-	assert.deepEqual(commandCauses("printf 'sleep 60'"), ["sleep 60초"], "sleep stays raw-text");
+	assert.deepEqual(commandCauses("printf 'sleep 60'"), ["sleep 60s"], "sleep stays raw-text");
 	assert.deepEqual(
 		commandCauses('bash -c "gh run watch 1"'),
 		["gh run watch"],
@@ -881,7 +881,7 @@ test("R3 lead (depth 0): polling commands are blocked with bg_run advice", () =>
 		assert.ok(v, `must block in the lead: ${command}`);
 		assert.equal(v.block, true, command);
 		assert.ok(String(v.reason).includes("bg_run("), `advice must point at bg_run: ${command}`);
-		assert.ok(String(v.reason).includes("폴링하지 마라"), command);
+		assert.ok(String(v.reason).includes("Do not poll with sleep or tail"), command);
 	}
 });
 
@@ -1232,7 +1232,7 @@ test("wiring lifecycle WARN: streamed text under the minimum still warns", () =>
 // The always-block reason recommends the background tool: the tool call is
 // `bg_run({command: <cmd>, label: <name>})` and it says not to sleep or
 // tail-poll (the completion notice comes to the lead).
-const BG_RE = /bg_run\(\{command: .+, label: .+\}\).+폴링하지 마라/;
+const BG_RE = /bg_run\(\{command: .+, label: .+\}\).+Do not poll with sleep or tail/;
 
 test("isBackgrounded: trailing & and setsid pass, && and plain do not", () => {
 	for (const command of [
@@ -1701,7 +1701,7 @@ test("BLOCK: groups without a backgrounding & stay foreground", () => {
 		noteAssistantMessage(s, asst([t(LONG), call("c1")]));
 		const v = gateToolCall("bash", { command }, s, { toolCallId: "c1" });
 		assert.ok(v, `explained must still be blocked: ${command}`);
-		assert.ok(String(v.reason).includes("포그라운드 대기 호출이다"), command);
+		assert.ok(String(v.reason).includes("Foreground wait call"), command);
 		assert.ok(String(v.reason).includes("bg_run("), `background tool advice: ${command}`);
 	}
 });
@@ -1728,7 +1728,7 @@ test("BLOCK: a redirection target's own & is not a background operator", () => {
 		noteAssistantMessage(s, asst([t(LONG), call("c1")]));
 		const v = gateToolCall("bash", { command }, s, { toolCallId: "c1" });
 		assert.ok(v, `explained must still be blocked: ${command}`);
-		assert.ok(String(v.reason).includes("포그라운드 대기 호출이다"), command);
+		assert.ok(String(v.reason).includes("Foreground wait call"), command);
 	}
 	// A simple target word (plain or plainly quoted) followed by a top-level `&`
 	// still backgrounds the group.

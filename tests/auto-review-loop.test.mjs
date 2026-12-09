@@ -61,7 +61,7 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.XIEGENT_BRIEF_GUARD ??= "off"; // brief guard is not under test here (mirrors tests/hermetic-env.mjs when run without --import)
 process.env.XIEGENT_DIFFICULTY = "off";
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_AUTO_REVIEW;
+process.env.XIEGENT_AUTO_REVIEW = "on";
 delete process.env.XIEGENT_TASK_RESUME;
 delete process.env.XIEGENT_TASK_KEEP_ALIVE_MS;
 
@@ -468,13 +468,19 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("Scenario 1-2: XIEGENT_AUTO_REVIEW=off disables loop; missing, true, disabled keep loop enabled", async () => {
+test("Scenario 1-2: loop is off by default; only on/1/true (any case, padded) turns it on", async () => {
 	const cases = [
 		{ val: " off ", expectedLoop: false },
 		{ val: "OFF", expectedLoop: false },
-		{ val: undefined, expectedLoop: true },
+		{ val: undefined, expectedLoop: false },
+		{ val: "", expectedLoop: false },
+		{ val: "no", expectedLoop: false },
+		{ val: "0", expectedLoop: false },
+		{ val: "disabled", expectedLoop: false },
+		{ val: "on", expectedLoop: true },
+		{ val: " ON ", expectedLoop: true },
+		{ val: "1", expectedLoop: true },
 		{ val: "true", expectedLoop: true },
-		{ val: "disabled", expectedLoop: true },
 	];
 	try {
 		for (const c of cases) {
@@ -509,7 +515,7 @@ test("Scenario 1-2: XIEGENT_AUTO_REVIEW=off disables loop; missing, true, disabl
 			await inst.fire("session_shutdown", { reason: "exit" });
 		}
 	} finally {
-		delete process.env.XIEGENT_AUTO_REVIEW;
+		process.env.XIEGENT_AUTO_REVIEW = "on";
 	}
 });
 
@@ -1397,6 +1403,57 @@ for (const mode of ["live", "closed", "same-company", "limit"]) {
 		}
 	});
 }
+
+// Unit B (2026-12-09, review = Opus or Fable): an Opus implementation is reviewed by Fable. After Fable's own fixes the re-check asks
+// for a verifier that is neither the implementation (Opus) nor the reviewer (Fable): the shipped table has none, so the auto re-check
+// takes the recorded path of buildReviewerSpec (a fresh read-only session of the reviewer, 독립성 낮음), not the silent mapping
+// (agents.reviewer: Opus, Sonnet fallback) the failed verifier route used to fall back to.
+test("recheck without a verifier candidate (Opus implementation, Fable reviewer): the re-check takes the recorded path, a fresh read-only session on Fable", async () => {
+	resetSharedGlobals();
+	publishReadOnly(false);
+	const dir = fs.mkdtempSync(path.join(tmpRoot, "nover-agent-"));
+	const OPUS = "anthropic/claude-opus-5-5", FABLE = "anthropic/claude-fable-5-2";
+	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: OPUS } }, retries: 0, parallelGuard: false, splitGuard: false }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	const clock = createFakeClock();
+	const fp = flippingFingerprint();
+	const routes = [], reviews = [];
+	const modelOf = (rec) => rec.args[rec.args.indexOf("--model") + 1];
+	const findings = "FAIL\n[막음] src/a.ts:2 missing check";
+	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
+		const reviewing = message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only");
+		const ref = modelOf(rec);
+		if (reviewing) {
+			reviews.push({ rec, message, ref });
+			if (reviews.length === 2 || reviews.length === 4) fp.change();
+		} else fp.change();
+		const output = !reviewing ? "Done: impl\nVerified: ok\nOpen: none" : reviews.length === 1 || reviews.length === 3 ? findings : "PASS\nsrc/a.ts:2 verified";
+		rec.emitLine({ type: "message_end", message: { ...assistantMsg(output), provider: ref.split("/")[0], model: ref.slice(ref.indexOf("/") + 1) } });
+		rec.emitLine({ type: "agent_settled" });
+	});
+	const inst = await createInstance({
+		modelRegistry: { find: (provider, id) => ({ provider, id }), hasConfiguredAuth: () => true, isUsingOAuth: () => true },
+		computeTreeFingerprint: fp.computeTreeFingerprint,
+		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath: path.resolve("config/role-model-table.json"), env: {}, shippedConfigPath: path.resolve("config/xiegent-task.json"), log: (l) => routes.push(l) } },
+	});
+	try {
+		await inst.tools.task.execute("nover", { description: "nover", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		await clock.advance(1000);
+		await until(async () => { await clock.tick(100); return inst.sent.some((m) => m.content.includes("<task-notification")); }, 15000, "auto review completion");
+		const note = inst.sent.find((m) => m.content.includes("<task-notification"))?.content ?? "";
+		assert.match(note, /auto_review="pass"/, routes.join("\n"));
+		assert.ok(reviews.length >= 3, `the loop reached its re-check: ${reviews.length} review runs\n${routes.join("\n")}`);
+		assert.equal(reviews.every((r) => r.ref === FABLE), true, `every review ran on Fable, never Opus (the implementation) or the Sonnet fallback: ${reviews.map((r) => r.ref)}`);
+		assert.ok(routes.some((l) => /auto-review: no verifier for the re-check \(No usable reviewer/.test(l)), `the verifier refusal is on the route log:\n${routes.join("\n")}`);
+		assert.ok(routes.some((l) => /auto-review: re-check on anthropic\/claude-fable-5-2 in a fresh read-only session; 독립성 낮음/.test(l)), `the recorded fresh-session path:\n${routes.join("\n")}`);
+		const recheck = reviews.at(-1);
+		assert.ok(!recheck.rec.args[recheck.rec.args.indexOf("--tools") + 1].split(",").some((t) => t === "edit" || t === "write"), "the re-check session is read-only");
+	} finally {
+		await inst.fire("session_shutdown", { reason: "exit" });
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		delete globalThis[READONLY_STATE_KEY];
+	}
+});
 
 test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim in the lead's one ESCALATED notification, never at the implementer", async () => {
 	// 2026-12-07 user decision: a reviewer FAIL at round 1 escalates to the lead; the implementer gets no followUp.

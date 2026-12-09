@@ -75,12 +75,13 @@ function fakePi() {
 	return { pi, handlers };
 }
 
+// The explicit (marker) request leaves the verdict pending; the plain auto-injection no longer does.
 async function wireClarify() {
 	const { pi, handlers } = fakePi();
 	clarifyIndex.default(pi);
 	const toolCall = handlers.tool_call?.[0];
 	assert.equal(typeof toolCall, "function", "the clarify gate must wire a tool_call handler");
-	for (const handler of handlers.before_agent_start) await handler({ prompt: "src/settings.ts 렌더링 지연을 2초 줄여줘", messageType: "user" }, { cwd: CWD });
+	for (const handler of handlers.before_agent_start) await handler({ prompt: `${clarifyIndex.CLARIFY_MARKER}\nsrc/settings.ts 렌더링 지연을 2초 줄여줘`, messageType: "user" }, { cwd: CWD });
 	let n = 0;
 	return { call: (toolName, input) => toolCall({ toolName, input, toolCallId: `c${++n}` }, { cwd: CWD }) };
 }

@@ -261,7 +261,7 @@ async function createInstance(opts = {}) {
 	process.env.PI_CODING_AGENT_DIR = opts.agentDir ?? agentDir;
 	process.env.XIEGENT_DIFFICULTY = "off";
 	delete process.env.PI_TASK_DEPTH;
-	delete process.env.XIEGENT_AUTO_REVIEW;
+	process.env.XIEGENT_AUTO_REVIEW = "on";
 	if (opts.resumeOff) process.env.XIEGENT_TASK_RESUME = "off";
 	else delete process.env.XIEGENT_TASK_RESUME;
 
