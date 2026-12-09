@@ -97,6 +97,6 @@ test("lean: prescription reviews fixing/deleting first, cost line, no-prescripti
 test("lean: injection proposes new checks only for repeat mistakes", async () => {
 	const { retroInjection } = await import("../extensions/xiegent-memory/retro/retro.ts");
 	const text = retroInjection();
-	assert.match(text, /같은 실수가 두 번째 이상이고 .*기계로 확인할 수 있을 때만[^\n]*검사\(훅·CI·게이트\)로 만들자는 제안/);
-	assert.match(text, /기존 규칙 수정·삭제를 먼저 검토/);
+	assert.match(text, /Only when the same mistake has happened twice or more and .*checked by machine[^\n]*proposal to turn it into a check \(hook, CI, gate\)/);
+	assert.match(text, /Review editing or removing an existing rule before adding a new check/);
 });

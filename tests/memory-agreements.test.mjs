@@ -175,8 +175,9 @@ test("§7: notice strings, bytes, and the retro hint", () => {
 	assert.equal(Buffer.byteLength(NOTE_UNLINKED), 219);
 	assert.equal(Buffer.byteLength(NOTICE_PREFIX), 58);
 	assert.equal(Buffer.byteLength(NOTICE_SUFFIX), 189);
-	assert.equal(RETRO_LINK_HINT, ' rules 줄이 있으면 노트에 줄 하나를 더하라: 관련 규칙: "<그 줄에서 그대로 옮긴 12자 이상>"');
-	assert.equal(Buffer.byteLength(RETRO_LINK_HINT), 121);
+	assert.equal(RETRO_LINK_HINT, ' If a rules line exists, add one line to the note: 관련 규칙: "<12+ chars copied verbatim from that line>"');
+	assert.ok(RETRO_LINK_HINT.includes("관련 규칙:"));
+	assert.equal(Buffer.byteLength(RETRO_LINK_HINT), 110);
 	const lines = retroInjection().split("\n");
 	assert.ok(lines.length <= 5);
 	assert.ok(lines[1].endsWith(RETRO_LINK_HINT), "the hint ends the second line");
