@@ -1,37 +1,37 @@
-# 완료 보고 게이트
+# Completion Report Gate
 
-**실경로**는 사용자가 실제로 쓰는 경로다: 사용자가 보는 TUI 화면, 실제 설치본, 사용자가 치는 명령 그대로. **프록시**는 그 밖의 모든 확인이다: `agy -p`, 단위 테스트, 직접 쓴 spawn 스크립트, 다른 셸, 가짜 입력.
+**`실경로`** (real path) is the path the user actually uses: the TUI screen the user sees, the real installed copy, the exact command the user types. **`프록시`** (proxy) is every other check: `agy -p`, unit tests, hand-written spawn scripts, another shell, fake inputs.
 
-## 검증이 실패했을 때
+## When Verification Fails
 
-1. 실패는 제품 버그로 보고 조사한다. 검사(테스트·스크립트·명령)를 고치기 전에, 실패가 검사 쪽에 있다는 증거를 먼저 보인다: 같은 입력으로 실경로가 성공한 출력, 또는 검사만의 결함을 가리키는 파일:줄.
-2. 프록시 실패의 증상이 실경로 증상과 같으면(같은 오류 이름·경로·메시지) 그 실패는 제품 버그다. 제품을 고친다.
-3. 실패 원인을 검사·환경(스크립트, argv, 따옴표, 하네스, 일시적 오류)으로 설명했으면 최종 보고에 `실패 원인 근거: <원인> — <증거>` 줄을 넣는다. 검사를 고친 경우도 같다.
+1. Treat a failure as a product bug and investigate it. Before editing a check (test, script, or command), show evidence that the failure is in the check itself: output from `실경로` succeeding on the same input, or a `file:line` pointing to a defect in the check alone.
+2. If a `프록시` failure has the same symptoms as a `실경로` failure (same error name, path, and message), the failure is a product bug. Fix the product.
+3. If you attribute a failure to the check or environment (script, argv, quoting, harness, or transient error), include a `실패 원인 근거: <cause> — <evidence>` line in the final report. Do the same if you modified the check.
 
-## 최종 보고
+## Final Report
 
-작업을 끝내는 보고는 상태 줄과 검증 표를 담는다.
+A report finishing a task includes a status line and a verification table.
 
 ```
-상태: 미확인 (남은 확인: agy TUI 하단 상태줄에 GPU 줄 표시)
+상태: 미확인 (남은 확인: GPU line on agy TUI bottom status bar)
 
 | 사용자에게 보이는 주장 | 확인 경로 | 근거 |
 |---|---|---|
-| 하단 상태줄에 GPU 줄이 보인다 | 프록시 | cmd /c 단독 실행 출력 |
-| settings.json에 statusLine이 들어간다 | 실경로 | 실제 파일 23-29행 |
+| GPU line appears on bottom status bar | 프록시 | standalone cmd /c output |
+| statusLine is written to settings.json | 실경로 | actual file lines 23-29 |
 ```
 
-- 사용자에게 보이는 주장마다 한 행을 쓴다. 확인 경로 칸에는 `실경로` 또는 `프록시` 하나만 쓴다.
-- 실경로로 확인한 주장의 보조 증거(테스트 통과 등)는 그 행의 근거 칸에 적는다.
-- `상태: 완료`는 모든 행이 실경로일 때 쓴다.
-- 한 행이라도 프록시이거나, 사용자가 직접 확인할 것이 남았거나, 화면 캡처·재현을 못 했으면 `상태: 미확인 (남은 확인: <무엇을 어디서>)`로 쓴다.
-- 화면에 보이는 것을 사용자 확인으로 넘기기 전에 직접 본다: 사용자가 보낸 캡처를 남은 항목 전부와 대조하고, Orca 창에서 도는 TUI는 `orca terminal read --terminal <ORCA_TERMINAL_HANDLE 값> --screen`으로 화면을 읽는다. 그래도 못 보면 `못 함: <이유와 시도한 명령>`을 쓴다.
-- 작업이 끝나지 않았으면 `상태: 진행 중`으로 쓴다.
-- 리뷰·머지·선택처럼 사용자의 결정이 필요한 일은 `결정 요청:` 줄에 쓴다.
+- Write one row per user-visible claim. Put only `실경로` or `프록시` in the `확인 경로` column.
+- Put supporting evidence (such as passing tests) for a claim verified via `실경로` in that row's `근거` column.
+- Write `상태: 완료` when every row is `실경로`.
+- If even one row is `프록시`, anything remains for the user to check directly, or you could not capture or reproduce the screen, write `상태: 미확인 (남은 확인: <what and where>)`.
+- Observe what is on screen yourself before handing it off to the user: compare every remaining item against screenshots the user sent, and for a TUI running in an Orca window read the screen with `orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen`. If you still cannot observe it, write `못 함: <reason and command tried>`.
+- If the task is not finished, write `상태: 진행 중`.
+- Put items that need a user decision (such as review, merge, or choosing an option) on a `결정 요청:` line.
 
-## 기계 점검
+## Automated Check
 
-xiegent Stop 훅(`[xiegent-completion-gate]`)이 최종 답을 읽고, 이 형식을 어긴 완료 보고를 한 턴에 최대 2번 되돌린다. 되돌림 메시지를 받으면 실경로로 확인하거나, 실경로로 확인하지 못한 일이 남았으면 상태를 `미확인`으로 고쳐 보고를 다시 쓴다.
+The xiegent Stop hook (`[xiegent-completion-gate]`) reads the final reply and rewinds a completion report that breaks this format at most 2 times per turn. When you receive a rewind message, verify via `실경로`, or if anything unverified via `실경로` remains, change the status to `미확인` and rewrite the report.
 
-- `미확인`(unverified) 낱말이 다른 에이전트·도구 출력을 원문 그대로 인용한 줄(인라인 코드 포함)에만 있고 그 일을 실경로로 확인했으면, 상태를 낮추지 말고 인용만 표 밖의 별도 줄에 펜스 코드 블록으로 옮긴다. 표 칸 안이나 한 줄에서 여닫는 백틱 셋은 펜스가 아니다.
-- 실경로로 확인하지 못한 일은 내 일이든 인용 속 일이든 펜스에 넣지 않고 상태를 `미확인`으로 고친다.
+- If the word `미확인` (unverified) appears only on a line quoting another agent or tool output verbatim (including inline code) and you verified that item via `실경로`, do not downgrade the status; move only the quote to a fenced code block on its own lines outside any table. Triple backticks inside a table cell or opened and closed on one line are not a fence.
+- For any item not verified via `실경로` (whether your own work or inside a quote), do not put it in a fence; change the status to `미확인`.

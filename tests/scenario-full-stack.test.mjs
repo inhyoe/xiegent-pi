@@ -40,7 +40,7 @@ const SHORT_FILE_TEXT =
 // product modules would make a reverted fix fail this scene with an import error instead of a behavior assertion.
 const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 const GATE_HINT_MARK = "Before a gate step (parallel_plan, verdict, saving a retro), bash runs only when every part is a known read";
-const KOREAN_NOTICE_MARK = "[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다";
+const KOREAN_NOTICE_MARK = "[xiegent-replycheck] Write your next visible text to the user in Korean";
 
 const FINAL_ANSWER = "폴더에는 메모와 인수인계 요약, 릴리스 체크리스트 세 파일이 있고, 인수인계 요약을 읽었습니다.";
 
@@ -123,6 +123,7 @@ test("R10 6개 확장을 함께 올린 실제 세션에서 한국어 요청 한 
 		// R10-2: one Korean notice for the run, one gate hint for the one user request.
 		const noticed = results.filter((text) => text.includes(KOREAN_NOTICE_MARK));
 		assert.equal(noticed.length, 1, `exactly one tool result carries the Korean notice: ${context}`);
+		assert.match(noticed[0], /\bKorean\b/);
 		const hints = s.customMessages(GATE_HINT_CUSTOM_TYPE);
 		assert.equal(hints.length, 1, `one gate hint for one user request: ${context}`);
 		assert.ok(
