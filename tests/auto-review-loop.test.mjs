@@ -1292,8 +1292,16 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		rec.emitLine({ type: "message_end", message: { ...assistantMsg(text), provider, model } });
 		rec.emitLine({ type: "agent_settled" });
 	};
-	const { spawnFn } = createFakeSpawn(({ rec, runIndex, message, env }) => {
-		if (runIndex === 1 && !message.includes("[Repair blocking findings]")) { rec.mailbox = env.PI_TASK_MAILBOX; starts.push(rec); if (starts.length === 1) { fp.change(); settle(rec, "Done: implemented\nVerified: passed\nOpen: none"); } }
+	const bStarted = Promise.withResolvers();
+	const { spawnFn } = createFakeSpawn(async ({ rec, runIndex, message, env }) => {
+		if (runIndex === 1 && !message.includes("[Repair blocking findings]")) {
+			const model = rec.args[rec.args.indexOf("--model") + 1];
+			if (model === A) await bStarted.promise;
+			rec.mailbox = env.PI_TASK_MAILBOX;
+			starts.push(rec);
+			if (model === B) bStarted.resolve();
+			if (model === impl) { fp.change(); settle(rec, "Done: implemented\nVerified: passed\nOpen: none"); }
+		}
 		else { followups.push({ rec, message }); if (message.includes("[Repair blocking findings]")) fp.change(); else narrow.resolve(); settle(rec, "PASS\na.ts:4 verified"); }
 	});
 	const inst = await createInstance({ modelRegistry:{find:(provider,id)=>({provider,id}),hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}, computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env:{}, shippedConfigPath:path.resolve("config/xiegent-task.json"), log:l=>routes.push(l) } } });
@@ -1302,9 +1310,9 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		await clock.advance(500);
 		await until(() => starts.length === 3 || inst.sent.some(m => m.content.includes("<task-notification")), 4000, "A and B");
 		assert.equal(starts.length, 3, JSON.stringify(routes));
-		const [, a, b] = starts;
 		const arg = (rec, flag) => rec.args[rec.args.indexOf(flag) + 1];
-		assert.deepEqual([arg(a, "--model"), arg(b, "--model")], [A, B]);
+		const a = starts.find(rec => arg(rec, "--model") === A), b = starts.find(rec => arg(rec, "--model") === B);
+		assert.ok(a && b, "both independent reviewer models started");
 		assert.ok(!/\b(?:edit|write)\b/.test(arg(a, "--tools")));
 		assert.ok(!/\b(?:edit|write)\b/.test(arg(b, "--tools")));
 		assert.ok(a.prompts[0].includes("Do not edit") && b.prompts[0].includes("Do not edit"));

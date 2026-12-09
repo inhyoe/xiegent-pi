@@ -1677,8 +1677,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const item: Item = { description: label, prompt, subagent_type: "reviewer", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}), ...(verifierOf && implTask?.state.model ? { reviewer_model: verifierOf } : {}) };
 				// Requirement 5: the agy candidates the pick would try first check their /usage now (a silent first pick finds them), so
 				// the logged route, the first model and the end reason name what really runs; each agy candidate still checks again at run time.
-				const agySkip = await leadingAgySkips(buildSpecs(item, ctx, loop.cwd, { dry: true, lastResort: true })[0]);
-				return buildSpecs(item, ctx, loop.cwd, { agySkip, lastResort: true })[0];
+				const opts = { lastResort: true, independentPeer: !!peerOf };
+				const agySkip = await leadingAgySkips(buildSpecs(item, ctx, loop.cwd, { ...opts, dry: true })[0]);
+				return buildSpecs(item, ctx, loop.cwd, { ...opts, agySkip })[0];
 			};
 			const noReviewer = (e: unknown): string | undefined => {
 				const message = e instanceof Error ? e.message : String(e);
@@ -1776,6 +1777,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	/** Reviewer task id -> the implementation model it was chosen for (a later round re-picks once that model changes). */
 	const reviewerChosenFor = new Map<string, string>();
+	// Both slots use the same eligibility/usage decision before either starts its fallback chain.
+	const panelPeers = new WeakMap<BgTask, Promise<ChildSpec | undefined>>();
 	/** True when a reviewer on `reviewer` would review `impl`: the same model on any account, or the same company. */
 	/** True when the implementation moved to a model of another company than the one its reviewer was chosen for. */
 	const implCompanyMoved = (from: string | undefined, to: string): boolean => {
@@ -1807,9 +1810,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (opts?.peer && !peerOf) return false;
 		const reviewWorktree = loop.reviewBase ? loop.worktree : undefined;
 		if (reviewWorktree) prompt = remapText(prompt, reviewWorktree);
+		const planPeer = (task: BgTask, spec: ChildSpec, model = spec.model): void => {
+			if (opts?.peer || !opts?.isFullRoundPrompt || loop.panelStage !== "judging") return;
+			panelPeers.delete(task);
+			if (spec.limitRoute && model) panelPeers.set(task, buildReviewerSpec(loop, prompt, model));
+		};
 		const o = owner();
 		if (!slot.revId) {
-			const baseSpec = await buildReviewerSpec(loop, prompt, peerOf);
+			const primary = opts?.peer && loop.revId ? tasks.get(loop.revId) : undefined;
+			const planned = primary && panelPeers.get(primary);
+			const baseSpec = planned ? await planned : await buildReviewerSpec(loop, prompt, peerOf);
 			// The /usage answers took time: a loop cancelled meanwhile registers no reviewer.
 			if (isStaleLoop(loop, g)) return false;
 			if (!baseSpec) {
@@ -1841,6 +1851,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			slot.revCostSeen = 0;
 			arState.pausedIds.add(revTask.id);
 			idleCloser.pause(revTask.id);
+			planPeer(revTask, spec);
 			startResumedRun(revTask, spec);
 			refreshWidget();
 			return true;
@@ -1873,6 +1884,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (!lease.ok || isStaleLoop(loop, g)) return false;
 			}
 			if (!tasks.reopen(slot.revId)) return false;
+			if (slot.revSpec) planPeer(revTask, slot.revSpec, revTask.state.model);
 			startFollowUpOn(revTask, s, prompt);
 			return true;
 		}
@@ -1946,6 +1958,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				});
 			}
 		}
+		planPeer(revTask, nextSpec);
 		startResumedRun(revTask, withoutImplModel(nextSpec, implNow));
 		refreshWidget();
 		return true;
@@ -2680,6 +2693,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		pinSession(key, model);
 	};
 	const runRouted = async (spec: ChildSpec, state: ChildState, signal: AbortSignal | undefined, onChange: () => void, opts?: RunChildOpts) => {
+		const task = state.id ? tasks.get(state.id) : undefined;
+		const plan = task && panelPeers.get(task);
+		const peer = plan && await plan;
+		if (peer?.limitRoute && spec.limitRoute) {
+			const companies = new Set([...peer.limitRoute.candidates, ...(peer.limitRoute.fallback ?? [])].map(c => c.company));
+			const unreserved = (c: { company?: string }) => !companies.has(c.company);
+			const candidates = spec.limitRoute.candidates.filter(unreserved), fallback = spec.limitRoute.fallback?.filter(unreserved);
+			const available = new Set([...candidates, ...(fallback ?? [])].map(c => c.model));
+			spec = { ...spec, fallback: spec.fallback?.filter(m => available.has(m)), limitRoute: { ...spec.limitRoute, candidates, fallback } };
+		}
 		const routed = followLead(await routeSpec(spec, state));
 		// A role-table model that left its usual order says why on the child's route (shown in the notification and task_output).
 		if (spec.modelRoute && !state.route?.includes(spec.modelRoute)) state.route = state.route ? `${state.route} · ${spec.modelRoute}` : spec.modelRoute;
@@ -2891,7 +2914,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
 	/** null: a reviewer the table routes found no usable model (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
-	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
+	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
 		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
 		if (stage === "verifier" && (typeof item.impl_model !== "string" || !item.impl_model.trim())) return undefined;
@@ -2916,6 +2939,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
 		};
 		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
 		if (!r.ok) return stage === "reviewer" ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
@@ -2964,7 +2988,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return undefined;
 	};
 	/** One spec per child: a panel role yields one spec per panel model. */
-	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): ChildSpec[] => {
+	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): ChildSpec[] => {
 		if (!item.prompt?.trim()) throw new Error("prompt is required");
 		if (Boolean(item.subagent_type) === Boolean(item.category)) throw new Error("Give exactly one of subagent_type or category.");
 		const inherited = { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: ctx.thinkingLevel };

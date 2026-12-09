@@ -9,6 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { tmpDir } from "./tmp.mjs";
+import { publishReadOnly, READONLY_STATE_KEY } from "../extensions/shared/readonly-state.ts";
 
 import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, copiedIndexTimeSeconds } from "../extensions/xiegent-task/auto-review.ts";
 
@@ -620,20 +621,23 @@ test("fingerprint: racily-clean same-size edit changes the fingerprint when the 
 	assert.equal(fs.statSync(realIndex, { bigint: true }).mtimeNs, indexMtimeNs, "real .git/index mtime is unchanged by computeTreeFingerprint");
 });
 
-test("fingerprint H1: one unknown at the post-relook compare is recomputed once -> PASS, not ESCALATED", async () => {
-	// Scripted through the createInstance computeTreeFingerprint seam: start FP_C, decision-time
-	// and post-check baseline FP_A, first PASS compare FP_B (relook), relook PASS compare
-	// "unknown" once then FP_B on the recompute. Without the recompute the single unknown reads
-	// as a second tree change in the same round and the loop escalates (tree-changed).
+test("fingerprint H1: one unknown at the post-relook compare is recomputed once -> PASS, not ESCALATED", async t => {
 	resetSharedGlobals();
+	publishReadOnly(false);
+	t.after(() => delete globalThis[READONLY_STATE_KEY]);
 	const clock = createFakeClock();
-	const script = [FP_C, FP_A, FP_A, FP_B, "unknown", FP_B];
+	// The judge sees A; only the repair changes it to B. Narrow's first read is unknown.
+	const script = [FP_C, FP_A, FP_A, FP_A, FP_B, "unknown", FP_B];
 	const fingerprintCalls = [];
 	let revPrompts = 0;
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
-		if (message.includes("[Effective Requirement Contract]") || message.includes("working tree changed during review")) {
+		if (message.includes("[Repair blocking findings]")) {
+			rec.emitTextAndSettle("PASS\nFixed src/a.ts:1");
+			return;
+		}
+		if (message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only")) {
 			revPrompts++;
-			rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
+			rec.emitTextAndSettle(message.includes("Narrow read-only") ? "PASS\nVerified src/a.ts:1" : "FAIL\n[막음] src/a.ts:1 wrong value");
 			return;
 		}
 		rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
@@ -658,14 +662,15 @@ test("fingerprint H1: one unknown at the post-relook compare is recomputed once 
 			undefined,
 			inst.ctx,
 		);
-		await clock.advance(1500);
 		const id = res.details.background[0];
-		const note = inst.sent.find((m) => m.content.includes(`task_id="${id}"`));
+		const notified = () => inst.sent.find((m) => m.content.includes(`task_id="${id}"`));
+		for (const end = Date.now() + 5000; !notified() && Date.now() < end;) await clock.advance(100);
+		const note = notified();
 		assert.ok(note, "notification sent");
 		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(note.content.includes("ESCALATED"), false, "one transient unknown must not escalate as a tree change");
-		assert.equal(revPrompts, 2, "first PASS relooked on the FP_B compare, the relook PASS was then accepted");
-		assert.deepEqual(fingerprintCalls.slice(0, script.length), script);
+		assert.equal(revPrompts, 2, "the original judgment and the post-repair narrow re-check both ran");
+		assert.deepEqual(fingerprintCalls, script);
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}

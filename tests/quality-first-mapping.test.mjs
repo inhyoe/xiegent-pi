@@ -47,6 +47,10 @@ const withOpenaiRefs = (t) => {
 };
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
 fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "role-model-table.json"), "utf8")))));
+const SOLO_TABLE = path.join(tmp, "solo-review-table.json");
+const soloTable = JSON.parse(fs.readFileSync(TABLE_PATH, "utf8"));
+soloTable.roles.verifier.other = [];
+fs.writeFileSync(SOLO_TABLE, JSON.stringify(soloTable));
 const SHIPPED_PATH = path.join(CONFIG_DIR, "xiegent-task.json");
 const SHIPPED = JSON.parse(fs.readFileSync(SHIPPED_PATH, "utf8"));
 const callsFile = path.join(tmp, "calls.txt");
@@ -96,7 +100,7 @@ const fakeRegistry = (logins = ["anthropic", "openai", "commandcode"], unknownId
 });
 
 /** A fresh extension instance. `env` is the whole env the mode is judged from; `agents` is the user's xiegent-task.json agents. */
-async function instance({ env = {}, registry = fakeRegistry(), agents = SHIPPED.agents, autoReview = false, cwd = tmp } = {}) {
+async function instance({ env = {}, registry = fakeRegistry(), agents = SHIPPED.agents, autoReview = false, cwd = tmp, tablePath = TABLE_PATH } = {}) {
 	const agentDir = tmpDir("xg-quality-agent-");
 	fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ ...SHIPPED, agents }));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -120,7 +124,7 @@ async function instance({ env = {}, registry = fakeRegistry(), agents = SHIPPED.
 		{
 			sessionRoot: tmpDir("xg-quality-sess-"),
 			...(autoReview ? {} : { autoReview: false }),
-			roleRouting: { env, tablePath: TABLE_PATH, shippedConfigPath: SHIPPED_PATH, log: (l) => logs.push(l) },
+			roleRouting: { env, tablePath, shippedConfigPath: SHIPPED_PATH, log: (l) => logs.push(l) },
 		},
 	);
 	const ctx = { hasUI: autoReview, mode: autoReview ? "tui" : "print", ui: { notify() {}, setWidget() {} }, cwd, modelRegistry: registry, sessionManager: { getSessionId: () => `parent-${copies}` } };
@@ -140,17 +144,18 @@ const makeRepo = () => {
 const calls = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, "utf8").split("\n").filter(Boolean) : []);
 /**
  * Runs one implementer task of `role` that edits app.ts with auto review on, and returns the --model of every child from
- * the implementer `impl` on, once `n` ran (a late child of an earlier loop in the same instance is left out).
+ * the implementer `impl` on, once `n` ran (or the notification arrives when `n` is null).
  */
 async function reviewed(t, role, extra, n, impl) {
 	fs.rmSync(callsFile, { force: true });
 	const tail = () => {
 		const c = calls();
 		const i = c.indexOf(impl);
-		return i < 0 ? [] : c.slice(i, i + n);
+		return i < 0 ? [] : c.slice(i, n === null ? undefined : i + n);
 	};
-	await t.tools.task.execute("call", { description: "edit app", prompt: brief(role), subagent_type: role, files: ["app.ts"], single_reason: "one small edit that cannot be split further", ...extra }, undefined, undefined, t.ctx);
-	for (const end = Date.now() + 20000; tail().length < n; ) {
+	const started = await t.tools.task.execute("call", { description: "edit app", prompt: brief(role), subagent_type: role, files: ["app.ts"], single_reason: "one small edit that cannot be split further", ...extra }, undefined, undefined, t.ctx);
+	const notified = () => t.messages.some(m => m.content.includes(`<task-notification task_id="${started.details.background[0]}"`));
+	for (const end = Date.now() + 20000; n === null ? !notified() : tail().length < n; ) {
 		if (Date.now() > end) throw new Error(`timed out: ${JSON.stringify(calls())}`);
 		await new Promise((r) => setTimeout(r, 40));
 	}
@@ -338,13 +343,17 @@ test("Scenario 4-1: mode B, Opus implementation, the auto reviewer is Astra on t
 	}
 });
 
-test("Scenario 4-3: Astra implementation, the auto reviewer is read-only Neon first (agy, /usage checked), then Opus", async () => {
+test("Scenario 4-3: Astra implementation, the auto reviewer is read-only Neon (agy, /usage checked) and independent Opus verifies", async () => {
 	presetTurn(0);
 	fs.writeFileSync(editFile, `${ASTRA}\n`);
 	const t = await instance({ autoReview: true, cwd: makeRepo() });
 	try {
-		// The fake agy answers /usage and then fails its review, so the Max Opus after Neon starts.
-		await withFakeAgy(async () => assert.deepEqual(await reviewed(t, "backend", { hard: true }, 3, ASTRA), [ASTRA, NEON, OPUS]));
+		// A is Neon and B is Opus; either read-only judgment may start first.
+		const got = await withFakeAgy(() => reviewed(t, "backend", { hard: true }, null, ASTRA), { status: "SUCCESS", response: "PASS\napp.ts:1 verified" });
+		assert.equal(got[0], ASTRA);
+		assert.deepEqual(got.slice(1).sort(), [NEON, OPUS].sort());
+		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): agy\/gemini-4-neon-xhigh/);
+		assert.match(t.logs.join("\n"), /role-model verifier \(other\): anthropic\/claude-opus-5-5/);
 		// Neon ran read-only in the implementation's repository: deny keeps write_file/command, no permission bypass.
 		const run = JSON.parse(fs.readFileSync(agyLog, "utf8").split("\n")[0]);
 		assert.equal(fs.realpathSync(run.cwd), fs.realpathSync(t.ctx.cwd));
@@ -363,13 +372,32 @@ test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper m
 	fs.writeFileSync(failFile, `${ASTRA}\n`);
 	const t = await instance({ agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
 	try {
-		// 4-4: Opus implementation -> Astra (429) -> Neon (agy, read-only; the fake fails it) -> Fable: Opus is the implementation's model.
-		await withFakeAgy(async () => assert.deepEqual(await reviewed(t, "backend", {}, 4, OPUS), [OPUS, ASTRA, NEON, FABLE]));
-		// 4-2: Astra now rests on its only Codex account and the Gemini group is low (Neon skipped). Loop 1 settles first; app.ts goes back to its base text so Sonnet's edit is a change.
-		await new Promise((r) => setTimeout(r, 2500));
+		// B owns Neon. Unlike a quota, B's plain error doesn't rest Neon, so duplicate attempts stay observable.
+		const got = await withFakeAgy(() => reviewed(t, "backend", {}, null, OPUS));
+		assert.equal(got[0], OPUS);
+		assert.deepEqual(got.slice(1).sort(), [ASTRA, NEON, FABLE].sort());
+		assert.ok(got.indexOf(ASTRA) < got.indexOf(FABLE));
+		assert.match(t.logs.join("\n"), /usage limit on openai\/gpt-6\.2-astra.*switching to.*claude-fable-5-2/);
+		// 4-2: Astra rests, and the Gemini group is low. Reset app.ts so Sonnet's edit is a change.
 		fs.writeFileSync(path.join(t.ctx.cwd, "app.ts"), "export const x = 1;\n");
 		await withGeminiUsage([0.1, 0.9], async () => assert.deepEqual(await reviewed(t, "frontend", {}, 2, SONNET), [SONNET, OPUS]));
 		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): anthropic\/claude-opus-5-5; implementation anthropic -> reviewer anthropic; 독립성 낮음/);
+	} finally {
+		await t.shutdown();
+		fs.rmSync(editFile, { force: true });
+		fs.rmSync(failFile, { force: true });
+	}
+});
+
+for (const impl of [ASTRA, OPUS]) test(`solo reviewer of ${impl}: non-final Neon 429 hands over once to the next upper model`, async () => {
+	presetTurn(0);
+	fs.writeFileSync(editFile, impl + "\n");
+	if (impl === OPUS) fs.writeFileSync(failFile, ASTRA + "\n");
+	const t = await instance({ agents: impl === OPUS ? OPUS_BACKEND : SHIPPED.agents, autoReview: true, cwd: makeRepo(), tablePath: SOLO_TABLE });
+	try {
+		const got = await withFakeAgy(() => reviewed(t, "backend", { hard: impl === ASTRA }, null, impl), { status: "ERROR", error: "429 Too Many Requests" });
+		assert.deepEqual(got, impl === ASTRA ? [ASTRA, NEON, OPUS] : [OPUS, ASTRA, NEON, FABLE]);
+		assert.match(t.logs.join("\n"), /429.*agy\/gemini-4-neon-xhigh.*switching to the next role-table candidate/);
 	} finally {
 		await t.shutdown();
 		fs.rmSync(editFile, { force: true });
@@ -404,11 +432,11 @@ test("Finding 2: mode B, Opus implementation, Astra 429 on both Codex accounts: 
 	const accts = twoAccounts("anthropic", "openai");
 	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
-		// Astra on both Codex accounts, then Neon (agy, read-only; the fake fails it).
-		const got = await withFakeAgy(() => reviewed(t, "backend", {}, 4, OPUS));
+		// A rotates through both Codex accounts while B judges on Neon independently.
+		const got = await withFakeAgy(() => reviewed(t, "backend", {}, null, OPUS));
 		assert.equal(got[0], OPUS);
-		assert.equal(got[3], NEON, JSON.stringify(got));
-		assert.deepEqual(got.slice(1, 3).sort(), ["openai-2/gpt-6.2-astra", ASTRA], "Astra on both Codex accounts, in rotation order");
+		assert.equal(got.filter(m => m === NEON).length, 1, JSON.stringify(got));
+		assert.deepEqual(got.filter(m => m.endsWith("/gpt-6.2-astra")), [ASTRA, "openai-2/gpt-6.2-astra"], "Astra on both Codex accounts, in rotation order");
 		assert.equal(got.slice(1).some((m) => m.endsWith("/claude-opus-5-5")), false, JSON.stringify(got));
 	} finally {
 		await t.shutdown();
@@ -611,9 +639,9 @@ async function withGeminiUsage(gemini, fn, claude = [0.9, 0.9]) {
 const agyLog = path.join(tmp, "agy-runs.jsonl");
 const NEON = "agy:gemini-4-neon-xhigh";
 /** Runs `fn` with a fake agy (XIEGENT_AGY_BIN) that records `agy:<--model>` in the calls (and argv and cwd in agyLog) and fails: no real agy ever starts. */
-async function withFakeAgy(fn) {
+async function withFakeAgy(fn, result) {
 	const fakeAgy = path.join(tmp, "fake-agy-record.mjs");
-	fs.writeFileSync(fakeAgy, `import { appendFileSync } from "node:fs";\n${usageStart(path.join(tmp, "usage.json"))}\nconst __m = process.argv[process.argv.indexOf("--model") + 1];\nappendFileSync(${JSON.stringify(callsFile)}, "agy:" + __m + "\\n");\nappendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + "\\n");\nprocess.exit(1);\n${USAGE_END}\n`);
+	fs.writeFileSync(fakeAgy, `import { appendFileSync } from "node:fs";\n${usageStart(path.join(tmp, "usage.json"))}\nconst __m = process.argv[process.argv.indexOf("--model") + 1];\nappendFileSync(${JSON.stringify(callsFile)}, "agy:" + __m + "\\n");\nappendFileSync(${JSON.stringify(agyLog)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + "\\n");\n${result ? `process.stdout.write(${JSON.stringify(JSON.stringify({ event: "result", result }) + "\n")});` : "process.exit(1);"} \n${USAGE_END}\n`);
 	fs.rmSync(agyLog, { force: true });
 	const saved = process.env.XIEGENT_AGY_BIN;
 	process.env.XIEGENT_AGY_BIN = fakeAgy;
