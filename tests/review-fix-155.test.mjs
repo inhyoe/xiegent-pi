@@ -564,8 +564,8 @@ test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra c
 				files: ["app.ts"],
 				single_reason: "RF3 auto-review without openai",
 			}, undefined, undefined, ext.ctx);
-			await waitUntil(() => readAgySpawns().length >= a0 + 1);
-			await sleep(200);
+			await waitUntil(() => ext.notices.some(n => n.content.includes('<task-notification')));
+			assert.match(ext.notices.find(n => n.content.includes('<task-notification')).content, /auto_review="pass"/);
 			const spawned = readSpawns().slice(p0);
 			const agy = readAgySpawns().slice(a0);
 			assert.deepEqual(spawned.map((s) => s.model), [SONNET], "only the implementer is a pi child; no Opus or Sonnet reviewer");
@@ -596,6 +596,7 @@ test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra c
 			ext.setPlan({
 				[SONNET]: { editApp: true, text: "Updated app.ts." },
 				[ASTRA]: { text: "PASS\napp.ts:1 verified" },
+				[NEON]: { text: "PASS\napp.ts:1 verified" },
 			});
 			const p0 = readSpawns().length;
 			const a0 = readAgySpawns().length;
@@ -606,11 +607,15 @@ test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra c
 				files: ["app.ts"],
 				single_reason: "RF3 auto-review with openai",
 			}, undefined, undefined, ext.ctx);
-			await waitUntil(() => readSpawns().length >= p0 + 2);
-			await sleep(200);
+			await waitUntil(() => ext.notices.some(n => n.content.includes('<task-notification')));
+			assert.match(ext.notices.find(n => n.content.includes('<task-notification')).content, /auto_review="pass"/);
 			const spawned = readSpawns().slice(p0);
-			assert.equal(readAgySpawns().slice(a0).length, 0);
-			assert.equal(spawned[1].model, ASTRA);
+			const peer = readAgySpawns().slice(a0);
+			assert.deepEqual(spawned.map(s => s.model), [SONNET, ASTRA]);
+			assert.deepEqual(peer.map(s => s.model), [NEON], "Neon runs only as the independent verifier");
+			assert.match(ext.logs.join("\n"), /role-model verifier \(other\): agy\/gemini-4-neon-xhigh/);
+			assert.equal(fs.realpathSync(peer[0].cwd), fs.realpathSync(ext.cwd));
+			assert.ok(!peer[0].argv.includes("--mode") && !peer[0].argv.includes("--dangerously-skip-permissions"));
 			assert.equal(path.resolve(spawned[1].cwd), path.resolve(ext.cwd));
 			assert.doesNotMatch(ext.logs.join("\n"), /독립성 낮음/);
 		} finally {

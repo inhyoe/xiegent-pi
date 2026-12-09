@@ -35,21 +35,27 @@ async function setup(t, o={}) {
  for (const [id,m] of Object.entries(cfg.models)) if(m.company==='openai') m.pi={ref:`openai/${id}`,canEdit:true};
  const impl=o.impl??'gpt-6.2-sol'; Object.assign(cfg.roles.backend,{other:[impl],hard:[impl]});
  if(o.noAnthropic)Object.assign(cfg.roles.verifier,{other:['agy-claude-opus-5-5'],hard:['agy-claude-opus-5-5']});
+ if(o.solo)Object.assign(cfg.roles.verifier,{other:['gemini-4-neon'],hard:['gemini-4-neon']});
  const tablePath=path.join(dir,'table.json'); fs.writeFileSync(tablePath,JSON.stringify(cfg));
  const pluginDir=path.join(dir,'plugin'); for(const [p,v] of [['hooks/lib/common.mjs','lib'],['hooks/gate.mjs','gate'],['hooks.json','{}']]) put(pluginDir,p,v);
  const agentDir=process.env.PI_CODING_AGENT_DIR; fs.mkdirSync(agentDir,{recursive:true}); fs.copyFileSync(new URL('../config/xiegent-task.json',import.meta.url),path.join(agentDir,'xiegent-task.json'));
  for(const [k,v] of Object.entries({XIEGENT_DIFFICULTY:'off',XIEGENT_GIT_LIFECYCLE:'on',XIEGENT_AUTO_REVIEW:undefined,PI_TASK_DEPTH:undefined})) { const prev=process.env[k]; t.after(()=>{if(prev===undefined)delete process.env[k];else process.env[k]=prev;}); if(v===undefined) delete process.env[k]; else process.env[k]=v; }
  const prevRO=globalThis[READONLY_STATE_KEY]?.readOnly; publishReadOnly(o.ro===true); t.after(()=>{if(prevRO===undefined)delete globalThis[READONLY_STATE_KEY];else publishReadOnly(prevRO);});
  const piFile=path.join(dir,'pi.mjs'), log=path.join(dir,'pi.log');
- fs.writeFileSync(piFile,`import fs from 'node:fs';\nconst arg=k=>process.argv[process.argv.indexOf(k)+1], model=arg('--model');\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>{buf+=s;if(!buf.includes('\\n'))return;process.stdin.removeAllListeners('data');const impl=model.includes(${JSON.stringify(impl)});if(impl)fs.writeFileSync('a.txt','new');const a=fs.readFileSync('a.txt','utf8');fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv,model,a,cwd:process.cwd()})+'\\n');const text=impl?'Done: changed a.txt\\nVerified: checked\\nOpen: none' :'PASS\\na.txt:1 verified';const message={role:'assistant',content:[{type:'text',text}],stopReason:'stop',provider:model.split('/')[0],model:model.split('/').at(-1),usage:{input:1,output:1}};process.stdout.write(JSON.stringify({type:'message_end',message})+'\\n'+JSON.stringify({type:'agent_settled'})+'\\n');process.stdin.destroy();});`);
+ fs.writeFileSync(piFile,`import fs from 'node:fs';\nconst arg=k=>process.argv[process.argv.indexOf(k)+1], model=arg('--model');\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>{buf+=s;if(!buf.includes('\\n'))return;process.stdin.removeAllListeners('data');const impl=model.includes(${JSON.stringify(impl)});if(impl)fs.writeFileSync('a.txt','new');const a=fs.readFileSync('a.txt','utf8');fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv,model,a,cwd:process.cwd()})+'\\n');const text=impl?'Done: changed a.txt\\nVerified: checked\\nOpen: none' :'PASS\\na.txt:1 verified';const message={role:'assistant',content:[{type:'text',text}],stopReason:'stop',provider:model.split('/')[0],model:model.slice(model.indexOf('/')+1),usage:{input:1,output:1}};process.stdout.write(JSON.stringify({type:'message_end',message})+'\\n'+JSON.stringify({type:'agent_settled'})+'\\n');process.stdin.destroy();});`);
  const prev=process.argv[1];process.argv[1]=piFile;t.after(()=>{process.argv[1]=prev;});
  const stderr=[];const spy=t.mock.method(console,'error',(...args)=>stderr.push(args.join(' ')));t.after(()=>{spy.mock.restore();assert.deepEqual(stderr,[]);});
  delete globalThis[Symbol.for('xiegent.auto-review.v1')]; const {default:factory}=await import('../extensions/xiegent-task/index.ts');
  const tools={},checkCalls=[],lines=[],events={};let resolve;const notice=new Promise(r=>{resolve=r;});
  const deps={codegraphOpts:{baseEnv:{...process.env,...o.env,XIEGENT_AGY_BIN:fake.bin},pathDirs:[]}, agyCloneRoot:root,agyWritePolicy:{list:{version:1,entries:o.entries??[key]},deps:{pluginDir,platform:()=>key.platform,runVersion:()=>o.version??key.agyVersion,resolveBin:()=>({bin:fake.bin,command:fake.bin,prefix:[]})}},roleRouting:{env:{},tablePath,userTablePath:path.join(dir,'none'),log:l=>lines.push(l)},classifyDifficulty:async()=>null,classifyJev:async()=>({answers:{verdict:{choice:'pass_with_evidence',confidence:.95},grounded:{probability:.95}}}),runTaskChecks:async({cwd})=>{checkCalls.push({cwd:real(cwd),a:read(cwd,'a.txt')});return {status:'pass',commands:[],totalMs:1};},...o.deps};
  factory({on:(k,h)=>events[k]=h,registerCommand(){},registerMessageRenderer(){},registerTool:t=>tools[t.name]=t,sendMessage(m){if(typeof m.content==='string'&&(m.content.includes('auto-review: ')||o.explicit))resolve(m.content);}},deps);
- const ctx={cwd:top,hasUI:true,mode:'tui',ui:{notify(){},setWidget(){}},modelRegistry:{find:(p,id)=>(p==='openai'||(p==='anthropic'&&!o.noAnthropic))&&id?{provider:p,id}:undefined,hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}};
- fake.setPlan(Array.isArray(o.plan) ? o.plan : {response:'PASS\na.txt:1 verified',...o.plan});
+ const ctx={cwd:top,hasUI:true,mode:'tui',ui:{notify(){},setWidget(){}},modelRegistry:{find:(p,id)=>(p==='openai'||(p==='anthropic'&&!o.noAnthropic)||(p==='commandcode'&&o.deepseekFallback))&&id?{provider:p,id}:undefined,hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}};
+ const rawPlan = fake.setPlan, pass = {response:'PASS\na.txt:1 verified'};
+ fake.setPlan = repair => rawPlan({reviewStages:{
+  judge: o.judge ?? (o.ro || o.explicit || o.impl ? pass : {response:'FAIL\n[막음] a.txt:1 requires review fix'}),
+  repair, narrow: o.narrow ?? pass
+ }});
+ fake.setPlan(Array.isArray(o.plan) ? o.plan : {...pass,...o.plan});
  const start=async(extra={})=>{const r=await tools.task.execute('call',{subagent_type:'backend',description:'edit a',prompt:`Fix ${top}/a.txt`,files:['a.txt'],checks:['node --test'],single_reason:'One file only, no independent second part.',...extra},undefined,undefined,ctx);assert.match(r.content.map(c=>c.text).join('\n'),/\bt\d+\b/);};
  const finish=async()=>{let timer;try{return await Promise.race([notice,new Promise((_,rej)=>timer=setTimeout(()=>rej(new Error(`auto-review timeout: ${lines.join('; ')}`)),90000))]);}finally{clearTimeout(timer);}};
  t.after(()=>events.session_shutdown?.({reason:'exit'},ctx));
@@ -58,7 +64,8 @@ async function setup(t, o={}) {
 async function run(t,o) { const c=await setup(t,o);await c.start();c.note=await c.finish();return c; }
 
 const scope = {kind:'repo', denied:reviewerDeniedPath};
-const first = c => { const r=c.fake.readLog()[0]; assert.ok(r,c.note); return r; };
+const writes = c => c.fake.readLog().filter(r => arg(r,'--mode')==='accept-edits');
+const first = c => { const r=writes(c)[0] ?? c.fake.readLog()[0]; assert.ok(r,c.note); return r; };
 const fixes = {actions:[write('a.txt','fixed'),write('docs/new.md','added')],response:'PASS\nFixes applied: a.txt, docs/new.md'};
 function assertRO(r,top) {
  assert.equal(arg(r,'--mode'),undefined); assert.equal(real(r.cwd),top);
@@ -79,16 +86,20 @@ function tryLink(t,dest,target,type) {
  try {fs.symlinkSync(target,dest,type);return true;}
  catch(e){if(!['EPERM','EACCES','ENOTSUP'].includes(e.code))throw e;t.diagnostic('링크 생성 불가: '+e.code);t.skip('링크 권한 없음');return false;}
 }
+test('D1: a solo agy format retry cannot obtain accept-edits',async t=>{
+ const c=await run(t,{solo:true,noAnthropic:true,judge:{response:'LGTM'},plan:fixes});
+ assert.equal(writes(c).length,0);assert.equal(read(c.top,'a.txt'),'new');assert.ok(c.fake.readLog().length>=2);for(const r of c.fake.readLog())assertRO(r,c.top);
+});
 test('RW1-2: 통과 목록이 비거나 튜플이 다르면 읽기 전용 리뷰어가 repo cwd에서 돈다',async t=>{
- for(const opts of [{entries:[]},{version:'other'}]) await t.test(JSON.stringify(opts),async t=>{const c=await run(t,opts);assertRO(first(c),c.top);assert.match(c.note,/auto-review: PASS/);assert.match(c.lines.join('\n'),/agy-review-fix: .*read-only:/);});
+ for(const opts of [{entries:[]},{version:'1.5.22'}]) await t.test(JSON.stringify(opts),async t=>{const c=await run(t,{...opts,deepseekFallback:true});assertRO(first(c),c.top);assert.deepEqual(writes(c),[]);assert.match(c.note,/auto-review: PASS/);assert.match(c.lines.join('\n'),opts.entries?/not started: empty pass list/:/not started: tuple mismatch/);});
 });
 test('RW1-3: 재확인 리뷰어와 명시 reviewer는 쓰지 않는다',async t=>{
  await t.test('RO mode',async t=>{const c=await run(t,{ro:true});assertRO(first(c),c.top);});
  await t.test('explicit',async t=>{const c=await setup(t,{explicit:true});await c.start({subagent_type:'reviewer',impl_model:'openai/gpt-6.2-sol',checks:undefined});await c.finish();assertRO(first(c),c.top);});
- await t.test('agy recheck',async t=>{const c=await run(t,{noAnthropic:true,plan:[fixes,{response:'PASS\na.txt:1 confirmed'}]});const [a,b]=c.fake.readLog();assert.equal(arg(a,'--mode'),'accept-edits');assert.ok(b,JSON.stringify([c.note,c.lines,c.pi().map(r=>r.model)]));assertRO(b,c.top);assert.notEqual(arg(a,'--model'),arg(b,'--model'));});
+ await t.test('agy recheck',async t=>{const c=await run(t,{noAnthropic:true,plan:[fixes,{response:'PASS\na.txt:1 confirmed'}]});const [a]=writes(c),b=c.fake.readLog().find(r=>r.stdinContent.includes('Narrow read-only re-check:'));assert.equal(arg(a,'--mode'),'accept-edits');assert.ok(b,JSON.stringify([c.note,c.lines,c.pi().map(r=>r.model)]));assertRO(b,c.top);assert.notEqual(arg(a,'--model'),arg(b,'--model'));});
 });
 test('RW1-4: pi 첫 리뷰어는 클론을 만들지 않는다',async t=>{
- const c=await run(t,{impl:'claude-sonnet-5-5'});assert.equal(c.pi().at(-1).model,'openai/gpt-6.2-astra');assert.deepEqual(c.fake.readLog(),[]);assert.ok(!fs.existsSync(c.root));
+ const c=await run(t,{impl:'claude-sonnet-5-5'});assert.equal(c.pi().at(-1).model,'openai/gpt-6.2-astra');for(const peer of c.fake.readLog())assertRO(peer,c.top);assert.deepEqual(writes(c),[]);assert.ok(!fs.existsSync(c.root));
 });
 test('RW2-1: 클론은 미커밋 수정·미추적·삭제를 담고 무시 파일은 담지 않는다',async t=>{
  let old,fresh,head;const prefix='refs/xiegent/review-base/';
@@ -153,7 +164,7 @@ test('RW3-5: 링크 생성과 제외 파일 하드 링크는 거부한다',async
 test('RW4-1: 반영은 커밋 없는 파일 변경이고 루프가 checks와 재확인을 이어 간다',async t=>{
  const c=await run(t,{plan:fixes});assert.match(c.note,/auto-review: PASS/);
  assert.equal(read(c.top,'a.txt'),'fixed');assert.equal(read(c.top,'docs/new.md'),'added');assert.equal(git(c.top,'status','--porcelain','-uall'),' M a.txt\n?? docs/new.md');assert.equal(git(c.top,'diff','--cached'),'');assert.equal(git(c.top,'rev-parse','HEAD'),c.head);assert.equal(git(c.top,'for-each-ref','refs/xiegent'),'');
- assert.deepEqual(c.checkCalls,[{cwd:c.top,a:'new'},{cwd:c.top,a:'fixed'}]);const pi=c.pi();assert.equal(pi.length,2);assert.equal(pi[1].a,'fixed');assert.doesNotMatch(arg(pi[1],'--tools'),/\b(edit|write)\b/);
+ assert.deepEqual(c.checkCalls,[{cwd:c.top,a:'new'},{cwd:c.top,a:'fixed'}]);const pi=c.pi();assert.equal(pi.length,3);assert.equal(pi[1].a,'new');assert.equal(pi[2].a,'fixed');assert.doesNotMatch(arg(pi[2],'--tools'),/\b(edit|write)\b/);
 });
 test('RW4-2: 리뷰 중 worktree가 바뀌면 반영하지 않는다',async t=>{
  const c=await setup(t);c.fake.setPlan({response:'PASS\na.txt:1',actions:[write('a.txt','fix'),write(path.join(c.top,'other'),'live')]});await c.start();const note=await c.finish();assert.match(note,/review tree changed/);assert.match(note,/\nPASS\na.txt:1/);assert.equal(read(c.top,'a.txt'),'new');assert.equal(read(c.top,'other'),'live');
@@ -184,25 +195,25 @@ test('RW4-7: 짧은 이름 별칭으로 제외 경로에 쓰는 반영을 거부
 });
 
 test('RW5-1: 거절된 쓰기 턴은 반영 0이고 다음 리뷰어로 간다',async t=>{
- const c=await run(t,{noAnthropic:true,plan:[{actions:[write('a.txt','denied')],response:'PASS',denied:['write_file']},{response:'PASS\na.txt:1 reviewed'}]});
- const [a,b]=c.fake.readLog();assert.equal(arg(a,'--mode'),'accept-edits');assert.ok(b,c.note);assert.equal(arg(b,'--mode'),'accept-edits');assert.notEqual(arg(a,'--model'),arg(b,'--model'));assert.notEqual(a.cwd,b.cwd);assert.equal(read(c.top,'a.txt'),'new');assert.equal(read(b.cwd,'a.txt'),'new');assert.match(c.note,/auto-review: PASS/);
+ const c=await run(t,{noAnthropic:true,solo:true,deepseekFallback:true,plan:[{actions:[write('a.txt','denied')],response:'PASS',denied:['write_file']},{response:'PASS\na.txt:1 reviewed'}]});
+ const [a,b]=writes(c);assert.equal(arg(a,'--mode'),'accept-edits');assert.ok(b,c.note);assert.equal(arg(b,'--mode'),'accept-edits');assert.notEqual(arg(a,'--model'),arg(b,'--model'));assert.notEqual(a.cwd,b.cwd);assert.equal(read(c.top,'a.txt'),'new');assert.equal(read(b.cwd,'a.txt'),'new');assert.match(c.note,/auto-review: PASS/,JSON.stringify([c.lines,c.pi().map(r=>r.model)]));
 });
 test('RW5-2: 사후 검사 실패의 PASS는 review-fix-discarded로 올린다',async t=>{
- await t.test('discard',async t=>{const c=await run(t,{plan:{actions:[write('a.txt','fixed'),write('.pi/x','excluded')],response:'PASS\nFixes applied: a.txt'}});assert.match(c.note,/auto-review: ESCALATED \(review-fix-discarded\)/);assert.equal(c.checkCalls.length,1);assert.equal(c.pi().length,1);assert.equal(read(c.top,'a.txt'),'new');assert.ok(!exists(c.top,'.pi/x'));
- const out=await c.tools.task_output.execute('output',{task_id:'t2'});assert.match(out.content[0].text,/PASS\nFixes applied: a.txt\n\nagy 리뷰 수정 반영 0건: changes in excluded paths/);const reviewer=(await c.states()).find(s=>s.id==='t2');assert.equal(reviewer.status,'completed');assert.ok(reviewer.reviewFixDiscarded);});
+ await t.test('discard',async t=>{const c=await run(t,{plan:{actions:[write('a.txt','fixed'),write('.pi/x','excluded')],response:'PASS\nFixes applied: a.txt'}});assert.match(c.note,/auto-review: ESCALATED \(review-fix-discarded\)/);assert.equal(c.checkCalls.length,1);assert.equal(c.pi().length,2);assert.equal(read(c.top,'a.txt'),'new');assert.ok(!exists(c.top,'.pi/x'));
+ const reviewer=(await c.states()).find(s=>s.reviewFixDiscarded);assert.ok(reviewer);const out={content:[{text:reviewer.output}]};assert.match(out.content[0].text,/PASS\nFixes applied: a.txt\n\nagy 리뷰 수정 반영 0건: changes in excluded paths/);assert.equal(reviewer.status,'completed');assert.ok(reviewer.reviewFixDiscarded);});
  await t.test('model text is not a host verdict',async t=>{const c=await run(t,{plan:{response:'PASS\nagy 리뷰 수정 반영 0건: changes in excluded paths'}});assert.match(c.note,/auto-review: PASS/);});
 });
 test('RW5-3: 한도 확인 실패는 그 agy 후보를 건너뛴다',async t=>{
  for(const early of [true,false])await t.test(early?'before selection':'before spawn',async t=>{
-  let c;const failUsage=()=>put(path.dirname(c.fake.bin),'usage.json',JSON.stringify({command:{}}));c=await setup(t,early?{}:{deps:{agyReviewFix:{fingerprint:async top=>{failUsage();return computeTreeFingerprint(top);}}}});
-  if(early)failUsage();await c.start();assert.match(await c.finish(),/auto-review: PASS/);assert.equal(c.fake.readLog().length,0);assert.equal(fs.existsSync(c.root),!early);assert.equal(c.pi().length,2);assert.equal(read(c.top,'a.txt'),'new');assert.match(c.lines.join('\n'),/agy-usage-unavailable/);
+  let c;const failUsage=()=>put(path.dirname(c.fake.bin),'usage.json',JSON.stringify({command:{}}));c=await setup(t,early?{}:{deepseekFallback:true,deps:{agyReviewFix:{fingerprint:async top=>{failUsage();return computeTreeFingerprint(top);}}}});
+  if(early)failUsage();await c.start();assert.match(await c.finish(),/auto-review: PASS/);assert.equal(writes(c).length,0);assert.equal(c.fake.readLog().length,early?0:1);assert.equal(fs.existsSync(c.root),!early);assert.equal(c.pi().length,early?2:4);assert.equal(read(c.top,'a.txt'),'new');assert.match(c.lines.join('\n'),/agy-usage-unavailable/);
  });
 });
 test('RW6-1: 지시를 따른 출력의 첫 줄이 판정이다',async t=>{
- const answer='PASS\nFixes applied: a.txt',c=await run(t,{plan:{answers:['working on a.txt',answer],response:'working on a.txt\n'+answer}});assert.match(c.note,/auto-review: PASS/);assert.equal(c.pi().length,1);const out=(await c.states()).find(s=>s.id==='t2').output;assert.ok(out.startsWith(answer));assert.equal(parseReviewVerdict(out),'pass');
+ const answer='PASS\nFixes applied: a.txt',c=await run(t,{plan:{answers:['working on a.txt',answer],response:'working on a.txt\n'+answer}});assert.match(c.note,/auto-review: PASS/);assert.equal(c.pi().length,3);const out=(await c.states()).find(s=>s.output.startsWith(answer)).output;assert.ok(out.startsWith(answer));assert.equal(parseReviewVerdict(out),'pass');
 });
 test('RW6-2: 판정 없는 쓰기 리뷰는 에러이고 반영 0이다',async t=>{
- const c=await run(t,{plan:{actions:[write('a.txt','partial')],answers:['I fixed it.'],response:'I fixed it.'}});assert.equal(read(c.top,'a.txt'),'new');assert.equal(c.pi().length,2);assert.match(c.note,/auto-review: PASS/);
+ const c=await run(t,{deepseekFallback:true,plan:{actions:[write('a.txt','partial')],answers:['I fixed it.'],response:'I fixed it.'}});assert.equal(read(c.top,'a.txt'),'new');assert.equal(c.pi().length,4);assert.match(c.note,/auto-review: PASS/,JSON.stringify([c.lines,c.pi().map(r=>r.model)]));
  const spec={label:'review',model:'agy/gemini-4-neon-xhigh',target:'agent:reviewer',cwd:c.top,timeoutMs:20000,prompt:'fix',systemPrompt:'review',tools:['edit']};const st=await runAgyChild(spec,createChildState(spec),1,undefined,()=>{},{codegraphOpts:{baseEnv:{...process.env,XIEGENT_AGY_BIN:c.fake.bin}},write:{cloneDir:first(c).cwd}});assert.equal(st.status,'error');assert.equal(st.error,AGY_NO_VERDICT);
 });
 test('RW6-3: 프롬프트의 top 경로가 클론 경로로 바뀐다',async t=>{
@@ -222,13 +233,13 @@ test('RW7-1: 리뷰어는 agyAdopted·binding·refs/xiegent/agy를 만들지 않
  const states=await c.states();const reviewer=states.find(s=>s.model?.startsWith('agy/'));assert.ok(reviewer);assert.equal(reviewer.agyAdopted,undefined);
 });
 test('RW7-2: FAIL 판정과 반영은 escalated로 끝나고 파일이 남는다',async t=>{
- const c=await run(t,{plan:{actions:[write('a.txt','fixed')],response:'FAIL\na.txt:1 more work needed'}});assert.match(c.note,/auto-review: ESCALATED \(round 1\/1 FAIL\)/);assert.equal(c.checkCalls.length,1);assert.equal(read(c.top,'a.txt'),'fixed');
+ const c=await run(t,{noAnthropic:true,narrow:{response:'FAIL\n[막음] a.txt:1 more work needed'},plan:{actions:[write('a.txt','fixed')],response:'FAIL\na.txt:1 more work needed'}});assert.match(c.note,/auto-review: ESCALATED \(recheck-max: recheck 2\/2 FAIL\)/);assert.equal(c.checkCalls.length,3);assert.equal(read(c.top,'a.txt'),'fixed');
 });
 test('RW8-1: 자식 env는 허용 키만 갖는다',async t=>{
  let c,live,apply;const tokenKey=['DUMMY','TOKEN'].join('_');const env={GIT_DIR:'not-a-git-dir',NODE_OPTIONS:'--no-warnings',[tokenKey]:'sentinel'};
  const lockOf=async dir=>acquireCloneLock({root:c.root,repoId:path.basename(path.dirname(dir)),taskId:path.basename(dir)});
  c=await setup(t,{env,plan:{...fixes,delayMs:650},deps:{agyReviewFix:{beforeApply:async()=>{apply=await lockOf(first(c).cwd);}}}});
- const watch=fs.watch(path.dirname(c.fake.bin),(_event,file)=>{if(file==='log.jsonl'&&!live){const r=c.fake.readLog()[0];if(r)live=lockOf(r.cwd);}});
+ const watch=fs.watch(path.dirname(c.fake.bin),(_event,file)=>{if(file==='log.jsonl'&&!live){const r=writes(c)[0];if(r)live=lockOf(r.cwd);}});
  try{await c.start();await c.finish();}finally{watch.close();}const r=first(c);assert.equal((await live)?.reason,'busy');assert.equal(apply?.reason,'busy');const after=await lockOf(r.cwd);assert.ok(after.ok);after.release();
  const fake=makeFakeAgyWrite(path.join(c.dir,'compare'));fake.setPlan({response:'written'});const spec={label:'implementation',target:'agent:backend',model:'agy/gemini-4-neon-medium',cwd:c.top,prompt:'edit',systemPrompt:'',timeoutMs:20000};assert.equal((await runAgyChild(spec,createChildState(spec),1,undefined,()=>{},{write:{cloneDir:r.cwd},codegraphOpts:{baseEnv:{...process.env,...env,XIEGENT_AGY_BIN:fake.bin}}})).status,'completed');
  assert.deepEqual(r.envKeys,fake.readLog()[0].envKeys);for(const k of Object.keys(env))assert.ok(!r.envKeys.includes(k));
@@ -237,5 +248,5 @@ test('RW8-2: 리뷰 effort 모델 이름으로도 통과 목록이 일치한다'
  const c=await run(t);assert.equal(arg(first(c),'--model'),'gemini-4-neon-xhigh');assert.equal(arg(first(c),'--mode'),'accept-edits');
 });
 test('RW1-1: 통과 목록이 허용하면 첫 agy 리뷰어가 클론에서 accept-edits로 돈다',async t=>{
- const c=await run(t), [r]=c.fake.readLog();assert.ok(r,JSON.stringify([c.note,c.lines,c.pi()]));assert.equal(arg(r,'--mode'),'accept-edits');assert.equal(arg(r,'--settings'),AGY_WRITE_SETTINGS_JSON);assert.ok(real(r.cwd).startsWith(real(c.root)+path.sep));assert.notEqual(real(r.cwd),c.top);
+ const c=await run(t), [r]=writes(c);assertRO(c.fake.readLog()[0],c.top);assert.ok(r,JSON.stringify([c.note,c.lines,c.pi()]));assert.equal(arg(r,'--mode'),'accept-edits');assert.equal(arg(r,'--settings'),AGY_WRITE_SETTINGS_JSON);assert.ok(real(r.cwd).startsWith(real(c.root)+path.sep));assert.notEqual(real(r.cwd),c.top);
 });

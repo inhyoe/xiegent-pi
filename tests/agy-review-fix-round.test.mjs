@@ -134,7 +134,7 @@ test("the fix fast-forwards the review branch before its second checks and revie
 	assert.equal(git(c.wt, "symbolic-ref", "--short", "HEAD"), `xiegent/task-${c.id}`);
 	assert.equal(git(c.wt, "rev-parse", "HEAD"), c.adopted());
 	assert.equal(git(c.source, "show", "HEAD:a.txt"), "old");
-	assert.deepEqual(c.piRuns().map((r) => [real(r.cwd), r.model, r.a]), [[wt, "openai/gpt-6.2-astra", "fixed"]]);
+	assert.deepEqual(c.piRuns().map((r) => [real(r.cwd), r.model, r.a]).sort(), [[wt, "anthropic/claude-opus-5-5", "fixed"], [wt, "openai/gpt-6.2-astra", "fixed"]]);
 });
 
 test("after a dirty checkout aborts a fix, resending projects both adopted rounds for checks and review", async (t) => {
@@ -202,7 +202,9 @@ test("a pi implementer fixes failed checks in its existing session and source cw
 	assert.equal(fix.pid, first.pid);
 	assert.match(fix.prompt, /deterministic checks failed/);
 	assert.equal(review.a, "fixed");
-	assert.deepEqual(c.fake.readLog(), []);
+	const [peer] = c.fake.readLog();
+	assert.equal(real(peer.cwd), real(c.source));
+	assert.ok(!peer.argv.includes("--mode"), "agy peer is read-only");
 	assert.equal(fs.existsSync(c.wt), false);
 });
 

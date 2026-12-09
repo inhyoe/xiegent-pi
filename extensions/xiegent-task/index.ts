@@ -92,6 +92,7 @@ import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArg
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
+	type ReviewerSlot,
 	type AutoReviewOutcome,
 	autoReviewPhaseLabel,
 	buildReviewerPrompt,
@@ -785,6 +786,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const agyBindings = new Map<string, AgyBinding>();
 	const agyContinuations = new WeakMap<ChildState, AgyBinding>();
 	const activeAgyWrites = new WeakSet<ChildState>();
+	const canRepair = (loop: AutoReviewLoopRecord | undefined): boolean =>
+		!!loop?.recheckFix && loop.recheckOf === undefined && loop.panelStage !== "judging" && loop.panelStage !== "narrow";
 	const runChildOrAgyWrite = async (spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> => {
 		const expected = agyContinuations.get(state);
 		const bound = state.id ? agyBindings.get(state.id) : undefined;
@@ -798,10 +801,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
 		if (expected && expected !== bound) return refuseResume("닫혔거나 결속이 바뀐 작업");
 		if (!expected && spec.target === "agent:reviewer" && isAgyModel(spec.model)) {
-			const readOnly = (reason: string) => {
+			const readOnly = async (reason: string) => {
+				if (state.id && findLoopByRevId(state.id)?.recheckFix) return refuse(`Writable reviewer unavailable: ${reason}`, reason);
 				logRoute(redactText(`agy-review-fix: ${maskModel(spec.model)} read-only: ${reason}`));
 				return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
 			};
+			const loop = state.id ? findLoopByRevId(state.id) : undefined;
+			if (!canRepair(loop)) return readOnly("judgment only");
 			if (!isAgyReviewerFixAttempt(spec)) return readOnly("not an editable first reviewer");
 			const t = loadTable(), policy = testDeps?.agyWritePolicy;
 			if (!t.ok) return readOnly("role table unreadable");
@@ -1653,9 +1659,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return skips;
 	};
 	/** The auto reviewer's spec; undefined when no upper model can review the implementation (never the configured Sonnet). */
-	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string): Promise<ChildSpec | undefined> => {
+	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string, peerOf?: string): Promise<ChildSpec | undefined> => {
 		const implTask = tasks.get(loop.implId);
 		const label = `auto-review: ${implTask?.state.label ?? loop.implId}`;
+		if (peerOf) {
+			const t = loadTable(), accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			if (!t.ok || !companyOfRef(t.table, peerOf, accounts) || !companyOfRef(t.table, implTask?.state.model, accounts)) return undefined;
+		}
 		let spec: ChildSpec;
 		if (agents.has("reviewer")) {
 			// impl_model: in pi alone the paired reviewer runs on another company than the implementer (spec 2-1); elsewhere ignored.
@@ -1667,8 +1677,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const item: Item = { description: label, prompt, subagent_type: "reviewer", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}), ...(verifierOf && implTask?.state.model ? { reviewer_model: verifierOf } : {}) };
 				// Requirement 5: the agy candidates the pick would try first check their /usage now (a silent first pick finds them), so
 				// the logged route, the first model and the end reason name what really runs; each agy candidate still checks again at run time.
-				const agySkip = await leadingAgySkips(buildSpecs(item, ctx, loop.cwd, { dry: true, lastResort: true })[0]);
-				return buildSpecs(item, ctx, loop.cwd, { agySkip, lastResort: true })[0];
+				const opts = { lastResort: true, independentPeer: !!peerOf };
+				const agySkip = await leadingAgySkips(buildSpecs(item, ctx, loop.cwd, { ...opts, dry: true })[0]);
+				return buildSpecs(item, ctx, loop.cwd, { ...opts, agySkip })[0];
 			};
 			const noReviewer = (e: unknown): string | undefined => {
 				const message = e instanceof Error ? e.message : String(e);
@@ -1676,10 +1687,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				return message;
 			};
 			try {
-				spec = await build(loop.recheckOf || undefined);
+				spec = await build(peerOf ?? (loop.recheckOf || undefined));
 			} catch (e) {
 				const message = noReviewer(e);
 				if (!loop.recheckOf) {
+					if (peerOf) return undefined;
 					logRoute(`auto-review: ${message}`);
 					return undefined;
 				}
@@ -1737,15 +1749,36 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		// The first reviewer keeps the edit and write buildSpecs gave it (none while RO mode is on) and fixes what it finds
 		// (2026-12-07). The second reviewer's re-check is read-only: a second round of edits would go unreviewed.
-		const recheck = loop.recheckOf !== undefined;
+		const writable = !peerOf && canRepair(loop);
+		if (peerOf && !spec.limitRoute) return undefined;
+		if (writable && !spec.tools.some(t => t === "edit" || t === "write")) return undefined;
+		if (peerOf || (writable && loop.peer?.revId)) {
+			const t = loadTable();
+			if (!t.ok) return undefined;
+			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			const implCompany = companyOfRef(t.table, implTask?.state.model, accounts);
+			const fixerCompany = companyOfRef(t.table, peerOf ?? (loop.peer?.revId ? tasks.get(loop.peer.revId)?.state.model : undefined), accounts);
+			const independent = (ref: string | undefined): ref is string => {
+				const company = companyOfRef(t.table, ref, accounts);
+				return !!company && !!fixerCompany && company !== fixerCompany && (!peerOf || (!!implCompany && company !== implCompany));
+			};
+			const chain = [spec.model, ...(spec.fallback ?? [])].filter(independent);
+			if (!chain.length) return undefined;
+			const lr = spec.limitRoute;
+			spec = { ...spec, model: chain[0], fallback: chain.slice(1),
+				...(lr ? { limitRoute: { ...lr, candidates: lr.candidates.filter(c => independent(c.model)), fallback: lr.fallback?.filter(c => independent(c.model)) } } : {}) };
+		}
 		return {
 			...spec,
-			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
+			...(loop.panelStage ? { systemPrompt: spec.systemPrompt + "\n\nAutomatic panel review overrides the one-round direct_fixes instructions above: BOTH reviewers only judge the initial change; never edit during judgment or narrow re-check. Only reviewer A may edit, and only on a subsequent [Repair blocking findings] assignment. Blockers and Nits are separate, individually labelled findings; never fix a Nit." } : {}),
+			...(!writable ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
 			files: undefined,
 		};
 	};
 	/** Reviewer task id -> the implementation model it was chosen for (a later round re-picks once that model changes). */
 	const reviewerChosenFor = new Map<string, string>();
+	// Both slots use the same eligibility/usage decision before either starts its fallback chain.
+	const panelPeers = new WeakMap<BgTask, Promise<ChildSpec | undefined>>();
 	/** True when a reviewer on `reviewer` would review `impl`: the same model on any account, or the same company. */
 	/** True when the implementation moved to a model of another company than the one its reviewer was chosen for. */
 	const implCompanyMoved = (from: string | undefined, to: string): boolean => {
@@ -1770,16 +1803,27 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		loop: AutoReviewLoopRecord,
 		prompt: string,
 		g: number,
-		opts?: { isFullRoundPrompt?: boolean },
+		opts?: { isFullRoundPrompt?: boolean; peer?: ReviewerSlot },
 	): Promise<boolean> => {
+		const slot = opts?.peer ?? loop;
+		const peerOf = opts?.peer && loop.revId ? tasks.get(loop.revId)?.state.model ?? loop.revSpec?.model : undefined;
+		if (opts?.peer && !peerOf) return false;
 		const reviewWorktree = loop.reviewBase ? loop.worktree : undefined;
 		if (reviewWorktree) prompt = remapText(prompt, reviewWorktree);
+		const planPeer = (task: BgTask, spec: ChildSpec, model = spec.model): void => {
+			if (opts?.peer || !opts?.isFullRoundPrompt || loop.panelStage !== "judging") return;
+			panelPeers.delete(task);
+			if (spec.limitRoute && model) panelPeers.set(task, buildReviewerSpec(loop, prompt, model));
+		};
 		const o = owner();
-		if (!loop.revId) {
-			const baseSpec = await buildReviewerSpec(loop, prompt);
+		if (!slot.revId) {
+			const primary = opts?.peer && loop.revId ? tasks.get(loop.revId) : undefined;
+			const planned = primary && panelPeers.get(primary);
+			const baseSpec = planned ? await planned : await buildReviewerSpec(loop, prompt, peerOf);
 			// The /usage answers took time: a loop cancelled meanwhile registers no reviewer.
 			if (isStaleLoop(loop, g)) return false;
 			if (!baseSpec) {
+				if (opts?.peer) return false;
 				// No reviewer can run: end the loop now with the reason, so the result is delivered instead of waiting 45 minutes.
 				await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 				return false;
@@ -1798,54 +1842,64 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					item: { description: spec.label, prompt, subagent_type: "reviewer", cwd: loop.cwd },
 				});
 			}
-			loop.revId = revTask.id;
+			slot.revId = revTask.id;
+			if (opts?.peer) loop.peer = slot;
 			reviewerChosenFor.set(revTask.id, tasks.get(loop.implId)?.state.model ?? "");
-			loop.revResumeKey = revState.resumeKey;
-			loop.revSpec = baseSpec;
-			loop.revTokensSeen = 0;
-			loop.revCostSeen = 0;
+			slot.revResumeKey = revState.resumeKey;
+			slot.revSpec = baseSpec;
+			slot.revTokensSeen = 0;
+			slot.revCostSeen = 0;
 			arState.pausedIds.add(revTask.id);
 			idleCloser.pause(revTask.id);
+			planPeer(revTask, spec);
 			startResumedRun(revTask, spec);
 			refreshWidget();
 			return true;
 		}
-		const revTask = tasks.get(loop.revId);
+		if (slot.revSpec?.reviewFix && (opts?.peer || !canRepair(loop))) {
+			loopLifecycle.retireReviewer(slot);
+			return await sendToReviewer(loop, prompt, g, opts);
+		}
+		const revTask = tasks.get(slot.revId);
 		if (!revTask || loop.phase === "done" || loop.phase === "finalizing") return false;
 		// The implementer moved (a limit handover in a fix round) onto the reviewer's model or company: a new reviewer, chosen
 		// for the model the implementation now runs on, reviews this round in a fresh session (Requirement 4).
 		const implNow = tasks.get(loop.implId)?.state.model;
-		const chosenFor = reviewerChosenFor.get(loop.revId);
+		const chosenFor = reviewerChosenFor.get(slot.revId);
 		// Balanced spec R1: the next round's pair is decided again by the implementation's company, so a move to another
 		// company (Astra -> Max Opus) also picks a new reviewer, even when the old one does not clash with it.
 		const replaceReviewer = routesByTable() && implNow !== undefined && implNow !== chosenFor && (reviewSideClash(revTask.state.model, implNow) || implCompanyMoved(chosenFor, implNow));
 		if (replaceReviewer) {
 			logRoute(`auto-review: the implementation now runs on ${maskModel(implNow)}; reviewer ${maskModel(revTask.state.model)} is replaced for this round`);
-			loop.revSpec = undefined;
-			reviewerChosenFor.set(loop.revId, implNow);
+			slot.revSpec = undefined;
+			reviewerChosenFor.set(slot.revId, implNow);
 		}
-		const s = o.sessions.get(loop.revId);
+		const s = o.sessions.get(slot.revId);
+		if (!opts?.peer && loop.recheckFix && (!s?.alive || !s.idle || replaceReviewer || !slot.revSpec?.reviewFix ||
+			(slot.revSpec.editLimit && !readOnlyIsOff()) || (rests.get(revTask.state.model ?? "") ?? 0) > nowFn())) return false;
 		if (!replaceReviewer && s && s.alive && s.idle) {
 			const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
 			if (requiresLinkedWorktreeBarrier(barrierTarget)) {
-				const lease = await leaseBarrier(barrierTarget, loop.revId);
-				if (!lease.ok) return false;
+				const lease = await leaseBarrier(barrierTarget, slot.revId);
+				if (!lease.ok || isStaleLoop(loop, g)) return false;
 			}
-			if (!tasks.reopen(loop.revId)) return false;
+			if (!tasks.reopen(slot.revId)) return false;
+			if (slot.revSpec) planPeer(revTask, slot.revSpec, revTask.state.model);
 			startFollowUpOn(revTask, s, prompt);
 			return true;
 		}
-		recordSession(loop.revId, revTask.state.resumeKey);
-		const key = loop.revResumeKey ?? revTask.state.resumeKey;
+		recordSession(slot.revId, revTask.state.resumeKey);
+		const key = slot.revResumeKey ?? revTask.state.resumeKey;
 		const rec = !replaceReviewer && key && sessionStore ? sessionStore.get(key) : undefined;
 		const file = rec && sessionStore ? sessionStore.fileFor(rec.sessionId) : undefined;
-		const base = loop.revSpec ?? (await buildReviewerSpec(loop, prompt));
+		const base = slot.revSpec ?? (await buildReviewerSpec(loop, prompt, peerOf));
 		if (isStaleLoop(loop, g)) return false;
 		if (!base) {
+			if (opts?.peer) return false;
 			await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 			return false;
 		}
-		if (replaceReviewer) loop.revSpec = base;
+		if (replaceReviewer) slot.revSpec = base;
 		let nextPrompt = prompt;
 		if ((!rec || !file || !sessionStore) && !opts?.isFullRoundPrompt) {
 			const implTask = tasks.get(loop.implId);
@@ -1867,12 +1921,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (revTask.state.status === "cancelled") revTask.state.status = "error";
 		const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
 		if (requiresLinkedWorktreeBarrier(barrierTarget)) {
-			const lease = await leaseBarrier(barrierTarget, loop.revId);
+			const lease = await leaseBarrier(barrierTarget, slot.revId);
 			if (!lease.ok) return false;
 		}
-		if (!tasks.reopen(loop.revId)) return false;
-		loop.revTokensSeen = 0;
-		loop.revCostSeen = 0;
+		if (!tasks.reopen(slot.revId)) return false;
+		slot.revTokensSeen = 0;
+		slot.revCostSeen = 0;
 		let nextSpec: ChildSpec;
 		if (rec && file && sessionStore) {
 			sessionStore.touch(key!);
@@ -1882,7 +1936,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const last = lastRef ? { model: lastRef, thinking: capThinking(lastRef, base.thinking) } : {};
 			nextSpec = { ...base, ...last, prompt: nextPrompt, session: { dir: sessionStore.dir, resume: file } };
 			revTask.sessionId = rec.sessionId;
-			plannedSessions.set(loop.revId, {
+			plannedSessions.set(slot.revId, {
 				sessionId: rec.sessionId,
 				spec: nextSpec,
 				item: { description: revTask.state.label, prompt: nextPrompt, subagent_type: "reviewer", cwd: loop.cwd },
@@ -1893,17 +1947,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const freshId = sessionStore ? newSessionId() : undefined;
 			nextSpec = freshId && sessionStore ? { ...base, prompt: nextPrompt, session: { dir: sessionStore.dir, id: freshId } } : { ...base, prompt: nextPrompt };
 			if (freshId && sessionStore) {
-				const newKey = freeKey(loop.revId, freshId);
+				const newKey = freeKey(slot.revId, freshId);
 				revTask.state.resumeKey = newKey;
 				revTask.sessionId = freshId;
-				loop.revResumeKey = newKey;
-				plannedSessions.set(loop.revId, {
+				slot.revResumeKey = newKey;
+				plannedSessions.set(slot.revId, {
 					sessionId: freshId,
 					spec: nextSpec,
 					item: { description: revTask.state.label, prompt: nextPrompt, subagent_type: "reviewer", cwd: loop.cwd },
 				});
 			}
 		}
+		planPeer(revTask, nextSpec);
 		startResumedRun(revTask, withoutImplModel(nextSpec, implNow));
 		refreshWidget();
 		return true;
@@ -1972,6 +2027,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		now: nowFn,
 		sendToImplementer,
 		sendToReviewer,
+		peerIndependent: (impl, fixer, peer) => {
+			const t = loadTable();
+			if (!t.ok) return false;
+			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			const [i, a, b] = [impl, fixer, peer].map(ref => companyOfRef(t.table, ref, accounts));
+			return !!i && !!a && !!b && b !== a && b !== i;
+		},
 		note: (line) => logRoute(line),
 		moveToReviewWorktree,
 		git: {
@@ -2631,6 +2693,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		pinSession(key, model);
 	};
 	const runRouted = async (spec: ChildSpec, state: ChildState, signal: AbortSignal | undefined, onChange: () => void, opts?: RunChildOpts) => {
+		const task = state.id ? tasks.get(state.id) : undefined;
+		const plan = task && panelPeers.get(task);
+		const peer = plan && await plan;
+		if (peer?.limitRoute && spec.limitRoute) {
+			const companies = new Set([...peer.limitRoute.candidates, ...(peer.limitRoute.fallback ?? [])].map(c => c.company));
+			const unreserved = (c: { company?: string }) => !companies.has(c.company);
+			const candidates = spec.limitRoute.candidates.filter(unreserved), fallback = spec.limitRoute.fallback?.filter(unreserved);
+			const available = new Set([...candidates, ...(fallback ?? [])].map(c => c.model));
+			spec = { ...spec, fallback: spec.fallback?.filter(m => available.has(m)), limitRoute: { ...spec.limitRoute, candidates, fallback } };
+		}
 		const routed = followLead(await routeSpec(spec, state));
 		// A role-table model that left its usual order says why on the child's route (shown in the notification and task_output).
 		if (spec.modelRoute && !state.route?.includes(spec.modelRoute)) state.route = state.route ? `${state.route} · ${spec.modelRoute}` : spec.modelRoute;
@@ -2842,7 +2914,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
 	/** null: a reviewer the table routes found no usable model (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
-	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
+	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
 		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
 		if (stage === "verifier" && (typeof item.impl_model !== "string" || !item.impl_model.trim())) return undefined;
@@ -2867,6 +2939,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
 		};
 		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
 		if (!r.ok) return stage === "reviewer" ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
@@ -2915,7 +2988,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return undefined;
 	};
 	/** One spec per child: a panel role yields one spec per panel model. */
-	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean }): ChildSpec[] => {
+	const buildSpecs = (item: Item, ctx: { cwd: string; model?: { provider: string; id: string }; thinkingLevel?: string }, cwd?: string, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): ChildSpec[] => {
 		if (!item.prompt?.trim()) throw new Error("prompt is required");
 		if (Boolean(item.subagent_type) === Boolean(item.category)) throw new Error("Give exactly one of subagent_type or category.");
 		const inherited = { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: ctx.thinkingLevel };
@@ -3162,7 +3235,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Active auto-review loops own both their implementer and paired reviewer sessions.
 		for (const loop of arState.loops.values()) {
 			if (loop.phase === "done") continue;
-			if (loop.implResumeKey === key || loop.revResumeKey === key) {
+			if ([loop.implResumeKey, loop.revResumeKey, loop.peer?.revResumeKey, loop.parkedFixer?.revResumeKey].includes(key)) {
 				throw new Error(`${key} belongs to active auto-review loop ${loop.implId}: use task_send("${loop.implId}", message) instead of resume.`);
 			}
 		}
@@ -4101,6 +4174,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				};
 				checkChild(t, "implementer");
 				if (activeLoop.revId) checkChild(tasks.get(activeLoop.revId), "reviewer");
+				if (activeLoop.peer?.revId) checkChild(tasks.get(activeLoop.peer.revId), "reviewer");
 				candidates.sort((a, b) => a.q.at - b.q.at || (a.q.id < b.q.id ? -1 : a.q.id > b.q.id ? 1 : 0));
 				for (const c of candidates) {
 					const ans = c.worktree ? remapText(params.message, c.worktree) : params.message;

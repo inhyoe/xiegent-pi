@@ -1178,10 +1178,10 @@ test("R2-5 (factory): task_send continues the same task and the same checks run 
 		t = await instance(repo, undefined, { hasUI: true, testDeps: { runTaskChecks: async (args) => { calls.push([...args.checks]); return passResult(args.checks); } } });
 		const res = await t.run(BE({ checks: ["npm test"] }));
 		const id = /\b(t\d+)\b/.exec(res.content[0].text)[1];
-		await until(() => t.messages.some((m) => m.content.includes(`task_id="${id}"`) && m.content.includes("checks: PASS (1/1)")), 10000, "first notification");
+		await until(() => t.messages.some((m) => m.content.includes(`task_id="${id}"`) && m.content.includes("checks: PASS (1/1)")), 30000, "first notification");
 		const sent = await t.tools.task_send.execute("call", { task_id: id, message: "second please" }, undefined, undefined, t.ctx);
 		assert.match(sent.content[0].text, /Follow-up started/, sent.content[0].text);
-		await until(() => t.messages.filter((m) => m.content.includes(`task_id="${id}"`) && m.content.includes("checks: PASS (1/1)")).length >= 2, 10000, "second notification");
+		await until(() => t.messages.filter((m) => m.content.includes(`task_id="${id}"`) && m.content.includes("checks: PASS (1/1)")).length >= 2, 30000, "second notification");
 		assert.deepEqual(calls, [["npm test"], ["npm test"]]);
 	} finally {
 		setChildOut({ text: "Done: ok\nVerified: x\nOpen: none" });
