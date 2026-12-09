@@ -7,7 +7,7 @@ import { registerSearchNudge } from "../extensions/shared/search-nudge.ts";
 import { registerTaskChild } from "../extensions/xiegent-task/child-entry.ts";
 
 const CSEARCH = "mcp__csearch__semantic_search";
-const SEARCH_NUDGE = "[xiegent-search-nudge] 키워드 검색이 두 번 빗나갔다. 찾는 것이 동작·흐름·'어디서 처리하나'라면 mcp__csearch__semantic_search에 자연어로 한 번 물어 줄 번호를 좁혀라.";
+const SEARCH_NUDGE = "[xiegent-search-nudge] Two keyword searches returned nothing. If you are looking for behavior, flow, or where something is handled, query mcp__csearch__semantic_search once in natural language to narrow down line numbers.";
 const NO_MATCH = "No matches found for pattern: foo";
 const NO_FILES = "No files found matching pattern: *.zz";
 

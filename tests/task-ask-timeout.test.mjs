@@ -13,9 +13,9 @@ import { tmpDir, tmpHome } from "./tmp.mjs";
 const blocked = (input, running, label) => {
 	const reason = askTimeoutBlock(input, running);
 	assert.equal(typeof reason, "string", `${label}: expected a block`);
-	assert.match(reason, new RegExp(`실행 중인 작업 ${running}개`), `${label}: names the running count`);
-	assert.match(reason, /timeout\(예: 300000\)/, `${label}: names the replacement call`);
-	assert.match(reason, /기본값으로 진행하라/, `${label}: says what happens when it expires`);
+	assert.match(reason, new RegExp(`${running} task\\(s\\) are running`), `${label}: names the running count`);
+	assert.match(reason, /timeout \(e\.g\. 300000\)/, `${label}: names the replacement call`);
+	assert.match(reason, /Proceed with the default when time expires/, `${label}: says what happens when it expires`);
 };
 const allowed = (input, running, label) => assert.equal(askTimeoutBlock(input, running), undefined, `${label}: expected no block`);
 
@@ -162,8 +162,8 @@ test("through the factory: an invalid timeout is blocked only while the child ru
 	const results = await a.ask({ question: "승인할까요?", timeout: "300000" }); // an absent timeout is now filled, so a non-number is the unbounded call
 	const blockedResult = results.find((r) => r && r.block);
 	assert.ok(blockedResult, "blocked while the child runs");
-	assert.match(blockedResult.reason, /실행 중인 작업 1개/);
-	assert.match(blockedResult.reason, /timeout\(예: 300000\)/);
+	assert.match(blockedResult.reason, /1 task\(s\) are running/);
+	assert.match(blockedResult.reason, /timeout \(e\.g\. 300000\)/);
 	const ok = await a.ask({ question: "승인할까요?", timeout: 300_000 });
 	assert.equal(ok.filter((r) => r && r.block).length, 0, "a bounded timeout passes while the child runs");
 	const none = await a.ask({ question: "승인할까요?", timeout: 0 });
@@ -186,7 +186,7 @@ test("through the factory: a child waiting out its automatic retry blocks an ask
 	const during = await a.ask({ question: "승인할까요?", timeout: "300000" });
 	const blockedDuring = during.find((r) => r && r.block);
 	assert.ok(blockedDuring, "blocked while the only child waits to retry");
-	assert.match(blockedDuring.reason, /실행 중인 작업 1개/);
+	assert.match(blockedDuring.reason, /1 task\(s\) are running/);
 	await until(() => a.sent.length >= 1, 20000);
 	assert.equal(a.sent[0].details.tasks[0].failures, 1, "the retry succeeded after the queued wait");
 	await a.fire("session_shutdown", { reason: "quit" });
@@ -232,7 +232,7 @@ test("through the factory: a cancelled ask_user result gets the note, an answere
 	const result = (details, content) => a.fire("tool_result", { toolName: "ask_user", input: {}, content, details });
 	const cancelled = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the question" }])).find(Boolean);
 	assert.deepEqual(cancelled.content, [{ type: "text", text: "User cancelled the question" }, { type: "text", text: ASK_NO_ANSWER_NOTE }]);
-	assert.match(ASK_NO_ANSWER_NOTE, /^\[xiegent\] 답이 없다.*병합.*결정 요청에 남겨라\.$/);
+	assert.match(ASK_NO_ANSWER_NOTE, /^\[xiegent\] No answer.*merge.*'결정 요청:' in the report\.$/);
 	const bundle = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the questions" }])).find(Boolean);
 	assert.equal(bundle.content.at(-1).text, ASK_NO_ANSWER_NOTE);
 	const odd = (await result({ cancelled: true }, "not an array")).find(Boolean);

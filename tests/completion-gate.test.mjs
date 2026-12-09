@@ -98,7 +98,7 @@ describe("agent_before_settle: rewinds dishonest 완료 reports with the agy tex
 		const report = ["## 상태: 완료", "| 화면 | 실경로 | 캡처 |", "", "> [!NOTE]", "> 새 창에서 직접 확인해 주세요."].join("\n");
 		const expected = completionGateFollowup(checkCompletionReport({ finalText: report, turnTexts: ["고칩니다.", report], didWork: true }).reasons);
 		assert.equal(rewind(gate().fire("agent_before_settle", settle(workTurn(report)))), expected);
-		assert.match(expected, /사용자에게 확인을 넘긴/);
+		assert.match(expected, /handed off to the user to check/);
 	});
 
 	test("mixed Korean and English: an English status with a Korean claim cell and a proxy path", () => {
@@ -580,7 +580,7 @@ describe("the rewind message on screen", () => {
 		assert.equal(typeof render, "function");
 		const content = completionGateFollowup(["no-status", "no-ledger"]);
 		const lines = render({ role: "custom", customType: COMPLETION_GATE_CUSTOM_TYPE, content, display: true }, { expanded: false, outputPad: 0 }, { fg: (_c, text) => text }).render(400);
-		assert.ok(lines[0].startsWith(`${COMPLETION_GATE_MARKER} 방금 최종 보고는`), JSON.stringify(lines[0]));
+		assert.ok(lines[0].startsWith(`${COMPLETION_GATE_MARKER} Your final report`), JSON.stringify(lines[0]));
 		assert.ok(pi.handlers.has("agent_before_settle"));
 
 		const saved = process.env.PI_TASK_DEPTH;

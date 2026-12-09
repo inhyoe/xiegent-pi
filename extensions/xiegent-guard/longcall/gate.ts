@@ -77,9 +77,9 @@ export function nonSpaceLength(text: string): number {
 /** 경고 사유 (태그 + 원인 + 행동 지침). explain-first(30-300초)용. */
 export function buildReason(cause: string): string {
 	return (
-		`${LONGCALL_TAG} 30초를 넘을 수 있는 호출이다(${cause}). ` +
-		`같은 응답에서 이 도구 호출 앞에 무엇을·얼마나·왜 기다리는지 한 줄 써라. ` +
-		`짧게 나눠 부르거나(timeout 30초 이하) 백그라운드 task 로 돌리는 편이 낫다.`
+		`${LONGCALL_TAG} This call may exceed 30s (${cause}). ` +
+		`Write one line before this tool call in the same response stating what you are waiting for, how long, and why. ` +
+		`Prefer splitting it into shorter calls (timeout 30s or less) or running it as a background task.`
 	);
 }
 
@@ -91,9 +91,9 @@ export function buildReason(cause: string): string {
 export function buildBackgroundReason(cause: string, command: string): string {
 	const cmd = typeof command === "string" && command.trim() !== "" ? command.trim() : "<cmd>";
 	return (
-		`${LONGCALL_TAG} 포그라운드 대기 호출이다(${cause}). ` +
-		`bg_run으로 돌려라: \`bg_run({command: ${JSON.stringify(cmd)}, label: "<이름>"})\` — 로그 경로를 바로 돌려주고 끝나면 completion 알림이 온다. ` +
-		`sleep·tail로 폴링하지 마라. 짧게 나눠 부를 때는 timeout 30초 이하로 한다.`
+		`${LONGCALL_TAG} Foreground wait call (${cause}). ` +
+		`Run it with bg_run: \`bg_run({command: ${JSON.stringify(cmd)}, label: "<name>"})\` — it returns the log path immediately and sends a completion notice when done. ` +
+		`Do not poll with sleep or tail. When splitting into shorter calls, keep timeout at 30s or less.`
 	);
 }
 
@@ -337,12 +337,12 @@ export function detectLeadPolling(command: unknown): string | undefined {
 	try {
 		const scan = scanPolling(command, 0);
 		const causes: string[] = [];
-		if (scan.watchPoll) causes.push("gh run watch/gh pr checks --watch·watch 명령 폴링");
-		if (scan.loopSleep) causes.push("while/until 루프 안 sleep");
-		if (scan.forUnbounded) causes.push("for 루프 본문 sleep(반복 횟수를 알 수 없음)");
+		if (scan.watchPoll) causes.push("gh run watch / gh pr checks --watch / watch command polling");
+		if (scan.loopSleep) causes.push("sleep inside while/until loop");
+		if (scan.forUnbounded) causes.push("sleep inside for loop body (unknown iteration count)");
 		const total = scan.sleepSeconds + scan.forSleep;
-		if (total === Infinity) causes.push("sleep 무한대");
-		else if (total >= LEAD_POLL_SLEEP) causes.push(`포그라운드 sleep 합계 ${total}초`);
+		if (total === Infinity) causes.push("infinite sleep");
+		else if (total >= LEAD_POLL_SLEEP) causes.push(`foreground sleep total ${total}s`);
 		return causes.length > 0 ? causes.join(", ") : undefined;
 	} catch {
 		return undefined;
@@ -356,9 +356,9 @@ export function detectLeadPolling(command: unknown): string | undefined {
 export function buildLeadPollingReason(cause: string, command: string): string {
 	const cmd = typeof command === "string" && command.trim() !== "" ? command.trim() : "<cmd>";
 	return (
-		`${LONGCALL_TAG} 리드의 포그라운드 대기다(${cause}). ` +
-		`bg_run으로 띄워라: \`bg_run({command: ${JSON.stringify(cmd)}, label: "<이름>"})\` — 로그 경로를 바로 돌려주고 끝나면 completion 알림이 온다. ` +
-		`sleep·tail로 폴링하지 마라.`
+		`${LONGCALL_TAG} Lead foreground wait (${cause}). ` +
+		`Start it with bg_run: \`bg_run({command: ${JSON.stringify(cmd)}, label: "<name>"})\` — it returns the log path immediately and sends a completion notice when done. ` +
+		`Do not poll with sleep or tail.`
 	);
 }
 
@@ -1159,7 +1159,7 @@ export function commandCauses(command: string): string[] {
 			}
 		}
 		if (infinite) found.push("sleep infinity");
-		else if (any && total > TIMEOUT_LIMIT) found.push("sleep " + total + "초");
+		else if (any && total > TIMEOUT_LIMIT) found.push("sleep " + total + "s");
 	}
 	return found;
 }
@@ -1650,7 +1650,7 @@ export function totalSleepSeconds(command: string): number {
 export function findAlwaysBlockCause(command: unknown, timeout: unknown): string | undefined {
 	try {
 		if (typeof timeout === "number" && Number.isFinite(timeout) && timeout > FOREGROUND_TIMEOUT_LIMIT) {
-			return `timeout ${timeout}초(상한 ${FOREGROUND_TIMEOUT_LIMIT}초, 포그라운드 대기)`;
+			return `timeout ${timeout}s (limit ${FOREGROUND_TIMEOUT_LIMIT}s, foreground wait)`;
 		}
 		if (typeof command !== "string" || command === "") return undefined;
 		const causes: string[] = [];
@@ -1668,7 +1668,7 @@ export function findAlwaysBlockCause(command: unknown, timeout: unknown): string
 			// 방어적으로 fail-open.
 		}
 		if (hasWatchCommand(command)) {
-			if (!causes.includes("watch 명령")) causes.push("watch 명령");
+			if (!causes.includes("watch command")) causes.push("watch command");
 		}
 		let wrapper: number | undefined;
 		try {
@@ -1677,7 +1677,7 @@ export function findAlwaysBlockCause(command: unknown, timeout: unknown): string
 			wrapper = undefined;
 		}
 		if (wrapper !== undefined && wrapper > FOREGROUND_TIMEOUT_LIMIT) {
-			causes.push(`timeout ${wrapper}초 래퍼(상한 ${FOREGROUND_TIMEOUT_LIMIT}초, 포그라운드 대기)`);
+			causes.push(`timeout ${wrapper}s wrapper (limit ${FOREGROUND_TIMEOUT_LIMIT}s, foreground wait)`);
 		}
 		let total = 0;
 		try {
@@ -1685,8 +1685,8 @@ export function findAlwaysBlockCause(command: unknown, timeout: unknown): string
 		} catch {
 			total = 0;
 		}
-		if (total === Infinity) causes.push("sleep 합계 무한대(포그라운드 대기: sleep infinity 또는 무한 루프)");
-		else if (total > SLEEP_ALWAYS_TOTAL) causes.push(`sleep 합계 ${total}초(상한 ${SLEEP_ALWAYS_TOTAL}초, 포그라운드 대기)`);
+		if (total === Infinity) causes.push("infinite sleep total (foreground wait: sleep infinity or infinite loop)");
+		else if (total > SLEEP_ALWAYS_TOTAL) causes.push(`sleep total ${total}s (limit ${SLEEP_ALWAYS_TOTAL}s, foreground wait)`);
 		return causes.length > 0 ? causes.join(", ") : undefined;
 	} catch {
 		return undefined;
@@ -1705,13 +1705,13 @@ export function findAlwaysBlockCause(command: unknown, timeout: unknown): string
 export function findLongcallCause(command: unknown, timeout: unknown): string | undefined {
 	const causes: string[] = [];
 	if (typeof timeout === "number" && Number.isFinite(timeout) && timeout > TIMEOUT_LIMIT) {
-		causes.push(`timeout ${timeout}초(상한 ${TIMEOUT_LIMIT}초)`);
+		causes.push(`timeout ${timeout}s (limit ${TIMEOUT_LIMIT}s)`);
 	}
 	if (typeof command === "string" && command !== "") {
 		try {
 			const wrapper = timeoutWrapperSeconds(command);
 			if (wrapper !== undefined && wrapper > TIMEOUT_LIMIT) {
-				causes.push(`timeout ${wrapper}초 래퍼(상한 ${TIMEOUT_LIMIT}초)`);
+				causes.push(`timeout ${wrapper}s wrapper (limit ${TIMEOUT_LIMIT}s)`);
 			}
 		} catch {
 			// 래퍼 파싱 실패는 무시하고 원문 매칭으로 진행한다.

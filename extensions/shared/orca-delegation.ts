@@ -48,13 +48,13 @@ export interface OrcaDelegation {
 
 /** Tells a refused worker what to do instead (both platforms show this line). */
 const INSTEAD =
-	"더 필요한 일은 `orca orchestration ask`로 코디네이터에게 묻거나, 남은 일을 `worker_done` 보고에 적어라 (`orchestration reply`·`send --type worker_done|status|question`·`worker-read`는 그대로 쓸 수 있다). 보고 본문에 명령 글자를 적을 때는 작은따옴표로 묶거나 `--body-file`로 넘긴다(백틱은 bash에서 실행된다).";
+	"For extra work, ask the coordinator with `orca orchestration ask` or report remaining items in `worker_done` (`orchestration reply`, `send --type worker_done|status|question`, and `worker-read` remain allowed). When mentioning command text in a report body, wrap it in single quotes or pass `--body-file` (backticks execute in bash).";
 
 const REASONS: Readonly<Record<OrcaDelegationKind, string>> = {
-	"worker-start": `[xiegent-orca-worker] Orca 워커는 다른 워커를 시작할 수 없다 (\`orca orchestration worker-start\`는 막혀 있다). ${INSTEAD}`,
-	dispatch: `[xiegent-orca-worker] Orca 워커는 일을 다른 터미널에 넘길 수 없다 (\`orca orchestration dispatch\`는 막혀 있다). ${INSTEAD}`,
-	handoff: `[xiegent-orca-worker] Orca 워커는 일을 넘길 수 없다 (\`orca orchestration send --type handoff|dispatch\`는 막혀 있다). ${INSTEAD}`,
-	unresolved: `[xiegent-orca-worker] 이 명령은 \`orca orchestration\`의 하위 명령이나 \`--type\` 값을 읽을 수 없어(변수·치환·글롭) 시작·넘김이 아니라고 확인하지 못했다. 하위 명령과 --type은 글자 그대로 쓴다. ${INSTEAD}`,
+	"worker-start": `[xiegent-orca-worker] An Orca worker cannot start another worker (\`orca orchestration worker-start\` is blocked). ${INSTEAD}`,
+	dispatch: `[xiegent-orca-worker] An Orca worker cannot dispatch work to another terminal (\`orca orchestration dispatch\` is blocked). ${INSTEAD}`,
+	handoff: `[xiegent-orca-worker] An Orca worker cannot hand off work (\`orca orchestration send --type handoff|dispatch\` is blocked). ${INSTEAD}`,
+	unresolved: `[xiegent-orca-worker] Cannot read the \`orca orchestration\` subcommand or \`--type\` value (variable, substitution, or glob), so it cannot be confirmed safe from starting or handing off work. Write the subcommand and --type literally. ${INSTEAD}`,
 };
 
 /** The refusal text for one finding. */

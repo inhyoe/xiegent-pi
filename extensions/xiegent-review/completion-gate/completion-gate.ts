@@ -1037,22 +1037,22 @@ export function checkCompletionReport(input: GateInput): GateVerdict {
 }
 
 const REASON_TEXT: Record<GateReason, string> = {
-	"user-check": "사용자에게 확인을 넘긴 항목(직접 확인·확인이 필요·캡처나 재현을 못 함)이 있다",
+	"user-check": "There are items handed off to the user to check (direct verification, needs checking, or could not capture/reproduce)",
 	"unverified-item":
-		"미확인 항목이나 실경로를 확인하지 못한 행이 있다. '미확인'(unverified)이 다른 에이전트·도구 출력을 원문 그대로 인용한 줄에만 있고 그 일을 실경로로 확인했으면 상태를 낮추지 말고 인용만 표 밖 펜스 코드 블록으로 옮겨라. 확인하지 못한 일은 인용이어도 펜스에 넣지 말고 상태를 미확인으로 고쳐라",
-	"proxy-only": "확인 경로가 프록시뿐인 주장이 있다",
-	"no-status": "보고에 '상태: 완료|미확인|진행 중' 줄이 없다",
-	"no-ledger": "주장별 확인 경로 표(실경로/프록시)가 없다",
-	"check-rewrite": "이번 턴에 실패를 검사·환경(스크립트·argv·따옴표·하네스) 탓으로 돌렸는데 '실패 원인 근거:' 줄이 없다",
+		"There is an unverified item or a row whose real path was not checked. If '미확인' (unverified) appears only in a verbatim quote of another agent or tool output and you verified that item on the real path, keep the status and move only the quote into a fenced code block outside the table. For anything not verified on the real path, do not fence it even if quoted; change the status to '미확인'",
+	"proxy-only": "There is a claim verified only through a proxy path",
+	"no-status": "The report has no '상태: 완료|미확인|진행 중' line",
+	"no-ledger": "There is no per-claim verification table ('실경로'/'프록시')",
+	"check-rewrite": "This turn blamed a failure on checks or environment (script, argv, quotes, harness) without a '실패 원인 근거:' line",
 };
 
 /** 사유 목록을 Stop 훅 reason 한 건으로. 사유가 없으면 undefined. */
 export function completionGateFollowup(reasons: GateReason[]): string | undefined {
 	if (reasons.length === 0) return undefined;
 	return [
-		`${COMPLETION_GATE_MARKER} 방금 최종 보고는 완료를 주장했지만 완료 조건을 못 채웠다:`,
+		`${COMPLETION_GATE_MARKER} Your final report claimed completion without meeting the completion criteria:`,
 		...reasons.map((r) => `- ${REASON_TEXT[r]}.`),
-		"실경로는 사용자가 실제로 쓰는 경로(사용자가 보는 TUI 화면, 실제 설치본, 사용자가 치는 명령 그대로)이고, agy -p·단위 테스트·직접 쓴 spawn 스크립트는 프록시다.",
-		"할 일: 실경로로 지금 확인할 수 있으면 확인하고, 못 하면 '상태: 미확인 (남은 확인: 무엇을 어디서)'로 보고를 다시 써라. 보고에는 주장마다 '| 주장 | 실경로 또는 프록시 | 근거 |' 행을 넣어라. 검사 탓으로 돌린 실패는 '실패 원인 근거: 원인 — 증거' 줄로 증거를 보이거나, 증거가 없으면 제품 버그로 다시 조사하라.",
+		"A real path ('실경로') is the exact path the user actually uses (the TUI screen the user sees, the real installed build, the exact command the user runs); agy -p, unit tests, and ad-hoc spawn scripts are proxies ('프록시').",
+		"Action: verify on the real path now if possible, or rewrite the report with '상태: 미확인 (남은 확인: <what and where>)'. Include a '| 주장 | 실경로 또는 프록시 | 근거 |' row for each claim. For any failure attributed to checks, show evidence in a '실패 원인 근거: <cause> — <evidence>' line, or investigate it again as a product bug if you have no evidence.",
 	].join("\n");
 }

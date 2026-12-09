@@ -21,7 +21,7 @@ delete process.env.XIEGENT_PARALLEL_GATE;
 const { default: xiegentGate } = await import(pathToFileURL(INDEX_PATH).href);
 
 const CWD = path.resolve("/repo");
-const FORCED_REASON = /force push·amend·브랜치 삭제는 금지: 새 커밋으로 고치세요/;
+const FORCED_REASON = /force push, amend, and branch deletion are blocked: fix with a new commit/;
 const PLAN_REASON = /parallel_plan/;
 
 /** Wires the gate on a fake pi; returns helpers that run its real handlers. */

@@ -46,7 +46,7 @@ type BgWidgetUi = {
 
 const DEFAULT_TIMEOUT_SEC = 1800;
 const MAX_TIMEOUT_SEC = 7200;
-const NO_POLLING = "끝나면 xiegent-bg:completion 알림이 온다. sleep·tail로 폴링하지 말고 다른 일을 하라.";
+const NO_POLLING = "You will get an xiegent-bg:completion notice when it ends. Do not poll with sleep or tail; do other work.";
 
 function logDir(): string {
 	return path.join(os.tmpdir(), "xiegent-bg");
@@ -118,7 +118,7 @@ const STOPPED_LEFTOVER_AGE_MS = 60 * 60 * 1000;
 const STOPPED_MAX_SHOWN = 8;
 const STOPPED_TEXT_MAX = 2000;
 const STOPPED_LABEL_STORE_MAX = 1000;
-const STOPPED_AGENT_TAIL = " 완료 알림은 오지 않는다. 필요하면 로그를 보고 다시 실행한다.";
+const STOPPED_AGENT_TAIL = " No completion notice will arrive. Check the log and re-run if needed.";
 
 const REC_RE = /^(\d{13})-(\d{1,10})-([0-9a-f]{8})\.jsonl$/;
 const TMP_RE = /^\.tmp-(\d{13})-(\d{1,10})-([0-9a-f]{8})\.jsonl$/;
@@ -209,6 +209,14 @@ export function koreanDuration(ms: number): string {
 	if (sec < 60) return `${sec}초`;
 	if (sec < 3600) return `${Math.floor(sec / 60)}분 ${sec % 60}초`;
 	return `${Math.floor(sec / 3600)}시간 ${Math.floor((sec % 3600) / 60)}분`;
+}
+
+/** English duration for the agent-facing stopped notice: 12s, 1m 12s, 2h 5m. */
+function englishDuration(ms: number): string {
+	const sec = Math.max(0, Math.round((Number.isFinite(ms) ? ms : 0) / 1000));
+	if (sec < 60) return `${sec}s`;
+	if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+	return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
 
 /** One stored line -> a record, or undefined for a broken/oversized/ill-typed line (R3 filter, R4). */
@@ -439,21 +447,27 @@ export function recordStoppedJobs(
 function stoppedItem(rec: StoppedRecord, forAgent: boolean): string {
 	const label = cleanStoppedField(rec.label, 120);
 	const log = cleanStoppedField(rec.logPath, 300);
-	const esc = forAgent ? escapeForAgent : (s: string) => s;
-	return `${rec.id} '${esc(label)}' (${koreanDuration(rec.stoppedAt - rec.startedAt)} 실행, 로그: ${esc(log)})`;
+	if (forAgent) {
+		return `${rec.id} '${escapeForAgent(label)}' (ran ${englishDuration(rec.stoppedAt - rec.startedAt)}, log: ${escapeForAgent(log)})`;
+	}
+	return `${rec.id} '${label}' (${koreanDuration(rec.stoppedAt - rec.startedAt)} 실행, 로그: ${log})`;
 }
 
 /** The user warning and the agent line (R2/R7), each at most STOPPED_TEXT_MAX code points. */
 export function buildStoppedNotice(records: StoppedRecord[]): { user: string; agent: string } {
 	const shown = records.slice(0, STOPPED_MAX_SHOWN);
 	const more = records.length > shown.length ? ` 외 ${records.length - shown.length}개` : "";
+	const agentMore = records.length > shown.length ? ` (+${records.length - shown.length} more)` : "";
 	const allReload = records.length > 0 && records.every((r) => r.reason === "reload");
 	const head = allReload
 		? `[xiegent-bg] /reload로 bg 작업 ${records.length}개가 중단됨: `
 		: `[xiegent-bg] 지난 세션이 닫히며 bg 작업 ${records.length}개가 중단됨: `;
+	const agentHead = allReload
+		? `[xiegent-bg] ${records.length} bg job(s) stopped by /reload: `
+		: `[xiegent-bg] ${records.length} bg job(s) stopped when the previous session closed: `;
 	const user = cutCodePoints(head + shown.map((r) => stoppedItem(r, false)).join("; ") + more, STOPPED_TEXT_MAX);
 	const listMax = STOPPED_TEXT_MAX - Array.from(STOPPED_AGENT_TAIL).length;
-	let list = head + shown.map((r) => stoppedItem(r, true)).join("; ") + more;
+	let list = agentHead + shown.map((r) => stoppedItem(r, true)).join("; ") + agentMore;
 	if (Array.from(list).length > listMax) {
 		// Cut, then drop an entity the cut left half-written (`&am`), so no raw `&` fragment remains.
 		list = `${Array.from(list).slice(0, listMax - 1).join("").replace(/&[a-z]*$/, "")}…`;

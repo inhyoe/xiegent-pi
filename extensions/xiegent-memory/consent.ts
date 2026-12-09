@@ -35,7 +35,7 @@ export const TOOL_MARKER_SENTENCE =
 	"A rules line may carry 사용자 지시 or 사용자 결정 only when, without the marker, it is exactly one whole user message of this session that has no question mark; otherwise the marker is rewritten to 에이전트 제안.";
 
 export function consentLine(n: number): string {
-	return `[xiegent-consent] 이번 세션에서 사용자가 말한 근거를 찾지 못해 ${n}개 줄의 '사용자 지시/결정' 표식을 '에이전트 제안'으로 바꿔 저장했다. 사용자가 실제로 한 말이면 사용자에게 한 번 더 말해 달라고 한 뒤 같은 줄을 replace로 고쳐라.`;
+	return `[xiegent-consent] Rewrote the '사용자 지시/결정' marker to '에이전트 제안' on ${n} line(s) because no matching user message was found in this session. If the user actually said it, ask the user to repeat it and update that line with replace.`;
 }
 export function consentNotify(n: number): string {
 	return `memory: 근거 없는 '사용자 지시/결정' 표식 ${n}개를 '에이전트 제안'으로 바꿔 저장했다`;

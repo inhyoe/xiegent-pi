@@ -95,7 +95,7 @@ function checked(ok: boolean, reason: ReasonCode): boolean {
 export const LEAD_FILE_LIMIT = 3;
 
 /** Reason a 4th distinct non-.md file is blocked in light mode (R3). */
-export const LIGHT_LIMIT_REASON = "가벼운 작업 상한(.md 제외 3파일)을 넘었다: parallel_plan을 먼저 부른다";
+export const LIGHT_LIMIT_REASON = "Light-mode limit exceeded (3 non-.md files): call parallel_plan first";
 
 /** Roles that implement (write files) and therefore must be dispatched, not done by the lead. */
 export const IMPLEMENTER_ROLES: PlanRole[] = ["backend", "frontend", "designer", "planner", "devops", "qa"];
@@ -3290,7 +3290,7 @@ function isGitStagingOnly(command: string): boolean {
 }
 
 /** Reason for a force push, amend, or branch deletion, which no plan lifts. */
-export const FORCED_GIT_REASON = "force push·amend·브랜치 삭제는 금지: 새 커밋으로 고치세요";
+export const FORCED_GIT_REASON = "force push, amend, and branch deletion are blocked: fix with a new commit";
 
 /**
  * True when the command runs a `git push` that forces/deletes/mirrors or a
