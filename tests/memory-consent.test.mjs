@@ -304,9 +304,18 @@ test("1-9: widening a marker line re-asks for evidence; the user repeating it re
 	assert.match(r2.content[0].text, SAVED_RE);
 });
 
-test("1-10: a downgrade that crosses the 8000 cap fails as a cap error, nothing written", async () => {
+test("1-10: a downgrade that crosses the 16000-byte cap fails as a cap error, nothing written", async () => {
+	const seed = `${"가".repeat(5322)}a`; // 15,967 UTF-8 bytes
+	{
+		const { home, cwd } = freshStore();
+		await applyBatch(home, [{ scope: "global", target: "rules:all", action: "add", text: seed, cwd }]);
+		const s = session(cwd);
+		await s.input("짧은 규칙");
+		const ok = await s.write(ADD("짧은 규칙 (사용자 지시)"));
+		assert.match(ok.content[0].text, SAVED_RE);
+	}
 	const { home, cwd } = freshStore();
-	await applyBatch(home, [{ scope: "global", target: "rules:all", action: "add", text: "가".repeat(7983), cwd }]);
+	await applyBatch(home, [{ scope: "global", target: "rules:all", action: "add", text: seed, cwd }]);
 	const s = session(cwd);
 	const bytes = fs.readFileSync(path.join(home, "global", "rules.md"));
 	const h0 = head(home);
@@ -322,7 +331,7 @@ test("1-10: a downgrade that crosses the 8000 cap fails as a cap error, nothing 
 	const prevArgv1 = process.argv[1];
 	process.argv[1] = fake;
 	try {
-		await assert.rejects(() => s.write(ADD("짧은 규칙 (사용자 지시)")), /cap 8000/);
+		await assert.rejects(() => s.write(ADD("짧은 규칙 (사용자 지시)")), /16003 bytes \(cap 16000\)/);
 	} finally {
 		process.argv[1] = prevArgv1;
 	}
@@ -1044,7 +1053,7 @@ test("tidy memo: a no-change tidy run (same HEAD back) omits the revert HEAD hin
 			calls,
 			home: "/tmp/tidy-home",
 			mask: (t) => t,
-			readRules: (scope) => (scope === "global" ? "x".repeat(7000) : ""),
+			readRules: (scope) => (scope === "global" ? `## all\n- ${"x".repeat(14000)}` : ""),
 			statNotes: () => [],
 			readNote: () => {
 				throw new Error("no such note");

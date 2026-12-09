@@ -10,7 +10,7 @@
 import * as crypto from "node:crypto";
 import { tokenize } from "./bm25.ts";
 import type { BatchResult, Hashes, NoteStat, Proposal, Scope } from "./store.ts";
-import { parseRules, replaceOnce, serializeRules } from "./store.ts";
+import { NEAR_CAP_BYTES, parseRules, replaceOnce, rulesTextBytes, SCOPE_CAP, serializeRules } from "./store.ts";
 import { buildTidyPrompt } from "./tidy-run.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 
@@ -70,26 +70,27 @@ export function parseRecallLog(text: string): Map<string, { count: number; lastM
 	return out;
 }
 
-export const NEAR_CAP_CHARS = 6400;
+export { NEAR_CAP_BYTES };
+const WEEK_TIDY_RULES_BYTES = Math.floor(SCOPE_CAP / 2);
 const DAY_MS = 86400000;
 const MAX_PROPOSALS = 12;
 
 /**
- * Gate: any scope's rules over 6400 chars, any scope's note count over 30,
+ * Gate: any scope's rules over 12800 bytes, any scope's note count over 30,
  * or 7 days since the last tidy with (total notes over 15 or any scope's
- * rules over 4000) — plus the cooldown between automatic runs.
+ * rules over 8000 bytes) — plus the cooldown between automatic runs.
  */
 export function shouldRunTidy(
-	input: { rulesChars: number[]; noteCounts: number[]; totalNotes: number; lastTidyMs: number | null; nowMs: number },
+	input: { rulesBytes: number[]; noteCounts: number[]; totalNotes: number; lastTidyMs: number | null; nowMs: number },
 	cfg: TidyConfig,
 ): boolean {
 	if (!cfg.enabled) return false;
 	const cooldownOk = input.lastTidyMs === null || input.nowMs - input.lastTidyMs >= cfg.cooldownHours * 3600000;
 	if (!cooldownOk) return false;
-	if (input.rulesChars.some((c) => c > NEAR_CAP_CHARS)) return true;
+	if (input.rulesBytes.some((b) => b > NEAR_CAP_BYTES)) return true;
 	if (input.noteCounts.some((n) => n > 30)) return true;
 	const weekPassed = input.lastTidyMs === null || input.nowMs - input.lastTidyMs >= 7 * DAY_MS;
-	if (weekPassed && (input.totalNotes > 15 || input.rulesChars.some((c) => c > 4000))) return true;
+	if (weekPassed && (input.totalNotes > 15 || input.rulesBytes.some((b) => b > WEEK_TIDY_RULES_BYTES))) return true;
 	return false;
 }
 
@@ -119,7 +120,7 @@ function isArchiveAction(action: Proposal["action"]): boolean {
  * parses and appends items, then re-serializes — which restores a missing
  * frontmatter —; replace splices the raw file text; remove cuts the whole
  * raw lines `old` touches). A replace whose net rule-line delta is
- * negative counts as removal, and the growth check compares raw string
+ * negative counts as removal, and the growth check compares raw UTF-8 byte
  * lengths, so prose the parser would ignore still counts against the file.
  * A simulation failure rejects the whole batch.
  */
@@ -181,7 +182,7 @@ export function validateTidyProposals(
 		const origRaw = before.rulesTextByScope.get(scope);
 		if (origRaw === undefined) continue;
 		if (proposals.some((p) => p.scope === scope && parseRulesTarget(p.target) !== undefined)) {
-			if (cur.length > origRaw.length) {
+			if (Buffer.byteLength(cur, "utf8") > Buffer.byteLength(origRaw, "utf8")) {
 				return { ok: false, error: `tidy: rules for ${scope} would grow; tidy must shrink or hold` };
 			}
 		}
@@ -232,10 +233,10 @@ export interface TidierOpts {
 	now?: () => number;
 }
 
-/** Set when a rules write hit the store's cap: a run started for it aims at NEAR_CAP_CHARS. */
+/** Set when a rules write hit the store's cap: a run started for it aims at NEAR_CAP_BYTES. */
 export interface TidyCapGoal {
 	scope: Scope;
-	chars: number;
+	bytes: number;
 }
 
 export interface Tidier {
@@ -453,12 +454,12 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 		if (!isManual) {
 			let gate: boolean;
 			try {
-				const rulesChars = [deps.readRules("global").length, deps.readRules("project").length];
+				const rulesBytes = [rulesTextBytes(deps.readRules("global")), rulesTextBytes(deps.readRules("project"))];
 				const globalNotes = deps.statNotes("global").length;
 				const projectNotes = deps.statNotes("project").length;
 				gate = shouldRunTidy(
 					{
-						rulesChars,
+						rulesBytes,
 						noteCounts: [globalNotes, projectNotes],
 						totalNotes: globalNotes + projectNotes,
 						lastTidyMs: deps.readLastTidy(),
@@ -525,7 +526,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			const capLine =
 				capGoal === undefined
 					? ""
-					: `\n\nCAP OVERRIDE: the ${capGoal.scope} rules are ${capGoal.chars} characters, over the store limit (the ${capGoal.scope}-rules block above). This run must bring the ${capGoal.scope} rules below ${NEAR_CAP_CHARS} characters in total: merge overlapping ${capGoal.scope} lines, or move their details into a note and leave a short pointer, until the total is under ${NEAR_CAP_CHARS}. Every limit and ban above still applies. Answer with the JSON array now.`;
+					: `\n\nCAP OVERRIDE: the ${capGoal.scope} rules are ${capGoal.bytes} bytes, over the store limit (the ${capGoal.scope}-rules block above). This run must bring the ${capGoal.scope} rules below ${NEAR_CAP_BYTES} bytes in total: merge overlapping ${capGoal.scope} lines, or move their details into a note and leave a short pointer, until the total is under ${NEAR_CAP_BYTES}. Every limit and ban above still applies. Answer with the JSON array now.`;
 			const buildPrompt = (ns: TidyNoteInput[]) =>
 				`${buildTidyPrompt({
 					rules: rules.map((r) => ({ scope: r.scope, text: deps.mask(r.text) })),

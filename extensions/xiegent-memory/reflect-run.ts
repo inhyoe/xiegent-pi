@@ -28,7 +28,7 @@ export function buildReflectionPrompt(input: ReflectionInput): string {
 		? input.nearCap
 				.map(
 					(scope) =>
-						`Near-cap cleanup for ${scope}: the ${scope} rules are over 80% of the 8,000-character cap, so also merge duplicates and remove stale lines there with replace/remove.`,
+						`Near-cap cleanup for ${scope}: the ${scope} rules are over 80% of the 16,000-byte cap, so also merge duplicates and remove stale lines there with replace/remove.`,
 				)
 				.join("\n")
 		: "";

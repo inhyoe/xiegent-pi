@@ -169,14 +169,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect-run.ts",
       "agy": "core/memory/reflect-run.ts",
-      "sha256": "863452b1c14da424a41172589b635069a075aa391957c2716cce8b4ef87fa50a"
+      "sha256": "9e6548c2b43fe63b87062fa4fa3fb1677fed11550d32e9e3b6d2da213dcd3c0d"
     },
     {
       "id": "core-memory-reflect",
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect.ts",
       "agy": "core/memory/reflect.ts",
-      "sha256": "e53d0e055c918411184f4d3281dab0002fba6b2a66fc64c9ef1e8485de9ae2af"
+      "sha256": "bda4b7d4197c9bf18d39679c0e71e7d6fcda3b3dfba6380284c86541c28f40db"
     },
     {
       "id": "core-memory-remote-guard",
@@ -226,14 +226,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/store.ts",
       "agy": "core/memory/store.ts",
-      "sha256": "06256ced82adb076d3fb7879004224e6d20f289b17d29642199ee40b62234c7b"
+      "sha256": "ab87f71fbc04885f063e88a94ba62ccac043ce584ff65eb9f4292ab11c3ebcd5"
     },
     {
       "id": "core-memory-sync-pull",
       "kind": "same",
       "pi": "extensions/xiegent-memory/sync-pull.ts",
       "agy": "core/memory/sync-pull.ts",
-      "sha256": "db7cc4e878e994b536cf5f680025ac86c0397976c3289f3e6704f52701d02683"
+      "sha256": "da2277f0d76eda3dc3097544f53eeb8b6e80791ebbbf1cefb85c975642540332"
     },
     {
       "id": "core-memory-sync-push",
@@ -254,7 +254,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/tidy.ts",
       "agy": "core/memory/tidy.ts",
-      "sha256": "781d20d8c64dbac4bdcbe04a2792c66660fdc4dbfa693a97e84f0a6616e29225"
+      "sha256": "fd545f44b47141ed07129971ef5ed65aaf0012df5be1d3e9030925f65f503326"
     },
     {
       "id": "core-review-completion-gate-completion-gate",

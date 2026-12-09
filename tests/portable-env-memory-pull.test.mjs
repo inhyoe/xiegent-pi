@@ -350,10 +350,10 @@ test("Row 1: merged rules.md exceeding SCOPE_CAP preserves everything without tr
 	const { pcA, pcB } = initRemoteRepo();
 	const cwd = tmpDir("xpull-work-");
 
-	const ruleA = `A-${"a".repeat(4498)}`;
-	const ruleB = `B-${"b".repeat(4498)}`;
-	assert.ok(ruleA.length === 4500 && ruleB.length === 4500);
-	assert.ok(ruleA.length + ruleB.length > SCOPE_CAP);
+	const ruleA = `A-${"a".repeat(8498)}`;
+	const ruleB = `B-${"b".repeat(8498)}`;
+	assert.ok(ruleA.length === 8500 && ruleB.length === 8500);
+	assert.ok(Buffer.byteLength(ruleA, "utf8") + Buffer.byteLength(ruleB, "utf8") > SCOPE_CAP);
 
 	await applyBatch(pcA, [
 		{ scope: "global", target: "rules:all", action: "add", text: ruleA, cwd },
@@ -368,16 +368,16 @@ test("Row 1: merged rules.md exceeding SCOPE_CAP preserves everything without tr
 	assert.equal(first.status, "merged");
 	assert.deepEqual(first.keptCopies, []);
 	assert.equal(typeof first.notice, "string");
-	assert.match(first.notice, /8000/);
+	assert.match(first.notice, /16000/);
 	// The next rules write tidies automatically (#270), so the notice must not ask the user to clean up.
 	// The exact wording the user approved (preview 2026-11-24).
-	assert.equal(first.notice, "xiegent: 기억 규칙이 8000자를 넘었습니다(global) — 줄은 모두 남았고, 다음 규칙 저장 때 자동 정리가 먼저 돕니다");
+	assert.equal(first.notice, "xiegent: 기억 규칙이 16000바이트를 넘었습니다(global) — 줄은 모두 남았고, 다음 규칙 저장 때 자동 정리가 먼저 돕니다");
 	assert.doesNotMatch(first.notice, /clean up/);
 	assert.equal(git(pcB, "status", "--porcelain"), "");
 
 	const mergedDoc = parseRules(readRules(pcB, "global", cwd));
 	assert.deepEqual(mergedDoc.all, [ruleB, ruleA]);
-	assert.equal(mergedDoc.all.join("\n").length, 9001);
+	assert.equal(Buffer.byteLength(mergedDoc.all.join("\n"), "utf8"), 17001);
 
 	// Second call in same session: no repeat notice.
 	const second = await pullMemory(pcB, { sessionKey: "s-overcap", checkRemote: async () => ({ ok: true }) });
@@ -389,8 +389,23 @@ test("Row 1: merged rules.md exceeding SCOPE_CAP preserves everything without tr
 	const onA = await pullMemory(pcA, { sessionKey: "s-overcap-a", checkRemote: async () => ({ ok: true }) });
 	assert.equal(onA.status, "fast-forward");
 	assert.equal(typeof onA.notice, "string");
-	assert.match(onA.notice, /8000/);
+	assert.match(onA.notice, /16000/);
 	assert.deepEqual(parseRules(readRules(pcA, "global", cwd)).all, [ruleB, ruleA]);
+});
+
+test("Row 1 UTF-8 boundary: merged Korean rules under 16,000 chars but over 16,000 UTF-8 bytes emit notice", async () => {
+	const { pcA, pcB } = initRemoteRepo();
+	const cwd = tmpDir("xpull-work-");
+
+	const ruleA = "가".repeat(3000); // 9,000 bytes
+	const ruleB = "나".repeat(3000); // 9,000 bytes
+	await applyBatch(pcA, [{ scope: "global", target: "rules:all", action: "add", text: ruleA, cwd }]);
+	git(pcA, "push", "-q", "origin", "main");
+	await applyBatch(pcB, [{ scope: "global", target: "rules:all", action: "add", text: ruleB, cwd }]);
+
+	const res = await pullMemory(pcB, { sessionKey: "s-overcap-ko", checkRemote: async () => ({ ok: true }) });
+	assert.equal(res.status, "merged");
+	assert.equal(res.notice, "xiegent: 기억 규칙이 16000바이트를 넘었습니다(global) — 줄은 모두 남았고, 다음 규칙 저장 때 자동 정리가 먼저 돕니다");
 });
 
 test("Row 2 & Scenario 2-3: rules.md union-merges while conflicting note keeps remote at path, saves local stage-2 bytes as conflict copy with safeHost, leaves clean worktree, and allows later writes", async () => {

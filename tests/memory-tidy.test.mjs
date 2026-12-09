@@ -32,7 +32,7 @@ const OFF = { ...CFG, enabled: false };
 
 function gateInput(overrides = {}) {
 	return {
-		rulesChars: [100, 100],
+		rulesBytes: [100, 100],
 		noteCounts: [2, 3],
 		totalNotes: 5,
 		lastTidyMs: NOW - 2 * DAY,
@@ -41,10 +41,10 @@ function gateInput(overrides = {}) {
 	};
 }
 
-test("shouldRunTidy: rules over 6400 chars in any scope fire the gate", () => {
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [7000, 100] }), CFG), true);
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [100, 6401] }), CFG), true);
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [6400, 6400] }), CFG), false);
+test("shouldRunTidy: rules over 12800 bytes in any scope fire the gate", () => {
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [14000, 100] }), CFG), true);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [100, 12801] }), CFG), true);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [12800, 12800] }), CFG), false);
 });
 
 test("shouldRunTidy: more than 30 notes in any scope fire the gate", () => {
@@ -55,20 +55,20 @@ test("shouldRunTidy: more than 30 notes in any scope fire the gate", () => {
 test("shouldRunTidy: a week of quiet with enough notes or rules fires the gate", () => {
 	assert.equal(shouldRunTidy(gateInput({ lastTidyMs: null, totalNotes: 16 }), CFG), true);
 	assert.equal(shouldRunTidy(gateInput({ lastTidyMs: NOW - 8 * DAY, totalNotes: 16 }), CFG), true);
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [4001, 0], totalNotes: 5, lastTidyMs: null }), CFG), true);
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [4000, 0], totalNotes: 5, lastTidyMs: null }), CFG), false);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [8001, 0], totalNotes: 5, lastTidyMs: null }), CFG), true);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [8000, 0], totalNotes: 5, lastTidyMs: null }), CFG), false);
 });
 
 test("shouldRunTidy: a fresh week of quiet fires nothing", () => {
-	assert.equal(shouldRunTidy(gateInput({ totalNotes: 100, rulesChars: [5000, 5000] }), CFG), false);
+	assert.equal(shouldRunTidy(gateInput({ totalNotes: 100, rulesBytes: [10000, 10000] }), CFG), false);
 });
 
 test("shouldRunTidy: inside the cooldown even a firing gate stays off", () => {
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [7000, 100], lastTidyMs: NOW - 3600000 }), CFG), false);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [14000, 100], lastTidyMs: NOW - 3600000 }), CFG), false);
 });
 
 test("shouldRunTidy: disabled fires nothing; quiet stays off", () => {
-	assert.equal(shouldRunTidy(gateInput({ rulesChars: [7000, 100], lastTidyMs: null }), OFF), false);
+	assert.equal(shouldRunTidy(gateInput({ rulesBytes: [14000, 100], lastTidyMs: null }), OFF), false);
 	assert.equal(shouldRunTidy(gateInput(), CFG), false);
 });
 
@@ -153,6 +153,26 @@ test("validateTidyProposals: a replace smuggling in non-bullet prose is rejected
 	const v = validateTidyProposals(proposals, { rulesTextByScope: rulesTextByScope(["a"]) }, CFG);
 	assert.equal(v.ok, false);
 	assert.match(v.error, /would grow/);
+});
+
+test("validateTidyProposals: replacing a Korean rule with a more-chars but fewer-UTF8-bytes English rule passes", () => {
+	const ko = "한글 열글자 규칙입니다"; // 12 chars, 32 UTF-8 bytes
+	const en = "short rule of twenty chars"; // 26 chars, 26 UTF-8 bytes
+	assert.ok(en.length > ko.length);
+	assert.ok(Buffer.byteLength(en, "utf8") < Buffer.byteLength(ko, "utf8"));
+	const pass = validateTidyProposals(
+		[{ scope: "global", target: "rules:all", action: "replace", old: `- ${ko}`, text: `- ${en}`, reason: "shorter bytes" }],
+		{ rulesTextByScope: rulesTextByScope([ko]) },
+		CFG,
+	);
+	assert.deepEqual(pass, { ok: true });
+	const grow = validateTidyProposals(
+		[{ scope: "global", target: "rules:all", action: "replace", old: `- ${en}`, text: `- ${ko}`, reason: "more bytes" }],
+		{ rulesTextByScope: rulesTextByScope([en]) },
+		CFG,
+	);
+	assert.equal(grow.ok, false);
+	assert.match(grow.error, /would grow/);
 });
 
 function deferred() {
@@ -244,7 +264,8 @@ function makeTidyFake(overrides = {}) {
 	return fake;
 }
 
-const firingRules = (scope) => (scope === "global" ? "x".repeat(7000) : "");
+const firingRules = (scope) =>
+	scope === "global" ? serializeRules({ description: "", all: ["x".repeat(14000)], coding: [], review: [] }) : "";
 const archiveJson = JSON.stringify([{ scope: "global", target: "notes/x.md", action: "archive", reason: "stale" }]);
 
 test("createTidier: a firing gate runs the model, applies one batch, records lastTidy, and notifies", async () => {

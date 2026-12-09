@@ -24,7 +24,7 @@ description: Forced by xiegent-retro after a user 지적 before any fix; also ru
 - `memory` 도구 `action: search`로 같은 실수를 다룬 노트·rules를 찾고, 필요하면 `read`로 rules를 본다.
 - 있으면 rules에 새 줄을 add하지 않는다. 처방은 그 줄·검사의 replace나 삭제를 먼저 검토하고, 그래도 안 되면 원인 위치 수정이다. 그 줄이 다루는 실수가 이번에 처음 났으면 `처방: 없음(1회, 관찰)`으로 두고 다시 나면 고친다.
 - rules add는 기존 줄이 없고 검사로 만들 수 없는 교훈일 때만 한 줄 쓴다.
-- rules는 범위당 8,000자 상한이 있어 넘으면 저장이 거부된다. replace로 넓힐 때는 같은 줄의 군더더기를 함께 줄인다.
+- rules는 범위당 UTF-8 16,000바이트 상한(한글 약 5,300자)이 있어 넘으면 저장이 거부된다. replace로 넓힐 때는 같은 줄의 군더더기를 함께 줄인다.
 
 ## 저장
 

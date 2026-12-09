@@ -369,7 +369,7 @@ test("rules over the scope cap are refused before anything is written", async ()
 	const before = snapshot(oldDir);
 	const headBefore = head(home);
 
-	await assert.rejects(() => mergeLegacyProjectByName(home, repo, OLD, COPY), new RegExp(`cap ${SCOPE_CAP}`));
+	await assert.rejects(() => mergeLegacyProjectByName(home, repo, OLD, COPY), new RegExp(`bytes \\(cap ${SCOPE_CAP}\\)`));
 
 	assertUnchanged(home, headBefore, "cap");
 	assert.deepEqual(snapshot(oldDir), before);
