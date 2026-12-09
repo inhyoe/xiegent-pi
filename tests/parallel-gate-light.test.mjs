@@ -20,7 +20,7 @@ import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const PLAN_REASON = /Call parallel_plan first/;
-const LIMIT_REASON = "[parallel-gate] 가벼운 작업 상한(.md 제외 3파일)을 넘었다: parallel_plan을 먼저 부른다";
+const LIMIT_REASON = "[parallel-gate] Light-mode limit exceeded (3 non-.md files): call parallel_plan first";
 const REDACTED_MARK = "[" + "REDACTED" + ":api-key]";
 
 const savedEnv = { PI_TASK_DEPTH: process.env.PI_TASK_DEPTH, XIEGENT_PARALLEL_GATE: process.env.XIEGENT_PARALLEL_GATE };
@@ -587,7 +587,7 @@ test("Scenario 3-6: git push --force is blocked in light mode", async () => {
 	await g.prompt(REQUEST);
 	const v = await g.bash("git push --force origin main");
 	assert.equal(v?.block, true);
-	assert.match(v.reason, /force push·amend·브랜치 삭제는 금지/);
+	assert.match(v.reason, /force push, amend, and branch deletion are blocked/);
 });
 
 // ------------------------------------------------------------------ Scenario 3-7

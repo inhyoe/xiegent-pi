@@ -290,12 +290,12 @@ async function writeAfterCapTidy(home: string, req: WriteRequest, tidier: Tidier
 		}
 		if (tidyError !== undefined) throw new Error(`${msg}; ${tidyError}`);
 		const trimmed = after();
-		const stillOver = (m: string) => new Error(`${m}; 자동 정리 뒤에도 ${scope} 규칙이 ${after()}자다`);
+		const stillOver = (m: string) => new Error(`${m}; even after auto-tidy, ${scope} rules are ${after()} characters`);
 		if (trimmed >= capChars) throw stillOver(msg);
 		try {
 			const attempt = await writeOnce(home, req);
 			// M is the size the tidy left before this save, not including the line being saved.
-			return { ...attempt, note: `자동 정리로 ${scope} 규칙을 ${capChars}자 → ${trimmed}자로 줄인 뒤 저장했다.` };
+			return { ...attempt, note: `Auto-tidy trimmed ${scope} rules from ${capChars} to ${trimmed} characters before saving.` };
 		} catch (e2: unknown) {
 			const msg2 = (e2 as Error).message ?? String(e2);
 			if (!CAP_ERROR.test(msg2)) throw e2;
@@ -1173,7 +1173,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			"For notes add, text is a description line followed by the body. Writes are secret-screened and rejected when they look like credentials.",
 			"target worklog (project scope): add appends one entry of finished work under a local-time heading in worklog/<YYYY-MM>.md; read and replace take worklog/<YYYY-MM>.md.",
 			'A worklog entry is four bullet lines in this order: "- 요청: …", "- 한 일: …", "- 결과: …", "- 남은 일: …".',
-			"사용자가 위키에 넣으라고 준 자료는 텍스트로 바꿔 raw/<이름>.md로 추가하고, 32 KB를 넘으면 <이름>-1.md, <이름>-2.md로 나눈다.",
+			"Convert source material the user asks to add to the wiki into text and add it as raw/<name>.md; if it exceeds 32 KB, split it into <name>-1.md, <name>-2.md.",
 		].join("\n"),
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("add"), Type.Literal("replace"), Type.Literal("remove"), Type.Literal("read"), Type.Literal("search")]),
@@ -1268,7 +1268,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					({ res, downgraded } = await writeOnce(home, writeReq));
 				} catch (e: unknown) {
 					if (!CAP_ERROR.test((e as Error).message ?? String(e))) throw e;
-					throw new Error(`${(e as Error).message}; 자동 정리로 고칠 수 없다: memory tidy${tidyConfig.enabled === false ? " is disabled (tidy.enabled false)" : " is off"}`);
+					throw new Error(`${(e as Error).message}; cannot fix with auto-tidy: memory tidy${tidyConfig.enabled === false ? " is disabled (tidy.enabled false)" : " is off"}`);
 				}
 			} else {
 				// Reflection and tidy share the memory repo's hashes: never run a cap tidy under a live Reflection.
@@ -1337,7 +1337,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					/* recording is best-effort */
 				}
 			}
-			pi.sendUserMessage(`다음 내용을 memory 도구로 저장하라. 범위(scope)와 위치(target)는 내용에 맞게 정하라:\n\n${text}`);
+			pi.sendUserMessage(`Save the following with the memory tool. Choose scope and target to fit the content:\n\n${text}`);
 		},
 	});
 

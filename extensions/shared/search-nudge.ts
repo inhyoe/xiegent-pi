@@ -7,7 +7,7 @@ import { isOff } from "./flags.ts";
 
 const CSEARCH = "mcp__csearch__semantic_search";
 export const SEARCH_NUDGE =
-	"[xiegent-search-nudge] 키워드 검색이 두 번 빗나갔다. 찾는 것이 동작·흐름·'어디서 처리하나'라면 mcp__csearch__semantic_search에 자연어로 한 번 물어 줄 번호를 좁혀라.";
+	"[xiegent-search-nudge] Two keyword searches returned nothing. If you are looking for behavior, flow, or where something is handled, query mcp__csearch__semantic_search once in natural language to narrow down line numbers.";
 
 const EMPTY_PREFIX: Record<string, string> = {
 	grep: "No matches found",

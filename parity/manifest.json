@@ -92,7 +92,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/gate/gate.ts",
       "agy": "core/guard/gate/gate.ts",
-      "sha256": "5964f1da1baeb86bb53d0710ff49d4356773f9209667ef67d267eec552597090"
+      "sha256": "1026c14b2f1be488e875e057c2ada229303550153f8d7ca0dc324a2e2511d840"
     },
     {
       "id": "core-guard-guardrails-gate",
@@ -162,7 +162,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/consent.ts",
       "agy": "core/memory/consent.ts",
-      "sha256": "26358a0083ace419e855e45049aced38aefb818620c2547a69ac0b8bb6e64c74"
+      "sha256": "90d43ddccd3ef17b8155a36a2635dde3e08c2744abb5f0103008ce797dff46e2"
     },
     {
       "id": "core-memory-reflect-run",
@@ -261,14 +261,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/completion-gate/completion-gate.ts",
       "agy": "core/review/completion-gate/completion-gate.ts",
-      "sha256": "9e00673ec44e820b74cf8fa792b832717464605bf3b3593a21e0069853335933"
+      "sha256": "7c749fbb485775f587ce46bc2a36d77bf41c9e4bb48f845d829092eabb04279c"
     },
     {
       "id": "core-review-continue-continue",
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "551cb283dbb4540dffc797c0e166397e4d30301607abb3115db34b59e5c87b89"
+      "sha256": "6ca0b045c306050dbdef9da3f0bfb1db110c1192d36dde38ca3686066dfc510e"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -373,7 +373,7 @@
       "kind": "same",
       "pi": "extensions/shared/orca-delegation.ts",
       "agy": "core/shared/orca-delegation.ts",
-      "sha256": "efbd77daf436bc9f9733555ee5a7651fc3b23ee9f85f89c15146e31c8bf066dc"
+      "sha256": "98a8b8def027302dbd06246b3676b74131bfb2167336df71a9a7c0609148606f"
     },
     {
       "id": "core-shared-orca-worker",
@@ -475,7 +475,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "20e6c10e61200f72ad0b1ae9358f7fbe5f979bc5fa72f78c899f7a330d403567"
+      "sha256": "c276e9d2b4ff8b9de58c67f6425e94a52f1e0f75160a743bea596a52111a1971"
     },
     {
       "id": "core-task-web-search",

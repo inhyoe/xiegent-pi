@@ -317,7 +317,7 @@ test("Scenario 3-2: git.com force push is blocked through the real factory", asy
 	await g.prompt(REQUEST);
 	const v = await g.bash("git.com push --force origin main");
 	assert.equal(v?.block, true);
-	assert.match(v.reason, /force push·amend·브랜치 삭제는 금지/);
+	assert.match(v.reason, /force push, amend, and branch deletion are blocked/);
 });
 
 // --- Scenario 3-3 ---

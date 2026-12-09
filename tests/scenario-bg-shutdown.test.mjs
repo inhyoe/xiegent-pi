@@ -37,7 +37,7 @@ import { tmpDir } from "./tmp.mjs";
 
 const RELOAD_HEAD = "[xiegent-bg] /reload로 bg 작업";
 const SHUTDOWN_HEAD = "[xiegent-bg] 지난 세션이 닫히며 bg 작업";
-const AGENT_TAIL = "완료 알림은 오지 않는다";
+const AGENT_TAIL = "No completion notice will arrive";
 const STOPPED_TYPE = "xiegent-bg:stopped-by-shutdown";
 const REC_RE = /^(\d{13})-(\d{1,10})-([0-9a-f]{8})\.jsonl$/;
 const recordFile = () => path.join(os.homedir(), ".xiegent", "bg-stopped-by-shutdown.jsonl");
@@ -478,7 +478,7 @@ test("S9 /reload와 quit 문구가 구분되고, 같은 cwd에 reload·quit 기�
 		assert.ok(warnings1[0].message.startsWith("[xiegent-bg] /reload로 bg 작업 1개가 중단됨: "), warnings1[0].message);
 		const lines1 = stoppedLines(s1);
 		assert.equal(lines1.length, 1);
-		assert.ok(lines1[0].startsWith("[xiegent-bg] /reload로 bg 작업 1개가 중단됨: "), lines1[0]);
+		assert.ok(lines1[0].startsWith("[xiegent-bg] 1 bg job(s) stopped by /reload: "), lines1[0]);
 	} finally {
 		s1.dispose();
 	}
@@ -495,7 +495,7 @@ test("S9 /reload와 quit 문구가 구분되고, 같은 cwd에 reload·quit 기�
 		assert.ok(warnings2[0].message.startsWith("[xiegent-bg] 지난 세션이 닫히며 bg 작업 1개가 중단됨: "), warnings2[0].message);
 		const lines2 = stoppedLines(s2b);
 		assert.equal(lines2.length, 1);
-		assert.ok(lines2[0].startsWith("[xiegent-bg] 지난 세션이 닫히며 bg 작업 1개가 중단됨: "), lines2[0]);
+		assert.ok(lines2[0].startsWith("[xiegent-bg] 1 bg job(s) stopped when the previous session closed: "), lines2[0]);
 	} finally {
 		s2b.dispose();
 	}
@@ -517,7 +517,7 @@ test("S9 /reload와 quit 문구가 구분되고, 같은 cwd에 reload·quit 기�
 		assert.equal(stoppedWarnings(s3, RELOAD_HEAD).length, 0);
 		const lines3 = stoppedLines(s3);
 		assert.equal(lines3.length, 1);
-		assert.ok(lines3[0].startsWith("[xiegent-bg] 지난 세션이 닫히며 bg 작업 2개가 중단됨: "), lines3[0]);
+		assert.ok(lines3[0].startsWith("[xiegent-bg] 2 bg job(s) stopped when the previous session closed: "), lines3[0]);
 	} finally {
 		s3.dispose();
 	}

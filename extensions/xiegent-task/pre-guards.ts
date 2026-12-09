@@ -141,9 +141,9 @@ function briefContentProblems(prompt: string, role: string | undefined): string[
 	const budget = (briefFieldBodies(prompt).get("예산") ?? []).join("\n");
 	const firstMinutes = budget.match(/(\d+(?:\.\d+)?)\s*분/);
 	const over = firstMinutes && Number(firstMinutes[1]) > BRIEF_BUDGET_MAX_MINUTES ? Number(firstMinutes[1]) : undefined;
-	if (over !== undefined) problems.push(`[예산] ${over}분은 상한 ${BRIEF_BUDGET_MAX_MINUTES}분을 넘는다. 하네스 상한 20분의 70%인 14분 이하로 적고 일을 단계별 task로 나눠라`);
-	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("문서 역할 지시문에 재탐색 문구('grep -n으로 새로 확인', '직접 찾아', '다시 찾아')가 있다. [확인된 사실]에 path:line을 적고 그 문구를 지워라");
-	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger는 adb를 못 돌린다. 실기 읽기는 qa task로 나눠라");
+	if (over !== undefined) problems.push(`[예산] ${over} minutes exceeds the limit of ${BRIEF_BUDGET_MAX_MINUTES} minutes. Keep it at 14 minutes or less (70% of the 20-minute harness limit) and split the work into staged tasks`);
+	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("Document role brief contains a re-search phrase ('grep -n으로 새로 확인', '직접 찾아', '다시 찾아'). Put path:line in [확인된 사실] and remove that phrase");
+	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger cannot run adb. Split device reads into a qa task");
 	return problems;
 }
 export function briefMissingFields(prompt: string, fields: string[]): string[] {
@@ -252,7 +252,7 @@ export function skillGuardViolations(toolName: string, filePath: string, opts?: 
 	const base = `${p.slice(0, start + 1)}skills/${m[1]}`;
 	const need = m[2] === "SKILL.md" ? ["research.md", "usage.md"] : m[2] === "usage.md" ? ["research.md"] : ["SKILL.md"];
 	for (const f of need) {
-		if (!exists(`${base}/${f}`)) return `Skill guard: ${base}/${f} 먼저 써라`;
+		if (!exists(`${base}/${f}`)) return `Skill guard: write ${base}/${f} first`;
 	}
 	return undefined;
 }

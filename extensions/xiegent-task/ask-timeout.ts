@@ -18,10 +18,10 @@ export const ASK_TIMEOUT_DEFAULT_MS = 600_000;
 
 /** Appended to an ask_user result that carries no answer (timeout or cancel): do only what can be undone. */
 export const ASK_NO_ANSWER_NOTE =
-	"[xiegent] 답이 없다(시간 초과 또는 취소). 되돌릴 수 있는 일만 추천안으로 진행하고, 배포·공개 전환·삭제·외부 업로드·결제·병합처럼 되돌리기 어려운 일은 하지 말고 보고의 결정 요청에 남겨라.";
+	"[xiegent] No answer (timed out or cancelled). Proceed with the recommended option only for reversible work; do not perform hard-to-reverse actions (deploy, making public, delete, external upload, payment, merge) and leave them under '결정 요청:' in the report.";
 
 /** What the blocked call must do instead, quoted in the block reason. */
-export const ASK_TIMEOUT_HINT = "timeout(예: 300000)과 기본값을 설명에 넣어 다시 호출하라. 시간이 지나면 기본값으로 진행하라.";
+export const ASK_TIMEOUT_HINT = "Call again with timeout (e.g. 300000) and state the default in the description. Proceed with the default when time expires.";
 
 /**
  * The block reason for one ask_user call while `activeCount` child tasks run or wait to retry, or undefined
@@ -34,6 +34,6 @@ export function askTimeoutBlock(input: unknown, activeCount: number): string | u
 	const bounded =
 		typeof timeout === "number" && Number.isFinite(timeout) && timeout >= ASK_TIMEOUT_MIN_MS && timeout <= ASK_TIMEOUT_MAX_MS;
 	if (bounded) return undefined;
-	const shown = timeout === undefined ? "timeout이 없다" : `timeout=${JSON.stringify(timeout)}은(는) 60000~900000ms의 숫자가 아니다`;
-	return `ask_user: ${shown}, 그런데 실행 중인 작업 ${activeCount}개가 있다. 답이 오지 않으면 그 결과들이 처리되지 않은 채 계속 기다린다. ${ASK_TIMEOUT_HINT}`;
+	const shown = timeout === undefined ? "missing timeout" : `timeout=${JSON.stringify(timeout)} is not a number in 60000..900000ms`;
+	return `ask_user: ${shown}, while ${activeCount} task(s) are running. Without an answer, their results wait unhandled. ${ASK_TIMEOUT_HINT}`;
 }

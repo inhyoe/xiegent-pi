@@ -151,9 +151,9 @@ const clearConsent = () => delete globalThis[CONSENT_STATE_KEY];
 test("§7/§14.5: exact strings and byte lengths", () => {
 	assert.equal(
 		consentLine(1),
-		"[xiegent-consent] 이번 세션에서 사용자가 말한 근거를 찾지 못해 1개 줄의 '사용자 지시/결정' 표식을 '에이전트 제안'으로 바꿔 저장했다. 사용자가 실제로 한 말이면 사용자에게 한 번 더 말해 달라고 한 뒤 같은 줄을 replace로 고쳐라.",
+		"[xiegent-consent] Rewrote the '사용자 지시/결정' marker to '에이전트 제안' on 1 line(s) because no matching user message was found in this session. If the user actually said it, ask the user to repeat it and update that line with replace.",
 	);
-	assert.equal(Buffer.byteLength(consentLine(1)), 304);
+	assert.equal(Buffer.byteLength(consentLine(1)), 251);
 	assert.equal(consentNotify(1), "memory: 근거 없는 '사용자 지시/결정' 표식 1개를 '에이전트 제안'으로 바꿔 저장했다");
 	assert.equal(Buffer.byteLength(consentNotify(1)), 110);
 	assert.equal(
@@ -206,7 +206,7 @@ test("1-3: no evidence downgrades with exact bytes, and the write still commits"
 	assert.ok(text.includes("- 커밋 메시지는 한국어로 쓴다 (2026-11-13 에이전트 제안)"));
 	assert.equal(Buffer.byteLength("에이전트 제안"), 19);
 	assert.equal(res.content[0].text, `Saved to global rules:all (commit ${head(home).slice(0, 8)})\n${consentLine(1)}`);
-	assert.equal(Buffer.byteLength(res.content[0].text.split("\n")[1]), 304);
+	assert.equal(Buffer.byteLength(res.content[0].text.split("\n")[1]), 251);
 	assert.notEqual(head(home), before);
 	assert.ok(git(home, "show", "HEAD:global/rules.md").includes("에이전트 제안"));
 });
@@ -381,8 +381,8 @@ test("1-14: /remember records the argument; its extension re-ask does not", asyn
 	const { home, cwd } = freshStore();
 	const s = session(cwd);
 	await s.commands.get("remember").handler("배포는 금요일에 하지 않는다", s.ctx);
-	assert.deepEqual(s.sent, ["다음 내용을 memory 도구로 저장하라. 범위(scope)와 위치(target)는 내용에 맞게 정하라:\n\n배포는 금요일에 하지 않는다"]);
-	await s.input("다음 내용을 memory 도구로 저장하라. 범위(scope)와 위치(target)는 내용에 맞게 정하라:\n\n배포는 금요일에 하지 않는다", "extension");
+	assert.deepEqual(s.sent, ["Save the following with the memory tool. Choose scope and target to fit the content:\n\n배포는 금요일에 하지 않는다"]);
+	await s.input("Save the following with the memory tool. Choose scope and target to fit the content:\n\n배포는 금요일에 하지 않는다", "extension");
 	const entries = consentState().entries;
 	assert.equal(entries.length, 1);
 	assert.equal(entries[0].source, "command");
