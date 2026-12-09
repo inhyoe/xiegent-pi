@@ -525,7 +525,7 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "beb1525a20e39dd4d78c79be7a12052923b556cc4dee1c1015887daff778fe15"
+      "sha256": "84d502f99ea35bb4092f3b863671f412e66894469ca8d88df5a92b2bccd2753d"
     },
     {
       "id": "config-model-prompts",
@@ -659,7 +659,7 @@
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "b4ddcada4d7d881bfc74718cb30826dcbe253275ca4e67ef48a0bf24dbbab993"
+      "sha256": "64884222f09c7d92459471319afb5d974f348af07cfc96a0d0a0b339e5e5b3b2"
     },
     {
       "id": "skill-prototype",

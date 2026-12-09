@@ -9,6 +9,8 @@ description: Fixed per-role brief for every delegation to an agent - task calls 
 
 칸은 자식이 할 절차가 아니라 자식이 알아야 할 정보다. 자식은 이 대화를 모르므로, 칸에 적지 않은 것은 없는 것과 같다.
 
+지시문 자체는 짧게 쓴다. 긴 맥락(로그·사양·이전 보고)은 붙여 넣지 말고 파일에 두고 `mustRead`로 넘긴다.
+
 ## 공통 양식 (debugger, devops, qa)
 
 ```text
