@@ -217,6 +217,7 @@ export function runTidyModel(prompt: string, opts: RunTidyOpts): Promise<string>
 			proc = spawn(inv.command, inv.args, {
 				cwd: opts.cwd ?? process.cwd(),
 				shell: false,
+				windowsHide: true,
 				stdio: ["pipe", "pipe", "pipe"],
 				env: { ...process.env, [TASK_DEPTH_ENV]: "1" },
 			});
