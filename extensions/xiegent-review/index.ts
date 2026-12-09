@@ -9,6 +9,7 @@ import { runGroup } from "../shared/group.ts";
 import redact from "./redact/index.ts";
 import jev from "./jev/index.ts";
 import warden from "./warden/index.ts";
+import lead429 from "./lead-429/index.ts";
 import replycheck from "./replycheck/index.ts";
 import continuation from "./continue/index.ts";
 import completionGate from "./completion-gate/index.ts";
@@ -18,6 +19,7 @@ export default (pi: ExtensionAPI) =>
 		["redact", redact],
 		["jev", jev],
 		["warden", warden],
+		["lead-429", lead429],
 		["replycheck", replycheck],
 		["continue", continuation],
 		["completion-gate", completionGate],

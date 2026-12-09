@@ -6,7 +6,7 @@
  */
 export const FOLLOWUP_CLAIM_KEY = Symbol.for("xiegent.followup.v1");
 
-export type FollowupOwner = "replycheck" | "continue" | "handoff";
+export type FollowupOwner = "replycheck" | "continue" | "handoff" | "lead429";
 
 interface SharedFollowupClaim {
 	key: string;
@@ -36,7 +36,7 @@ export function settleKey(ctx: unknown): string | undefined {
 }
 
 export function claimFollowup(key: unknown, owner: FollowupOwner): boolean {
-	if (owner !== "replycheck" && owner !== "continue" && owner !== "handoff") return false;
+	if (owner !== "replycheck" && owner !== "continue" && owner !== "handoff" && owner !== "lead429") return false;
 	if (typeof key !== "string" || key.length === 0) {
 		return owner === "replycheck";
 	}

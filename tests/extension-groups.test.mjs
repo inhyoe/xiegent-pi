@@ -28,7 +28,7 @@ after(() => {
 });
 
 const GROUPS = {
-	"xiegent-review/index.ts": ["redact/index.ts", "jev/index.ts", "warden/index.ts", "replycheck/index.ts", "continue/index.ts", "completion-gate/index.ts"],
+	"xiegent-review/index.ts": ["redact/index.ts", "jev/index.ts", "warden/index.ts", "lead-429/index.ts", "replycheck/index.ts", "continue/index.ts", "completion-gate/index.ts"],
 	"xiegent-memory/group.ts": ["recall-carry.ts", "index.ts", "retro/index.ts", "skilldraft/index.ts"],
 	"xiegent-ux/index.ts": ["visual/index.ts", "clarify/index.ts", "notify/index.ts", "bg/index.ts", "handoff/index.ts", "git-lifecycle/index.ts", "thinking-pin/index.ts", "colab-status/index.ts", "model-notes/index.ts", "three-tier/index.ts", "agy-spec/index.ts", "portable-env/index.ts", "env-sync/index.ts", "auto-reload/index.ts", "skill-commands/index.ts"],
 	"xiegent-guard/index.ts": ["noninteractive/index.ts", "longcall/index.ts", "gate/index.ts", "reads/index.ts", "design-gate/index.ts", "guardrails/index.ts", "write-guard/index.ts"],
@@ -39,9 +39,10 @@ function fakePi() {
 	const tools = new Map();
 	const commands = new Map();
 	const providers = new Map();
-	const handlers = new Map();
+	const handlers = new Map(), events = [];
 	const api = {
 		on: (event, handler) => {
+			events.push(event);
 			const list = handlers.get(event) ?? [];
 			list.push(handler);
 			handlers.set(event, list);
@@ -56,7 +57,7 @@ function fakePi() {
 		sendMessage: async () => {},
 		sendUserMessage: () => {},
 	};
-	return { api, tools, commands, providers, handlers };
+	return { api, tools, commands, providers, handlers, events };
 }
 
 /** Handler counts per event, the shape the group and its subs must agree on. */
@@ -123,10 +124,38 @@ for (const [groupName, subs] of Object.entries(GROUPS)) {
 		assert.deepEqual(names(together.commands), names(separate.commands));
 		assert.deepEqual(names(together.providers), names(separate.providers));
 		assert.deepEqual(countsByEvent(together.handlers), countsByEvent(separate.handlers));
+		if (groupName === "xiegent-review/index.ts") {
+			assert.notDeepEqual((await load(`${groupDir}/lead-429/index.ts`)).events, (await load(`${groupDir}/replycheck/index.ts`)).events);
+			assert.deepEqual(together.events, separate.events, "review handlers must run in sub registration order");
+		}
 		// A group of 5 subs really did load: an empty registration on both sides would pass the comparisons above.
 		assert.ok(together.tools.size + together.commands.size + together.handlers.size > 0, "the group registered nothing");
 	});
 }
+
+test("a long lead 429 with open todos warns once and claims without a follow-up", async t => {
+	const { registerWakeSource, WAKE_STATE_KEY } = await import("../extensions/shared/wake-state.ts");
+	const { claimFollowup, FOLLOWUP_CLAIM_KEY } = await import("../extensions/shared/followup-claim.ts");
+	for (const key of [WAKE_STATE_KEY, FOLLOWUP_CLAIM_KEY, Symbol.for("xiegent.lead429.v1")]) {
+		const saved = globalThis[key];
+		delete globalThis[key];
+		t.after(() => { if (saved === undefined) delete globalThis[key]; else globalThis[key] = saved; });
+	}
+	registerWakeSource("task", () => 0);
+	registerWakeSource("bg", () => 0);
+	const { api, handlers } = await load("xiegent-review/index.ts");
+	const sent = [], notices = [];
+	api.sendMessage = api.sendUserMessage = (...args) => sent.push(args);
+	const branch = [{ role: "user", content: "시험 작성해줘" }, { role: "toolResult", toolName: "todo", isError: false,
+		details: { action: "update", tasks: [{ id: 1, subject: "시험 작성", status: "pending" }] } },
+		{ role: "assistant", stopReason: "error", errorMessage: "429", retryAfterMs: 86325000, provider: "p", model: "m" }];
+	const ctx = { model: { provider: "p", id: "m" }, ui: { notify: (...args) => notices.push(args) },
+		sessionManager: { getLeafId: () => "429-group", getBranch: () => branch } };
+	for (const handle of handlers.get("agent_settled")) await handle({}, ctx);
+	assert.deepEqual(sent, []);
+	assert.deepEqual(notices.map(([, level]) => level), ["warning"]);
+	assert.equal(claimFollowup("429-group", "continue"), false);
+});
 
 test("runGroup keeps loading after a sub throws, resolves, and reports the failure on session_start", async () => {
 	const { runGroup } = await import(new URL("../extensions/shared/group.ts", import.meta.url).href);
