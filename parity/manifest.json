@@ -289,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/warden/rules.ts",
       "agy": "core/review/warden/rules.ts",
-      "sha256": "b3137dbb87880bdce9608daf13098a672cb9e66fd0a4f88bc467aae194ebfac9"
+      "sha256": "24d70c88af5450b7c2b98c755f884ad338ec2089a13e0d2e48b6d9d2f5ae6d98"
     },
     {
       "id": "core-shared-bash-analyze",
