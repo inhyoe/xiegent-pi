@@ -120,7 +120,7 @@ function isArchiveAction(action: Proposal["action"]): boolean {
  * parses and appends items, then re-serializes — which restores a missing
  * frontmatter —; replace splices the raw file text; remove cuts the whole
  * raw lines `old` touches). A replace whose net rule-line delta is
- * negative counts as removal, and the growth check compares raw string
+ * negative counts as removal, and the growth check compares raw UTF-8 byte
  * lengths, so prose the parser would ignore still counts against the file.
  * A simulation failure rejects the whole batch.
  */

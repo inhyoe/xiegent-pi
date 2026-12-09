@@ -29,6 +29,7 @@ import {
 	recentCommits,
 	reclaimMarkerPath,
 	releaseLock,
+	rulesTextBytes,
 	searchNotes,
 	serializeRules,
 	tryAcquireLockSync,
@@ -384,7 +385,9 @@ test("rules cap counts UTF-8 bytes at exact Korean and ASCII boundaries", async 
 	{
 		const home = freshHome();
 		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "가".repeat(5333), cwd });
-		assert.equal(parseRules(readRules(home, "global", cwd)).all[0].length, 5333);
+		const raw = readRules(home, "global", cwd);
+		assert.equal(parseRules(raw).all[0].length, 5333);
+		assert.equal(rulesTextBytes(raw), 15999);
 	}
 	{
 		const home = freshHome();
@@ -396,7 +399,9 @@ test("rules cap counts UTF-8 bytes at exact Korean and ASCII boundaries", async 
 	{
 		const home = freshHome();
 		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "a".repeat(16000), cwd });
-		assert.equal(parseRules(readRules(home, "global", cwd)).all[0].length, 16000);
+		const raw = readRules(home, "global", cwd);
+		assert.equal(parseRules(raw).all[0].length, 16000);
+		assert.equal(rulesTextBytes(raw), 16000);
 	}
 	{
 		const home = freshHome();

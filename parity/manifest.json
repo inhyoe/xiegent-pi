@@ -254,7 +254,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/tidy.ts",
       "agy": "core/memory/tidy.ts",
-      "sha256": "4eb28254336fb96cb8d0ad70533233bc93dc9940613249b69ebb749e6ecb9362"
+      "sha256": "fd545f44b47141ed07129971ef5ed65aaf0012df5be1d3e9030925f65f503326"
     },
     {
       "id": "core-review-completion-gate-completion-gate",
