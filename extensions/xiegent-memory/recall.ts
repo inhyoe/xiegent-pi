@@ -55,9 +55,16 @@ export interface RecallOptions {
 }
 
 export interface Recaller {
-	/** Query with the user prompt. Resolves when this query's judging ends. Never throws. */
+	/**
+	 * Query with the user prompt. Resolves when this query's judging ends. Never throws.
+	 * Every call starts a new request: a request gets at most one injection (from this prompt query or from a tool call).
+	 */
 	onPrompt(prompt: string): Promise<void>;
-	/** Query with the lead's tool call; only edit, write, and bash count. Resolves when judging ends. Never throws. */
+	/**
+	 * Query with the lead's tool call; only edit, write, and bash count. Resolves when judging ends. Never throws.
+	 * Once this request has injected, tool calls are skipped. A recaller that never received onPrompt (an Orca worker
+	 * only gets tool calls) has no request boundary and is limited by the throttle and the announced set alone.
+	 */
 	onToolCall(toolName: string, input: unknown): Promise<void>;
 	/** Aborts judging in flight; nothing is announced afterwards. */
 	shutdown(): void;
@@ -86,6 +93,11 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 	let failures = 0;
 	const inflight = new Set<AbortController>();
 	const announcedAt: number[] = [];
+	// One injection per user request (2026-12-09: 1,290 injections, 6% opened). A request starts at onPrompt; the cap
+	// applies only once onPrompt has been seen, because an Orca worker gets tool calls alone and has no boundary.
+	let promptSeen = false;
+	let requestInjected = false;
+	const requestCapped = (): boolean => promptSeen && requestInjected;
 
 	function context(): string {
 		const promptPart = lastPrompt ?? "(none)";
@@ -212,6 +224,10 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 			if (budget <= 0) return;
 			const chosen = passing.slice(0, budget);
 			if (chosen.length === 0) return;
+			// Another query of this request (a prompt and a tool call can overlap) injected while this one was judging:
+			// drop this result without announcing, so its notes stay available for the next request.
+			if (requestCapped()) return;
+			requestInjected = true;
 			for (const c of chosen) {
 				announcedAt.push(now);
 				announced.add(c.id);
@@ -242,6 +258,8 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		async onPrompt(prompt: string): Promise<void> {
 			try {
 				if (shut || off) return;
+				promptSeen = true; // an empty prompt is still a new request
+				requestInjected = false;
 				if (typeof prompt !== "string") return;
 				const query = prompt.trim();
 				if (query === "") return;
@@ -262,6 +280,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 				lastToolAt = now;
 				recent.push(`${toolName} ${query}`);
 				if (recent.length > 5) recent = recent.slice(-5);
+				if (requestCapped()) return; // this request already injected; `recent` still feeds the next request's context
 				await runQuery(query, context());
 			} catch {
 				// never throws
