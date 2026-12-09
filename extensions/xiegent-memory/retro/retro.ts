@@ -24,7 +24,7 @@ export const RETRO_LOG = "retro-log.jsonl";
 
 /** Reason returned when a change is blocked while a retro is pending (R3). */
 export const BLOCK_REASON =
-	"[retro-gate] 사용자 지적이 감지됐다. 고치기 전에 회고를 memory 에 notes/retro-*.md 로 저장하라 (문제 / 왜 놓쳤나 / 다음엔 / 원인 위치 / 처방·반증).";
+	"[retro-gate] User criticism detected. Before fixing, save a retro to memory at notes/retro-*.md (problem / why / next / owner / prescription & falsification).";
 
 /** Default 지적 keywords (R1); overridable via ~/.pi/agent/xiegent-retro.json. */
 export const DEFAULT_KEYWORDS = [
@@ -227,7 +227,7 @@ export function checkRelease(input: ReleaseInput): ReleaseCheck {
 }
 
 /** Appended to retroInjection's second line: the 관련 규칙 label links a retro to its rules item for the recurrence ledger. */
-export const RETRO_LINK_HINT = ' rules 줄이 있으면 노트에 줄 하나를 더하라: 관련 규칙: "<그 줄에서 그대로 옮긴 12자 이상>"';
+export const RETRO_LINK_HINT = ' If a rules line exists, add one line to the note: 관련 규칙: "<12+ chars copied verbatim from that line>"';
 
 /**
  * The invisible retro instruction (R2, at most 5 lines): save the retro before
@@ -237,11 +237,11 @@ export const RETRO_LINK_HINT = ' rules 줄이 있으면 노트에 줄 하나를 
 export function retroInjection(): string {
 	return [
 		RETRO_MARKER,
-		"사용자 지적이 감지됐다. 고치기 전에 회고를 memory 도구(action add)로 notes/retro-YYYY-MM-DD-<slug>.md에 저장하라(프로젝트 고유 실수면 scope project, 작업 방식 실수면 global)." +
+		"User criticism detected. Before fixing, save a retro with the memory tool (action add) to notes/retro-YYYY-MM-DD-<slug>.md (scope project for project-specific mistakes, global for workflow mistakes)." +
 			RETRO_LINK_HINT,
-		"저장 전에 memory search·read로 같은 실수를 다루는 rules 줄이나 노트를 먼저 찾아라. 있으면 새 줄을 add하지 말고 그 줄이 작동하지 않은 이유를 적어라.",
-		"회고 5항목: (1) 무엇이 문제였나 (2) 왜 놓쳤나(빠진 단계·검사) (3) 다음엔 무엇을 어떻게 다르게 할지 (4) 원인 위치(실수가 났거나 예방할 수 있었던 곳 하나를 경로로) (5) 처방·반증(처방이 있으면 전제와 그 전제를 깨는 가장 싼 실험, 처음 난 1회성 실수면 관찰도 가능). 형식은 skills/retro/SKILL.md를 따르고, 사용자 답 첫머리에 회고 요약을 써라.",
-		"같은 실수가 두 번째 이상이고 '다음엔'이 기계로 확인할 수 있을 때만(포맷·린트·경로 필터·push 전 확인 등) 메모리 저장에 더해 검사(훅·CI·게이트)로 만들자는 제안을 한 줄로 덧붙이라. 새 검사보다 기존 규칙 수정·삭제를 먼저 검토하라.",
+		"Before saving, use memory search and read to look for a rules line or note covering the same mistake. If one exists, do not add a new line; record why that line did not work.",
+		"5 retro items: (1) Problem: what went wrong (2) Why missed (missing step or check) (3) Next: what to do differently and how (4) Owner: one path where the mistake happened or could have been prevented (5) Prescription & falsification (if prescribed, the assumption and cheapest experiment to break it; observation is allowed for a first-time one-off slip). Follow skills/retro/SKILL.md and write the retro summary at the top of your reply to the user.",
+		"Only when the same mistake has happened twice or more and the 'Next' item can be checked by machine (formatting, lint, path filter, pre-push check, etc.), add a one-line proposal to turn it into a check (hook, CI, gate) in addition to saving to memory. Review editing or removing an existing rule before adding a new check.",
 	].join("\n");
 }
 

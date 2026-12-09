@@ -115,16 +115,17 @@ test("R2: retroInjection is invisible-ready, marked, and at most 5 lines", () =>
 	const text = retroInjection();
 	assert.ok(text.includes("notes/retro-"));
 	assert.ok(text.includes("skills/retro/SKILL.md"));
-	assert.ok(text.includes("검사"));
+	assert.ok(text.includes("check"));
 });
 
 test("R2 backprop: injection keeps the 5-line cap, names 원인 위치, and drops the rules-add instruction", () => {
 	const text = retroInjection();
 	assert.ok(text.split("\n").length <= 5, `got ${text.split("\n").length} lines`);
-	assert.ok(text.includes("원인 위치"));
+	assert.ok(text.includes("Owner"));
 	assert.ok(!text.includes("rules에 한 줄 추가"));
+	assert.ok(!text.includes("add a line to rules"));
 	// The five item names of R1 are all present.
-	for (const item of ["문제", "왜 놓쳤나", "다음엔", "원인 위치", "처방·반증"]) {
+	for (const item of ["Problem", "Why missed", "Next", "Owner", "Prescription & falsification"]) {
 		assert.ok(text.includes(item), item);
 	}
 	// It tells the agent to look for an existing line before adding one.
@@ -137,11 +138,12 @@ test("R2 backprop: injection keeps the 5-line cap, names 원인 위치, and drop
 const PENDING = true;
 
 test("R2 backprop: the block reason names 원인 위치, so a blocked edit asks for it", () => {
-	assert.ok(BLOCK_REASON.includes("원인 위치"));
+	assert.ok(BLOCK_REASON.includes("owner"));
 	assert.ok(!BLOCK_REASON.includes("rules에 한 줄 추가"));
+	assert.ok(!BLOCK_REASON.includes("add a line to rules"));
 	const v = retroToolCall("edit", { path: "a.ts" }, PENDING);
 	assert.equal(v?.block, true);
-	assert.ok(v?.reason.includes("원인 위치"));
+	assert.ok(v?.reason.includes("owner"));
 });
 
 test("R3: edit/write are blocked while pending, free otherwise", () => {
