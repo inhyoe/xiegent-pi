@@ -1,5 +1,6 @@
-// 자격 있는 일반 요청에는 before_agent_start에서 판정 지시를 주입하고,
-// /clarify 명시 호출에는 같은 지시문(command 모드)을 보낸다.
+// 자격 있는 일반 요청에는 before_agent_start에서 판정 지시를 주입하고(판정을 강제하지 않는다:
+// 불명확하면 ask_user로 묻고 명확하면 바로 진행), /clarify 명시 호출에는 판정을 요구하는
+// 지시문(command 모드)을 보낸다.
 // 명확도는 정규식 점수가 아니라 에이전트가 직접 판정한다(스펙킷 방식).
 // 자식 세션(PI_TASK_DEPTH>=1)과 XIEGENT_CLARIFY=off에서는 동작 안 함.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -20,7 +21,6 @@ import {
 	CLARIFY_VERDICT_TOOL,
 	emptyGateState,
 	gateToolCall,
-	markInjected,
 	noteAssistantDelta,
 	noteAssistantMessage,
 	noteAssistantMessageStreaming,
@@ -92,7 +92,7 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 			const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
 			if (syncOrcaWorkerFromPrompt(prompt)) return;
 			if (!isEligiblePrompt(prompt, typeof messageType === "string" ? messageType : undefined)) return;
-			if (gate) markInjected(gate);
+			// 자동 주입은 판정 게이트를 걸지 않는다: /clarify와 마커 경로(wireClarifyGate)만 pending을 켠다.
 			if (!fullSent) {
 				fullSent = true;
 				return {
@@ -137,8 +137,8 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 
 export function clarifyShortInstructions(opts: { verdictTool?: boolean } = {}): string {
 	return opts.verdictTool === true
-		? "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict first and also write it on the first text line (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions."
-		: "First action: write the '명확한가: 예/아니오 - N/10' verdict line on the first text line first (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
+		? "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line and no clarify_verdict call. Other rules match the earlier [xiegent-clarify] instructions."
+		: "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line. Other rules match the earlier [xiegent-clarify] instructions.";
 }
 
 export function clarifyInstructions(
@@ -148,18 +148,19 @@ export function clarifyInstructions(
 	const mode = opts.mode ?? "command";
 	const hasTool = opts.verdictTool ?? false;
 	const factual = mode === "injected";
-	const factualSkip = ` Omit verdict block and ${hasTool ? "submission" : "verdict line"} for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).`;
-	const firstAction =
-		(hasTool
+	// 주입 모드(factual)는 판정을 강제하지 않는다(게이트 없음): 불명확하면 ask_user로 묻고 명확하면 바로 진행한다.
+	const firstAction = factual
+		? `Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line${hasTool ? " and no clarify_verdict call" : ""}.`
+		: hasTool
 			? "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then."
-			: "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.") +
-		(factual ? factualSkip : "");
+			: "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
+	const allClear = factual ? "All Clear: proceed directly, no verdict line." : "All Clear: '명확한가: 예 - 10/10'.";
 	return [
 		firstAction,
 		"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
 		...(factual ? [] : ["Always start reply with verdict block."]),
 		"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
-		"All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.",
+		`${allClear} No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.`,
 		"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
 		"Recount boundaries; proceed if empty (continue if replying to prior answer). After 2 rounds, close remaining boundaries with recommended choices, proceed, and report.",
 		"Means without a goal -> focus-lens.",
@@ -198,7 +199,8 @@ function eventHasMarker(event: unknown): boolean {
 
 /**
  * verdict 게이트 배선. before_agent_start 리셋을 주입 핸들러보다 먼저 등록해
- * 실행마다 pending을 초기화한 뒤 주입 여부가 뒤이어 기록되게 한다.
+ * 실행마다 pending을 초기화한다. pending은 /clarify 예약과 프롬프트의 마커로만 켜지고,
+ * 자동 주입은 켜지 않는다.
  * 핸들러는 절대 던지지 않는다(관찰은 실패 개방, tool_call은 실패 시 허용).
  */
 export function wireClarifyGate(pi: ExtensionAPI, state: ClarifyGateState): void {

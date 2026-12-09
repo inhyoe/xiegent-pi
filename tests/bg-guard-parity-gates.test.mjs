@@ -216,13 +216,13 @@ const WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. " +
 	"대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
 
-/** Wires the clarify gate; the injected work request that leaves a verdict pending is sent before each test body. */
+/** Wires the clarify gate; an explicit (marker) work request that leaves a verdict pending is sent before each test body. The plain auto-injection no longer does. */
 async function wireClarify() {
 	const { pi, handlers } = fakePi();
 	clarifyModule.default(pi);
 	const toolCall = handlers.tool_call?.[0];
 	assert.equal(typeof toolCall, "function", "the clarify gate must wire a tool_call handler");
-	for (const handler of handlers.before_agent_start) await handler({ prompt: WORK_REQUEST, messageType: "user" }, { cwd: CWD });
+	for (const handler of handlers.before_agent_start) await handler({ prompt: `${clarifyModule.CLARIFY_MARKER}\n${WORK_REQUEST}`, messageType: "user" }, { cwd: CWD });
 	let n = 0;
 	return {
 		call: (toolName, input, cwd = CWD) => toolCall({ toolName, input, toolCallId: `c${++n}` }, { cwd }),
