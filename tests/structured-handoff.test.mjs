@@ -237,7 +237,7 @@ test("S1-1 handler returns the structured summary and preserves firstKeptEntryId
 		"첫째 지시다",
 		"둘째 지시다",
 		"열린 일 하나",
-		"완료: 1건",
+		"Completed: 1",
 		"t1",
 		"t1@abcd1234",
 		"미보고 작업",
@@ -270,7 +270,7 @@ test("S1-2 summary shrinks to the byte/code-point caps, files first, markers int
 	assert.ok(summary.endsWith("\n</xiegent-state>"));
 	const fileLines = sectionLines(summary, logic.SECTION_FILES).filter((l) => l.startsWith('- "'));
 	assert.ok(fileLines.length < 25, `files not shrunk: ${fileLines.length}`);
-	assert.ok(summary.includes("- ... 외 "), summary.slice(-400));
+	assert.ok(summary.includes("- ... and "), summary.slice(-400));
 	assert.equal(sectionLines(summary, logic.SECTION_PROMPTS).filter((l) => /^\d+\. /.test(l)).length, 40);
 });
 
@@ -619,14 +619,15 @@ test("S5-2 README lists handoff under xiegent-ux; features.md documents the swit
 test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {
 	const pins = [
 		[logic.STATE_OPEN, 16], [logic.STATE_CLOSE, 17], [logic.HANDOFF_OPEN, 18], [logic.HANDOFF_CLOSE, 19],
-		[logic.STATE_NOTICE, 106], [logic.SECTION_SPECS, 16], [logic.SECTION_PROMPTS, 19],
-		[logic.SECTION_DECISIONS, 30], [logic.SECTION_REPORTS, 23], [logic.SECTION_TODOS, 14],
-		[logic.SECTION_TASKS, 45], [logic.SECTION_BG, 34], [logic.SECTION_FILES, 32],
-		[logic.EMPTY_MARKER, 8], [logic.UNAVAILABLE_MARKER, 15], [logic.EMPTY_TEXT_PLACEHOLDER, 15],
-		[logic.OVERLONG_PLACEHOLDER, 22], [logic.SUMMARY_TRUNCATED_TAIL, 46], [logic.HANDOFF_LEAD, 441],
+		[logic.STATE_NOTICE, 145], [logic.STATE_RECALL, 102], [logic.STATE_INCOMPLETE, 164],
+		[logic.STATE_INCOMPLETE_WARN, 150], [logic.SECTION_SPECS, 14], [logic.SECTION_PROMPTS, 20],
+		[logic.PROMPTS_RULE, 306], [logic.SECTION_DECISIONS, 28], [logic.SECTION_REPORTS, 22],
+		[logic.SECTION_TODOS, 13], [logic.SECTION_TASKS, 43], [logic.SECTION_BG, 27], [logic.SECTION_FILES, 29],
+		[logic.EMPTY_MARKER, 6], [logic.UNAVAILABLE_MARKER, 13], [logic.EMPTY_TEXT_PLACEHOLDER, 7],
+		[logic.OVERLONG_PLACEHOLDER, 22], [logic.SUMMARY_TRUNCATED_TAIL, 49], [logic.HANDOFF_LEAD, 417],
 		[logic.COMPACT_FALLBACK_WARN, 82], [logic.OVERFLOW_FALLBACK_WARN, 152],
-		[logic.CARRY_UNAVAILABLE, 29], [logic.UNKNOWN_SOURCE_PREFIX, 19], [logic.SHRUNK_TAIL, 11],
-		[logic.STATE_INCOMPLETE, 142],
+		[logic.CARRY_UNAVAILABLE, 28], [logic.UNKNOWN_SOURCE_PREFIX, 20], [logic.TELEGRAM_SOURCE_PREFIX, 11],
+		[logic.SHRUNK_TAIL, 14],
 	];
 	for (const [value, bytes] of pins) assert.equal(Buffer.byteLength(value, "utf8"), bytes, value);
 	assert.equal(Buffer.byteLength(logic.formatThresholdWarn(500000, 600000), "utf8"), 187);
@@ -698,7 +699,7 @@ test("S11-3 broken previous details mark the section first line as carry-unavail
 			signal: { aborted: false },
 		}, ctx);
 		const summary = result.compaction.summary;
-		assert.equal(sectionLines(summary, logic.SECTION_PROMPTS)[0], logic.CARRY_UNAVAILABLE, summary);
+		assert.equal(sectionLines(summary, logic.SECTION_PROMPTS)[1], logic.CARRY_UNAVAILABLE, summary);
 		assert.ok(summary.includes("현재 지시"), summary);
 	}
 });
@@ -804,7 +805,7 @@ test("S11-7 carried items are validated one by one; the carried copy wins a dupl
 		signal: { aborted: false },
 	}, ctx);
 	const summary = result.compaction.summary;
-	assert.equal(sectionLines(summary, logic.SECTION_PROMPTS)[0], logic.CARRY_UNAVAILABLE, summary);
+	assert.equal(sectionLines(summary, logic.SECTION_PROMPTS)[1], logic.CARRY_UNAVAILABLE, summary);
 	assert.equal(count(summary, "정상 이월 하나"), 1, summary);
 	assert.equal(count(summary, "정상 이월 둘"), 1, summary);
 	assert.equal(count(summary, "이월본 내용"), 1, summary);
@@ -886,7 +887,7 @@ test("S11-10 the same sentence re-typed after a restart is a third item, not dro
 	assert.ok(second.compaction.details.prompts.every((p) => p.id.startsWith("p:") && p.id.length === 38));
 	assert.deepEqual(
 		sectionLines(second.compaction.summary, logic.SECTION_PROMPTS),
-		['1. "읽기만 허용"', '2. "파일 수정 허용"', '3. "읽기만 허용"'],
+		[logic.PROMPTS_RULE, '1. "읽기만 허용"', '2. "파일 수정 허용"', '3. "읽기만 허용"'],
 		second.compaction.summary,
 	);
 });
@@ -905,4 +906,100 @@ test("S11-3b: the handoff kickoff is never recorded as user evidence by memory c
 	assert.ok(forged.startsWith("<xiegent-handoff>\n"), forged.slice(0, 40));
 	assert.ok(!forged.startsWith("[telegram] "));
 	assert.equal(genuineFromInput("extension", forged), undefined);
+});
+
+const compactEvent = (branchEntries) => ({
+	type: "session_before_compact",
+	preparation: { firstKeptEntryId: "k", tokensBefore: 1 },
+	branchEntries,
+	signal: { aborted: false },
+});
+
+test("S13-1 handler summary: interactive has no prefix, telegram/unknown are marked, rule line follows the heading", async () => {
+	registerIdleSources();
+	const pi = wireFactory();
+	const { ctx } = makeCtx();
+	await fire(pi, "input", { type: "input", text: "직접 친 지시", source: "interactive" }, ctx);
+	const carried = {
+		v: 1,
+		prompts: [
+			{ id: "t1", source: "telegram", text: "텔레그램 지시" },
+			{ id: "u1", source: "unknown", text: "출처 모를 지시" },
+		],
+		decisions: [],
+	};
+	const branch = [compactionEntry(carried), entry(userMsg("직접 친 지시")), entry(asstText("보고"))];
+	const result = await fire(pi, "session_before_compact", compactEvent(branch), ctx);
+	const lines = sectionLines(result.compaction.summary, logic.SECTION_PROMPTS);
+	assert.equal(lines[0], logic.PROMPTS_RULE);
+	const numbered = lines.filter((l) => /^\d+\. /.test(l));
+	assert.equal(numbered.length, 3, result.compaction.summary);
+	assert.ok(numbered.some((l) => /^\d+\. "직접 친 지시"$/.test(l)), numbered.join("\n"));
+	assert.ok(numbered.some((l) => /^\d+\. \(telegram\) "텔레그램 지시"$/.test(l)), numbered.join("\n"));
+	assert.ok(numbered.some((l) => /^\d+\. \(source unverified\) "출처 모를 지시"$/.test(l)), numbered.join("\n"));
+});
+
+test("S13-2 every summary has STATE_RECALL right after STATE_NOTICE (normal, emptyOthers, incomplete)", async () => {
+	const tasks = Array.from({ length: 10 }, (_, i) => ({
+		id: `active-${i}`, status: "running", label: "task ".repeat(16), delivered: false,
+	}));
+	registerIdleSources({ tasks });
+	const pi = wireFactory();
+	const { ctx } = makeCtx();
+	const normal = await fire(pi, "session_before_compact", compactEvent([entry(asstText("보고"))]), ctx);
+	const lines = normal.compaction.summary.split("\n");
+	assert.equal(lines[1], logic.STATE_NOTICE.trimEnd());
+	assert.equal(lines[2], logic.STATE_RECALL.trimEnd());
+	assert.equal(sectionLines(normal.compaction.summary, logic.SECTION_PROMPTS)[0], logic.PROMPTS_RULE);
+	assert.equal(sectionLines(normal.compaction.summary, logic.SECTION_PROMPTS)[1], logic.EMPTY_MARKER);
+	assert.match(sectionLines(normal.compaction.summary, logic.SECTION_TASKS)[0], /^- active-0 \[running\]/);
+
+	// These short prompts expand when quoted. They fit without tasks, but shrinking
+	// their text to 300 code points cannot free any space for the running tasks.
+	const prompts = Array.from({ length: 40 }, (_, i) => ({
+		id: `p${i}`, source: "interactive", text: '"'.repeat(260),
+	}));
+	const carry = compactionEntry({ v: 1, prompts, decisions: [] });
+	const emptied = await fire(pi, "session_before_compact", compactEvent([carry]), ctx);
+	const summary = emptied.compaction.summary;
+	assert.deepEqual(sectionLines(summary, logic.SECTION_TASKS), [logic.EMPTY_MARKER]);
+	assert.deepEqual(summary.split("\n").slice(1, 3), [logic.STATE_NOTICE.trimEnd(), logic.STATE_RECALL.trimEnd()]);
+
+	await fire(pi, "input", { type: "input", text: "a".repeat(2000) + "끝", source: "interactive" }, ctx);
+	const incomplete = await fire(pi, "session_before_compact", compactEvent(baseBranch()), ctx);
+	const inc = incomplete.compaction.summary.split("\n");
+	assert.equal(inc[1], logic.STATE_NOTICE.trimEnd());
+	assert.equal(inc[2], logic.STATE_RECALL.trimEnd());
+	assert.equal(inc[3], logic.STATE_INCOMPLETE.trimEnd());
+});
+
+test("S13-3 buildStructuredSummary: any source other than exactly interactive/telegram is source unverified", () => {
+	const prompts = [
+		{ id: "a", source: "admin", text: "관리자 사칭" },
+		{ id: "b", source: "Interactive", text: "대문자 사칭" },
+		{ id: "c", source: undefined, text: "출처 없음" },
+		{ id: "d", source: "interactive", text: "진짜 직접 지시" },
+	];
+	const built = logic.buildStructuredSummary({ branchEntries: [], prompts, tasks: [], bg: [] });
+	const lines = sectionLines(built.summary, logic.SECTION_PROMPTS).filter((l) => /^\d+\. /.test(l));
+	assert.equal(lines.length, 4, built.summary);
+	for (const l of lines.slice(0, 3)) assert.ok(/^\d+\. \(source unverified\) "/.test(l), l);
+	assert.ok(/^\d+\. "진짜 직접 지시"$/.test(lines[3]), lines[3]);
+});
+
+test("S13-4 code-point boundary: only the two oldest of 80 instructions are shortened", async () => {
+	registerIdleSources();
+	const text = "x ".repeat(394) + "xy";
+	const prompts = Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, source: "interactive", text }));
+	const event = compactEvent([compactionEntry({ v: 1, prompts, decisions: [] })]);
+	const { compaction } = await fire(wireFactory(), "session_before_compact", event, makeCtx().ctx);
+
+	assert.deepEqual(compaction.details.prompts.map(({ id, text }) => [id, text]), prompts.map((p) => [p.id, p.text]));
+	assert.equal(compaction.summary.split("\n")[3], logic.STATE_INCOMPLETE.trimEnd());
+	// Full rendering + incomplete notice - the space saved by two shortened entries.
+	assert.equal(Array.from(compaction.summary).length, 64_588 + 164 - 2 * 479);
+	const lines = sectionLines(compaction.summary, logic.SECTION_PROMPTS);
+	assert.deepEqual(lines, [logic.PROMPTS_RULE, ...prompts.map((_, i) => i < 2
+		? `${i + 1}. "${text.slice(0, 300).trimEnd()}"${logic.SHRUNK_TAIL}`
+		: `${i + 1}. "${text}"`)]);
 });
