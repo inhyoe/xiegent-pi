@@ -542,3 +542,193 @@ test("a bash command is masked whole before its first line is kept: a key split 
 	assert.equal(fake.calls.judge[0].context.includes("QQQQQQQQQQ"), false);
 	assert.match(fake.calls.judge[0].context, /REDACTED/);
 });
+
+// ---- At most one recall injection per user request (2026-12-09). A request starts at onPrompt; a recaller that
+// never received onPrompt (an Orca worker only gets tool calls) keeps the old behavior (10 s throttle + announced).
+
+function makeRequestFake(count = 4, judgeImpl) {
+	const notes = Array.from({ length: count }, (_, i) => note(`n${i + 1}.md`, `D${i + 1}`, `b${i + 1}`));
+	// query -> the one note it ranks: "p1" -> n1, "a.ts" -> n1, ...; the map below is filled per test.
+	const byQuery = {};
+	const fake = makeFake({
+		notes,
+		rank: (_docs, query) => byQuery[query] ?? [],
+		judge: judgeImpl ?? (() => 0.9),
+	});
+	const hit = (query, n) => {
+		byQuery[query] = [{ id: idOf(n), score: 1 }];
+	};
+	return { notes, fake, hit };
+}
+
+test("one request: two qualifying tool calls inject once; the second call is skipped before ranking or judging", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("a.ts", notes[0]);
+	hit("b.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("fix the bug"); // nothing ranks for the prompt: no injection yet
+	assert.equal(fake.calls.notify.length, 0);
+	await r.onToolCall("edit", { path: "a.ts" });
+	assert.deepEqual(fake.calls.notify, [[`recalled memory: D1 (${idOf(notes[0])})`]]);
+	const rankCalls = fake.calls.rank.length;
+	const judgeCalls = fake.calls.judge.length;
+	fake.advance(11_000); // past the 10 s throttle: only the request cap can stop this one
+	await r.onToolCall("edit", { path: "b.ts" });
+	fake.advance(11_000);
+	await r.onToolCall("bash", { command: "npm test" });
+	assert.equal(fake.calls.notify.length, 1, "no second injection in the same request");
+	assert.equal(fake.calls.rank.length, rankCalls, "a capped tool call must not rank");
+	assert.equal(fake.calls.judge.length, judgeCalls, "a capped tool call must not judge");
+});
+
+test("one request: an injection from the prompt query also caps the request's tool calls", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("how to test?", notes[0]);
+	hit("a.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("how to test?");
+	assert.equal(fake.calls.notify.length, 1);
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "a.ts" });
+	assert.equal(fake.calls.notify.length, 1);
+	assert.equal(fake.calls.judge.length, 1);
+});
+
+test("a new prompt starts a new request: injection is possible again, by the prompt or by a tool call", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("req1", notes[0]);
+	hit("a.ts", notes[1]);
+	hit("b.ts", notes[2]);
+	hit("c.ts", notes[3]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("req1"); // request 1: injected by the prompt
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "a.ts" }); // capped
+	assert.equal(fake.calls.notify.length, 1);
+
+	await r.onPrompt("req2 no hit"); // request 2: the prompt finds nothing, so a tool call may inject
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "b.ts" });
+	assert.deepEqual(fake.calls.notify[1], [`recalled memory: D3 (${idOf(notes[2])})`]);
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "c.ts" }); // capped again
+	assert.equal(fake.calls.notify.length, 2);
+
+	hit("req3", notes[3]);
+	await r.onPrompt("req3"); // request 3: the prompt injects
+	assert.deepEqual(fake.calls.notify[2], [`recalled memory: D4 (${idOf(notes[3])})`]);
+});
+
+test("a prompt that is empty or not a string still starts a new request", async () => {
+	for (const emptyPrompt of ["   ", "", undefined]) {
+		const { notes, fake, hit } = makeRequestFake();
+		hit("req1", notes[0]);
+		hit("a.ts", notes[1]);
+		const r = createRecaller(fake.deps, { threshold: 0.5 });
+		await r.onPrompt("req1");
+		fake.advance(11_000);
+		await r.onToolCall("edit", { path: "a.ts" });
+		assert.equal(fake.calls.notify.length, 1, "capped inside request 1");
+		await r.onPrompt(emptyPrompt); // a run with no prompt text is still a new request
+		fake.advance(11_000);
+		await r.onToolCall("edit", { path: "a.ts" });
+		assert.equal(fake.calls.notify.length, 2, `prompt ${JSON.stringify(emptyPrompt)}`);
+	}
+});
+
+test("an announced note is never injected again, and trying it does not use up the request's one injection", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("req1", notes[0]);
+	hit("a.ts", notes[0]); // the same note again
+	hit("b.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("req1"); // request 1 announces n1
+	assert.equal(fake.calls.notify.length, 1);
+
+	await r.onPrompt("req2 no hit"); // request 2
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "a.ts" }); // ranks n1: already announced, so no judge and no injection
+	assert.equal(fake.calls.judge.length, 1);
+	assert.equal(fake.calls.notify.length, 1);
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "b.ts" }); // the request still has its injection: n2 goes out
+	assert.equal(fake.calls.notify.length, 2);
+	assert.deepEqual(fake.calls.notify[1], [`recalled memory: D2 (${idOf(notes[1])})`]);
+	assert.equal(fake.calls.judge.length, 2);
+});
+
+test("a declined or failed judgment does not use up the request's injection", async () => {
+	const answers = [0.1, undefined, 0.9];
+	const { notes, fake, hit } = makeRequestFake(3, () => answers.shift());
+	hit("a.ts", notes[0]);
+	hit("b.ts", notes[1]);
+	hit("c.ts", notes[2]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, maxFailures: 3 });
+	await r.onPrompt("req1");
+	await r.onToolCall("edit", { path: "a.ts" }); // 0.1: declined
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "b.ts" }); // undefined: judge failure
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "c.ts" }); // 0.9: injected
+	assert.equal(fake.calls.notify.length, 1);
+	assert.deepEqual(fake.calls.notify[0], [`recalled memory: D3 (${idOf(notes[2])})`]);
+});
+
+test("a recaller that never received onPrompt keeps the old behavior: every tool call past the throttle may inject", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("a.ts", notes[0]);
+	hit("b.ts", notes[1]);
+	hit("c.ts", notes[2]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	fake.setNow(0);
+	await r.onToolCall("edit", { path: "a.ts" });
+	fake.setNow(5_000);
+	await r.onToolCall("edit", { path: "b.ts" }); // inside the 10 s throttle: ignored, as before
+	assert.equal(fake.calls.notify.length, 1);
+	fake.setNow(11_000);
+	await r.onToolCall("edit", { path: "b.ts" });
+	fake.setNow(22_000);
+	await r.onToolCall("edit", { path: "c.ts" });
+	assert.equal(fake.calls.notify.length, 3, "no per-request cap without a prompt");
+	assert.deepEqual(
+		fake.calls.notify.map((l) => l[0]),
+		notes.slice(0, 3).map((n, i) => `recalled memory: D${i + 1} (${idOf(n)})`),
+	);
+});
+
+test("two queries in flight in one request: only the first to finish injects; the other note stays available for the next request", async () => {
+	const gates = { n1: deferred(), n2: deferred() };
+	const { notes, fake, hit } = makeRequestFake(2, (n) => gates[n.name.replace(".md", "")].promise);
+	hit("req1", notes[0]);
+	hit("a.ts", notes[1]);
+	hit("req2", notes[0]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const p1 = r.onPrompt("req1"); // judging n1
+	await waitFor(() => fake.calls.judge.length >= 1);
+	const p2 = r.onToolCall("edit", { path: "a.ts" }); // nothing injected yet, so it runs and judges n2
+	await waitFor(() => fake.calls.judge.length >= 2);
+	gates.n2.resolve(0.9);
+	await p2;
+	assert.equal(fake.calls.notify.length, 1);
+	assert.deepEqual(fake.calls.notify[0], [`recalled memory: D2 (${idOf(notes[1])})`]);
+	gates.n1.resolve(0.9); // finishes second: the request already injected
+	await p1;
+	assert.equal(fake.calls.notify.length, 1, "the late result of the same request is dropped");
+
+	await r.onPrompt("req2"); // next request: n1 was never announced, so it goes out now
+	assert.equal(fake.calls.notify.length, 2);
+	assert.deepEqual(fake.calls.notify[1], [`recalled memory: D1 (${idOf(notes[0])})`]);
+});
+
+test("capped tool calls still feed the recent-calls context of the next request", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("req1", notes[0]);
+	hit("req2", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("req1"); // injects, so the tool call below is capped
+	fake.advance(11_000);
+	await r.onToolCall("edit", { path: "src/capped.ts" });
+	await r.onPrompt("req2");
+	const lastContext = fake.calls.judge[fake.calls.judge.length - 1].context;
+	assert.equal(lastContext, "user prompt: req2\nrecent calls:\nedit src/capped.ts");
+});
