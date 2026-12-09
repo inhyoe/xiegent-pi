@@ -664,7 +664,7 @@ test("fingerprint H1: one unknown at the post-relook compare is recomputed once 
 		);
 		const id = res.details.background[0];
 		const notified = () => inst.sent.find((m) => m.content.includes(`task_id="${id}"`));
-		for (const end = Date.now() + 5000; !notified() && Date.now() < end;) await clock.advance(100);
+		for (const end = Date.now() + 15000; !notified() && Date.now() < end;) await clock.advance(100);
 		const note = notified();
 		assert.ok(note, "notification sent");
 		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);

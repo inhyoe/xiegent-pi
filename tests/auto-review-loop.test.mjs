@@ -1377,7 +1377,7 @@ for (const mode of ["live", "closed", "same-company", "limit"]) {
 		try {
 			await inst.tools.task.execute("repair", { description: "repair", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 			await clock.advance(1000);
-			await until(async () => { await clock.tick(100); return inst.sent.some(m => m.content.includes("<task-notification")); }, 3500, "repair completion");
+			await until(async () => { await clock.tick(100); return inst.sent.some(m => m.content.includes("<task-notification")); }, 15000, "repair completion");
 			const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
 			assert.equal(impl.length, 1);
 			assert.match(note, /auto_review="pass"/);

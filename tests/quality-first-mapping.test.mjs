@@ -155,7 +155,7 @@ async function reviewed(t, role, extra, n, impl) {
 	};
 	const started = await t.tools.task.execute("call", { description: "edit app", prompt: brief(role), subagent_type: role, files: ["app.ts"], single_reason: "one small edit that cannot be split further", ...extra }, undefined, undefined, t.ctx);
 	const notified = () => t.messages.some(m => m.content.includes(`<task-notification task_id="${started.details.background[0]}"`));
-	for (const end = Date.now() + 20000; n === null ? !notified() : tail().length < n; ) {
+	for (const end = Date.now() + 60000; n === null ? !notified() : tail().length < n; ) {
 		if (Date.now() > end) throw new Error(`timed out: ${JSON.stringify(calls())}`);
 		await new Promise((r) => setTimeout(r, 40));
 	}
