@@ -1,6 +1,6 @@
 ---
 name: "guard-runtime-input-review"
-description: "셸 가드 설계에서 원문과 실행 시 인자의 차이로 생기는 우회를 검토하고 실제 진입점 회귀 시험을 준비한다."
+description: "Review shell guard designs for bypasses between raw input and runtime arguments, and prepare real entry-point regression tests."
 ---
 
 # 셸 가드의 실행 시 입력 검토

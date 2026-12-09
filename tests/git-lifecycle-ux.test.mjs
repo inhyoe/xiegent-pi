@@ -191,7 +191,7 @@ test("R3-2: behind + unpushed worktree sets the badge and injects the hidden blo
 	assert.ok(first.message.content.startsWith("<xiegent-git-drift>"));
 	assert.ok(first.message.content.endsWith("</xiegent-git-drift>"));
 	assert.ok(Buffer.byteLength(first.message.content, "utf8") <= MAX_DRIFT_BLOCK_BYTES);
-	assert.ok(first.message.content.includes("(feat/login): 미푸시 1커밋"), first.message.content);
+	assert.ok(first.message.content.includes("(feat/login): 1 unpushed commit"), first.message.content);
 	assert.equal(await handlers.before_agent_start[0]({ prompt: ELIGIBLE, messageType: "user" }, ctx), undefined, "second eligible turn gets nothing");
 	// A prompt already carrying the block is never injected again.
 	assert.equal(
@@ -557,9 +557,9 @@ test("R3-5: corrupt .git/index surfaces as unknownWt in badge and block while a 
 	assert.equal(status.at(-1)?.[1], "git: 미커밋 wt 1 · 확인실패 wt 1");
 	const injected = await handlers.before_agent_start[0]({ prompt: ELIGIBLE, messageType: "user" }, ctx);
 	const content = injected?.message?.content ?? "";
-	assert.ok(content.includes("확인 실패 워크트리 1개"), content);
-	assert.ok(content.includes("(feat/corrupt): 상태 확인 실패"), content);
-	assert.ok(content.includes("(feat/ok): 미커밋 1건"), content);
+	assert.ok(content.includes("1 check-failed worktree"), content);
+	assert.ok(content.includes("(feat/corrupt): status check failed"), content);
+	assert.ok(content.includes("(feat/ok): 1 uncommitted file"), content);
 	assert.equal(fs.existsSync(wtBroken), true, "a worktree whose status cannot be read is preserved");
 });
 
@@ -609,7 +609,7 @@ test("R3-6 drift ignores every node_modules status entry but still counts real c
 	fs.writeFileSync(path.join(repo.root, "notes.txt"), "real change\n");
 	drift = await detectGitDrift({ cwd: repo.root, exec: fakeExec() });
 	assert.equal(drift.dirtyWt, 1, JSON.stringify(drift));
-	assert.ok(drift.contextBlock?.includes("미커밋 1건"), drift.contextBlock);
+	assert.ok(drift.contextBlock?.includes("1 uncommitted file"), drift.contextBlock);
 
 	fs.unlinkSync(path.join(repo.root, "notes.txt"));
 	fs.mkdirSync(path.join(repo.root, "node_modules_backup"), { recursive: true });
@@ -618,7 +618,7 @@ test("R3-6 drift ignores every node_modules status entry but still counts real c
 	fs.writeFileSync(path.join(repo.root, "src", "node_modules", "x.js"), "x\n");
 	drift = await detectGitDrift({ cwd: repo.root, exec: fakeExec() });
 	assert.equal(drift.dirtyWt, 1, JSON.stringify(drift));
-	assert.ok(drift.contextBlock?.includes("미커밋 2건"), drift.contextBlock);
+	assert.ok(drift.contextBlock?.includes("2 uncommitted files"), drift.contextBlock);
 });
 
 test("R3-3: untrusted branch names (straddling secret, control chars, markup, 40k chars, 25 worktrees) stay inside a sealed 600-byte block", async () => {
@@ -657,7 +657,7 @@ test("R3-3: untrusted branch names (straddling secret, control chars, markup, 40
 	assert.ok(block.endsWith("</xiegent-git-drift>"), block.slice(-80));
 	assert.ok(Buffer.byteLength(block, "utf8") <= MAX_DRIFT_BLOCK_BYTES, `bytes=${Buffer.byteLength(block, "utf8")}`);
 	assert.ok(block.includes("&lt;script&gt;&amp;"), block);
-	assert.ok(block.includes("- 외 "), block);
+	assert.match(block, /^- \d+ more worktrees?$/m, block);
 	assert.equal(block.includes(""), false, "control chars stripped");
 	assert.equal(block.includes("\0"), false, "NUL stripped");
 	assert.equal(block.includes("ghp_"), false, "the secret is redacted on the whole raw string before truncation");
