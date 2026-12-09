@@ -63,7 +63,9 @@ const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object"
 
 export function resolveColabJudgeMode(colabMode?: unknown): ColabJudgeMode {
 	const raw = colabMode !== undefined ? colabMode : process.env.XIEGENT_COLAB_JUDGE_MODE;
-	return raw === "off" || raw === "shadow" || raw === "primary" ? raw : "shadow";
+	// Shadow mode adds one Colab call to every Jev judgment, and only /colab-judge reads its log, so it is opt-in:
+	// an unset or unknown value means "off".
+	return raw === "off" || raw === "shadow" || raw === "primary" ? raw : "off";
 }
 
 export function defaultShadowLogFile(): string {

@@ -24,7 +24,7 @@ import { retroToolCall } from "../extensions/xiegent-memory/retro/retro.ts";
 import {
 	emptyGateState as emptyClarifyGateState,
 	gateToolCall as clarifyGateToolCall,
-	markInjected,
+	beginRun as clarifyBeginRun,
 } from "../extensions/xiegent-ux/clarify/gate.ts";
 
 delete process.env.PI_TASK_DEPTH;
@@ -261,7 +261,7 @@ test("A10-1 a pending retro blocks planner delegation but not debugger or securi
 test("A11-1 the three new roles are blocked before a clarify verdict", () => {
 	const pending = () => {
 		const state = emptyClarifyGateState();
-		markInjected(state);
+		clarifyBeginRun(state, true); // explicit run (marker path): auto-injection no longer sets pending
 		assert.equal(state.verdictPending, true);
 		return state;
 	};

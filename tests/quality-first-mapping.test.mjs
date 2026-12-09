@@ -109,7 +109,7 @@ async function instance({ env = {}, registry = fakeRegistry(), agents = SHIPPED.
 	fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ ...SHIPPED, agents }));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	if (autoReview) {
-		delete process.env.XIEGENT_AUTO_REVIEW;
+		process.env.XIEGENT_AUTO_REVIEW = "on";
 		delete globalThis[Symbol.for("xiegent.auto-review.v1")];
 	}
 	const { default: factory } = await import(`${href}?copy=${++copies}`);

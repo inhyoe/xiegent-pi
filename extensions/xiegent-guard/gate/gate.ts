@@ -3312,6 +3312,63 @@ export function gitForcesOrAmends(command: string, depth = 0): boolean {
 	return false;
 }
 
+/** One `git commit`/`merge`/`cherry-pick` step the end-review gate judges (design §4.3-1). */
+export interface EndReviewGitStep {
+	/** Directories to apply in order from the session cwd: the `cd X` before the step, then each `git -C X`. Relative entries are relative to what came before. */
+	dirs: string[];
+	/** True when a directory could not be read from the text (variable, substitution, bare `cd`): the target repository is unknown. */
+	unknown: boolean;
+}
+
+/** Subcommand flags that only stop or skip an operation in progress and create no commit. */
+const END_REVIEW_EXEMPT_FLAGS = new Set(["--abort", "--quit", "--skip"]);
+
+/**
+ * Every `git commit`, `git merge` and `git cherry-pick` step of a bash command (also inside substitutions),
+ * found with the gate's shell split, so text inside quotes (`echo 'git commit'`) is not a step.
+ * `merge`/`cherry-pick` with only `--abort`/`--quit`/`--skip` are left out. Each step carries its target
+ * directories (`cd X &&` before it, `git -C X`) for the caller to resolve to a repository.
+ */
+export function endReviewGitSteps(command: string, depth = 0): EndReviewGitStep[] {
+	const steps: EndReviewGitStep[] = [];
+	if (depth > 8) return steps;
+	let cd: string | undefined;
+	let cdUnknown = false;
+	for (const seg of parseBash(command)) {
+		const at = commandIndex(seg.words);
+		if (at < seg.words.length) {
+			const head = baseName(seg.words[at].text);
+			if (head === "cd") {
+				const arg = seg.words[at + 1];
+				if (arg && !arg.uncertain && arg.text !== "-" && !arg.text.startsWith("-") && seg.substitutions.length === 0) {
+					cd = arg.text;
+					cdUnknown = false;
+				} else {
+					cd = undefined;
+					cdUnknown = true;
+				}
+			} else if (head === "git") {
+				const words = seg.words.slice(at + 1);
+				const inv = parseGitInvocation(words.map((w) => w.text));
+				const sub = inv.subcommand;
+				const exempt = inv.rest.length > 0 && inv.rest.every((a) => END_REVIEW_EXEMPT_FLAGS.has(a));
+				if (sub === "commit" || ((sub === "merge" || sub === "cherry-pick") && !exempt)) {
+					const dirs = cd === undefined ? [] : [cd];
+					const unknown = cdUnknown || words.slice(0, inv.globals.length).some((w) => w.uncertain);
+					for (let i = 0; i + 1 < inv.globals.length; i++) {
+						if (inv.globals[i] !== "-C") continue;
+						dirs.push(inv.globals[i + 1]);
+						i += 1;
+					}
+					steps.push({ dirs, unknown });
+				}
+			}
+		}
+		for (const sub of seg.substitutions) steps.push(...endReviewGitSteps(sub, depth + 1));
+	}
+	return steps;
+}
+
 /** Strips a leading "@" used by some tools to mark paths. */
 function stripAt(p: string): string {
 	const s = p.trim();

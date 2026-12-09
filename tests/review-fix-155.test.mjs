@@ -150,7 +150,7 @@ async function makeExt({ providers = ["anthropic", "openai", "commandcode"], ses
 	process.env.XG_RF_AGY_LOG = agyLog;
 	process.env.XG_RF_PLAN = planFile;
 	if (sessionId) process.env.XIEGENT_TASK_RESUME = "on";
-	if (autoReview) delete process.env.XIEGENT_AUTO_REVIEW;
+	if (autoReview) process.env.XIEGENT_AUTO_REVIEW = "on";
 	delete globalThis[Symbol.for("xiegent.auto-review.v1")];
 	process.argv[1] = fakePi;
 

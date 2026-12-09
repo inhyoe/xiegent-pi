@@ -23,6 +23,7 @@ A report finishing a task includes a status line and a verification table.
 
 - Write one row per user-visible claim. Put only `실경로` or `프록시` in the `확인 경로` column.
 - Put supporting evidence (such as passing tests) for a claim verified via `실경로` in that row's `근거` column.
+- A feature that calls an external model or CLI is complete only with one real-path row: the command a user would run, run once against the real model or CLI, with its result. Fake binaries and unit tests are `프록시`.
 - Write `상태: 완료` when every row is `실경로`.
 - If even one row is `프록시`, anything remains for the user to check directly, or you could not capture or reproduce the screen, write `상태: 미확인 (남은 확인: <what and where>)`.
 - Observe what is on screen yourself before handing it off to the user: compare every remaining item against screenshots the user sent, and for a TUI running in an Orca window read the screen with `orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen`. If you still cannot observe it, write `못 함: <reason and command tried>`.

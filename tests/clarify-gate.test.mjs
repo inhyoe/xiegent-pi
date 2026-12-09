@@ -1,6 +1,7 @@
 // Tests for the clarify verdict gate (private design notes, R1~R5):
-// a run that got the clarify injection stays verdict-pending until the assistant
-// text shows a verdict line (`명확한가:` + 예/아니오), and while pending the
+// an explicit run (/clarify or a prompt carrying the marker) stays verdict-pending until the
+// assistant text shows a verdict line (`명확한가:` + 예/아니오); the plain auto-injection
+// does not make a run pending (2026-12-09). While pending the
 // mutating tools (edit/write/mutating bash/implementer task/parallel_plan/ask_user)
 // are blocked. Pure logic comes from extensions/xiegent-ux/clarify/gate.ts (no pi
 // imports); wiring comes from the default export of index.ts. clarifyExtension
@@ -26,7 +27,6 @@ const {
 	emptyGateState,
 	armForCommandRun,
 	beginRun,
-	markInjected,
 	noteAssistantText,
 	hasStreamingVerdictLine,
 	noteAssistantTextStreaming,
@@ -53,6 +53,9 @@ const SED_WRITE_SENTENCE =
 const WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. " +
 	"대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
+// The explicit path (a prompt carrying the marker, as /clarify sends): the only way a run becomes verdict-pending.
+// The plain WORK_REQUEST above only gets the hidden injection, which no longer arms the gate.
+const MARKED_REQUEST = `${indexModule.CLARIFY_MARKER}\n${WORK_REQUEST}`;
 
 test("B1-1: verdictIssue accepts scored verdict lines that match the verdict", () => {
 	assert.equal(typeof verdictIssue, "function", "verdictIssue must be exported");
@@ -177,30 +180,33 @@ test("R2: the bare word without 예/아니오 does not match", () => {
 	assert.equal(hasVerdictLine(42), false, "non-strings must not match");
 });
 
-test("R1/R4: only injected (or command-mode) runs become verdict-pending", () => {
-	// Fresh runs start clear: a short answer with no injection changes nothing.
+test("R1/R4: only command-mode and marker runs become verdict-pending (auto-injection does not)", () => {
+	// Fresh runs start clear: a plain run, injected or not, changes nothing. The
+	// auto-injection handler no longer marks the gate (2026-12-09), so a run that
+	// received the injection is the same as `idle` here.
 	const idle = emptyGateState();
 	beginRun(idle, false);
-	assert.equal(idle.verdictPending, false, "a non-injected run must not be pending");
+	assert.equal(idle.verdictPending, false, "a plain (auto-injected or not) run must not be pending");
 	assert.equal(noteAssistantText(idle, "그냥 답이다"), false, "no verdict, nothing cleared");
 	assert.equal(idle.verdictPending, false);
+	assert.equal(typeof gate.markInjected, "undefined", "nothing may force pending for an injected run any more");
 
-	// An injected run becomes pending.
-	const injected = emptyGateState();
-	beginRun(injected, false);
-	markInjected(injected);
-	assert.equal(injected.verdictPending, true, "an injected run must be pending");
+	// A marker run (the /clarify echo) becomes pending.
+	const marked = emptyGateState();
+	beginRun(marked, true);
+	assert.equal(marked.verdictPending, true, "a marker run must be pending");
 
 	// A verdict line clears it; anything else does not.
-	assert.equal(noteAssistantText(injected, "명확한가 라는 단어는 있지만 판정이 없다"), false);
-	assert.equal(injected.verdictPending, true, "the bare word must not clear");
-	assert.equal(noteAssistantText(injected, "명확한가: 예 - 10/10\n바로 진행한다"), true);
-	assert.equal(injected.verdictPending, false, "the verdict line must clear");
+	assert.equal(noteAssistantText(marked, "명확한가 라는 단어는 있지만 판정이 없다"), false);
+	assert.equal(marked.verdictPending, true, "the bare word must not clear");
+	assert.equal(noteAssistantText(marked, "명확한가: 예 - 10/10\n바로 진행한다"), true);
+	assert.equal(marked.verdictPending, false, "the verdict line must clear");
 
-	// Conservative default: the next injected run needs its own verdict line.
-	beginRun(injected, false);
-	markInjected(injected);
-	assert.equal(injected.verdictPending, true, "every injected run needs a verdict line");
+	// Conservative default: the next explicit run needs its own verdict line, and a plain run after it starts clear.
+	beginRun(marked, true);
+	assert.equal(marked.verdictPending, true, "every explicit run needs a verdict line");
+	beginRun(marked, false);
+	assert.equal(marked.verdictPending, false, "a plain run after an unanswered explicit run starts clear");
 
 	// Command-mode runs are pending too, and the arming is consumed at run start.
 	const cmd = emptyGateState();
@@ -216,11 +222,10 @@ test("R1/R4: only injected (or command-mode) runs become verdict-pending", () =>
 	assert.equal(echoed.verdictPending, true);
 });
 
-/** Pending state with no verdict yet. */
+/** Pending state with no verdict yet (an explicit run: the marker path). */
 function pendingState() {
 	const s = emptyGateState();
-	beginRun(s, false);
-	markInjected(s);
+	beginRun(s, true);
 	return s;
 }
 
@@ -471,7 +476,63 @@ test("R5: child sessions wire nothing", () => {
 	assert.deepEqual(Object.keys(handlers), [], "a child must register no handlers");
 });
 
-test("wiring: an injected run blocks edit until the verdict line streams in", async () => {
+test("wiring: an auto-injected run is not verdict-pending (edit, write, bash, task, parallel_plan, ask_user pass without a verdict)", async () => {
+	const { handlers } = wireDefault({});
+	assert.ok(commands_ok(handlers), `gate handlers must be wired: ${Object.keys(handlers)}`);
+	const before = handlers.before_agent_start;
+	assert.equal(before.length, 2, "reset handler (first) plus injection handler");
+	const toolCall = handlers.tool_call[0];
+
+	// A plain work request: the injection handler returns the hidden instruction message...
+	const out = [];
+	for (const h of before) out.push(await h({ prompt: WORK_REQUEST, messageType: "user" }));
+	const injection = out.find((r) => r?.message?.customType === "xiegent-clarify");
+	assert.ok(injection, "the plain work request must still get the clarify injection");
+	// ...but it no longer arms the gate: nothing is blocked before any verdict.
+	for (const [toolName, input] of [
+		["edit", {}],
+		["write", {}],
+		["bash", { command: "rm -rf build" }],
+		["task", { subagent_type: "backend" }],
+		["task", { tasks: [{ subagent_type: "frontend" }, { subagent_type: "qa" }] }],
+		["parallel_plan", {}],
+		["ask_user", {}],
+	]) {
+		assert.equal(toolCall({ toolName, input }), undefined, `${toolName} must not be blocked after an auto-injection`);
+	}
+	// The second turn gets the short block; it does not arm the gate either.
+	const second = [];
+	for (const h of before) second.push(await h({ prompt: WORK_REQUEST, messageType: "user" }));
+	const shortBlock = second.find((r) => r?.message?.customType === "xiegent-clarify");
+	assert.ok(
+		String(shortBlock?.message?.content).includes("Other rules match the earlier [xiegent-clarify] instructions"),
+		"the second turn must carry the short block",
+	);
+	assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "the short-block turn must not block either");
+});
+
+test("wiring NEGATIVE: an unanswered /clarify run blocks until a verdict, and the next plain request starts clear", async () => {
+	const { handlers, commands, sent } = wireDefault({});
+	const toolCall = handlers.tool_call[0];
+	await commands.clarify.handler("아이콘 파란색으로", { cwd: process.cwd(), ui: { notify: () => {} } });
+	assert.equal(sent.length, 1, "/clarify must delegate exactly once");
+	for (const h of handlers.before_agent_start) await h({ prompt: sent[0], messageType: "user" });
+	for (const [toolName, input] of [
+		["edit", {}],
+		["write", {}],
+		["bash", { command: "rm -rf build" }],
+		["task", { subagent_type: "backend" }],
+		["parallel_plan", {}],
+		["ask_user", {}],
+	]) {
+		assert.equal(toolCall({ toolName, input })?.block, true, `${toolName} must be blocked after /clarify before a verdict`);
+	}
+	// A normal request typed afterwards is judged on its own: the earlier pending does not leak into it.
+	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "a later plain request must start clear");
+});
+
+test("wiring NEGATIVE: the marker path blocks edit until the verdict line streams in", async () => {
 	const { handlers } = wireDefault({});
 	assert.ok(commands_ok(handlers), `gate handlers must be wired: ${Object.keys(handlers)}`);
 	const before = handlers.before_agent_start;
@@ -479,8 +540,10 @@ test("wiring: an injected run blocks edit until the verdict line streams in", as
 	const toolCall = handlers.tool_call[0];
 	const emit = (name, i, event) => handlers[name][i](event, { cwd: process.cwd() });
 
-	// Injected run: the reset handler runs first, then the injection marks pending.
-	for (const [i, h] of before.entries()) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	// Marker run: the reset handler arms the gate, and the injection handler skips the already-marked prompt.
+	const out = [];
+	for (const h of before) out.push(await h({ prompt: MARKED_REQUEST, messageType: "user" }));
+	assert.deepEqual(out.filter(Boolean), [], "a marked prompt gets no second injection");
 	assert.ok(emit("tool_call", 0, { toolName: "read", input: {} }) === undefined, "read stays allowed");
 	const blocked = toolCall({ toolName: "edit", input: {} });
 	assert.ok(blocked?.block === true, "edit must be blocked before the verdict");
@@ -500,7 +563,7 @@ test("wiring: an injected run blocks edit until the verdict line streams in", as
 
 test("wiring: message_end also clears pending (non-streaming providers)", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(toolCall({ toolName: "write", input: {} })?.block === true, "write must be blocked first");
 	await handlers.message_end[0]({ message: assistantMessage("앞에 다른 말. 명확한가：예 - 10/10") });
@@ -509,7 +572,7 @@ test("wiring: message_end also clears pending (non-streaming providers)", async 
 
 test("wiring: user and tool-result messages never clear pending", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	await handlers.message_end[0]({ message: { role: "user", content: "명확한가: 예 - 10/10" } });
 	assert.ok(
@@ -541,7 +604,7 @@ test("wiring: /clarify command mode is gated too", async () => {
 
 test("wiring: bold verdict text clears pending via message_update", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(toolCall({ toolName: "edit", input: {} })?.block === true, "edit must be blocked first");
 	await handlers.message_update[0]({
@@ -553,7 +616,7 @@ test("wiring: bold verdict text clears pending via message_update", async () => 
 
 test("wiring: split text_delta chunks clear pending without a cumulative snapshot", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(toolCall({ toolName: "edit", input: {} })?.block === true, "edit must be blocked first");
 	await handlers.message_update[0]({ assistantMessageEvent: { type: "text_delta", delta: "명확" } });
@@ -564,7 +627,7 @@ test("wiring: split text_delta chunks clear pending without a cumulative snapsho
 
 test("wiring: text_delta lookalike does not clear, text_end content does", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	await handlers.message_update[0]({ assistantMessageEvent: { type: "text_delta", delta: "명확한가: 예시" } });
 	assert.ok(toolCall({ toolName: "edit", input: {} })?.block === true, "예시 via delta must not clear");
@@ -574,7 +637,7 @@ test("wiring: text_delta lookalike does not clear, text_end content does", async
 
 test("wiring: string-content assistant message_end clears pending", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(toolCall({ toolName: "write", input: {} })?.block === true, "write must be blocked first");
 	await handlers.message_end[0]({ message: { role: "assistant", content: "명확한가: 예 - 10/10" } });
@@ -583,7 +646,7 @@ test("wiring: string-content assistant message_end clears pending", async () => 
 
 test("wiring: branch fallback at tool_call allows a missed streaming verdict", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	// No message_update/message_end at all: the verdict exists only in the branch.
 	const ctx = {
@@ -599,7 +662,7 @@ test("wiring: branch fallback at tool_call allows a missed streaming verdict", a
 
 test("wiring NEGATIVE: branch verdict before the last user message stays blocked", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const ctx = {
 		sessionManager: {
@@ -614,7 +677,7 @@ test("wiring NEGATIVE: branch verdict before the last user message stays blocked
 
 test("wiring NEGATIVE: user/toolResult echoes in the branch stay blocked, getBranch failure keeps the block", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const echoCtx = {
 		sessionManager: {
@@ -785,7 +848,7 @@ test("branch NEGATIVE: non-message entries with a role are ignored", () => {
 
 test("wiring NEGATIVE: a verdict split as 예+시 across deltas stays blocked; text_end at the tail clears", async () => {
 	const split = wireDefault({});
-	for (const h of split.handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of split.handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const splitToolCall = split.handlers.tool_call[0];
 	await split.handlers.message_update[0]({ assistantMessageEvent: { type: "text_delta", delta: "명확한가: 예" } });
 	assert.ok(splitToolCall({ toolName: "edit", input: {} })?.block === true, "예 at the streamed tail must not clear");
@@ -793,7 +856,7 @@ test("wiring NEGATIVE: a verdict split as 예+시 across deltas stays blocked; t
 	assert.ok(splitToolCall({ toolName: "edit", input: {} })?.block === true, "예+시 across chunks must stay blocked");
 
 	const tail = wireDefault({});
-	for (const h of tail.handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of tail.handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const tailToolCall = tail.handlers.tool_call[0];
 	await tail.handlers.message_update[0]({ assistantMessageEvent: { type: "text_delta", delta: "명확한가: 예" } });
 	assert.ok(tailToolCall({ toolName: "edit", input: {} })?.block === true, "the tail verdict is still undecided");
@@ -803,7 +866,7 @@ test("wiring NEGATIVE: a verdict split as 예+시 across deltas stays blocked; t
 
 test("wiring NEGATIVE: a cumulative snapshot ending in 예 does not clear until delimited", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	await handlers.message_update[0]({ message: assistantMessage("명확한가: 예") });
 	assert.ok(toolCall({ toolName: "edit", input: {} })?.block === true, "a snapshot tail verdict must not clear");
@@ -815,7 +878,7 @@ test("wiring NEGATIVE: a cumulative snapshot ending in 예 does not clear until 
 
 test("wiring NEGATIVE: deltas spliced across assistant messages cannot form a verdict", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(Array.isArray(handlers.message_start), "a message_start handler must reset the delta buffer");
 	await handlers.message_update[0]({ assistantMessageEvent: { type: "text_delta", delta: "명확한가:" } });
@@ -830,7 +893,7 @@ test("wiring NEGATIVE: deltas spliced across assistant messages cannot form a ve
 
 test("wiring NEGATIVE: split verdict across two text blocks stays blocked via message_update snapshot", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const split = { role: "assistant", content: [{ type: "text", text: "명확한가:" }, { type: "text", text: "예 - 10/10" }] };
 	await handlers.message_update[0]({ message: split });
@@ -839,7 +902,7 @@ test("wiring NEGATIVE: split verdict across two text blocks stays blocked via me
 
 test("wiring NEGATIVE: split verdict across two text blocks stays blocked via message_end", async () => {
 	const { handlers } = wireDefault({});
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const split = { role: "assistant", content: [{ type: "text", text: "명확한가:" }, { type: "text", text: "예 - 10/10" }] };
 	await handlers.message_end[0]({ message: split });
@@ -863,14 +926,14 @@ test("verdict wholly inside the second block clears via snapshot, message_end, a
 	const secondOnly = { role: "assistant", content: [{ type: "text", text: "정리 중" }, { type: "text", text: "명확한가: 예 - 10/10" }] };
 	{
 		const { handlers } = wireDefault({});
-		for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+		for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 		const toolCall = handlers.tool_call[0];
 		await handlers.message_update[0]({ message: secondOnly });
 		assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "second-block verdict via snapshot must clear");
 	}
 	{
 		const { handlers } = wireDefault({});
-		for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+		for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 		const toolCall = handlers.tool_call[0];
 		await handlers.message_end[0]({ message: secondOnly });
 		assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "second-block verdict via message_end must clear");
@@ -890,14 +953,14 @@ test("single string content verdict still clears via snapshot, message_end, and 
 	const str = { role: "assistant", content: "명확한가: 예 - 10/10" };
 	{
 		const { handlers } = wireDefault({});
-		for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+		for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 		const toolCall = handlers.tool_call[0];
 		await handlers.message_update[0]({ message: str });
 		assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "string verdict via snapshot must clear");
 	}
 	{
 		const { handlers } = wireDefault({});
-		for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+		for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 		const toolCall = handlers.tool_call[0];
 		await handlers.message_end[0]({ message: str });
 		assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "string verdict via message_end must clear");
@@ -975,7 +1038,7 @@ test("wiring: clarify_verdict is registered only when the gate is on", () => {
 test("wiring (thinking-only model shape): textless thinking+toolCall run stays blocked until clarify_verdict", async () => {
 	const { handlers, tools } = wireDefault({});
 	assert.ok(tools.clarify_verdict, "clarify_verdict must be registered");
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const textless = {
 		role: "assistant",
@@ -1013,7 +1076,7 @@ test("B2-1: clarify_verdict returns one message per verdictIssue result and clea
 		),
 		`the description must state the unblock condition: ${tool.description}`,
 	);
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const runExecute = (verdict) => tool.execute("call-1", { verdict }, undefined, undefined, {});
 	for (const [verdict, expected] of [
@@ -1040,7 +1103,7 @@ test("Scenario 4-3: a verdict followed by the 할 일 list releases the gate as 
 	const { handlers, tools } = wireDefault({});
 	const tool = tools.clarify_verdict;
 	assert.ok(tool && typeof tool.execute === "function", "clarify_verdict must have an execute");
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	assert.ok(toolCall({ toolName: "edit", input: {} })?.block === true, "edit must be blocked before the verdict");
 	const verdict = "명확한가: 아니오 - 7/10\n할 일:\n1. …";
@@ -1054,7 +1117,7 @@ test("wiring: clarify_verdict execute records the verdict; invalid input states 
 	const { handlers, tools } = wireDefault({});
 	const tool = tools.clarify_verdict;
 	assert.ok(tool && typeof tool.execute === "function", "clarify_verdict must have an execute");
-	for (const h of handlers.before_agent_start) await h({ prompt: WORK_REQUEST, messageType: "user" });
+	for (const h of handlers.before_agent_start) await h({ prompt: MARKED_REQUEST, messageType: "user" });
 	const toolCall = handlers.tool_call[0];
 	const runExecute = (input) => tool.execute("call-1", input, undefined, undefined, {});
 	for (const input of [{}, { verdict: "" }, { verdict: "명확한가: 예시입니다" }]) {

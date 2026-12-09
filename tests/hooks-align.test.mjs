@@ -416,8 +416,8 @@ test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds ne
 
 const CLARIFY_WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. 대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
-const SHORT_WITH_TOOL = "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict first and also write it on the first text line (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
-const SHORT_NO_TOOL = "First action: write the '명확한가: 예/아니오 - N/10' verdict line on the first text line first (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
+const SHORT_WITH_TOOL = "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line and no clarify_verdict call. Other rules match the earlier [xiegent-clarify] instructions.";
+const SHORT_NO_TOOL = "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line. Other rules match the earlier [xiegent-clarify] instructions.";
 
 /** Wires clarifyExtension (optionally behind wireClarifyGate, as the default export does) on a fake pi. */
 function clarifyWire(opts = {}, { gateWiring = false } = {}) {
@@ -451,10 +451,10 @@ function clarifyWire(opts = {}, { gateWiring = false } = {}) {
 
 test("R4-S1: first eligible turn gets the full text, the next the short block; compaction and session start reset to full", () => {
 	assert.equal(clarifyShortInstructions({ verdictTool: true }), SHORT_WITH_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_WITH_TOOL), 215);
+	assert.equal(Buffer.byteLength(SHORT_WITH_TOOL), 218);
 	assert.equal(clarifyShortInstructions(), SHORT_NO_TOOL);
 	assert.equal(clarifyShortInstructions({ verdictTool: false }), SHORT_NO_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_NO_TOOL), 194);
+	assert.equal(Buffer.byteLength(SHORT_NO_TOOL), 190);
 	const w = clarifyWire({ gate: emptyClarifyGateState() });
 	assert.equal(w.handlers.session_start?.length, 1);
 	assert.equal(w.handlers.session_compact?.length, 1);
@@ -472,22 +472,27 @@ test("R4-S1: first eligible turn gets the full text, the next the short block; c
 	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
 });
 
-test("R4-S2: the verdict gate still blocks on a short-block turn, and /clarify always sends the full text", async () => {
+test("R4-S2: the short-block turn leaves the verdict gate open, and /clarify arms it and always sends the full text", async () => {
 	const gate = emptyClarifyGateState();
 	const w = clarifyWire({ gate }, { gateWiring: true });
 	const toolCall = w.handlers.tool_call[0];
 	const call = (toolName, input) => toolCall({ toolName, input }, { cwd: process.cwd() });
 	w.turn(CLARIFY_WORK_REQUEST, "user");
+	assert.equal(call("edit", { path: "src/settings.ts" }), undefined, "the full-block turn must not block edits");
 	const second = w.turn(CLARIFY_WORK_REQUEST, "user");
 	assert.equal(second?.message?.content, `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
-	const blocked = call("edit", { path: "src/settings.ts" });
-	assert.deepEqual(blocked, { block: true, reason: BLOCK_REASON });
-	assert.equal(call("clarify_verdict", { verdict: "명확한가: 예 - 10/10" }), undefined);
-	assert.equal(call("edit", { path: "src/settings.ts" }), undefined);
+	assert.equal(call("edit", { path: "src/settings.ts" }), undefined, "the short-block turn must not block edits");
+	assert.equal(call("task", { subagent_type: "backend" }), undefined, "the short-block turn must not block implementer tasks");
 	// fullSent is true here, yet /clarify still carries the full command-mode text.
 	await w.commands.clarify.handler("아이콘 색상 변경", { cwd: process.cwd(), ui: { notify: () => {} } });
 	assert.equal(w.sent.length, 1);
 	assert.ok(w.sent[0].includes(clarifyInstructions("docs/specs", { mode: "command", verdictTool: true })), w.sent[0]);
+	// The delegated /clarify run is the explicit path: it blocks until clarify_verdict.
+	w.turn(w.sent[0], "user");
+	assert.deepEqual(call("edit", { path: "src/settings.ts" }), { block: true, reason: BLOCK_REASON });
+	assert.equal(call("task", { subagent_type: "backend" })?.block, true, "implementer tasks stay blocked until the verdict");
+	assert.equal(call("clarify_verdict", { verdict: "명확한가: 예 - 10/10" }), undefined);
+	assert.equal(call("edit", { path: "src/settings.ts" }), undefined);
 	// The other way round: /clarify first does not consume the first injected full text.
 	const fresh = clarifyWire({ gate: emptyClarifyGateState() });
 	await fresh.commands.clarify.handler("아이콘 색상 변경", { cwd: process.cwd(), ui: { notify: () => {} } });

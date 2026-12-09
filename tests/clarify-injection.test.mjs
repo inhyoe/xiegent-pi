@@ -1,7 +1,9 @@
 // Tests for the before_agent_start injection in extensions/xiegent-ux/clarify/index.ts.
 // A qualifying plain user prompt gets a display:false custom message carrying the
-// verdict instructions; anything else (slash command, system injection, short
-// answer, already-marked prompt, non-user message) gets nothing (undefined).
+// clarify instructions (unclear: ask with ask_user; clear: proceed with no verdict);
+// anything else (slash command, system injection, short answer, already-marked
+// prompt, non-user message) gets nothing (undefined). The injection never arms the
+// verdict gate: only /clarify and the marker path do (tests/clarify-gate.test.mjs).
 // A fake pi records the handler, then the handler runs against a fabricated event.
 // Modules are loaded with dynamic import: a failing import must fail the test.
 import assert from "node:assert/strict";
@@ -24,8 +26,9 @@ const WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. " +
 	"대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
 
-const INJECTED_BRANCH =
-	" Omit verdict block and verdict line for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).";
+// First line of the injected instructions with the gate off (no clarify_verdict tool to name).
+const INJECTED_FIRST_LINE =
+	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
 
 /** Wires the extension on a fake pi and returns the before_agent_start handler. */
 function wireInjection(extension, ...extensionArgs) {
@@ -114,8 +117,12 @@ test("the handler injects a hidden custom message for a work request", async () 
 		`injection must carry the marker: ${JSON.stringify(message.content)}`,
 	);
 	assert.ok(
-		String(message.content).includes(INJECTED_BRANCH),
+		String(message.content).includes(INJECTED_FIRST_LINE),
 		`injection must use injected-mode instructions: ${JSON.stringify(message.content)}`,
+	);
+	assert.ok(
+		!String(message.content).includes("First action"),
+		`injection must not demand a verdict as the first action: ${JSON.stringify(message.content)}`,
 	);
 	for (const line of String(clarifyInstructions("docs/specs", { mode: "injected" })).split("\n")) {
 		const trimmed = line.trim();
@@ -163,7 +170,7 @@ test("a custom designDir flows into the injected instructions", async () => {
 	);
 });
 
-test("gate-off injection names no tool; gate-on injection orders clarify_verdict first", async () => {
+test("gate-off injection names no tool; gate-on injection names clarify_verdict only to forbid the call", async () => {
 	const offHandler = wireInjection(clarifyExtension);
 	const offReturned = await runInjection(offHandler, WORK_REQUEST, "user");
 	assert.ok(offReturned?.message, `gate-off must still inject, got ${JSON.stringify(offReturned)}`);
@@ -174,8 +181,26 @@ test("gate-off injection names no tool; gate-on injection orders clarify_verdict
 	const onHandler = wireInjection(clarifyExtension, { gate: emptyGateState() });
 	const onReturned = await runInjection(onHandler, WORK_REQUEST, "user");
 	assert.ok(onReturned?.message, `gate-on must inject, got ${JSON.stringify(onReturned)}`);
+	const onContent = String(onReturned.message.content);
 	assert.ok(
-		String(onReturned.message.content).includes("clarify_verdict"),
-		`gate-on injection must order clarify_verdict first: ${JSON.stringify(onReturned.message.content)}`,
+		onContent.includes("no verdict line and no clarify_verdict call"),
+		`gate-on injection must tell a clear request to skip the verdict call: ${JSON.stringify(onContent)}`,
 	);
+	for (const demand of ["First action", "to clarify_verdict", "Gate blocks", "submit '명확한가"]) {
+		assert.ok(
+			!onContent.includes(demand),
+			`gate-on injection must not order a verdict submission (${demand}): ${JSON.stringify(onContent)}`,
+		);
+	}
+});
+
+test("the injection handler never marks the verdict gate pending (full block, short block, gate on)", async () => {
+	const gate = emptyGateState();
+	const handler = wireInjection(clarifyExtension, { gate });
+	for (let turn = 0; turn < 3; turn++) {
+		const returned = await runInjection(handler, WORK_REQUEST, "user");
+		assert.ok(returned?.message, `turn ${turn} must still inject, got ${JSON.stringify(returned)}`);
+		assert.equal(gate.verdictPending, false, `turn ${turn}: an auto-injection must not set verdictPending`);
+		assert.equal(gate.commandArmed, false, `turn ${turn}: an auto-injection must not arm the command path`);
+	}
 });

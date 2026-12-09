@@ -12,6 +12,7 @@
  * and rests a limited model; it is never adopted. A completed turn whose check or adoption fails becomes an error with no
  * adopted change, and the retrier moves to its next candidate. Nothing here retries without isolation.
  */
+import { isEndReviewEnabled, markPending, resolveRepo } from "../shared/end-review-state.ts";
 import { redactText } from "../shared/redact.ts";
 import { type RunGit, adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, runControlledGit, snapshotForAgy, validAgyTaskId } from "./agy-acceptance.ts";
 import { type AgyRunOpts, resolveAgyBin, runAgyChild } from "./agy-child.ts";
@@ -133,6 +134,13 @@ export async function runAgyWriteTask(
 			: { source: target.source, baseOid, headOid: baseOid, changed: false };
 		state.output = redactText(`${turn.output}\n\n${report}`);
 		state.items.push({ type: "text", text: redactText(report) });
+		// The change lives only in refs/xiegent/agy/<id>, which no work-tree fingerprint sees: mark the source repository pending here (end-review design §4.2).
+		if (adopt.changed && isEndReviewEnabled()) {
+			try {
+				const repo = resolveRepo(target.source);
+				if (repo) markPending(repo, { at: nowFn(), taskId: target.taskId, agyRef: adopt.ref });
+			} catch { /* a bookkeeping failure cannot undo a published ref */ }
+		}
 		try {
 			await target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
 		} catch { /* a recording callback cannot undo a published ref */ }

@@ -82,7 +82,8 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 작업 완료·질문 OS 알림 | `XIEGENT_NOTIFY=off` |
 | 요청 명확화 판정과 질문 | `XIEGENT_CLARIFY=off` |
 | 지적 뒤 회고 저장 강제 | `XIEGENT_RETRO=off` |
-| 구현 뒤 자동 리뷰 | `XIEGENT_AUTO_REVIEW=off` |
+| 작업별 자동 리뷰 켜기(기본 꺼짐) | `XIEGENT_AUTO_REVIEW=on` |
+| 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
 | 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
 | 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
 | Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`) | `XIEGENT_THREE_TIER=off` |
@@ -95,7 +96,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 - 일을 나눠 하위 에이전트(설계, 구현, 리뷰, 조사)에게 맡기고, 실패하면 다른 모델로 다시 시도합니다.
 - 구현 작업에 검사 명령(`checks`)을 붙이면, 자식이 끝날 때 하네스가 허용 목록 안의 명령을 직접 실행해 완료 알림에 `checks: PASS/FAIL`을 넣습니다.
-- `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘이 편집 없이 동시에 검토하고(B가 없으면 A 단독. 기본 표의 리뷰어가 2026-12-09부터 Opus·Fable뿐이라 둘 다 Anthropic이므로 기본 표에서는 B를 고르지 못해 A 단독입니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(`XIEGENT_AUTO_REVIEW=off`로 비활성화).
+- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘이 편집 없이 동시에 검토하고(B가 없으면 A 단독. 기본 표의 리뷰어가 2026-12-09부터 Opus·Fable뿐이라 둘 다 Anthropic이므로 기본 표에서는 B를 고르지 못해 A 단독입니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
 - 파일을 바꾸기 전에 계획을 세우고, 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
 - 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
 - 기억 저장소에 비공개 원격이 있으면 세션 시작 때 받아 오고 Pi-Bolt·패키지 버전을 다른 PC와 맞추며, 기억을 저장한 뒤 올립니다. 공개 저장소나 비공개로 확인되지 않은 원격으로는 올리지 않고, 로그인 정보는 PC마다 `/login`합니다.
