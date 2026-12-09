@@ -217,7 +217,7 @@ for (const scenario of ["pass", "nit", "merged", "twice", "solo"]) {
 	});
 }
 
-for (const [label, finding] of [["numbered bold", "1. **[막음]** src/a.ts:10 crash"], ["numbered", "1. [막음] src/a.ts:10 crash"], ["untagged", "- src/a.ts:10 crash"]]) {
+for (const [label, finding] of [["numbered bold", "1. **[막음]** src/a.ts:10 crash"], ["numbered", "1. [막음] src/a.ts:10 crash"], ["D3 fullwidth", "［막음］ src/a.ts:10 crash"], ["D3 quote", "> [막음] src/a.ts:10 crash"], ["D3 colon", "[막음]: src/a.ts:10 crash"], ["untagged", "- src/a.ts:10 crash"]]) {
 	test(`F2: a FAIL with a Nit never passes (${label})`, async () => {
 		const report = `FAIL\n${finding}\n\`\`\`\n[막음] not a finding\n\`\`\`\n- [Nit] src/b.ts:3 rename`;
 		const w = makeWorld({ revOutputs: label === "untagged" ? [report, report] : [report, "PASS\nsrc/a.ts:10 repaired", report, "PASS\nsrc/a.ts:10 repaired", report] });
@@ -230,8 +230,8 @@ for (const [label, finding] of [["numbered bold", "1. **[막음]** src/a.ts:10 c
 			assert.ok(w.calls.rev[1].includes("previous response"));
 			assert.equal(loop.outcome.reason, "invalid-verdict");
 		} else {
-			assert.ok(w.calls.rev[1].includes(finding), "the original numbered blocker reached the fixer");
-			assert.ok(!w.calls.rev[1].includes("not a finding"));
+			assert.ok(w.calls.rev[1].includes(finding.normalize("NFKC")), "the full finding reached the fixer");
+			assert.ok(w.calls.rev[1].includes("```\n[막음] not a finding\n```"), "code examples remain fenced evidence, not extracted blockers");
 		}
 		if (label !== "untagged") assert.equal(loop.outcome.reason, "recheck-max");
 	});
@@ -303,6 +303,73 @@ function reviewedWorld(opts = {}) {
 	loop.treeFingerprint = FP_A;
 	return { w, loop };
 }
+
+test("D1: an untagged solo PASS cannot approve a tree changed during judgment", async () => {
+	const { w, loop } = reviewedWorld({ fingerprint: async () => FP_B });
+	loop.panelStage = "judging";
+	await w.driver.drive(loop, loop.gen, "after-review");
+	assert.equal(loop.outcome.reason, "tree-changed");
+	assert.equal(w.calls.rev.length, 0);
+});
+
+test("D2: intervention during a solo narrow review never gives judgment back to the editor", async () => {
+	const { w, loop } = reviewedWorld({ onSendImpl() { return "ok"; } });
+	loop.panelStage = "narrow";
+	loop.recheckOf = "company/A";
+	loop.parkedFixer = { revId: "editor", revSpec: { reviewFix: true } };
+	w.makeTask("editor"); w.makeSession("editor");
+	assert.ok(w.driver.intervene(loop.implId, "new requirement"));
+	await flush();
+	assert.equal(loop.outcome.status, "pass");
+	assert.notEqual(w.calls.revSends[0].revId, "editor");
+	assert.equal(w.tasks.get("editor").controller.signal.aborted, true);
+});
+
+test("D3: all non-Nit FAIL evidence reaches both repair and narrow review", async () => {
+	const lines = ["[막음] a.ts:1", "［막음］ b.ts:2", "> [막음] c.ts:3", "[막음]: d.ts:4", "1. **[막음]** e.ts:5", "```[막음] inline example```", "[Nit] rename only", "continuation: validate boundary", "```", "[막음] after open fence"];
+	const w = makeWorld({ revOutputs: [["FAIL", ...lines].join("\r\n"), "PASS\na.ts:1 repaired", "PASS\na.ts:1 verified"] });
+	w.makeTask("t1"); const loop = openLoop(fields("t1"), w.now); loop.tierDecided = true;
+	await w.driver.drive(loop, loop.gen, "after-checks");
+	for (const prompt of w.calls.rev.slice(1)) {
+		for (const line of lines.filter(l => !l.includes("[Nit]"))) assert.ok(prompt.includes(line.normalize("NFKC")), line);
+		assert.ok(!prompt.includes("rename only"));
+	}
+	assert.equal(w.calls.rev.length, 3);
+	assert.deepEqual(loop.nits, ["[Nit] rename only"]);
+});
+
+test("D5: adopting during peer selection completes with A alone", async () => {
+	const waiting = Promise.withResolvers();
+	const w = makeWorld({ sendReviewer: async ({ loop, options, makeTask }) => {
+		if (options?.peer) return await waiting.promise;
+		loop.revId = "A"; makeTask("A", { state: {output:"PASS\n[Nit] style"} }); return true;
+	} });
+	w.makeTask("t1"); const loop = openLoop(fields("t1"), w.now); loop.tierDecided = true;
+	const old = w.driver.drive(loop, loop.gen, "after-checks");
+	await flush(); ++loop.gen;
+	await w.driver.resumeAdopted(loop); waiting.resolve(false); await old;
+	assert.equal(loop.outcome?.status, "pass");
+	assert.match(loop.soloNote, /A 단독/);
+});
+
+for (const scenario of ["usage", "context", "second output"]) test("D7: panel retry " + scenario, async () => {
+	const calls = [];
+	const w = makeWorld({ sendReviewer({ loop, options, prompt, taskMap, makeTask }) {
+		const slot = options?.peer ?? loop;
+		slot.revId ??= options?.peer ? "B" : "A";
+		const task = taskMap.get(slot.revId) ?? makeTask(slot.revId);
+		calls.push({prompt, options});
+		task.state.output = loop.panelStage === "judging" ? (options?.peer ? "PASS\na.ts:1 ok" : "FAIL\n[막음] a.ts:1 broken") :
+			loop.panelStage === "fixing" ? "PASS\na.ts:1 repaired here" : calls.length === 4 ? "bad verdict one" : "bad verdict two";
+		if (scenario === "usage" && calls.length === 4) Object.assign(task.state, { status:"error", error:"agy model skipped before it ran: agy-usage-low" });
+		return true;
+	} });
+	w.makeTask("t1"); const loop = openLoop(fields("t1"), w.now); loop.tierDecided = true;
+	await w.driver.drive(loop, loop.gen, "after-checks");
+	if (scenario === "usage") { assert.equal(loop.outcome.reason, "no-reviewer"); assert.equal(calls.length, 4); }
+	else if (scenario === "context") { assert.ok(calls[4].prompt.includes(calls[3].prompt)); assert.ok(calls[4].options.isFullRoundPrompt); }
+	else { assert.equal(loop.revOutput, "bad verdict two"); assert.equal(loop.outcome.reason, "invalid-verdict"); }
+});
 
 test("tree changed after PASS: checks re-run, the first reviewer is closed, a fresh second reviewer re-checks on the first model", async () => {
 	const fps = [FP_B, FP_B];

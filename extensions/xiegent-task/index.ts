@@ -786,6 +786,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const agyBindings = new Map<string, AgyBinding>();
 	const agyContinuations = new WeakMap<ChildState, AgyBinding>();
 	const activeAgyWrites = new WeakSet<ChildState>();
+	const canRepair = (loop: AutoReviewLoopRecord | undefined): boolean =>
+		!!loop?.recheckFix && loop.recheckOf === undefined && loop.panelStage !== "judging" && loop.panelStage !== "narrow";
 	const runChildOrAgyWrite = async (spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> => {
 		const expected = agyContinuations.get(state);
 		const bound = state.id ? agyBindings.get(state.id) : undefined;
@@ -804,8 +806,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				logRoute(redactText(`agy-review-fix: ${maskModel(spec.model)} read-only: ${reason}`));
 				return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
 			};
-			const stage = state.id ? findLoopByRevId(state.id)?.panelStage : undefined;
-			if (stage === "judging" || stage === "narrow") return readOnly("judgment only");
+			const loop = state.id ? findLoopByRevId(state.id) : undefined;
+			if (!canRepair(loop)) return readOnly("judgment only");
 			if (!isAgyReviewerFixAttempt(spec)) return readOnly("not an editable first reviewer");
 			const t = loadTable(), policy = testDeps?.agyWritePolicy;
 			if (!t.ok) return readOnly("role table unreadable");
@@ -1746,9 +1748,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		// The first reviewer keeps the edit and write buildSpecs gave it (none while RO mode is on) and fixes what it finds
 		// (2026-12-07). The second reviewer's re-check is read-only: a second round of edits would go unreviewed.
-		const recheck = !!peerOf || loop.recheckOf !== undefined;
-		if (peerOf || loop.recheckFix) {
-			if (!peerOf && !spec.tools.some(t => t === "edit" || t === "write")) return undefined;
+		const writable = !peerOf && canRepair(loop);
+		if (peerOf && !spec.limitRoute) return undefined;
+		if (writable && !spec.tools.some(t => t === "edit" || t === "write")) return undefined;
+		if (peerOf || (writable && loop.peer?.revId)) {
 			const t = loadTable();
 			if (!t.ok) return undefined;
 			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
@@ -1756,7 +1759,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const fixerCompany = companyOfRef(t.table, peerOf ?? (loop.peer?.revId ? tasks.get(loop.peer.revId)?.state.model : undefined), accounts);
 			const independent = (ref: string | undefined): ref is string => {
 				const company = companyOfRef(t.table, ref, accounts);
-				return !!company && !!implCompany && company !== implCompany && (!peerOf || !!fixerCompany) && company !== fixerCompany;
+				return !!company && !!fixerCompany && company !== fixerCompany && (!peerOf || (!!implCompany && company !== implCompany));
 			};
 			const chain = [spec.model, ...(spec.fallback ?? [])].filter(independent);
 			if (!chain.length) return undefined;
@@ -1767,7 +1770,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return {
 			...spec,
 			...(loop.panelStage ? { systemPrompt: spec.systemPrompt + "\n\nAutomatic panel review overrides the one-round direct_fixes instructions above: BOTH reviewers only judge the initial change; never edit during judgment or narrow re-check. Only reviewer A may edit, and only on a subsequent [Repair blocking findings] assignment. Blockers and Nits are separate, individually labelled findings; never fix a Nit." } : {}),
-			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
+			...(!writable ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
 			files: undefined,
 		};
 	};
@@ -1830,6 +1833,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				});
 			}
 			slot.revId = revTask.id;
+			if (opts?.peer) loop.peer = slot;
 			reviewerChosenFor.set(revTask.id, tasks.get(loop.implId)?.state.model ?? "");
 			slot.revResumeKey = revState.resumeKey;
 			slot.revSpec = baseSpec;
@@ -1840,6 +1844,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			startResumedRun(revTask, spec);
 			refreshWidget();
 			return true;
+		}
+		if (slot.revSpec?.reviewFix && (opts?.peer || !canRepair(loop))) {
+			loopLifecycle.retireReviewer(slot);
+			return await sendToReviewer(loop, prompt, g, opts);
 		}
 		const revTask = tasks.get(slot.revId);
 		if (!revTask || loop.phase === "done" || loop.phase === "finalizing") return false;

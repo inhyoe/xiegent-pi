@@ -109,6 +109,7 @@ export interface AutoReviewLoopRecord {
 	peer?: ReviewerSlot;
 	panelStage?: "judging" | "fixing" | "narrow";
 	panelFindings?: string;
+	narrowPrompt?: string;
 	nits?: string[];
 	soloNote?: string;
 	recheckFix?: { findings: string; fresh: boolean };
@@ -232,6 +233,7 @@ export function applyIntervention(loop: AutoReviewLoopRecord, text: string, at: 
 	loop.recheckFix = undefined;
 	loop.panelStage = undefined;
 	loop.panelFindings = undefined;
+	loop.narrowPrompt = undefined;
 	loop.nits = undefined;
 	loop.soloNote = undefined;
 	loop.treeFingerprint = undefined;
@@ -578,12 +580,22 @@ const judgmentRules = "지금은 판정만 한다. Do not edit any file during t
 
 function categorizedFindings(report: string): { blocking: string[]; nits: string[] } {
 	const blocking: string[] = [], nits: string[] = [];
-	let fence = "";
+	let fence: { marker: string; blocking: number; nits: number } | undefined;
 	for (const line of report.split(/\r?\n/)) {
-		const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-		if (marker && !fence) { fence = marker; continue; }
-		if (fence) { if (line.trim().startsWith(fence) && /^[`~]+$/.test(line.trim())) fence = ""; continue; }
-		const finding = /^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:\*\*)?\[(막음|Nit)\](?:\*\*)?\s+\S/.exec(line);
+		const normalized = normalizeRelayText(line).trim().replace(/^(?:>\s*)+/, "");
+		const marker = /^(`{3,}|~{3,})/.exec(normalized)?.[1];
+		if (marker) {
+			if (fence && normalized === marker && marker.startsWith(fence.marker)) {
+				// Only a closed code block is an example. An unclosed fence must not hide later findings.
+				blocking.length = fence.blocking;
+				nits.length = fence.nits;
+				fence = undefined;
+			} else if (!fence && !normalized.slice(marker.length).includes(marker)) {
+				fence = { marker, blocking: blocking.length, nits: nits.length };
+			}
+			continue;
+		}
+		const finding = /^(?:(?:[-*]|\d+[.)])\s+)?(?:\*\*)?\[(막음|Nit)\](?:\*\*)?(?:\s*:\s*|\s+)\S/.exec(normalized);
 		if (finding) (finding[1] === "막음" ? blocking : nits).push(line);
 	}
 	return { blocking, nits };
@@ -1821,12 +1833,13 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		const judgment = prompt + "\n\n" + judgmentRules;
 		const sentRev = await sendToReviewer(loop, judgment, g, { isFullRoundPrompt: true });
 		if (!sentRev || isStaleLoop(loop, g)) return false;
-		const peer = loop.peer = {};
+		const peer: ReviewerSlot = {};
+		loop.soloNote = "리뷰어 B를 시작할 수 없어 A 단독 검토.";
 		const sentPeer = await sendToReviewer(loop, judgment, g, { peer, isFullRoundPrompt: true });
 		if (isStaleLoop(loop, g)) return false;
-		if (!sentPeer) {
-			loop.peer = undefined;
-			loop.soloNote = "리뷰어 B를 시작할 수 없어 A 단독 검토.";
+		if (sentPeer && peer.revId) {
+			loop.peer = peer;
+			loop.soloNote = undefined;
 		}
 		return await waitAndHandleReview(loop, g);
 	};
@@ -1870,7 +1883,15 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		for (const slot of slots) {
 			const id = slot.revId;
 			const task = id ? tasks.get(id) : undefined;
-			if (!id || !task) return false;
+			if (!id || !task) {
+				if (!narrow && slot === loop.peer) {
+					loop.peer = undefined;
+					loop.soloNote = "리뷰어 B를 시작할 수 없어 A 단독 검토.";
+					continue;
+				}
+				await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+				return false;
+			}
 			if (!isDone(task.state)) await waitForRun(id);
 			if (isStaleLoop(loop, g)) return false;
 			const clashed = slot === loop.peer && deps.peerIndependent && !deps.peerIndependent(implTask.state.model, tasks.get(loop.revId!)?.state.model, task.state.model);
@@ -1890,12 +1911,21 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 			let tagged = categorizedFindings(report);
 			// A lone reviewer using the older verdict format keeps its existing checks, evidence retry and repair flow.
 			if (!narrow && !loop.peer && !tagged.blocking.length && !tagged.nits.length) {
-				loop.panelStage = undefined;
+				const fp = await computeTreeFingerprintRetryFn(loop.cwd);
+				if (isStaleLoop(loop, g)) return false;
+				if (!isKnownTreeFingerprint(fp) || fp !== loop.treeFingerprint) {
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
+					return false;
+				}
 				return undefined;
 			}
 			for (let attempt = 0; ; attempt++) {
 				loop.cumulativeRevRuns++;
 				recordUsageDelta(loop, task.state, "rev", slot);
+				if (task.state.status === "error" && /^agy \S+ skipped before it ran: agy-usage-/.test(task.state.error ?? "")) {
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+					return false;
+				}
 				const verdict = task.state.status === "completed" ? parseReviewVerdict(report) : "invalid";
 				if (task.state.reviewFixDiscarded) {
 					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "review-fix-discarded" });
@@ -1907,17 +1937,20 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 					if (jev) loop.revJev = jev.mark;
 					if (jev?.choice !== "fail" && (jev?.mark !== "check" || attempt)) break;
 				}
-				if (attempt || !await sendToReviewer(loop, buildInvalidVerdictRetryPrompt(loop) + "\n" + judgmentRules, g, { peer: slot === loop.peer ? slot : undefined })) {
+				const retry = (narrow ? (loop.narrowPrompt ?? "") + "\n" : "") + buildInvalidVerdictRetryPrompt(loop) + "\n" + judgmentRules;
+				if (attempt || !await sendToReviewer(loop, retry, g, { peer: slot === loop.peer ? slot : undefined, isFullRoundPrompt: narrow })) {
 					if (!isStaleLoop(loop, g)) await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "invalid-verdict" });
 					return false;
 				}
 				if (!isDone(task.state)) await waitForRun(id);
 				if (isStaleLoop(loop, g)) return false;
-				report = task.state.output;
+				report = loop.revOutput = task.state.output;
+				loop.revError = task.state.error;
 				tagged = categorizedFindings(report);
 			}
-			reports.push(report.split(/\r?\n/).filter(line => !tagged.nits.includes(line)).join("\n"));
-			blockers.push(...tagged.blocking);
+			const evidence = report.split(/\r?\n/).filter(line => !tagged.nits.includes(line)).join("\n");
+			reports.push(evidence);
+			if (tagged.blocking.length) blockers.push(evidence);
 			loop.nits = [...new Set([...(loop.nits ?? []), ...tagged.nits])];
 		}
 		loop.revOutput = reports.join("\n\n");
@@ -1938,7 +1971,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		if (narrow && !loop.peer && loop.recheckOf !== undefined) restoreParkedFixer(loop);
 		loop.panelStage = "fixing";
 		const findings = [...new Set(blockers)].join("\n");
-		loop.panelFindings = [...new Set([...(loop.panelFindings?.split("\n") ?? []), ...blockers])].join("\n");
+		loop.panelFindings = [loop.panelFindings, findings].filter(Boolean).join("\n\n");
 		loop.recheckFix = { findings, fresh: !loop.revId };
 		loop.jevRetryUsed = loop.verdictRetryUsed = false;
 		return await sendRecheckFix(loop, implTask, g);
@@ -1995,7 +2028,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 				const nowFp = await computeTreeFingerprintRetryFn(loop.cwd);
 				if (isStaleLoop(loop, g)) return false;
 				const treeChanged = loop.treeFingerprint === "unknown" || nowFp === "unknown" || nowFp !== loop.treeFingerprint;
-				if (treeChanged && loop.recheckOf !== undefined) {
+				if (treeChanged && (loop.recheckOf !== undefined || loop.panelStage === "judging")) {
 					// The second reviewer is read-only: a change during its run came from somewhere else, so nobody reviewed it.
 					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
 					return false;
@@ -2025,7 +2058,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 						const from = loop.treeFingerprint;
 						const diff = from === nowFp ? "(no changed lines)" : (await runGit(loop.cwd, ["diff", "--no-ext-diff", "--no-textconv", "--unified=0", from, nowFp, "--"], 5000)).stdout;
 						if (isStaleLoop(loop, g)) return false;
-						const prompt = "Narrow read-only re-check: judge ONLY the merged blocking findings and lines changed to address them.\n" +
+						const prompt = loop.narrowPrompt = "Narrow read-only re-check: judge ONLY the merged blocking findings and lines changed to address them.\n" +
 							sanitizeRelay(loop.panelFindings ?? "", "reviewer-findings").wrapped + "\n" +
 							sanitizeRelay(loop.revOutput ?? "", "reviewer-evidence").wrapped + "\n" +
 							sanitizeRelay(diff || `git diff --unified=0 ${from} ${nowFp} --`, "git-summary").wrapped + "\n" + judgmentRules;
@@ -2210,7 +2243,8 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		if (!implTask) return false;
 		const text = loop.worktree ? remapText(rawText, loop.worktree) : rawText;
 		if (loop.peer) { lifecycle.retireReviewer(loop.peer); loop.peer = undefined; }
-		if (loop.recheckOf !== undefined) restoreParkedFixer(loop);
+		if (loop.parkedFixer) { lifecycle.retireReviewer(loop.parkedFixer); loop.parkedFixer = undefined; }
+		if (loop.panelStage === "fixing" || loop.panelStage === "narrow" || loop.revSpec?.reviewFix || loop.recheckFix) lifecycle.retireReviewer(loop);
 		applyIntervention(loop, text, nowFn());
 		syncLoopClockAndTimer(loop);
 		try { tasks.abortChecksStage(implTask); abortChecksForTask(implId); } catch { /* ignore */ }

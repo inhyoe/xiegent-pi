@@ -1170,8 +1170,8 @@ test("Scenario 3-2: paired reviewer without RO state has no edit/write, gets one
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("Scenario 3-2b: with RO mode off the first reviewer keeps edit, write and editLimit; the second (re-check) reviewer has none", async () => {
-	// 2026-12-07 user decision: the first reviewer fixes any file itself; the re-check of its fixes is read-only.
+test("Scenario 3-2b: only the repair turn gets edit, write and editLimit; judgment and re-check have none", async () => {
+	// The repair process alone gets the small-edit grant.
 	resetSharedGlobals();
 	publishReadOnly(false);
 	try {
@@ -1180,9 +1180,10 @@ test("Scenario 3-2b: with RO mode off the first reviewer keeps edit, write and e
 		let fpCalls = 0;
 		const revs = [];
 		const { spawnFn } = createFakeSpawn(({ rec, message, env }) => {
-			if (message.includes("[Effective Requirement Contract]")) {
+			if (message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only")) {
 				revs.push({ tools: rec.args[rec.args.indexOf("--tools") + 1].split(","), editLimit: env.PI_TASK_EDIT_LIMIT, prompt: message });
-				if (revs.length === 1) tree = "3333333333333333333333333333333333333333"; // the first reviewer fixed a file
+				if (revs.length === 1) return rec.emitTextAndSettle("FAIL\n[막음] src/a.ts:1 fix");
+				if (revs.length === 2) tree = "3333333333333333333333333333333333333333";
 				rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 			} else {
 				rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
@@ -1195,13 +1196,16 @@ test("Scenario 3-2b: with RO mode off the first reviewer keeps edit, write and e
 		const res = await inst.tools.task.execute("call", { description: "ro-off-recheck", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 		const t1 = res.details.background[0];
 		await clock.advance(1000);
-		assert.equal(revs.length, 2, "first reviewer plus one re-check reviewer");
-		assert.ok(revs[0].tools.includes("edit") && revs[0].tools.includes("write"), `first reviewer has edit and write: ${revs[0].tools}`);
-		assert.equal(revs[0].editLimit, "small");
-		assert.ok(revs[1].prompt.includes("Second reviewer re-check"));
-		assert.equal(revs[1].tools.includes("edit"), false, "re-check reviewer has no edit");
-		assert.equal(revs[1].tools.includes("write"), false, "re-check reviewer has no write");
-		assert.ok(!revs[1].editLimit, "re-check reviewer carries no edit limit marker");
+		await until(async () => { await clock.tick(100); return inst.sent.some(m => m.content.includes(`<task-notification task_id="${t1}"`)); });
+		assert.equal(revs.length, 3);
+		assert.ok(revs[1].tools.includes("edit") && revs[1].tools.includes("write"));
+		assert.equal(revs[1].editLimit, "small");
+		assert.ok(revs[2].prompt.includes("Narrow read-only"));
+		for (const r of [revs[0], revs[2]]) {
+			assert.equal(r.tools.includes("edit"), false);
+			assert.equal(r.tools.includes("write"), false);
+			assert.ok(!r.editLimit);
+		}
 		assert.match(inst.sent.find((m) => m.content.includes(`task_id="${t1}"`)).content, /auto_review="pass"/);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	} finally {
@@ -1225,13 +1229,47 @@ test("F1: a solo fix is checked in a fresh read-only session, not the editing se
 		await clock.advance(1000);
 		assert.equal(runs.length, 3);
 		const [judge, fixer, verifier] = runs;
-		assert.equal(judge.pid, fixer.pid);
+		assert.notEqual(judge.pid, fixer.pid);
 		assert.notEqual(verifier.pid, fixer.pid);
 		const tools = r => r.args[r.args.indexOf("--tools") + 1].split(",");
+		assert.ok(!tools(judge).some(t => t === "edit" || t === "write"));
 		assert.ok(tools(fixer).includes("edit"));
 		assert.ok(!tools(verifier).some(t => t === "edit" || t === "write"));
 		assert.match(inst.sent.find(m => m.content.includes("<task-notification")).content, /auto_review="pass"/);
 	} finally { await inst.fire("session_shutdown", { reason: "exit" }); delete globalThis[READONLY_STATE_KEY]; }
+});
+
+for (const scenario of ["D4 single-company", "D4 outside table", "D6 no verifier route"]) test(scenario, async () => {
+	resetSharedGlobals(); publishReadOnly(false);
+	const dir = fs.mkdtempSync(path.join(tmpRoot, "solo-route-"));
+	const table = JSON.parse(fs.readFileSync(new URL('../config/role-model-table.json', import.meta.url)));
+	const tablePath = path.join(dir, 'table.json');
+	table.models['gpt-6.2-astra'].pi = { ref:'openai/gpt-6.2-astra',canEdit:true };
+	fs.writeFileSync(tablePath,JSON.stringify(table));
+	const a = scenario.includes("outside") ? "local/custom-a" : "anthropic/claude-opus-5-5";
+	const impl = scenario.startsWith("D6") ? "commandcode/deepseek/deepseek-v4.1-flash-fast" : scenario.includes("outside") ? "local/custom-i" : "anthropic/claude-fable-5-2";
+	fs.writeFileSync(path.join(dir,"xiegent-task.json"), JSON.stringify({ agents: {backend:{model:impl},reviewer:{model:a, fallback:scenario.startsWith("D6") ? ["openai/gpt-6.2-astra"] : []}}, parallelGuard:false, splitGuard:false }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	const clock = createFakeClock(), runs = [];
+	const {spawnFn} = createFakeSpawn(({rec,message}) => {
+		const review = message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only");
+		if (review) runs.push(rec);
+		const ref = rec.args[rec.args.indexOf("--model")+1];
+		const txt = !review ? "Done: implementation" : scenario.startsWith("D4") && runs.length === 1 ? "FAIL\n[막음] a.ts:1 fix" : "PASS\na.ts:1 checked";
+		rec.emitLine({type:"message_end",message:{...assistantMsg(txt),provider:ref.split("/")[0],model:ref.slice(ref.indexOf("/")+1)}});
+		rec.emitLine({type:"agent_settled"});
+		if (review && scenario.startsWith("D4") && runs.length === 1) rec.exitNow();
+	});
+	const inst = await createInstance({deps:{now:clock.now,setTimer:clock.setTimer,clearTimer:clock.clearTimer,spawnFn,roleRouting:{tablePath}}});
+	try {
+		await inst.tools.task.execute("solo", {description:"solo",prompt:"implement feature Y",subagent_type:"backend"},undefined,undefined,inst.ctx);
+		await clock.advance(1000);
+		const note = inst.sent.find(m=>m.content.includes("<task-notification"))?.content ?? "";
+		assert.match(note,/auto_review="pass"/);
+		assert.equal(runs.length, scenario.startsWith("D4") ? 3 : 1);
+		if (scenario.startsWith("D4")) assert.ok(runs[1].args[runs[1].args.indexOf("--tools")+1].split(",").includes("edit"));
+		else assert.match(note,/A 단독/);
+	} finally {await inst.fire("session_shutdown",{reason:"exit"});process.env.PI_CODING_AGENT_DIR=agentDir;delete globalThis[READONLY_STATE_KEY];}
 });
 
 test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async () => {
@@ -1242,8 +1280,10 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 	const table = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
 	table.models["gpt-6.2-astra"].pi = { ref: B, canEdit: true };
 	const tablePath = path.join(dir, "role-model-table.json");
+	const routes = [];
+	table.roles.verifier.other = ["gpt-6.2-astra"];
 	fs.writeFileSync(tablePath, JSON.stringify(table));
-	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: impl }, reviewer: { model: A, fallback: [B] } }, retries: 0, parallelGuard: false, splitGuard: false }));
+	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: impl } }, retries: 0, parallelGuard: false, splitGuard: false }));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const clock = createFakeClock(), fp = flippingFingerprint(), starts = [], followups = [], narrow = Promise.withResolvers();
 	const settle = (rec, text) => {
@@ -1253,18 +1293,19 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		rec.emitLine({ type: "agent_settled" });
 	};
 	const { spawnFn } = createFakeSpawn(({ rec, runIndex, message, env }) => {
-		if (runIndex === 1) { rec.mailbox = env.PI_TASK_MAILBOX; starts.push(rec); if (starts.length === 1) { fp.change(); settle(rec, "Done: implemented\nVerified: passed\nOpen: none"); } }
-		else { followups.push({ rec, message }); if (rec === starts[1]) fp.change(); else narrow.resolve(); settle(rec, "PASS\na.ts:4 verified"); }
+		if (runIndex === 1 && !message.includes("[Repair blocking findings]")) { rec.mailbox = env.PI_TASK_MAILBOX; starts.push(rec); if (starts.length === 1) { fp.change(); settle(rec, "Done: implemented\nVerified: passed\nOpen: none"); } }
+		else { followups.push({ rec, message }); if (message.includes("[Repair blocking findings]")) fp.change(); else narrow.resolve(); settle(rec, "PASS\na.ts:4 verified"); }
 	});
-	const inst = await createInstance({ computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath } } });
+	const inst = await createInstance({ modelRegistry:{find:(provider,id)=>({provider,id}),hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}, computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env:{}, shippedConfigPath:path.resolve("config/xiegent-task.json"), log:l=>routes.push(l) } } });
 	try {
 		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 		await clock.advance(500);
-		assert.equal(starts.length, 3, "both reviewer processes are waiting before either verdict");
+		await until(() => starts.length === 3 || inst.sent.some(m => m.content.includes("<task-notification")), 4000, "A and B");
+		assert.equal(starts.length, 3, JSON.stringify(routes));
 		const [, a, b] = starts;
 		const arg = (rec, flag) => rec.args[rec.args.indexOf(flag) + 1];
 		assert.deepEqual([arg(a, "--model"), arg(b, "--model")], [A, B]);
-		assert.ok(arg(a, "--tools").split(",").includes("edit"));
+		assert.ok(!/\b(?:edit|write)\b/.test(arg(a, "--tools")));
 		assert.ok(!/\b(?:edit|write)\b/.test(arg(b, "--tools")));
 		assert.ok(a.prompts[0].includes("Do not edit") && b.prompts[0].includes("Do not edit"));
 		postQuestion(b.mailbox, "B: expected size?");
@@ -1278,7 +1319,11 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		settle(a, "FAIL\n[막음] a.ts:2 lost byte");
 		await narrow.promise;
 		await clock.advance(500);
-		assert.deepEqual(followups.map(x => x.rec.pid), [a.pid, b.pid]);
+		assert.equal(followups.length, 2);
+		assert.notEqual(followups[0].rec.pid, a.pid);
+		assert.equal(arg(followups[0].rec, "--model"), A);
+		assert.ok(arg(followups[0].rec,"--tools").split(",").includes("edit"));
+		assert.equal(followups[1].rec.pid,b.pid);
 		for (const { message } of followups) { assert.ok(message.includes("[막음] a.ts:2 lost byte")); assert.ok(message.includes("[막음] b.ts:3 wrong size")); assert.ok(!message.includes("b.ts:5 rename")); }
 		assert.match(followups[1].message, /Narrow read-only/);
 		const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
@@ -1303,15 +1348,15 @@ for (const mode of ["live", "closed", "same-company", "limit"]) {
 		const clock = createFakeClock();
 		const fp = flippingFingerprint();
 		const reviews = [], impl = [];
-		const findings = "FAIL\nsrc/a.ts:2 missing check";
+		const findings = "FAIL\n[막음] src/a.ts:2 missing check";
 		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
-			const reviewing = message.includes("[Effective Requirement Contract]");
-			const output = !reviewing ? "Done: impl\nVerified: ok\nOpen: none" : reviews.length === 1 ? findings : "PASS\nsrc/a.ts:2 verified";
+			const reviewing = message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only");
+			const output = !reviewing ? "Done: impl\nVerified: ok\nOpen: none" : reviews.length === 0 || reviews.length === 2 ? findings : "PASS\nsrc/a.ts:2 verified";
 			if (reviewing) {
 				reviews.push({ rec, message });
-				if (reviews.length === 1 || reviews.length === 3) fp.change();
-				if (reviews.length === 2 && (mode === "closed" || mode === "same-company")) reviews[0].rec.exitNow();
-				if (reviews.length === 3 && mode === "limit") { rec.crash(1, "429 usage limit"); return; }
+				if (reviews.length === 2 || reviews.length === 4) fp.change();
+				if (reviews.length === 3 && (mode === "closed" || mode === "same-company")) reviews[1].rec.exitNow();
+				if (reviews.length === 4 && mode === "limit") { rec.crash(1, "429 usage limit"); return; }
 			} else { impl.push(rec); fp.change(); }
 			const ref = reviewing ? reviewer : backend;
 			rec.emitLine({ type: "message_end", message: { ...assistantMsg(output), provider: ref.split("/")[0], model: ref.slice(ref.indexOf("/") + 1) } });
@@ -1324,21 +1369,18 @@ for (const mode of ["live", "closed", "same-company", "limit"]) {
 		try {
 			await inst.tools.task.execute("repair", { description: "repair", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 			await clock.advance(1000);
+			await until(async () => { await clock.tick(100); return inst.sent.some(m => m.content.includes("<task-notification")); }, 3500, "repair completion");
 			const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
 			assert.equal(impl.length, 1);
-			if (mode === "same-company") {
-				assert.match(note, /auto-review: ESCALATED \(no usable reviewer/);
-				assert.equal(reviews.length, 2);
-				return;
-			}
 			assert.match(note, /auto_review="pass"/);
-			assert.equal(reviews.length, mode === "limit" ? 5 : 4);
+			assert.equal(reviews.length, mode === "limit" ? 6 : 5);
 			const repair = reviews.at(-2);
 			assert.ok(repair.message.includes(findings));
-			assert.equal(repair.rec === reviews[0].rec, mode === "live");
+			assert.equal(repair.rec === reviews[1].rec, mode === "live");
 			assert.ok(!repair.rec.args.includes("--session"), "a closed or failed session gets a fresh writable reviewer");
 			assert.ok(repair.rec.args[repair.rec.args.indexOf("--tools") + 1].split(",").includes("edit"));
-			assert.notEqual(reviews.at(-1).rec, reviews[1].rec);
+			assert.notEqual(reviews.at(-1).rec, repair.rec);
+			assert.notEqual(reviews.at(-1).rec, reviews[2].rec);
 			assert.ok(!reviews.at(-1).rec.args[reviews.at(-1).rec.args.indexOf("--tools") + 1].split(",").includes("edit"));
 		} finally {
 			await inst.fire("session_shutdown", { reason: "exit" });
@@ -1619,8 +1661,8 @@ const S42_TREE_CASES = [
 ];
 
 for (const tc of S42_TREE_CASES) {
-	test(`Scenario 4-2 (b): tree-change ${tc.name} preserves real git index`, async () => {
-		resetSharedGlobals();
+	test(`Scenario 4-2 (b): tree-change ${tc.name} preserves real git index`, async t => {
+		resetSharedGlobals(); publishReadOnly(false); t.after(()=>delete globalThis[READONLY_STATE_KEY]);
 		const repo = path.join(tmpRoot, `s42-${tc.name}`);
 		initGitRepo(repo);
 		fs.mkdirSync(path.join(repo, "src"), { recursive: true });
@@ -1638,8 +1680,9 @@ for (const tc of S42_TREE_CASES) {
 		const revPrompts = [];
 		const implPrompts = [];
 		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
-			if (message.includes("[Effective Requirement Contract]") || message.includes("working tree changed during review")) {
+			if (message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only")) {
 				revPrompts.push(message);
+				if (revPrompts.length === 1) return rec.emitTextAndSettle("FAIL\n[막음] src/a.ts:1 defect");
 				if (!mutated) {
 					mutated = true;
 					if (tc.name.startsWith("1-")) fs.writeFileSync(path.join(repo, "src", "new.ts"), "v2-changed\n");
@@ -1702,12 +1745,12 @@ for (const tc of S42_TREE_CASES) {
 				assert.match(note.content, /auto-review: FAIL \(checks failed 1\/2\)/, `${tc.name}: checks-failed after the reviewer's fix`);
 				assert.equal(checksCount, 2, `${tc.name}: initial + recheck fail`);
 				assert.equal(implPrompts.length, 1, `${tc.name}: impl received no followUp`);
-				assert.equal(revPrompts.length, 1, `${tc.name}: no second reviewer after failing checks`);
+				assert.equal(revPrompts.length, 2, `${tc.name}: judgment and repair only; no re-check after failing checks`);
 			} else {
 				assert.match(note.content, /auto-review: PASS \(round 1\/1\)/, `${tc.name}: PASS stays at round 1`);
 				assert.equal(implPrompts.length, 1, `${tc.name}: impl received no followUp`);
-				assert.equal(revPrompts.length, 2, `${tc.name}: a second reviewer re-checked`);
-				assert.ok(revPrompts[1].includes("Second reviewer re-check"));
+				assert.equal(revPrompts.length, 3, `${tc.name}: a second reviewer re-checked the fix`);
+				assert.ok(revPrompts[2].includes("Narrow read-only"));
 			}
 			assert.equal(Buffer.compare(idxBefore, fs.readFileSync(realIdx)), 0, `${tc.name}: real git index bytes unchanged`);
 		} finally {
@@ -1750,8 +1793,8 @@ test("Scenario 4-2 (e): 2nd tree mismatch in same round ESCALATED", async () => 
 });
 
 // (f) Subdirectory cwd (/repo/packages/api) detects /repo/config.json change and keeps real index bytes unchanged
-test("Scenario 4-2 (f): subdir cwd detects /repo/config.json change and preserves real git index", async () => {
-	resetSharedGlobals();
+test("Scenario 4-2 (f): subdir cwd detects /repo/config.json change and preserves real git index", async t => {
+	resetSharedGlobals(); publishReadOnly(false); t.after(()=>delete globalThis[READONLY_STATE_KEY]);
 	const repo = path.join(tmpRoot, "s42-subdir");
 	initGitRepo(repo);
 	const subCwd = path.join(repo, "packages", "api");
@@ -1764,9 +1807,10 @@ test("Scenario 4-2 (f): subdir cwd detects /repo/config.json change and preserve
 
 	const revPrompts = [];
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
-		if (message.includes("[Effective Requirement Contract]") || message.includes("working tree changed during review")) {
+		if (message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only")) {
 			revPrompts.push(message);
-			if (revPrompts.length === 1) {
+			if (revPrompts.length === 1) return rec.emitTextAndSettle("FAIL\n[막음] wrong default value");
+			if (revPrompts.length === 2) {
 				fs.writeFileSync(path.join(repo, "config.json"), '{"v":2}\n');
 			}
 			rec.emitTextAndSettle("PASS\nVerified");
@@ -1786,8 +1830,8 @@ test("Scenario 4-2 (f): subdir cwd detects /repo/config.json change and preserve
 		const t1 = res.details.background[0];
 		await until(() => inst.sent.some((m) => m.content.includes(`task_id="${t1}"`)), REAL_GIT_WAIT_TIMEOUT_MS, "subdir fp");
 		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
-		assert.equal(revPrompts.length, 2, "change in /repo/config.json outside subdir triggered relook");
-		assert.ok(revPrompts[1].includes("config.json"));
+		assert.equal(revPrompts.length, 3, "fix outside subdir triggered relook");
+		assert.ok(revPrompts[2].includes("config.json"));
 		// 2026-12-07 user decision: the second reviewer re-checks the first reviewer's change; one round, denominator 1.
 		assert.match(note.content, /auto-review: PASS \(round 1\/1\)/);
 		assert.equal(Buffer.compare(idxBefore, fs.readFileSync(realIdx)), 0, "real .git/index bytes unchanged");
@@ -2455,7 +2499,8 @@ test("Scenario 6-1: question routing, 4-point interveneAutoReviewLoop (implement
 	}
 });
 
-test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev await, (c) non-reload adopt tree-kill args, (d) real spawned grandchild kill & lead exit/SIGHUP/SIGINT hooks, (e) win32 measurement", async () => {
+test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev await, (c) non-reload adopt tree-kill args, (d) real spawned grandchild kill & lead exit/SIGHUP/SIGINT hooks, (e) win32 measurement", async t => {
+	publishReadOnly(false); t.after(()=>delete globalThis[READONLY_STATE_KEY]);
 	// (a) Step 1 AND Step 2 both throw Error("boom") while cancelling t1 in batch [t1, t2] with an active paired reviewer + checks -> rev tree-killed, paused/session/waiter cleaned, checks aborted, t2 unblocked
 	{
 		resetSharedGlobals();
@@ -2465,16 +2510,15 @@ test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev a
 		let revRec;
 		let checksAborted = false;
 		let t2Arrived = false;
-		// 2026-12-07 user decision: one review round. t1's reviewer PASSes after changing the tree itself, so the checks re-run
-		// (hanging) while the first paired reviewer is still alive/idle (it is retired only after the checks pass).
+		// The repair disputes the finding; its checks hang while its reviewer is still alive and idle.
 		let tree = "2222222222222222222222222222222222222222";
 		let fpCalls = 0;
 		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 			if (message.includes("[Effective Requirement Contract]")) {
 				if (message.includes("task one")) {
+					if (!message.includes("[Repair blocking findings]")) return rec.emitTextAndSettle("FAIL\n[막음] src/a.ts:1 defect");
 					revRec = rec;
-					tree = "3333333333333333333333333333333333333333";
-					rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
+					rec.emitTextAndSettle("PASS\nDisputed findings: src/a.ts:1 confirmed by node --test");
 				} else {
 					rec.emitTextAndSettle("PASS\nVerified t2");
 				}
@@ -2563,7 +2607,7 @@ test("Scenario 6-2: (a) step-2 throw isolation in batch, (b) cancel during Jev a
 		assert.equal(ar.runWaiters.has(t1), false, "t1 runWaiters cleared");
 		assert.equal(ar.runWaiters.has(revId), false, "revId runWaiters cleared");
 		assert.equal(checksAborted, true, "step 4 aborted checks despite step 1 & step 2 throws");
-		assert.ok(inst.sent.some((m) => m.content.includes(`task_id="${t2}"`) && m.content.includes('auto_review="pass"')), "step 5 unblocked t2 despite step 1 & step 2 throws");
+		assert.ok(inst.sent.some((m) => m.content.includes(`task_id="${t2}"`) && m.content.includes('auto_review="pass"')), `step 5 unblocked t2 despite step 1 & step 2 throws: ${JSON.stringify([ar.loops.get(t2)?.outcome, ar.loops.get(t2)?.phase])}`);
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 

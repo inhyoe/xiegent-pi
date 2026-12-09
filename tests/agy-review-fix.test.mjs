@@ -52,7 +52,7 @@ async function setup(t, o={}) {
  const ctx={cwd:top,hasUI:true,mode:'tui',ui:{notify(){},setWidget(){}},modelRegistry:{find:(p,id)=>(p==='openai'||(p==='anthropic'&&!o.noAnthropic)||(p==='commandcode'&&o.deepseekFallback))&&id?{provider:p,id}:undefined,hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}};
  const rawPlan = fake.setPlan, pass = {response:'PASS\na.txt:1 verified'};
  fake.setPlan = repair => rawPlan({reviewStages:{
-  judge: o.ro || o.explicit || o.impl ? pass : {response:'FAIL\n[막음] a.txt:1 requires review fix'},
+  judge: o.judge ?? (o.ro || o.explicit || o.impl ? pass : {response:'FAIL\n[막음] a.txt:1 requires review fix'}),
   repair, narrow: o.narrow ?? pass
  }});
  fake.setPlan(Array.isArray(o.plan) ? o.plan : {...pass,...o.plan});
@@ -86,6 +86,10 @@ function tryLink(t,dest,target,type) {
  try {fs.symlinkSync(target,dest,type);return true;}
  catch(e){if(!['EPERM','EACCES','ENOTSUP'].includes(e.code))throw e;t.diagnostic('링크 생성 불가: '+e.code);t.skip('링크 권한 없음');return false;}
 }
+test('D1: a solo agy format retry cannot obtain accept-edits',async t=>{
+ const c=await run(t,{solo:true,noAnthropic:true,judge:{response:'LGTM'},plan:fixes});
+ assert.equal(writes(c).length,0);assert.equal(read(c.top,'a.txt'),'new');assert.ok(c.fake.readLog().length>=2);for(const r of c.fake.readLog())assertRO(r,c.top);
+});
 test('RW1-2: 통과 목록이 비거나 튜플이 다르면 읽기 전용 리뷰어가 repo cwd에서 돈다',async t=>{
  for(const opts of [{entries:[]},{version:'1.5.22'}]) await t.test(JSON.stringify(opts),async t=>{const c=await run(t,{...opts,deepseekFallback:true});assertRO(first(c),c.top);assert.deepEqual(writes(c),[]);assert.match(c.note,/auto-review: PASS/);assert.match(c.lines.join('\n'),opts.entries?/not started: empty pass list/:/not started: tuple mismatch/);});
 });
