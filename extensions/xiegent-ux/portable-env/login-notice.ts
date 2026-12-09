@@ -9,6 +9,8 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadTaskConfigRaw } from "../../shared/config-overlay.ts";
 import { noteOnce } from "../../shared/portable-env.ts";
 
 /** R6.4: one-line fallback when the local auth store is missing, unreadable or corrupt. */
@@ -126,12 +128,30 @@ function readJsonIfPresent(file: string): unknown {
 	}
 }
 
+/** The package's shipped task config: three levels above this folder (extensions/xiegent-ux/portable-env). */
+const SHIPPED_TASK_CONFIG = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "config", "xiegent-task.json");
+
+/**
+ * The task config the lead runs on: `<agentDir>/xiegent-task.json` holds only its differences over the shipped file, so the roles
+ * come from the two merged (the same merge as the task extension's loadConfig). Undefined when the owner's file is missing or
+ * broken, as before; a missing or unusable shipped file leaves the owner's file alone.
+ */
+export function readTaskConfig(agentDir: string, shippedFile: string = SHIPPED_TASK_CONFIG): unknown {
+	try {
+		return loadTaskConfigRaw(path.join(agentDir, "xiegent-task.json"), shippedFile).raw;
+	} catch {
+		return undefined;
+	}
+}
+
 export interface MissingLoginNoticeOptions {
 	agentDir: string;
 	env: Record<string, string | undefined>;
 	sessionKey: string;
 	settings?: unknown;
 	taskConfig?: unknown;
+	/** The shipped config/xiegent-task.json the owner's file is merged over (default: the package's own). */
+	shippedTaskConfigPath?: string;
 }
 
 /**
@@ -141,7 +161,7 @@ export interface MissingLoginNoticeOptions {
  */
 export function checkMissingLoginNotice(opts: MissingLoginNoticeOptions): string | undefined {
 	const settings = opts.settings ?? readJsonIfPresent(path.join(opts.agentDir, "settings.json"));
-	const taskConfig = opts.taskConfig ?? readJsonIfPresent(path.join(opts.agentDir, "xiegent-task.json"));
+	const taskConfig = opts.taskConfig ?? readTaskConfig(opts.agentDir, opts.shippedTaskConfigPath);
 	const providers = requiredProviders(settings, taskConfig);
 	if (providers.length === 0) return undefined;
 	const result = missingLogins({ agentDir: opts.agentDir, env: opts.env, providers });
