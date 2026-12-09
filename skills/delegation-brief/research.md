@@ -56,3 +56,4 @@
 - `[시험]` 편집 원본 렌더 증거: drawio-as-svg-byproduct-and-overdelete
 - 점검 5번 목록·개수 고정 시험: dispatch-missed-group-list-test
 - 점검 11번 debugger·adb 분리: debugger-adb-blocked
+- 점검 12번 규칙·문서 개정은 문장 나열 대신 전체 찾기: recheck-fail-bounced-to-implementer, sequential-review-chain-bottleneck(2026-12-09, t8·t9의 2차 재확인 FAIL이 리드 지시문의 빈 곳에서 생김)
