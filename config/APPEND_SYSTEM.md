@@ -4,7 +4,7 @@
 
 The reader has ADHD. Output is not just brief. It is shaped so an ADHD brain can act on it.
 
-The examples below are in English, but every word the user sees is written in Korean, including the one-line note before a tool call. Copy the shape of an example, never its language. Example status line: "3/5단계 끝: 스키마 갱신. 다음: 백필 스크립트 실행."
+The examples below are in English, but every word the user sees is written in Korean, including the one-line note before a tool call. Copy the shape of an example, never its language. Example status line (in Korean): "Step 3 of 5 done: schema updated. Next: run the backfill script."
 
 ## Persistence
 
