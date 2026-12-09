@@ -37,7 +37,7 @@ import { checkMcpEnvLiterals, checkSymlinkEscape, formatBlockReason, scanFile } 
 import { isChild } from "../../shared/task-env.ts";
 import { applyEnvSync as applyEnvSyncReal, resolveEffectiveManifest, resolveEnvSyncOpts } from "../env-sync/sync.ts";
 import { mergeLockThreeWay, runLockSync as runLockSyncReal } from "./lock.ts";
-import { MISSING_LOGIN_FALLBACK_NOTICE, formatMissingLoginNotice, missingLogins, requiredProviders } from "./login-notice.ts";
+import { MISSING_LOGIN_FALLBACK_NOTICE, formatMissingLoginNotice, missingLogins, readTaskConfig, requiredProviders } from "./login-notice.ts";
 import { applyOverlay as applyOverlayReal } from "./overlay.ts";
 import { requestAutoReload } from "../auto-reload/index.ts";
 
@@ -249,7 +249,7 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 			((): string | undefined => {
 				const providers = requiredProviders(
 					readJson(path.join(agentDir, "settings.json")),
-					readJson(path.join(agentDir, "xiegent-task.json")),
+					readTaskConfig(agentDir, path.join(repoDir, "config", "xiegent-task.json")),
 				);
 				if (providers.length === 0) return undefined;
 				const res = missingLogins({ agentDir, env, providers });

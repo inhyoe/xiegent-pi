@@ -8,6 +8,8 @@
  * says no (start the child from the xiegent-task.json mapping, exactly as before).
  */
 
+import { mergeOverlay } from "../shared/config-overlay.ts";
+
 /** Why a candidate was passed over, or why the whole role keeps its xiegent-task.json mapping. */
 type SkipReason = "agy-read-only" | "agy-write-not-enabled" | "no-login" | "no-subscription" | "unknown-provider" | "unknown-model" | "not-in-table";
 
@@ -56,10 +58,35 @@ export function loadRoleModelTable(read: () => string): TableLoad {
 	} catch (e) {
 		return { ok: false, warning: `config/role-model-table.json not usable (${safeLoadError(e)}); role children keep the xiegent-task.json mapping` };
 	}
+	return tableOf(parsed);
+}
+
+function tableOf(parsed: unknown): TableLoad {
 	if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.models) || !isRecord(parsed.roles)) {
 		return { ok: false, warning: "config/role-model-table.json has an unknown shape or version (need version 1 with models and roles objects); role children keep the xiegent-task.json mapping" };
 	}
 	return { ok: true, table: parsed };
+}
+
+/**
+ * The table the owner's installed file adjusts (unit A of plans/2026-12-09-adversarial-fixes.md): `readUser` (the text of
+ * ~/.pi/agent/role-model-table.json, absent when there is no such path) is merged over the shipped table (`readShipped`), so it
+ * holds only its differences: an object merges key by key, an array or scalar of the owner's is taken as it is
+ * (extensions/shared/config-overlay.ts). A missing, unreadable or broken owner file, and a merged table of the wrong shape or
+ * version, give the shipped table exactly as before. With a shipped table that is not usable, a complete owner table is used on
+ * its own, else the shipped table's own warning comes back.
+ */
+export function loadMergedRoleModelTable(readShipped: () => string, readUser?: () => string): TableLoad {
+	const shipped = loadRoleModelTable(readShipped);
+	if (!readUser) return shipped;
+	let user: unknown;
+	try {
+		user = JSON.parse(readUser());
+	} catch {
+		return shipped;
+	}
+	const merged = tableOf(shipped.ok ? mergeOverlay(shipped.table, user).value : user);
+	return merged.ok ? merged : shipped;
 }
 
 const skipText = (skipped: Skipped[]): string => (skipped.length ? `; skipped ${skipped.map((s) => `${s.id}: ${s.reason}`).join(", ")}` : "");
@@ -261,7 +288,9 @@ const shapeOf = (rc: unknown): string => {
  * True when the user's own xiegent-task.json (an overlay: install.sh keeps a local copy that differs from the shipped
  * file) sets this role's model, thinking, fallback, panel or route differently from the shipped file. The owner's
  * explicit choice wins over the table, so the caller keeps the mapping. A role the user's config does not define is
- * not an overlay; a role only the user's config defines is.
+ * not an overlay; a role only the user's config defines is. The caller passes the config's merged `agents` (the shipped roles
+ * with the owner's entries replacing them as a whole, config-overlay.ts), where a role the owner's file leaves out is the
+ * shipped entry itself and so no overlay: the answer is the same as for the owner's file alone.
  */
 export function overlayDecidesRole(userAgents: unknown, shippedAgents: unknown, role: string): boolean {
 	const u = isRecord(userAgents) && own(userAgents, role) ? userAgents[role] : undefined;

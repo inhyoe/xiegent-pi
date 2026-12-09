@@ -44,9 +44,10 @@ import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./a
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { clearOnReviewerPass, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
+import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { companyOfRef, HARD_TURN_ROLES, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
+import { companyOfRef, HARD_TURN_ROLES, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -177,6 +178,11 @@ function builtinAgentsDir(): string {
 	}
 }
 
+/** The shipped config/xiegent-task.json of the package that holds this extension (three levels above the built-in agents folder). */
+function shippedTaskConfigPath(): string {
+	return path.join(path.resolve(builtinAgentsDir(), "..", "..", ".."), "config", "xiegent-task.json");
+}
+
 /**
  * The shipped work method of one category (`categories/<name>.md` beside the built-in agents folder), or
  * undefined when there is none. Only plain names are looked up, so a config key can never name another path.
@@ -257,10 +263,21 @@ interface AgentDef {
 	editLimit?: "small";
 }
 
-function loadConfig(): { config: NormalizedTaskConfig; error?: string; warnings: string[] } {
+/**
+ * The config the lead runs on: ~/.pi/agent/xiegent-task.json holds its differences over the shipped config/xiegent-task.json
+ * (objects merge key by key, an array or scalar of the owner's wins, an `agents.<role>` entry replaces the shipped role as a whole;
+ * extensions/shared/config-overlay.ts). No owner file gives the defaults, a broken one the defaults and an error, as always;
+ * the shipped file only adds to an owner file that exists, and is left out when it is missing or unusable (`shippedPath` is the
+ * test seam). A warning line names the shipped values the owner's file overrides.
+ */
+function loadConfig(shippedPath: string = shippedTaskConfigPath()): { config: NormalizedTaskConfig; error?: string; warnings: string[] } {
 	try {
 		if (!fs.existsSync(CONFIG_PATH)) return { config: parseTaskConfig({}).config, warnings: [] };
-		const { config, warnings } = parseTaskConfig(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")));
+		const { raw, overridden, shippedProblem } = loadTaskConfigRaw(CONFIG_PATH, shippedPath);
+		const { config, warnings } = parseTaskConfig(raw);
+		if (shippedProblem) warnings.push(`config/xiegent-task.json not usable (${shippedProblem}); only your xiegent-task.json is read`);
+		const overrides = formatOverrides(overridden, "xiegent-task.json");
+		if (overrides) warnings.push(overrides);
 		return { config, warnings };
 	} catch (e) {
 		return { config: parseTaskConfig({}).config, warnings: [], error: `${CONFIG_PATH}: ${(e as Error).message}` };
@@ -716,7 +733,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		arState.relayDeps.redactFn = testDeps.redactFn;
 	}
 
-	const { config, error: configError, warnings: configWarnings } = loadConfig();
+	const { config, error: configError, warnings: configWarnings } = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
 	/** XIEGENT_TASK_RESUME=off: children stay --no-session and `resume` is rejected (see ./session-store.ts). */
 	const resumeWarnings: string[] = [];
 	const sessionStore = isOff("XIEGENT_TASK_RESUME")
@@ -845,7 +862,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const role = spec.limitRoute?.role;
 			const agent = role && loadAgents().get(role);
 			const shipped = loadShippedAgents();
-			const current = loadConfig();
+			const current = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
 			if (!state.id || agyBindings.get(state.id) !== bound || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
 				!(agent.tools.includes("edit") || agent.tools.includes("write")) || (agent.editLimit === "small" && !readOnlyIsOff()) ||
 				!routesByTable() || !hasRegistryAuthApi() || current.error || !shipped || overlayDecidesRole(current.config.agents, shipped, role)) {
@@ -2836,12 +2853,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const packageRoot = path.resolve(builtinAgentsDir(), "..", "..", "..");
 	let roleTable: TableLoad | undefined;
 	let shippedAgents: unknown | null | undefined;
-	/** ~/.pi/agent/role-model-table.json when it is a usable table, else the package's table. */
+	/** The package's table with ~/.pi/agent/role-model-table.json merged over it (its differences only); the package's table alone when that file is not usable. */
 	const readRoleTable = (): TableLoad => {
 		// A test's own tablePath is not overridden by the real agent dir unless it names userTablePath too.
 		const userPath = roleRouting?.userTablePath ?? (roleRouting?.tablePath ? undefined : path.join(getAgentDir(), "role-model-table.json"));
-		const user = userPath ? loadRoleModelTable(() => fs.readFileSync(userPath, "utf8")) : undefined;
-		return user?.ok ? user : loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"));
+		return loadMergedRoleModelTable(
+			() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"),
+			userPath ? () => fs.readFileSync(userPath, "utf8") : undefined,
+		);
 	};
 	const loadTable = (): TableLoad => roleTable ??= readRoleTable();
 	const loadShippedAgents = (): unknown | null => {

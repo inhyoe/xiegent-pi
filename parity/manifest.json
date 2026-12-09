@@ -550,6 +550,13 @@
       "reason": "pi maps each role to a model and thinking level; agy's invoke_subagent takes only a tier (pro or flash), so its file maps each role to a tier (spec section 5)"
     },
     {
+      "id": "shared-config-overlay",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/config-overlay.ts",
+      "reason": "merges the owner's installed ~/.pi/agent role-model-table.json and xiegent-task.json over the shipped pi files (docs/role-model-table.md); the role table is read by pi alone (config-role-model-table) and agy's role map config/role-models.json is a different file"
+    },
+    {
       "id": "shared-git-timeout-cleanup",
       "kind": "platform-only",
       "platform": "pi",
