@@ -18,7 +18,7 @@ const xiegentGate = mod.default;
 
 const CWD = path.resolve("/repo");
 const GUIDELINE =
-	"구현 담당(리드 직접·하위 분리)은 사용자에게 묻지 않고 리드가 정한다: .md 제외 3파일 이하·한 기능이면 리드가 직접 하고, 넘거나 병렬로 나눌 수 있으면 구현 역할에 맡긴다. 사용자가 담당을 말하면 그대로 따른다.";
+	"Decide implementation ownership (lead directly vs. delegating) without asking the user: do it directly as the lead if it is one feature and at most 3 non-.md files, or delegate to implementer roles if it exceeds that or can be split in parallel. If the user specifies who should implement it, follow that.";
 const ROLES = ["backend", "frontend", "designer", "planner"];
 
 /** Wires the gate on a fake pi; returns helpers that run its real handlers. */
@@ -103,6 +103,9 @@ test("the lead guideline is added verbatim, always, and never tells the lead to 
 		for (const line of guidelines) {
 			assert.ok(!line.includes("ask_user로"), `no "ask_user로" in: ${line.slice(0, 40)}`);
 			assert.ok(!line.includes("물어"), `no "물어" in: ${line.slice(0, 40)}`);
+			// The guidelines are English now: the same guarantee in English.
+			assert.ok(!line.includes("ask_user"), `no "ask_user" in: ${line.slice(0, 40)}`);
+			assert.ok(!/\bask the user\b/i.test(line), `no "ask the user" in: ${line.slice(0, 40)}`);
 		}
 	}
 });

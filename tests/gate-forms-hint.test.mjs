@@ -91,7 +91,7 @@ test("a user request gets the gate-hint message, hidden from the chat", () => {
 	assert.deepEqual(result, {
 		message: { customType: GATE_HINT_CUSTOM_TYPE, content: GATE_HINT_MESSAGE, display: false },
 	});
-	for (const part of ["[gate-hint]", "parallel_plan", "회고", "pi-bolt", "git fetch", "X=1", "xargs", "~", "$s", "-g '*.md'"]) {
+	for (const part of ["[gate-hint]", "parallel_plan", "retro", "pi-bolt", "git fetch", "X=1", "xargs", "~", "$s", "-g '*.md'"]) {
 		assert.ok(GATE_HINT_MESSAGE.includes(part), `reminder must name ${part}`);
 	}
 });
