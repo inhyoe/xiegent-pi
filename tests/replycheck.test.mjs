@@ -94,15 +94,16 @@ test("constants: marker and follow-up messages", () => {
 	assert.equal(REPLYCHECK_MARKER, "[xiegent-replycheck]");
 	assert.equal(
 		LANG_FOLLOWUP,
-		"[xiegent-replycheck] 방금 답이 한국어가 아니다. 같은 내용을 한국어로 다시 써라.",
+		"[xiegent-replycheck] Your last reply to the user was not in Korean. Rewrite the same content in Korean.",
 	);
+	assert.match(LANG_FOLLOWUP, /\bKorean\b/);
 	assert.equal(
 		PERM_FOLLOWUP,
-		"[xiegent-replycheck] 되돌릴 수 있는 후속 작업은 묻지 말고 진행하라. 사용자 결정이 꼭 필요하면 ask_user로 근거와 추천안을 묶어 한 번에 물어라.",
+		"[xiegent-replycheck] Proceed with reversible follow-up work without asking. If a user decision is strictly needed, ask once using ask_user with reasons and a recommendation.",
 	);
 	assert.ok(COMBINED_FOLLOWUP.startsWith("[xiegent-replycheck] "));
-	assert.ok(COMBINED_FOLLOWUP.includes("같은 내용을 한국어로 다시 써라."));
-	assert.ok(COMBINED_FOLLOWUP.includes("묻지 말고 진행하라."));
+	assert.ok(COMBINED_FOLLOWUP.includes("Rewrite the same content in Korean."));
+	assert.ok(COMBINED_FOLLOWUP.includes("Proceed with reversible follow-up work without asking."));
 	assert.equal(MIN_LETTERS, 40);
 	assert.equal(HANGUL_MIN_SHARE, 0.3);
 });
@@ -502,7 +503,10 @@ const NOT_DEFERRED_LINES = [
 ];
 
 test("R7 constants: deferred body and follow-up", () => {
-	assert.equal(DEFERRED_BODY, "방금 답이 남은 일을 다음 턴·나중으로 미루고 끝났다. '다음'으로 넘기지 말고 끝날 때까지 지금 이어서 진행하라.");
+	assert.equal(
+		DEFERRED_BODY,
+		"Your last reply ended by deferring remaining work to the next turn or later. Do not push it off to 'next'; continue now until finished.",
+	);
 	assert.equal(DEFERRED_FOLLOWUP, `${REPLYCHECK_MARKER} ${DEFERRED_BODY}`);
 });
 
@@ -544,8 +548,9 @@ const NOV14_REPLY = "## 미완료\n\n**에이전트가 이어서 할 수 있는 
 test("R3 constants: unstarted body and follow-up", () => {
 	assert.equal(
 		UNSTARTED_BODY,
-		"방금 답에 에이전트가 할 수 있는 일을 적어 놓고 착수하지 않았다. 되돌릴 수 있는 항목은 같은 턴에 바로 시작하고 '진행 중: X'로 써라.",
+		"Your last reply listed work the agent can do without starting it. Start reversible items immediately in the same turn and write '진행 중: X'.",
 	);
+	assert.ok(UNSTARTED_BODY.includes("진행 중: X"));
 	assert.equal(UNSTARTED_FOLLOWUP, `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`);
 });
 
@@ -582,14 +587,14 @@ test("R3 pure: combined lang+unstarted and perm+unstarted carry both bodies", ()
 	const langUnstarted = decideFollowup(`${ENGLISH}\n\n**에이전트가 이어서 할 수 있는 것**\n1. 후속 정리`, "요약해줘");
 	assert.equal(langUnstarted, followupFor({ lang: true, perm: false, unstarted: true }));
 	assert.ok(langUnstarted.startsWith(`${REPLYCHECK_MARKER} `));
-	assert.ok(langUnstarted.includes("같은 내용을 한국어로 다시 써라."));
+	assert.ok(langUnstarted.includes("Rewrite the same content in Korean."));
 	assert.ok(langUnstarted.includes(UNSTARTED_BODY));
 	const permUnstarted = decideFollowup(
 		"**에이전트가 이어서 할 수 있는 것**\n1. 테스트 보강\n테스트 추가할까?",
 		"테스트가 부족해",
 	);
 	assert.equal(permUnstarted, followupFor({ lang: false, perm: true, unstarted: true }));
-	assert.ok(permUnstarted.includes("묻지 말고 진행하라."));
+	assert.ok(permUnstarted.includes("Proceed with reversible follow-up work without asking."));
 	assert.ok(permUnstarted.includes(UNSTARTED_BODY));
 });
 

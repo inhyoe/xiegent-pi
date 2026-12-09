@@ -34,13 +34,13 @@
  */
 export const REPLYCHECK_MARKER = "[xiegent-replycheck]";
 
-const LANG_BODY = "방금 답이 한국어가 아니다. 같은 내용을 한국어로 다시 써라.";
+const LANG_BODY = "Your last reply to the user was not in Korean. Rewrite the same content in Korean.";
 const PERM_BODY =
-	"되돌릴 수 있는 후속 작업은 묻지 말고 진행하라. 사용자 결정이 꼭 필요하면 ask_user로 근거와 추천안을 묶어 한 번에 물어라.";
+	"Proceed with reversible follow-up work without asking. If a user decision is strictly needed, ask once using ask_user with reasons and a recommendation.";
 export const UNSTARTED_BODY =
-	"방금 답에 에이전트가 할 수 있는 일을 적어 놓고 착수하지 않았다. 되돌릴 수 있는 항목은 같은 턴에 바로 시작하고 '진행 중: X'로 써라.";
+	"Your last reply listed work the agent can do without starting it. Start reversible items immediately in the same turn and write '진행 중: X'.";
 export const DEFERRED_BODY =
-	"방금 답이 남은 일을 다음 턴·나중으로 미루고 끝났다. '다음'으로 넘기지 말고 끝날 때까지 지금 이어서 진행하라.";
+	"Your last reply ended by deferring remaining work to the next turn or later. Do not push it off to 'next'; continue now until finished.";
 
 export const LANG_FOLLOWUP = `${REPLYCHECK_MARKER} ${LANG_BODY}`;
 export const PERM_FOLLOWUP = `${REPLYCHECK_MARKER} ${PERM_BODY}`;
@@ -139,9 +139,10 @@ function isShortArtifactLine(reply: string): boolean {
  * 모델 요청의 도구 결과 마지막 텍스트로 들어간다.
  */
 export const KOREAN_NOTICE =
-	"\n[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다(도구 결과가 영어여도).";
+	"\n[xiegent-replycheck] Write your next visible text to the user in Korean (even if tool results are in English).";
 
-export const KOREAN_DRIFT_NOTICE = "\n[xiegent-replycheck] 방금 보이는 글이 영어였다. 다음 글부터 한국어로 쓴다(도구 결과가 영어여도).";
+export const KOREAN_DRIFT_NOTICE =
+	"\n[xiegent-replycheck] Your last visible text was in English. Reply to the user in Korean from your next text onward (even if tool results are in English).";
 
 /** 반복 drift 알림에 인용하는 직전 영어 글의 길이(글자 수). */
 export const DRIFT_QUOTE_CHARS = 60;
@@ -156,11 +157,11 @@ export function repeatedDriftNotice(count: number, englishText: unknown): string
 	const chars = [...flat];
 	const quote = chars.slice(0, DRIFT_QUOTE_CHARS).join("") + (chars.length > DRIFT_QUOTE_CHARS ? "…" : "");
 	const nth = Number.isInteger(count) && count > 0 ? count : 2;
-	return `[xiegent-replycheck] 이번 실행에서 영어 글이 ${nth}번째다. 직전 글: "${quote}". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n`;
+	return `[xiegent-replycheck] This is English text #${nth} in this run. Previous text: "${quote}". Start your next reply to the user by rewriting that content in Korean.\n`;
 }
 
 /** 긴 도구 결과 앞에 붙이는 한국어 한 줄(영어·코드 diff 뒤 영어 드리프트 예방). */
-export const KOREAN_HEAD_NOTICE = "[xiegent-replycheck] 다음 사용자 글은 한국어로 쓴다.\n";
+export const KOREAN_HEAD_NOTICE = "[xiegent-replycheck] Write your next reply to the user in Korean.\n";
 
 /** 앞머리 알림을 붙이는 도구 결과의 최소 길이(글자 수, 약 2KB). */
 export const LONG_RESULT_CHARS = 2000;

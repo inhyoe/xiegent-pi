@@ -74,6 +74,13 @@ const endMessage = (handlers, message) => {
 	for (const handler of handlers.message_end ?? []) handler({ type: "message_end", message });
 };
 
+test("LONG_TURN_NOTICE is the contracted line", () => {
+	assert.equal(
+		LONG_TURN_NOTICE,
+		"[xiegent-replycheck] Your last response took over 2 minutes or 5,000 tokens. Split long edit/write arguments by document or section (around 40 lines) and edit one at a time.",
+	);
+});
+
 test("pure: 120 s and 5,000 tokens are not long, one over is", () => {
 	assert.equal(longTurnNotice(assistant({ durationMs: 119_000 })), undefined);
 	assert.equal(longTurnNotice(assistant({ durationMs: 120_000 })), undefined);

@@ -79,8 +79,9 @@ const toolResult = (content) => ({ type: "tool_result", toolCallId: "c1", conten
 test("KOREAN_NOTICE is the contracted line", () => {
 	assert.equal(
 		KOREAN_NOTICE,
-		"\n[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다(도구 결과가 영어여도).",
+		"\n[xiegent-replycheck] Write your next visible text to the user in Korean (even if tool results are in English).",
 	);
+	assert.match(KOREAN_NOTICE, /\bKorean\b/);
 });
 
 test("an English tool result gets the notice appended after the original content", () => {
@@ -226,8 +227,9 @@ const assistantEnd = (content) => messageEnd({ role: "assistant", content });
 test("KOREAN_DRIFT_NOTICE is the contracted line", () => {
 	assert.equal(
 		KOREAN_DRIFT_NOTICE,
-		"\n[xiegent-replycheck] 방금 보이는 글이 영어였다. 다음 글부터 한국어로 쓴다(도구 결과가 영어여도).",
+		"\n[xiegent-replycheck] Your last visible text was in English. Reply to the user in Korean from your next text onward (even if tool results are in English).",
 	);
+	assert.match(KOREAN_DRIFT_NOTICE, /\bKorean\b/);
 });
 
 test("drift: an English assistant message gets the drift notice on the next Korean tool result", () => {
@@ -369,19 +371,20 @@ test("drift: drift detected after the run's notice still gets a drift notice on 
 
 // ENGLISH의 첫 60자와 말줄임표. 함수로 계산하지 않고 계약 문자열을 그대로 적는다.
 const SECOND_DRIFT_HEAD =
-	'[xiegent-replycheck] 이번 실행에서 영어 글이 2번째다. 직전 글: "Here is a summary of the work done in this session. All exis…". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n';
+	'[xiegent-replycheck] This is English text #2 in this run. Previous text: "Here is a summary of the work done in this session. All exis…". Start your next reply to the user by rewriting that content in Korean.\n';
 
 test("repeatedDriftNotice is the contracted line: newlines and control characters become one space, 60 characters then an ellipsis", () => {
 	assert.equal(logic.repeatedDriftNotice(2, ENGLISH), SECOND_DRIFT_HEAD);
+	assert.match(logic.repeatedDriftNotice(2, ENGLISH), /\bKorean\b/);
 	assert.equal(
 		logic.repeatedDriftNotice(3, "Retro saved.\n\tNow\u0007 auditing"),
-		'[xiegent-replycheck] 이번 실행에서 영어 글이 3번째다. 직전 글: "Retro saved. Now auditing". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n',
+		'[xiegent-replycheck] This is English text #3 in this run. Previous text: "Retro saved. Now auditing". Start your next reply to the user by rewriting that content in Korean.\n',
 	);
 	for (const bad of [undefined, null, 42, { text: ENGLISH }]) {
 		assert.doesNotThrow(() => logic.repeatedDriftNotice(2, bad));
-		assert.match(logic.repeatedDriftNotice(2, bad), /직전 글: ""\./);
+		assert.match(logic.repeatedDriftNotice(2, bad), /Previous text: ""\./);
 	}
-	assert.match(logic.repeatedDriftNotice(0, "x"), /영어 글이 2번째다/, "a count that is not a positive integer reads as the second");
+	assert.match(logic.repeatedDriftNotice(0, "x"), /English text #2 in this run/, "a count that is not a positive integer reads as the second");
 });
 
 test("repeated drift: the first drift of a run is appended, the second goes to the head with a quote across turn_start, agent_start counts again", () => {
@@ -397,7 +400,7 @@ test("repeated drift: the first drift of a run is appended, the second goes to t
 	emit(handlers, "message_end", assistantEnd([text(SHORT)]), ctxFor("요약해 줘"));
 	const second = emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctxFor("요약해 줘"));
 	assert.deepEqual(second.content, [
-		text('[xiegent-replycheck] 이번 실행에서 영어 글이 2번째다. 직전 글: "Retro saved. Now auditing the five missing pull requests.". 다음 글은 그 내용을 한국어로 다시 쓰는 것으로 시작한다.\n'),
+		text('[xiegent-replycheck] This is English text #2 in this run. Previous text: "Retro saved. Now auditing the five missing pull requests.". Start your next reply to the user by rewriting that content in Korean.\n'),
 		text(KOREAN),
 	]);
 	// 새 실행은 다시 첫 drift부터 센다.
@@ -456,6 +459,11 @@ test("english aside: code blocks, quotes, inline code, and mid-sentence words ar
 });
 
 const LONG_ENGLISH = "diff --git a/Main.kt b/Main.kt\n+    val total = items.sumOf { it.price }\n".repeat(60);
+
+test("KOREAN_HEAD_NOTICE is the contracted line", () => {
+	assert.equal(KOREAN_HEAD_NOTICE, "[xiegent-replycheck] Write your next reply to the user in Korean.\n");
+	assert.match(KOREAN_HEAD_NOTICE, /\bKorean\b/);
+});
 
 test("long foreign result: the first notice puts the head line first, then the original content", () => {
 	const handlers = wire({});
