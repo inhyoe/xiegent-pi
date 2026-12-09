@@ -65,7 +65,7 @@ async function setup(t, { implementer = "gemini-4-neon", first = "first", firstR
 	git(source, "add", ".");
 	git(source, "commit", "-qm", "base");
 	const tablePath = path.join(dir, "roles.json");
-	const table = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+	const table = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-opus-fable.json", import.meta.url), "utf8"));
 	for (const [id, m] of Object.entries(table.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 	Object.assign(table.roles.backend, { hard: [implementer], other: [implementer] });
 	fs.writeFileSync(tablePath, JSON.stringify(table));

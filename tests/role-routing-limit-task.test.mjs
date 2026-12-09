@@ -108,7 +108,8 @@ const withOpenaiRefs = (t) => {
 	return t;
 };
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
-fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8")))));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the company-pair behavior these tests are about.
+fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("tests/fixtures/role-model-table.before-opus-fable.json", REPO), "utf8")))));
 const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO), "utf8");
 
 /** A registry that knows every catalog model below and has a login for the listed providers only. */
@@ -353,8 +354,9 @@ test("Y4: no OpenAI login: reviewer takes the other independent company; the ver
 	const r = await run({ jobs: [review({ impl_model: OPUS })], providers: NO_OPENAI });
 	assert.deepEqual(r.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "Anthropic implementation, no OpenAI: Neon reviews");
 	assert.doesNotMatch(r.logs.join("\n"), /독립성 낮음/);
-	const v = await run({ jobs: [review({ impl_model: OPUS, reviewer_model: NEON })], providers: NO_OPENAI });
-	assert.match(v.logs.join("\n"), /독립성 낮음: no usable model of openai/);
+	// Unit B3 (2026-12-09): the verifier is neither the implementation's model (Opus) nor the reviewer's (Neon), so with OpenAI not
+	// logged in nothing is left: the call is refused (NO_REVIEWER) instead of running Opus, the implementation's own company.
+	await assert.rejects(run({ jobs: [review({ impl_model: OPUS, reviewer_model: NEON })], providers: NO_OPENAI }), /^Error: No usable reviewer for implementation model/);
 });
 
 test("Y5: a 429 on the reviewer hands over inside the independent upper models first (never the implementation's company first, never Sol)", async () => {

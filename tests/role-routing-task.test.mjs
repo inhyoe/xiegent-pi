@@ -91,7 +91,8 @@ const withOpenaiRefs = (t) => {
 	return t;
 };
 const TABLE_PATH = path.join(tmpDir("xg-role-table-"), "role-model-table.json");
-fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8")))));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the company-pair behavior these tests are about.
+fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("tests/fixtures/role-model-table.before-opus-fable.json", REPO), "utf8")))));
 const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO), "utf8");
 
 /** A registry that knows every catalog model below and has a login for the listed providers only. */

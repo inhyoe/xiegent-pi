@@ -46,8 +46,9 @@ const SPEC_1_1 = {
 	planner: { cli: ["claude", "codex"], hard: [OPUS, ASTRA], other: [SONNET, OPUS], effort: xhigh },
 	backend: { cli: ["agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
 	debugger: { cli: ["agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
-	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK], other: [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK], effort: xhigh },
-	verifier: { cli: "by-model", selection: "company-pair", hard: [OPUS, NEON, ASTRA, SOL], other: [OPUS, NEON, ASTRA, SOL], effort: xhigh },
+	// Owner decision 2026-12-09 (plans/2026-12-09-adversarial-fixes.md, unit B): a reviewer or verifier is Opus or Fable and nothing else.
+	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, FABLE], other: [OPUS, FABLE], effort: xhigh },
+	verifier: { cli: "by-model", selection: "company-pair", hard: [OPUS, FABLE], other: [OPUS, FABLE], effort: xhigh },
 	"security-reviewer": { cli: ["claude"], hard: [FABLE, OPUS], other: [FABLE, OPUS], effort: xhigh },
 	frontend: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
 	designer: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
@@ -243,9 +244,9 @@ test("R2.5 security-reviewer: Fable 5.2 first, Opus as the replacement, effort x
 	}
 });
 
-test("R2.6 reviewer (upper models and DeepSeek, quality-first Requirement 4) and verifier (spec section 2) are company pairs, so no single first candidate is named", () => {
+test("R2.6 reviewer and verifier (Opus or Fable only since 2026-12-09) are company pairs, so no single first candidate is named", () => {
 	const table = readTable();
-	for (const [role, want] of [["reviewer", [OPUS, AGY_OPUS, FABLE, ASTRA, NEON, DEEPSEEK]], ["verifier", [OPUS, NEON, ASTRA, SOL]]]) {
+	for (const [role, want] of [["reviewer", [OPUS, FABLE]], ["verifier", [OPUS, FABLE]]]) {
 		const got = lookup(table, role, "hard");
 		assert.equal(got.first, undefined, `${role} has no fixed first candidate`);
 		assert.deepEqual([...got.order].sort(), [...want].sort());
