@@ -1080,7 +1080,8 @@ test("S7-3 대기 중 새 사용자 입력은 기존 동작대로 다시 판정�
 	gate.verdictPending = true;
 	const out = await start({ prompt: "기능 하나 만들어줘", messageType: "user" });
 	const injected = out.some((r) => r?.message?.customType === "xiegent-clarify");
-	assert.equal(gate.verdictPending, injected, "beginRun ran: pending follows the new injection decision");
+	assert.equal(injected, true, "a plain work request still gets the clarify injection");
+	assert.equal(gate.verdictPending, false, "beginRun ran: the old pending is cleared and the auto-injection does not set it again");
 
 	// beginRun이 실제로 불려 대기가 풀리는 경우: 자격 없는 단답은 pending을 끈다
 	const second = wireClarify();
