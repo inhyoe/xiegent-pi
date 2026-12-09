@@ -156,7 +156,7 @@ export function clarifyInstructions(
 		(factual ? factualSkip : "");
 	return [
 		firstAction,
-		"Read repo/context first, judge directly: 5 axes goal/scope, non-goals, I/O examples, constraints/prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
+		"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
 		...(factual ? [] : ["Always start reply with verdict block."]),
 		"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
 		"All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.",

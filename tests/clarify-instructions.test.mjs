@@ -17,7 +17,7 @@ const { clarifyInstructions } = await import(pathToFileURL(INDEX_PATH).href);
 
 // 새 지시문의 핵심 문장 (설계 3절 9개 항목이 실제로 들어있는지 본다).
 const REQUIRED_LINES = [
-	"5 axes goal/scope, non-goals, I/O examples, constraints/prohibitions, verification",
+	"5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification",
 	"Clear 2/Partial 1/Missing 0",
 	"N/10",
 	"명확한가: 예/아니오 - N/10",
@@ -251,7 +251,7 @@ test("a custom designDir flows into the design doc path", () => {
 
 // B3 계약: 바뀐 문구 다섯 개가 글자 그대로 들어가고, 뺀 문구는 들어가지 않는다.
 const B3_CHANGED_LINES = [
-	"Read repo/context first, judge directly: 5 axes goal/scope, non-goals, I/O examples, constraints/prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
+	"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
 	"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
 	"All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.",
 	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
