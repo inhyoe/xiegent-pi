@@ -195,6 +195,7 @@ export function runReflection(prompt: string, opts: RunReflectionOpts): Promise<
 			proc = spawn(inv.command, inv.args, {
 				cwd: opts.cwd ?? process.cwd(),
 				shell: false,
+				windowsHide: true,
 				stdio: ["pipe", "pipe", "pipe"],
 				env: { ...process.env, [TASK_DEPTH_ENV]: "1" },
 			});
