@@ -17,7 +17,7 @@ import { tmpDir } from "./tmp.mjs";
 process.env.XIEGENT_DIFFICULTY = "off";
 process.env.XIEGENT_GIT_LIFECYCLE = "on";
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_AUTO_REVIEW;
+process.env.XIEGENT_AUTO_REVIEW = "on";
 
 // The tuple and plugin fixture of tests/agy-write-route.test.mjs (its combo is the real write argv's).
 const key = {

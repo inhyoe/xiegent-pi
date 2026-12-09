@@ -13,7 +13,7 @@ import { tmpDir } from "./tmp.mjs";
 process.env.XIEGENT_DIFFICULTY = "off";
 process.env.XIEGENT_GIT_LIFECYCLE = "on";
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_AUTO_REVIEW;
+process.env.XIEGENT_AUTO_REVIEW = "on";
 const tmp = tmpDir("xg-agy-fix-round-");
 const textOf = (r) => r.content.map((c) => c.text).join("\n");
 const real = fs.realpathSync.native;

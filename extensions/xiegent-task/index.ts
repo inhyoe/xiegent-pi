@@ -42,6 +42,7 @@ import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions
 import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_UNSPLITTABLE_CHARS, applyThinkingOverride, briefFollowupMissing, briefGuardViolations, delegationToolBriefViolation, followupScopeViolations, parallelGuardViolation, skillGuardViolations, splitGuardViolations, withScopes } from "./pre-guards.ts";
 import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
+import { clearOnReviewerPass, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
@@ -114,6 +115,7 @@ import {
 	isAutoReviewEnabled,
 	isAutoReviewTarget,
 	openLoop,
+	parseReviewVerdict,
 	recordLeadAnswer,
 	resolveRunWaiters,
 	runGitSummary,
@@ -1153,14 +1155,60 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const task = agyBindings.has(id) ? tasks.get(id) : undefined;
 		return !!task && isDone(task.state);
 	};
+	/** End review (design 2026-12-09 §4.2): start fingerprints of backend/frontend tasks, and the one-line notices owed to their completion notifications. */
+	// Start fingerprints live on globalThis, keyed by the task object: /reload hands the same BgTask objects to the adopting
+	// instance, which settles a task started before the reload. Ids (`t1`...) restart per session, so they are not the key.
+	const END_REVIEW_STARTS_KEY = Symbol.for("xiegent-task.end-review-starts");
+	const endReviewStarts: WeakMap<BgTask, string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, string>());
+	const endReviewNotes = new Map<string, string>();
+	const isEndReviewImplTarget = (target: string | undefined): boolean => target === "agent:backend" || target === "agent:frontend";
+	/** One async step of a settling task: an implementer that changed the tree marks its repository pending (cancelled and error runs too), a reviewer that passed clears the mark. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
+	const recordEndReview = async (t: BgTask): Promise<void> => {
+		try {
+			if (!isEndReviewEnabled()) return;
+			const s = t.state;
+			if (s.target === "agent:reviewer") {
+				if (s.status !== "completed" || s.startedAt === undefined || parseReviewVerdict(s.output) !== "pass") return;
+				const repo = resolveRepo(s.cwd);
+				if (repo) clearOnReviewerPass(repo, s.startedAt);
+				return;
+			}
+			const start = endReviewStarts.get(t);
+			if (start === undefined || !isDone(s)) return;
+			const end = await computeTreeFingerprintRetryFn(s.cwd);
+			if (start !== "unknown" && end !== "unknown" && start === end) return; // an unreadable fingerprint stays pending: the safe side
+			const repo = resolveRepo(s.cwd);
+			if (!repo) return; // outside a repository no reviewer could clear a mark
+			markPending(repo, { at: nowFn(), taskId: t.id });
+			const entry = pendingFor(repo);
+			if (entry) endReviewNotes.set(t.id, endReviewPendingNote(entry));
+		} catch { /* a bookkeeping failure never blocks delivery */ }
+	};
+	/** Appends the owed end-review line inside the completion notification of each task that made a mark. */
+	const withEndReviewNotes = (content: string, states: ChildState[]): string => {
+		let text = content;
+		for (const st of states) {
+			const note = st.id ? endReviewNotes.get(st.id) : undefined;
+			if (!st.id || !note) continue;
+			const open = text.indexOf(`<task-notification task_id="${st.id}" `);
+			const close = open < 0 ? -1 : text.indexOf("\n</task-notification>", open);
+			if (close < 0) continue;
+			text = `${text.slice(0, close)}\n${leadText(note)}${text.slice(close)}`;
+			endReviewNotes.delete(st.id);
+		}
+		return text;
+	};
 	const tasks = createTaskRegistry({
 		send: ({ content, tasks: states, quiet }) =>
 			void pi.sendMessage<CompletionDetails>(
 				// A firing's children carry a `[schedule jN fired]` line above their notifications.
-				{ customType: "xiegent-task:completion", content: scheduler.annotate(content), display: true, details: { tasks: states } },
+				{ customType: "xiegent-task:completion", content: scheduler.annotate(withEndReviewNotes(content, states)), display: true, details: { tasks: states } },
 				quiet ? { triggerTurn: false } : busy ? { deliverAs: "steer" } : { triggerTurn: true },
 			),
-		verifyReviewer: markReviewerVerdict,
+		verifyReviewer: async (t) => {
+			await recordEndReview(t);
+			await markReviewerVerdict(t);
+		},
 		runChecks: (t, run, signal) => runChecksFor({ checks: [...(t.checks ?? [])], cwd: t.state.cwd, taskId: t.id, run, roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [], isStale: () => (t.run ?? 0) !== run, signal }),
 		gitStatus: testDeps?.gitStatus ?? runGitStatus,
 		// End of a worktree task: report it (path, branch, counts, removal command). Nothing is removed.
@@ -1170,7 +1218,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		isOpen: isOpenTask,
 		onDelivered: (ids) => owner().closer?.notified(ids),
 		interceptSettle: (t) => t.hidden === true || (arState.loops.has(t.id) && arState.loops.get(t.id)!.phase !== "done"),
-		onLoopSettle: (t) => resolveRunWaiters(t.id),
+		onLoopSettle: (t) => {
+			resolveRunWaiters(t.id);
+			void recordEndReview(t);
+		},
 		onTaskGone: (t) => {
 			agyBindings.delete(t.id);
 			activeAgyWrites.delete(t.state);
@@ -3137,6 +3188,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		});
 		const state = worktree ? worktreeState(spec, worktree) : newState(spec);
 		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, checksExtraRoots: checksInfo?.checksExtraRoots, sessionId: planned?.sessionId });
+		rememberTask(t.id, { target: state.target, cwd: state.cwd });
 		if (planned && sessionStore && spec.session) {
 			state.resumeKey = freeKey(t.id, planned.sessionId);
 			plannedSessions.set(t.id, planned);
@@ -3691,9 +3743,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				// spawns, the fingerprint could already include its first-turn edits and read as
 				// "no repo changes". A failed capture is "unknown" (the tier decision then keeps tier 2).
 				const startFingerprints = new Map<number, string>();
-				if (autoReviewOn) {
+				const endReviewOn = isEndReviewEnabled();
+				if (autoReviewOn || endReviewOn) {
 					await Promise.all(routed.map(async (r, idx) => {
-						if (!isAutoReviewTarget(r.spec.target)) return;
+						if (!(autoReviewOn && isAutoReviewTarget(r.spec.target)) && !(endReviewOn && isEndReviewImplTarget(r.spec.target))) return;
 						startFingerprints.set(idx, await computeTreeFingerprintRetryFn(r.spec.cwd));
 					}));
 					const endedDuringFingerprint = firingStopped(params);
@@ -3705,6 +3758,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
 				});
+				for (const [idx, t] of started.entries()) {
+					const fp = startFingerprints.get(idx);
+					if (endReviewOn && fp !== undefined && isEndReviewImplTarget(t.state.target)) endReviewStarts.set(t, fp);
+				}
 				if (autoReviewOn) {
 					const newLoops: AutoReviewLoopRecord[] = [];
 					const startNow = nowFn();

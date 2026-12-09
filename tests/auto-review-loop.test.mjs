@@ -61,7 +61,7 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.XIEGENT_BRIEF_GUARD ??= "off"; // brief guard is not under test here (mirrors tests/hermetic-env.mjs when run without --import)
 process.env.XIEGENT_DIFFICULTY = "off";
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_AUTO_REVIEW;
+process.env.XIEGENT_AUTO_REVIEW = "on";
 delete process.env.XIEGENT_TASK_RESUME;
 delete process.env.XIEGENT_TASK_KEEP_ALIVE_MS;
 
@@ -468,13 +468,19 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("Scenario 1-2: XIEGENT_AUTO_REVIEW=off disables loop; missing, true, disabled keep loop enabled", async () => {
+test("Scenario 1-2: loop is off by default; only on/1/true (any case, padded) turns it on", async () => {
 	const cases = [
 		{ val: " off ", expectedLoop: false },
 		{ val: "OFF", expectedLoop: false },
-		{ val: undefined, expectedLoop: true },
+		{ val: undefined, expectedLoop: false },
+		{ val: "", expectedLoop: false },
+		{ val: "no", expectedLoop: false },
+		{ val: "0", expectedLoop: false },
+		{ val: "disabled", expectedLoop: false },
+		{ val: "on", expectedLoop: true },
+		{ val: " ON ", expectedLoop: true },
+		{ val: "1", expectedLoop: true },
 		{ val: "true", expectedLoop: true },
-		{ val: "disabled", expectedLoop: true },
 	];
 	try {
 		for (const c of cases) {
@@ -509,7 +515,7 @@ test("Scenario 1-2: XIEGENT_AUTO_REVIEW=off disables loop; missing, true, disabl
 			await inst.fire("session_shutdown", { reason: "exit" });
 		}
 	} finally {
-		delete process.env.XIEGENT_AUTO_REVIEW;
+		process.env.XIEGENT_AUTO_REVIEW = "on";
 	}
 });
 

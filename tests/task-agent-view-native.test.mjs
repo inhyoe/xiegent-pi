@@ -206,7 +206,7 @@ const theme = { fg: (c, s) => (c === "dim" ? `⟨dim⟩${s}⟨/dim⟩` : s), bol
 async function createInstance({ terminalRows, deps }) {
 	// a test run started from inside a task child must still register the lead's tools
 	delete process.env.PI_TASK_DEPTH;
-	delete process.env.XIEGENT_AUTO_REVIEW;
+	process.env.XIEGENT_AUTO_REVIEW = "on";
 	delete process.env.XIEGENT_TASK_RESUME;
 	const { default: factory } = await import(`${indexHref}?copy=${++copySeq}`);
 	const handlers = {};

@@ -15,6 +15,9 @@ const nested = process.env.XIEGENT_TEST_HERMETIC_ROOT !== undefined;
 // A test that spawns a child node re-runs this preload there; the inherited value must
 // survive, so only set it when it is not already set.
 if (process.env.XIEGENT_BRIEF_GUARD === undefined) process.env.XIEGENT_BRIEF_GUARD = "off";
+// The end-review marks and gate (shared/end-review-state.ts) take extra fingerprints and git calls; a test that
+// pins either sequence would break. Tests of the end review itself set XIEGENT_END_REVIEW=on and restore it.
+if (process.env.XIEGENT_END_REVIEW === undefined) process.env.XIEGENT_END_REVIEW = "off";
 if (!process.env.XIEGENT_TEST_REAL_HOME) process.env.XIEGENT_TEST_REAL_HOME = os.homedir();
 process.env.XIEGENT_TEST_HERMETIC_ROOT = root;
 
