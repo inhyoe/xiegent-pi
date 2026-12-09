@@ -27,7 +27,13 @@ try {
 fs.appendFileSync(path.join(DIR, "log.jsonl"), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), envKeys: Object.keys(process.env).sort(), depth: process.env.PI_TASK_DEPTH ?? null, stdinContent: content }) + "\\n");
 const state = readJson("state.json", {});
 const plans = readJson("plan.json", {});
-const plan = Array.isArray(plans) ? plans[Object.keys(state).length] ?? {} : plans;
+let plan = Array.isArray(plans) ? plans[Object.keys(state).length] ?? {} : plans;
+if (plans.reviewStages) {
+	const turns = fs.readFileSync(path.join(DIR, "log.jsonl"), "utf8").trim().split("\\n").map(l => JSON.parse(l));
+	const writes = turns.filter(r => r.argv.includes("accept-edits")).length;
+	const stage = argValue("--mode") === "accept-edits" ? plans.reviewStages.repair : content?.includes("Narrow read-only re-check:") ? plans.reviewStages.narrow : plans.reviewStages.judge;
+	plan = Array.isArray(stage) ? stage[Math.min(writes - 1, stage.length - 1)] : stage;
+}
 const resume = argValue("--conversation");
 const hasResume = process.argv.includes("--conversation");
 const fail = (id, error) => {

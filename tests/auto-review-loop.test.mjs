@@ -1209,6 +1209,145 @@ test("Scenario 3-2b: with RO mode off the first reviewer keeps edit, write and e
 	}
 });
 
+test("F1: a solo fix is checked in a fresh read-only session, not the editing session", async () => {
+	resetSharedGlobals();
+	publishReadOnly(false);
+	const clock = createFakeClock(), runs = [];
+	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
+		if (message.includes("[Effective Requirement Contract]") || message.includes("Narrow read-only")) {
+			runs.push(rec);
+			rec.emitTextAndSettle(runs.length === 1 ? "FAIL\n[막음] a.ts:1 fix" : "PASS\na.ts:1 checked");
+		} else rec.emitTextAndSettle("Done: impl\nVerified: ok\nOpen: none");
+	});
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	try {
+		await inst.tools.task.execute("solo", { description: "solo", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		await clock.advance(1000);
+		assert.equal(runs.length, 3);
+		const [judge, fixer, verifier] = runs;
+		assert.equal(judge.pid, fixer.pid);
+		assert.notEqual(verifier.pid, fixer.pid);
+		const tools = r => r.args[r.args.indexOf("--tools") + 1].split(",");
+		assert.ok(tools(fixer).includes("edit"));
+		assert.ok(!tools(verifier).some(t => t === "edit" || t === "write"));
+		assert.match(inst.sent.find(m => m.content.includes("<task-notification")).content, /auto_review="pass"/);
+	} finally { await inst.fire("session_shutdown", { reason: "exit" }); delete globalThis[READONLY_STATE_KEY]; }
+});
+
+test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async () => {
+	resetSharedGlobals();
+	publishReadOnly(false);
+	const dir = fs.mkdtempSync(path.join(tmpRoot, "panel-agent-"));
+	const A = "anthropic/claude-opus-5-5", B = "openai/gpt-6.2-astra", impl = "commandcode/deepseek/deepseek-v4.1-flash-fast";
+	const table = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+	table.models["gpt-6.2-astra"].pi = { ref: B, canEdit: true };
+	const tablePath = path.join(dir, "role-model-table.json");
+	fs.writeFileSync(tablePath, JSON.stringify(table));
+	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: impl }, reviewer: { model: A, fallback: [B] } }, retries: 0, parallelGuard: false, splitGuard: false }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	const clock = createFakeClock(), fp = flippingFingerprint(), starts = [], followups = [], narrow = Promise.withResolvers();
+	const settle = (rec, text) => {
+		const ref = rec.args[rec.args.indexOf("--model") + 1];
+		const provider = ref.slice(0, ref.indexOf("/")), model = ref.slice(ref.indexOf("/") + 1);
+		rec.emitLine({ type: "message_end", message: { ...assistantMsg(text), provider, model } });
+		rec.emitLine({ type: "agent_settled" });
+	};
+	const { spawnFn } = createFakeSpawn(({ rec, runIndex, message, env }) => {
+		if (runIndex === 1) { rec.mailbox = env.PI_TASK_MAILBOX; starts.push(rec); if (starts.length === 1) { fp.change(); settle(rec, "Done: implemented\nVerified: passed\nOpen: none"); } }
+		else { followups.push({ rec, message }); if (rec === starts[1]) fp.change(); else narrow.resolve(); settle(rec, "PASS\na.ts:4 verified"); }
+	});
+	const inst = await createInstance({ computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath } } });
+	try {
+		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		await clock.advance(500);
+		assert.equal(starts.length, 3, "both reviewer processes are waiting before either verdict");
+		const [, a, b] = starts;
+		const arg = (rec, flag) => rec.args[rec.args.indexOf(flag) + 1];
+		assert.deepEqual([arg(a, "--model"), arg(b, "--model")], [A, B]);
+		assert.ok(arg(a, "--tools").split(",").includes("edit"));
+		assert.ok(!/\b(?:edit|write)\b/.test(arg(b, "--tools")));
+		assert.ok(a.prompts[0].includes("Do not edit") && b.prompts[0].includes("Do not edit"));
+		postQuestion(b.mailbox, "B: expected size?");
+		b.emitLine({ type: "tool_execution_start", toolCallId: "q-B", toolName: "ask_lead", args: { question: "B: expected size?" } });
+		const reply = await inst.tools.task_send.execute("answer-B", { task_id: started.details.background[0], message: "16 bytes" });
+		assert.match(reply.content[0].text, /Answered question/);
+		const answers = path.join(b.mailbox, "answers");
+		assert.equal(JSON.parse(fs.readFileSync(path.join(answers, fs.readdirSync(answers)[0]), "utf8")).answer, "16 bytes");
+		b.emitLine({ type: "tool_execution_end", toolCallId: "q-B", toolName: "ask_lead", isError: false, result: { content: [] } });
+		settle(b, "FAIL\n[막음] b.ts:3 wrong size\n[Nit] b.ts:5 rename");
+		settle(a, "FAIL\n[막음] a.ts:2 lost byte");
+		await narrow.promise;
+		await clock.advance(500);
+		assert.deepEqual(followups.map(x => x.rec.pid), [a.pid, b.pid]);
+		for (const { message } of followups) { assert.ok(message.includes("[막음] a.ts:2 lost byte")); assert.ok(message.includes("[막음] b.ts:3 wrong size")); assert.ok(!message.includes("b.ts:5 rename")); }
+		assert.match(followups[1].message, /Narrow read-only/);
+		const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
+		assert.match(note, /auto_review="pass"/);
+		assert.ok(note.includes("Nit(비차단)") && note.includes("b.ts:5 rename"));
+	} finally {
+		await inst.fire("session_shutdown", { reason: "exit" });
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		delete globalThis[READONLY_STATE_KEY];
+	}
+});
+
+for (const mode of ["live", "closed", "same-company", "limit"]) {
+	test(`recheck repair uses a writable reviewer, never the implementer: ${mode}`, async () => {
+		resetSharedGlobals();
+		publishReadOnly(false);
+		const dir = fs.mkdtempSync(path.join(tmpRoot, "repair-agent-"));
+		const reviewer = "anthropic/claude-opus-5-5";
+		const backend = mode === "same-company" ? "anthropic/claude-fable-5-2" : "commandcode/deepseek/deepseek-v4.1-flash-fast";
+		fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: backend }, reviewer: { model: reviewer } }, retries: 0, parallelGuard: false, splitGuard: false }));
+		process.env.PI_CODING_AGENT_DIR = dir;
+		const clock = createFakeClock();
+		const fp = flippingFingerprint();
+		const reviews = [], impl = [];
+		const findings = "FAIL\nsrc/a.ts:2 missing check";
+		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
+			const reviewing = message.includes("[Effective Requirement Contract]");
+			const output = !reviewing ? "Done: impl\nVerified: ok\nOpen: none" : reviews.length === 1 ? findings : "PASS\nsrc/a.ts:2 verified";
+			if (reviewing) {
+				reviews.push({ rec, message });
+				if (reviews.length === 1 || reviews.length === 3) fp.change();
+				if (reviews.length === 2 && (mode === "closed" || mode === "same-company")) reviews[0].rec.exitNow();
+				if (reviews.length === 3 && mode === "limit") { rec.crash(1, "429 usage limit"); return; }
+			} else { impl.push(rec); fp.change(); }
+			const ref = reviewing ? reviewer : backend;
+			rec.emitLine({ type: "message_end", message: { ...assistantMsg(output), provider: ref.split("/")[0], model: ref.slice(ref.indexOf("/") + 1) } });
+			rec.emitLine({ type: "agent_settled" });
+		});
+		const inst = await createInstance({ computeTreeFingerprint: fp.computeTreeFingerprint, deps: {
+			now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn,
+			roleRouting: { tablePath: path.resolve("config/role-model-table.json") },
+		} });
+		try {
+			await inst.tools.task.execute("repair", { description: "repair", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+			await clock.advance(1000);
+			const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
+			assert.equal(impl.length, 1);
+			if (mode === "same-company") {
+				assert.match(note, /auto-review: ESCALATED \(no usable reviewer/);
+				assert.equal(reviews.length, 2);
+				return;
+			}
+			assert.match(note, /auto_review="pass"/);
+			assert.equal(reviews.length, mode === "limit" ? 5 : 4);
+			const repair = reviews.at(-2);
+			assert.ok(repair.message.includes(findings));
+			assert.equal(repair.rec === reviews[0].rec, mode === "live");
+			assert.ok(!repair.rec.args.includes("--session"), "a closed or failed session gets a fresh writable reviewer");
+			assert.ok(repair.rec.args[repair.rec.args.indexOf("--tools") + 1].split(",").includes("edit"));
+			assert.notEqual(reviews.at(-1).rec, reviews[1].rec);
+			assert.ok(!reviews.at(-1).rec.args[reviews.at(-1).rec.args.indexOf("--tools") + 1].split(",").includes("edit"));
+		} finally {
+			await inst.fire("session_shutdown", { reason: "exit" });
+			process.env.PI_CODING_AGENT_DIR = agentDir;
+			delete globalThis[READONLY_STATE_KEY];
+		}
+	});
+}
+
 test("Scenario 3-3: 8000-byte reviewer FAIL findings arrive verbatim in the lead's one ESCALATED notification, never at the implementer", async () => {
 	// 2026-12-07 user decision: a reviewer FAIL at round 1 escalates to the lead; the implementer gets no followUp.
 	resetSharedGlobals();
@@ -2188,6 +2327,13 @@ test("Scenario 6-1: question routing, 4-point interveneAutoReviewLoop (implement
 		const revId = loop.revId;
 		assert.ok(revId);
 
+		for (const [slot, id] of [["peer", "t90"], ["parkedFixer", "t91"]]) {
+			const key = loop.revResumeKey.replace(/^t\d+/, id);
+			loop[slot] = { revResumeKey: key };
+			await assert.rejects(() => inst.tools.task.execute("owned", { description: "resume", prompt: "go", subagent_type: "reviewer", resume: key }, undefined, undefined, inst.ctx), /belongs to active auto-review loop/);
+			delete loop[slot];
+		}
+		loop.rechecks = 2;
 		// (3) Active resume / direct revId task_send rejections
 		await assert.rejects(
 			() => inst.tools.task.execute("r1", { description: "res1", prompt: "go", subagent_type: "backend", resume: loop.implResumeKey }, undefined, undefined, inst.ctx),
@@ -2206,6 +2352,7 @@ test("Scenario 6-1: question routing, 4-point interveneAutoReviewLoop (implement
 		const roundBefore = loop.round;
 		await inst.tools.task_send.execute("send", { task_id: t1, message: "also support Y" });
 		assert.ok(loop.gen > genBefore);
+		assert.equal(loop.rechecks, 0);
 		assert.equal(loop.round, roundBefore);
 		await clock.advance(1000);
 		assert.equal(revPrompts.length, 2);

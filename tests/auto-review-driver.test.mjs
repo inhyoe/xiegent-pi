@@ -12,6 +12,8 @@ import {
 	getAutoReviewState,
 	groupBatch,
 	openLoop,
+	resolveRunWaiters,
+	renderAutoReviewNotification,
 } from "../extensions/xiegent-task/auto-review.ts";
 
 const reset = () => {
@@ -126,7 +128,9 @@ function makeWorld(opts = {}) {
 			if (t) t.state.status = "cancelled";
 			return "ok";
 		},
-		sendToReviewer: async (loop, prompt) => {
+		sendToReviewer: async (loop, prompt, g, options) => {
+			if (opts.sendReviewer) return opts.sendReviewer({ loop, prompt, options, makeTask, taskMap });
+			if (options?.peer) return false;
 			calls.rev.push(prompt);
 			// 2026-12-07 user decision: one review round, the reviewer fixes it itself. A retired reviewer's task stays in the
 			// map (closed), so the second reviewer gets a fresh task id.
@@ -159,6 +163,78 @@ function makeWorld(opts = {}) {
 		},
 	});
 	return { driver, lifecycle, tasks, taskMap, makeTask, sessions, makeSession, calls, now };
+}
+
+for (const scenario of ["pass", "nit", "merged", "twice", "solo"]) {
+	test(`parallel review starts both before either settles: ${scenario}`, { timeout: 5000 }, async () => {
+		const stages = [], a = "[막음] a.ts:2 missing check", b = "[막음] b.ts:8 incorrect result", nit = "[Nit] c.ts:1 rename only";
+		const blocking = scenario === "merged" || scenario === "twice";
+		let tree = FP_A;
+		const w = makeWorld({ fingerprint: async () => tree, sendReviewer({ loop, prompt, options, makeTask, taskMap }) {
+			const slot = options?.peer ?? loop, peer = !!options?.peer;
+			stages.push({ peer, prompt });
+			if (peer && scenario === "solo") return false;
+			slot.revId ??= peer ? "review-B" : "review-A";
+			const task = taskMap.get(slot.revId) ?? makeTask(slot.revId);
+			task.state.model = peer ? "company-b/B" : "company-a/A";
+			task.state.status = stages.length <= 2 ? "running" : "completed";
+			if (stages.length > 2) {
+				if (!peer) tree = FP_B;
+				task.state.output = scenario === "twice" && peer ? `FAIL\n${b}` : "PASS\na.ts:2 confirmed";
+			}
+			return true;
+		} });
+		w.makeTask("t1", { task: { checks: ["npm test"] } });
+		const loop = openLoop(fields("t1"), w.now);
+		loop.tierDecided = true;
+		const drive = w.driver.drive(loop, loop.gen, "after-checks");
+		await flush();
+		assert.deepEqual(stages.map(s => s.peer), [false, true], "start A and B before waiting for a verdict");
+		for (const [id, finding] of [["review-A", a], ["review-B", b]]) {
+			const task = w.tasks.get(id);
+			if (!task) continue;
+			task.state.status = "completed";
+			task.state.output = blocking ? `FAIL\n${finding}\n${nit}` : `PASS\na.ts:2 verified${scenario === "nit" ? "\n" + nit : ""}`;
+			resolveRunWaiters(id);
+		}
+		await drive;
+		assert.equal(loop.outcome.status, scenario === "twice" ? "escalated" : "pass");
+		const note = renderAutoReviewNotification({ loop, outcome: loop.outcome, implId: "t1", label: "panel", implOutput: "impl" });
+		if (scenario === "nit") { assert.ok(note.includes("Nit(비차단)")); assert.ok(note.includes(nit)); }
+		if (scenario === "solo") assert.ok(note.includes("A 단독"));
+		if (scenario === "twice") assert.match(note, /recheck-max.*2\/2/);
+		assert.equal(w.calls.impl.length, 0);
+		assert.equal(stages.length, blocking ? (scenario === "twice" ? 6 : 4) : 2);
+		assert.equal(w.calls.checks, blocking ? (scenario === "twice" ? 3 : 2) : 1);
+		if (blocking) {
+			assert.equal(stages[2].peer, false);
+			assert.ok(stages[2].prompt.includes(a) && stages[2].prompt.includes(b));
+			assert.ok(!stages[2].prompt.includes(nit));
+			assert.equal(stages[3].peer, true);
+			assert.ok(stages[3].prompt.includes(a) && stages[3].prompt.includes(b));
+			assert.ok(!stages[3].prompt.includes("[Effective Requirement Contract]"));
+		}
+	});
+}
+
+for (const [label, finding] of [["numbered bold", "1. **[막음]** src/a.ts:10 crash"], ["numbered", "1. [막음] src/a.ts:10 crash"], ["untagged", "- src/a.ts:10 crash"]]) {
+	test(`F2: a FAIL with a Nit never passes (${label})`, async () => {
+		const report = `FAIL\n${finding}\n\`\`\`\n[막음] not a finding\n\`\`\`\n- [Nit] src/b.ts:3 rename`;
+		const w = makeWorld({ revOutputs: label === "untagged" ? [report, report] : [report, "PASS\nsrc/a.ts:10 repaired", report, "PASS\nsrc/a.ts:10 repaired", report] });
+		w.makeTask("t1");
+		const loop = openLoop(fields("t1"), w.now);
+		loop.tierDecided = true;
+		await w.driver.drive(loop, loop.gen, "after-checks");
+		if (label === "untagged") {
+			assert.equal(w.calls.rev.length, 2, "one format retry before taking a new verdict");
+			assert.ok(w.calls.rev[1].includes("previous response"));
+			assert.equal(loop.outcome.reason, "invalid-verdict");
+		} else {
+			assert.ok(w.calls.rev[1].includes(finding), "the original numbered blocker reached the fixer");
+			assert.ok(!w.calls.rev[1].includes("not a finding"));
+		}
+		if (label !== "untagged") assert.equal(loop.outcome.reason, "recheck-max");
+	});
 }
 
 test("createTreeFingerprintRetry: one retry recovers, a second failure resolves unknown", async () => {
@@ -245,13 +321,26 @@ test("tree changed after PASS: checks re-run, the first reviewer is closed, a fr
 	assert.equal(loop.outcome.status, "pass");
 });
 
-test("tree changed after PASS: a FAIL from the second reviewer escalates with no implementer round", async () => {
-	const { w, loop } = reviewedWorld({ fingerprint: async () => FP_B, revOutputs: ["FAIL\na.ts:2 still broken"] });
-	await w.driver.drive(loop, loop.gen, "after-review");
-	assert.deepEqual([loop.outcome.status, loop.outcome.reason], ["escalated", "max-rounds"]);
-	assert.equal(w.calls.impl.length, 0);
-	assert.equal(w.calls.rev.length, 1);
-});
+for (const last of ["PASS", "FAIL"]) {
+	test(`recheck FAIL returns findings to the fixer; a fresh recheck decides ${last}`, async () => {
+		const findings = "FAIL\na.ts:2 still broken";
+		const dispute = "PASS\nDisputed findings: a.ts:2 — npm test: passed";
+		const { w, loop } = reviewedWorld({ fingerprint: async () => FP_B, revOutputs: [findings, dispute, `${last}\na.ts:2 checked`] });
+		w.makeSession("t-rev");
+		await w.driver.drive(loop, loop.gen, "after-review");
+		assert.equal(loop.outcome.status, last === "PASS" ? "pass" : "escalated");
+		if (last === "FAIL") assert.equal(loop.outcome.reason, "recheck-max");
+		assert.equal(w.calls.checks, 2, "even a disputed finding with no diff must be checked again");
+		assert.equal(w.calls.rev.length, 3);
+		assert.ok(w.calls.rev[1].includes(findings));
+		assert.ok(w.calls.rev[1].includes("Disputed findings"));
+		assert.deepEqual(w.calls.revSends[1], { revId: "t-rev", recheckOf: undefined });
+		assert.ok(w.calls.rev[2].includes(dispute));
+		assert.notEqual(w.calls.revSends[2].revId, w.calls.revSends[0].revId);
+		assert.equal(w.calls.revSends[2].recheckOf, "openai/first-model");
+		assert.equal(w.calls.impl.length, 0);
+	});
+}
 
 test("tree changed after PASS: the tree changing again during the second review escalates tree-changed", async () => {
 	const FP_C = "c".repeat(40);
@@ -320,6 +409,20 @@ test("invalid verdict: one format retry, then invalid-verdict escalation", async
 	assert.match(w.calls.rev[0], /did not start with PASS or FAIL/);
 	assert.deepEqual([loop.outcome.status, loop.outcome.reason], ["escalated", "invalid-verdict"]);
 });
+
+for (const choice of ["pass_no_evidence", "fail"]) {
+	test(`F3: an agy fixer unable to answer the Jev ${choice} retry finalizes`, async () => {
+		const sends = [];
+		const { w, loop } = reviewedWorld({ jevChoices: [choice], sendReviewer({ prompt }) { sends.push(prompt); return false; } });
+		w.tasks.get(loop.revId).state.model = "agy/gemini-4-neon-xhigh";
+		loop.panelStage = "fixing";
+		loop.recheckFix = { findings: "[막음] a.ts:1 crash", fresh: true };
+		await w.driver.drive(loop, loop.gen, "after-review");
+		assert.equal(sends.length, 1);
+		assert.equal(loop.phase, "done");
+		assert.equal(loop.outcome.reason, "invalid-verdict");
+	});
+}
 
 test("Jev fail on a PASS verdict counts as invalid and takes the retry path", async () => {
 	const w = makeWorld({ jevChoices: ["fail", "pass_with_evidence"], revOutputs: ["PASS\na.ts:9 evidence"] });

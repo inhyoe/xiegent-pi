@@ -190,9 +190,9 @@ test("4b-1: an adopted agy change is reviewed and checked in a worktree made at 
 	const [agy] = c.fake.readLog();
 	assert.ok(agy && real(agy.cwd) !== real(wt) && real(agy.cwd) !== real(c.source), "agy wrote in its independent clone");
 	const reviewers = c.reviewers();
-	assert.equal(reviewers.length, 1, JSON.stringify(reviewers));
+	assert.deepEqual(reviewers.map(r => r.model).sort(), ["anthropic/claude-opus-5-5", "openai/gpt-6.2-astra"]);
 	const [rev] = reviewers;
-	assert.equal(rev.model, "openai/gpt-6.2-astra");
+	assert.ok(reviewers.every(r => real(r.cwd) === real(wt) && r.aTxt === "new\n"));
 	assert.equal(real(rev.cwd), real(wt), "the reviewer runs in the review worktree");
 	assert.equal(rev.aTxt, "new\n", "the reviewer reads the adopted a.txt");
 	assert.match(rev.prompt, /a\.txt \| +\d+ /, "the git summary of the reviewer prompt lists a.txt");
@@ -242,7 +242,7 @@ test("4b-1: reload during worktree setup still reviews and checks only the adopt
 		const note = await c.finished();
 		assert.match(note, /auto-review: PASS/, note);
 		assert.deepEqual(c.checkCalls.map((check) => real(check.cwd)), [real(c.worktreeOf(id))]);
-		assert.deepEqual(c.reviewers().map((reviewer) => real(reviewer.cwd)), [real(c.worktreeOf(id))]);
+		assert.deepEqual(c.reviewers().map((reviewer) => real(reviewer.cwd)), [real(c.worktreeOf(id)), real(c.worktreeOf(id))]);
 		assertSourceUntouched(c);
 	} finally {
 		proceed.resolve();
@@ -298,7 +298,11 @@ test("control: a pi implementer's loop keeps the source cwd and makes no worktre
 	assert.ok(rev, "a reviewer ran");
 	assert.equal(real(rev.cwd), real(c.source), "the reviewer runs in the source cwd as before");
 	assert.equal(rev.aTxt, "pi\n", "it sees the implementer's edit in place");
-	assert.deepEqual(c.fake.readLog(), [], "no agy ran");
+	for (const peer of c.fake.readLog()) {
+		assert.equal(real(peer.cwd), real(c.source));
+		assert.equal(peer.argv.includes("accept-edits"), false);
+		assert.match(peer.argv.join(" "), /write_file\(\*\)/);
+	}
 	assert.equal(c.taskBranches(), "", "no task branch");
 	assert.equal(fs.existsSync(path.join(c.dir, ".xiegent-worktrees")), false, "no worktree");
 });

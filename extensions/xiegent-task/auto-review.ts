@@ -32,9 +32,10 @@ export const AUTO_REVIEW_TARGETS = new Set(["agent:backend", "agent:frontend", "
  * One review round (2026-12-07 owner decision): the reviewer fixes what it finds itself, any file in the repository,
  * and a FAIL (a defect the reviewer could not fix) goes to the lead instead of back to the implementer. When the reviewer
  * changed files, the checks run again and a second reviewer (a fresh, read-only session on another company when the
- * table has one) re-checks the result once.
+ * table has one) re-checks the result. A re-check FAIL returns to the fixer once, never to the implementer.
  */
 export const MAX_AUTO_REVIEW_ROUNDS = 1;
+const MAX_RECHECKS = 2;
 export const MAX_CONSECUTIVE_CHECKS_FAILS = 2;
 export const AUTO_REVIEW_WALL_LIMIT_MS = 2_700_000;
 export const AUTO_REVIEW_REAPER_MS = 3_600_000;
@@ -54,7 +55,7 @@ export type AutoReviewOutcome =
 	| { status: "pass"; round: number; jev: VerifyMark }
 	| { status: "skipped-no-changes"; round: number }
 	| { status: "blocked"; round: number }
-	| { status: "escalated"; round: number; reason: "max-rounds" | "wall-timeout" | "invalid-verdict" | "session-restore-failed" | "reaper-timeout" | "tree-changed" | "review-fix-discarded" | "no-reviewer" }
+	| { status: "escalated"; round: number; reason: "max-rounds" | "recheck-max" | "wall-timeout" | "invalid-verdict" | "session-restore-failed" | "reaper-timeout" | "tree-changed" | "review-fix-discarded" | "no-reviewer" }
 	| { status: "checks-failed"; round: number; attempts: number; fatalReason?: string }
 	| { status: "aborted-error"; round: number; error: string };
 
@@ -71,6 +72,10 @@ export interface AutoReviewFinalizingState {
 	retryCount?: number;
 	retryPending?: boolean;
 	permanentError?: string;
+}
+
+export interface ReviewerSlot {
+	revId?: string; revSpec?: ChildSpec; revResumeKey?: string; revTokensSeen?: number; revCostSeen?: number;
 }
 
 export interface AutoReviewLoopRecord {
@@ -99,6 +104,14 @@ export interface AutoReviewLoopRecord {
 	relookUsed: boolean;
 	/** Set while the second, read-only reviewer re-checks the first reviewer's fixes: the model the first reviewer ran on. */
 	recheckOf?: string;
+	rechecks?: number;
+	parkedFixer?: ReviewerSlot;
+	peer?: ReviewerSlot;
+	panelStage?: "judging" | "fixing" | "narrow";
+	panelFindings?: string;
+	nits?: string[];
+	soloNote?: string;
+	recheckFix?: { findings: string; fresh: boolean };
 	phase: AutoReviewActivePhase;
 	lastPhaseChangeAt: number;
 	round: number;
@@ -214,7 +227,13 @@ export function applyIntervention(loop: AutoReviewLoopRecord, text: string, at: 
 	loop.jevRetryUsed = false;
 	loop.verdictRetryUsed = false;
 	loop.relookUsed = false;
+	loop.rechecks = 0;
 	loop.recheckOf = undefined;
+	loop.recheckFix = undefined;
+	loop.panelStage = undefined;
+	loop.panelFindings = undefined;
+	loop.nits = undefined;
+	loop.soloNote = undefined;
 	loop.treeFingerprint = undefined;
 }
 
@@ -299,7 +318,7 @@ export function openLoop(f: NewLoopFields, startedAt: number): AutoReviewLoopRec
 /** The loop that is not done and whose hidden reviewer is `revId`. */
 export function findLoopByRevId(revId: string): AutoReviewLoopRecord | undefined {
 	for (const loop of getAutoReviewState().loops.values()) {
-		if (loop.phase !== "done" && loop.revId === revId) return loop;
+		if (loop.phase !== "done" && (loop.revId === revId || loop.peer?.revId === revId || loop.parkedFixer?.revId === revId)) return loop;
 	}
 	return undefined;
 }
@@ -555,6 +574,21 @@ const briefScopeLine = (allowedFiles?: string[], scope?: string): string =>
 const briefFollowupFields = (purpose: string, allowedFiles?: string[], scope?: string): string =>
 	`\n\n[목적] ${purpose}\n[범위] ${briefScopeLine(allowedFiles, scope)}\n[종료 조건] 판정을 다시 쓰면 끝낸다.\n[출력 계약] 첫 비어 있지 않은 줄은 PASS 또는 FAIL 하나, 그다음 file:line 증거`;
 
+const judgmentRules = "지금은 판정만 한다. Do not edit any file during this review. 완벽하지 않아도 전체 코드 건강을 확실히 개선하면 승인 쪽으로, 사소한 것은 Nit. 각 지적은 코드 블록 밖 별도 한 줄에 [막음] 또는 [Nit] 뒤 file:line과 근거를 쓴다. [막음]이 있을 때만 첫 줄 FAIL, 없으면 PASS. Nit는 고치지 않는다.";
+
+function categorizedFindings(report: string): { blocking: string[]; nits: string[] } {
+	const blocking: string[] = [], nits: string[] = [];
+	let fence = "";
+	for (const line of report.split(/\r?\n/)) {
+		const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		if (marker && !fence) { fence = marker; continue; }
+		if (fence) { if (line.trim().startsWith(fence) && /^[`~]+$/.test(line.trim())) fence = ""; continue; }
+		const finding = /^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:\*\*)?\[(막음|Nit)\](?:\*\*)?\s+\S/.exec(line);
+		if (finding) (finding[1] === "막음" ? blocking : nits).push(line);
+	}
+	return { blocking, nits };
+}
+
 export function buildReviewerPrompt(args: {
 	effectiveContract: string; round: number; implTarget?: AutoReviewTarget; allowedFiles?: string[]; scope?: string;
 	checksSummary: string; gitRaw: string; implOutput: string;
@@ -615,7 +649,7 @@ export function buildTreeChangedPrompt(changed: string, args: { allowedFiles?: s
  * the full reviewer prompt: the files the first reviewer changed and its report travel as untrusted relays.
  */
 export function buildRecheckPrompt(changed: string, firstReport: string, args: { allowedFiles?: string[]; scope?: string } = {}): string {
-	return "[Second reviewer re-check] The first reviewer found defects and fixed them itself. You are a second, read-only reviewer: do not edit any file. Judge the whole change as it is now, including those fixes, against the Effective Requirement Contract. Respond with PASS or FAIL alone on the first line followed by file:line evidence. A FAIL goes to the lead.\n" +
+	return "[Second reviewer re-check] The first reviewer found defects and fixed them itself. You are a second, read-only reviewer: do not edit any file. Judge the whole change as it is now, including those fixes, against the Effective Requirement Contract. Respond with PASS or FAIL alone on the first line followed by file:line evidence. Address any disputed findings in your verdict. A first re-check FAIL returns to the fixing reviewer; a second goes to the lead.\n" +
 		"[Files the first reviewer changed]\n" + sanitizeRelay(changed, "git-summary").wrapped +
 		"\n[First reviewer report]\n" + sanitizeRelay(firstReport, { kind: "reviewer-evidence" }).wrapped +
 		briefFollowupFields("첫 리뷰어가 직접 고친 결과를 두 번째 리뷰어가 읽기 전용으로 한 번 다시 본다.", args.allowedFiles, args.scope);
@@ -663,6 +697,7 @@ export function buildChecksFailurePrompt(commands: ChecksFailureCommand[], round
 }
 
 const ESCALATED_HEADS: Record<string, (round: number) => string> = {
+	"recheck-max": () => `auto-review: ESCALATED (recheck-max: recheck ${MAX_RECHECKS}/${MAX_RECHECKS} FAIL)`,
 	"max-rounds": (r) => `auto-review: ESCALATED (round ${r}/${MAX_AUTO_REVIEW_ROUNDS} FAIL)`,
 	"wall-timeout": (r) => `auto-review: ESCALATED (wall-clock limit 45m reached at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
 	"invalid-verdict": (r) => `auto-review: ESCALATED (invalid reviewer verdict at round ${r}/${MAX_AUTO_REVIEW_ROUNDS})`,
@@ -720,6 +755,8 @@ export function renderAutoReviewNotification(args: {
 		args.checksSummary,
 		sanitizeRelay(args.implOutput, "implementer-summary").wrapped,
 	];
+	if (loop.soloNote) lines.push(loop.soloNote);
+	if (loop.nits?.length) lines.push("Nit(비차단)", sanitizeRelay(loop.nits.join("\n"), "reviewer-evidence").wrapped);
 	if (outcome.status === "pass") {
 		lines.push(sanitizeRelay(args.revOutput ?? "", "reviewer-evidence").wrapped);
 	} else if (outcome.status === "escalated") {
@@ -960,7 +997,7 @@ export function clearFinalizeRetryTimer(loop: AutoReviewLoopRecord, ownerOnly?: 
 	if (loop.finalizing) loop.finalizing.retryPending = false;
 }
 
-export function recordUsageDelta(loop: AutoReviewLoopRecord, state: Pick<ChildState, "usage">, role: "impl" | "rev"): void {
+export function recordUsageDelta(loop: AutoReviewLoopRecord, state: Pick<ChildState, "usage">, role: "impl" | "rev", slot: ReviewerSlot = loop): void {
 	const u = state.usage;
 	const totalTok = (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
 	const totalCost = u.cost || 0;
@@ -972,12 +1009,12 @@ export function recordUsageDelta(loop: AutoReviewLoopRecord, state: Pick<ChildSt
 		loop.implTokensSeen = totalTok;
 		loop.implCostSeen = totalCost;
 	} else {
-		const prevTok = loop.revTokensSeen ?? 0;
-		const prevCost = loop.revCostSeen ?? 0;
+		const prevTok = slot.revTokensSeen ?? 0;
+		const prevCost = slot.revCostSeen ?? 0;
 		loop.cumulativeTokens += totalTok >= prevTok ? totalTok - prevTok : totalTok;
 		loop.cumulativeCostUsd += totalCost >= prevCost ? totalCost - prevCost : totalCost;
-		loop.revTokensSeen = totalTok;
-		loop.revCostSeen = totalCost;
+		slot.revTokensSeen = totalTok;
+		slot.revCostSeen = totalCost;
 	}
 }
 
@@ -1014,7 +1051,7 @@ export interface LoopLifecycle {
 	resumeFinalization(loop: AutoReviewLoopRecord, g: number): Promise<void>;
 	cancel(implId: string): void;
 	/** Closes the paired reviewer's task and session and clears it from the loop, so the next send starts a fresh reviewer. */
-	retireReviewer(loop: AutoReviewLoopRecord): void;
+	retireReviewer(loop: ReviewerSlot): void;
 }
 
 export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
@@ -1034,6 +1071,7 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 			[implTask, sessions.get(loop.implId)],
 			[revTask, loop.revId ? sessions.get(loop.revId) : undefined],
 		];
+		if (loop.peer?.revId) pairs.push([tasks.get(loop.peer.revId), sessions.get(loop.peer.revId)]);
 		let awaiting = false;
 		let askLeadOpening = false;
 		let nextExpiryMs: number | undefined;
@@ -1424,11 +1462,13 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 		loop.gen += 1;
 		const g = loop.gen;
 		setLoopPhase(loop, "finalizing", now);
+		discardParkedFixer(loop);
+		if (loop.peer) retireReviewer(loop.peer);
 		loop.outcome = outcome;
 		clearWallTimer(loop);
 		clearFinalizeRetryTimer(loop);
 		if (outcome.status === "escalated") {
-			implTask.state.autoReviewFailCount = outcome.reason === "max-rounds" ? outcome.round : Math.max(0, outcome.round - 1);
+			implTask.state.autoReviewFailCount = outcome.reason === "recheck-max" ? MAX_RECHECKS : outcome.reason === "max-rounds" ? outcome.round : Math.max(0, outcome.round - 1);
 		}
 		loop.finalizing = {
 			outcome,
@@ -1472,7 +1512,13 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 		revSess?.killTree();
 	}
 
-	function retireReviewer(loop: AutoReviewLoopRecord): void {
+	function discardParkedFixer(loop: AutoReviewLoopRecord): void {
+		const id = loop.parkedFixer?.revId;
+		loop.parkedFixer = undefined;
+		if (id) abortReviewerTask(id);
+	}
+
+	function retireReviewer(loop: ReviewerSlot): void {
 		const revId = loop.revId;
 		loop.revId = undefined;
 		loop.revResumeKey = undefined;
@@ -1514,6 +1560,8 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 			implSess?.killTree();
 		} catch { /* step 2 isolated */ }
 		// Step 3: abort hidden paired reviewer, tree-kill, idleCloser.closed, pausedIds.delete
+		try { if (loop.peer) retireReviewer(loop.peer); } catch { /* isolated */ }
+		try { discardParkedFixer(loop); } catch { /* isolated */ }
 		try {
 			if (loop.revId) abortReviewerTask(loop.revId);
 		} catch { /* step 3 isolated */ }
@@ -1581,7 +1629,8 @@ export interface LoopDriverDeps {
 	sessions: () => Map<string, LoopDriverChildSession>;
 	now: () => number;
 	sendToImplementer: (loop: AutoReviewLoopRecord, prompt: string) => Promise<"ok" | "steered" | "session-restore-failed">;
-	sendToReviewer: (loop: AutoReviewLoopRecord, prompt: string, g: number, opts?: { isFullRoundPrompt?: boolean }) => Promise<boolean>;
+	sendToReviewer: (loop: AutoReviewLoopRecord, prompt: string, g: number, opts?: { isFullRoundPrompt?: boolean; peer?: ReviewerSlot }) => Promise<boolean>;
+	peerIndependent?: (impl: string | undefined, fixer: string | undefined, peer: string | undefined) => boolean;
 	/** Writes one line to the route log (never stderr). */
 	note?: (line: string) => void;
 	/**
@@ -1747,15 +1796,10 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		}
 		return await startReviewStage(loop, g);
 	};
-	const startReviewStage = async (loop: AutoReviewLoopRecord, g: number): Promise<boolean> => {
-		const implTask = tasks.get(loop.implId);
-		if (!implTask) return false;
-		setLoopPhase(loop, "reviewing", nowFn());
-		syncLoopClockAndTimer(loop);
+	const currentReviewPrompt = async (loop: AutoReviewLoopRecord, implTask: BgTask): Promise<string> => {
 		const gitRaw = await runGitSummaryFn(loop.cwd, loop.reviewBase);
-		if (isStaleLoop(loop, g)) return false;
 		const checksSummary = implTask.checks?.length ? formatChecksSummary(implTask.checksResult, true, true) : "checks: none";
-		const prompt = buildReviewerPrompt({
+		return buildReviewerPrompt({
 			effectiveContract: loop.effectiveContract,
 			round: loop.round,
 			implTarget: loop.implTarget,
@@ -1765,29 +1809,179 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 			gitRaw,
 			implOutput: implTask.state.output,
 		});
-		const sentRev = await sendToReviewer(loop, prompt, g, { isFullRoundPrompt: true });
+	};
+	const startReviewStage = async (loop: AutoReviewLoopRecord, g: number): Promise<boolean> => {
+		const implTask = tasks.get(loop.implId);
+		if (!implTask) return false;
+		setLoopPhase(loop, "reviewing", nowFn());
+		syncLoopClockAndTimer(loop);
+		const prompt = await currentReviewPrompt(loop, implTask);
+		if (isStaleLoop(loop, g)) return false;
+		loop.panelStage = "judging";
+		const judgment = prompt + "\n\n" + judgmentRules;
+		const sentRev = await sendToReviewer(loop, judgment, g, { isFullRoundPrompt: true });
 		if (!sentRev || isStaleLoop(loop, g)) return false;
+		const peer = loop.peer = {};
+		const sentPeer = await sendToReviewer(loop, judgment, g, { peer, isFullRoundPrompt: true });
+		if (isStaleLoop(loop, g)) return false;
+		if (!sentPeer) {
+			loop.peer = undefined;
+			loop.soloNote = "리뷰어 B를 시작할 수 없어 A 단독 검토.";
+		}
 		return await waitAndHandleReview(loop, g);
+	};
+	const parkFixer = (loop: AutoReviewLoopRecord, revTask: BgTask): void => {
+		const session = deps.sessions().get(revTask.id);
+		if (!loop.rechecks && session?.alive && session.idle) {
+			const { revId, revSpec, revResumeKey, revTokensSeen, revCostSeen } = loop;
+			loop.parkedFixer = { revId, revSpec, revResumeKey, revTokensSeen, revCostSeen };
+			loop.revId = undefined;
+			loop.revSpec = undefined;
+			loop.revResumeKey = undefined;
+		} else {
+			lifecycle.retireReviewer(loop);
+		}
+	};
+	const restoreParkedFixer = (loop: AutoReviewLoopRecord): void => {
+		lifecycle.retireReviewer(loop);
+		Object.assign(loop, loop.parkedFixer);
+		loop.parkedFixer = undefined;
+		loop.recheckOf = undefined;
+	};
+	const sendRecheckFix = async (loop: AutoReviewLoopRecord, implTask: BgTask, g: number): Promise<boolean> => {
+		const fix = loop.recheckFix!;
+		const prompt = await currentReviewPrompt(loop, implTask) + "\n\n" + "[Repair blocking findings]\n" + buildReviewerFindingsPrompt(fix.findings, loop.round, loop);
+		if (isStaleLoop(loop, g)) return false;
+		const sent = await sendToReviewer(loop, prompt, g, { isFullRoundPrompt: true });
+		if (isStaleLoop(loop, g)) return false;
+		if (sent) return await waitAndHandleReview(loop, g);
+		if (!fix.fresh) {
+			lifecycle.retireReviewer(loop);
+			fix.fresh = true;
+			return await sendRecheckFix(loop, implTask, g);
+		}
+		await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+		return false;
+	};
+	const panelJudgment = async (loop: AutoReviewLoopRecord, implTask: BgTask, g: number): Promise<boolean | undefined> => {
+		const narrow = loop.panelStage === "narrow";
+		const slots = narrow ? [loop.peer ?? loop] : [loop, ...(loop.peer ? [loop.peer] : [])];
+		const blockers: string[] = [], reports: string[] = [];
+		for (const slot of slots) {
+			const id = slot.revId;
+			const task = id ? tasks.get(id) : undefined;
+			if (!id || !task) return false;
+			if (!isDone(task.state)) await waitForRun(id);
+			if (isStaleLoop(loop, g)) return false;
+			const clashed = slot === loop.peer && deps.peerIndependent && !deps.peerIndependent(implTask.state.model, tasks.get(loop.revId!)?.state.model, task.state.model);
+			if (clashed && narrow) {
+				await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+				return false;
+			}
+			if (slot === loop.peer && !narrow && (task.state.status === "error" || clashed)) {
+				lifecycle.retireReviewer(slot);
+				loop.peer = undefined;
+				loop.soloNote = clashed ? "모델 전환 후 독립적인 B가 없어 A 단독 검토." : "리뷰어 B 실행 실패: A 단독 검토.";
+				continue;
+			}
+			let report = task.state.output;
+			loop.revOutput = report;
+			loop.revError = task.state.error;
+			let tagged = categorizedFindings(report);
+			// A lone reviewer using the older verdict format keeps its existing checks, evidence retry and repair flow.
+			if (!narrow && !loop.peer && !tagged.blocking.length && !tagged.nits.length) {
+				loop.panelStage = undefined;
+				return undefined;
+			}
+			for (let attempt = 0; ; attempt++) {
+				loop.cumulativeRevRuns++;
+				recordUsageDelta(loop, task.state, "rev", slot);
+				const verdict = task.state.status === "completed" ? parseReviewVerdict(report) : "invalid";
+				if (task.state.reviewFixDiscarded) {
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "review-fix-discarded" });
+					return false;
+				}
+				if (verdict !== "invalid" && (verdict === "pass" || tagged.blocking.length)) {
+					const jev = verdict === "pass" ? await verifyLoopReviewer(task) : undefined;
+					if (isStaleLoop(loop, g)) return false;
+					if (jev) loop.revJev = jev.mark;
+					if (jev?.choice !== "fail" && (jev?.mark !== "check" || attempt)) break;
+				}
+				if (attempt || !await sendToReviewer(loop, buildInvalidVerdictRetryPrompt(loop) + "\n" + judgmentRules, g, { peer: slot === loop.peer ? slot : undefined })) {
+					if (!isStaleLoop(loop, g)) await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "invalid-verdict" });
+					return false;
+				}
+				if (!isDone(task.state)) await waitForRun(id);
+				if (isStaleLoop(loop, g)) return false;
+				report = task.state.output;
+				tagged = categorizedFindings(report);
+			}
+			reports.push(report.split(/\r?\n/).filter(line => !tagged.nits.includes(line)).join("\n"));
+			blockers.push(...tagged.blocking);
+			loop.nits = [...new Set([...(loop.nits ?? []), ...tagged.nits])];
+		}
+		loop.revOutput = reports.join("\n\n");
+		const fp = await computeTreeFingerprintRetryFn(loop.cwd);
+		if (isStaleLoop(loop, g)) return false;
+		if (!isKnownTreeFingerprint(fp) || fp !== loop.treeFingerprint) {
+			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
+			return false;
+		}
+		if (!blockers.length) {
+			await finalizeLoop(loop, { status: "pass", round: loop.round, jev: loop.revJev ?? "skip" });
+			return false;
+		}
+		if ((loop.rechecks ?? 0) >= MAX_RECHECKS) {
+			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "recheck-max" });
+			return false;
+		}
+		if (narrow && !loop.peer && loop.recheckOf !== undefined) restoreParkedFixer(loop);
+		loop.panelStage = "fixing";
+		const findings = [...new Set(blockers)].join("\n");
+		loop.panelFindings = [...new Set([...(loop.panelFindings?.split("\n") ?? []), ...blockers])].join("\n");
+		loop.recheckFix = { findings, fresh: !loop.revId };
+		loop.jevRetryUsed = loop.verdictRetryUsed = false;
+		return await sendRecheckFix(loop, implTask, g);
+	};
+	const retryVerdict = async (loop: AutoReviewLoopRecord, prompt: string, g: number): Promise<boolean> => {
+		const sent = await sendToReviewer(loop, prompt, g);
+		if (isStaleLoop(loop, g)) return false;
+		if (sent) return await waitAndHandleReview(loop, g);
+		await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "invalid-verdict" });
+		return false;
 	};
 	const waitAndHandleReview = async (loop: AutoReviewLoopRecord, g: number): Promise<boolean> => {
 		if (!loop.revId) return false;
 		const revTask = tasks.get(loop.revId);
 		const implTask = tasks.get(loop.implId);
 		if (!revTask || !implTask) return false;
+		if (loop.panelStage === "judging" || loop.panelStage === "narrow") {
+			const result = await panelJudgment(loop, implTask, g);
+			if (result !== undefined) return result;
+		}
 		if (!isDone(revTask.state)) await waitForRun(loop.revId);
 		if (isStaleLoop(loop, g)) return false;
 		loop.cumulativeRevRuns += 1;
 		recordUsageDelta(loop, revTask.state, "rev");
 		loop.revOutput = revTask.state.output;
 		loop.revError = revTask.state.error;
+		if (loop.recheckFix && revTask.state.status !== "completed") {
+			if (!loop.recheckFix.fresh) {
+				lifecycle.retireReviewer(loop);
+				loop.recheckFix.fresh = true;
+				return await sendRecheckFix(loop, implTask, g);
+			}
+			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+			return false;
+		}
 		let verdict: "pass" | "fail" | "invalid" =
 			revTask.state.status !== "completed" || !revTask.state.output.trim() ? "invalid" : parseReviewVerdict(revTask.state.output);
-		if (verdict === "pass" && revTask.state.reviewFixDiscarded) {
+		if ((verdict === "pass" || loop.recheckFix) && revTask.state.reviewFixDiscarded) {
 			await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "review-fix-discarded" });
 			return false;
 		}
-		if (verdict === "pass") {
-			const jev = await verifyLoopReviewer(revTask);
+		if (verdict === "pass" || (verdict === "fail" && loop.panelStage === "fixing")) {
+			const jev = verdict === "pass" ? await verifyLoopReviewer(revTask) : { mark: "skip" as const, choice: undefined };
 			if (isStaleLoop(loop, g)) return false;
 			if (jev.choice === "fail") {
 				verdict = "invalid";
@@ -1796,13 +1990,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 				if (jev.mark !== "skip") revTask.state.usage.verify = jev.mark;
 				if (jev.mark === "check" && !loop.jevRetryUsed) {
 					loop.jevRetryUsed = true;
-					const sentCheck = await sendToReviewer(
-						loop,
-						buildJevRecheckPrompt({ allowedFiles: loop.allowedFiles, scope: loop.scope }),
-						g,
-					);
-					if (!sentCheck || isStaleLoop(loop, g)) return false;
-					return await waitAndHandleReview(loop, g);
+					return await retryVerdict(loop, buildJevRecheckPrompt(loop), g);
 				}
 				const nowFp = await computeTreeFingerprintRetryFn(loop.cwd);
 				if (isStaleLoop(loop, g)) return false;
@@ -1812,7 +2000,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
 					return false;
 				}
-				if (treeChanged) {
+				if (treeChanged || loop.recheckFix) {
 					// The reviewer fixed what it found. The checks run again; a failure goes to the lead with the tree as it is
 					// (no implementer round). Then a second, read-only reviewer re-checks the result once.
 					if (implTask.checks?.length) {
@@ -1830,33 +2018,48 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 							return false;
 						}
 					}
+					if (loop.panelStage === "fixing") {
+						if (!isKnownTreeFingerprint(nowFp) || !isKnownTreeFingerprint(loop.treeFingerprint)) {
+							await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" }); return false;
+						}
+						const from = loop.treeFingerprint;
+						const diff = from === nowFp ? "(no changed lines)" : (await runGit(loop.cwd, ["diff", "--no-ext-diff", "--no-textconv", "--unified=0", from, nowFp, "--"], 5000)).stdout;
+						if (isStaleLoop(loop, g)) return false;
+						const prompt = "Narrow read-only re-check: judge ONLY the merged blocking findings and lines changed to address them.\n" +
+							sanitizeRelay(loop.panelFindings ?? "", "reviewer-findings").wrapped + "\n" +
+							sanitizeRelay(loop.revOutput ?? "", "reviewer-evidence").wrapped + "\n" +
+							sanitizeRelay(diff || `git diff --unified=0 ${from} ${nowFp} --`, "git-summary").wrapped + "\n" + judgmentRules;
+						if (!loop.peer) {
+							parkFixer(loop, revTask);
+							loop.recheckOf = revTask.state.model ?? "";
+						}
+						loop.treeFingerprint = nowFp;
+						loop.rechecks = (loop.rechecks ?? 0) + 1;
+						loop.panelStage = "narrow";
+						loop.recheckFix = undefined;
+						const sent = await sendToReviewer(loop, prompt, g, { peer: loop.peer, isFullRoundPrompt: true });
+						if (isStaleLoop(loop, g)) return false;
+						if (!sent) { await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" }); return false; }
+						return await waitAndHandleReview(loop, g);
+					}
 					const changed = await diffTreeNamesFn(loop.cwd, loop.treeFingerprint ?? "unknown", nowFp);
 					if (isStaleLoop(loop, g)) return false;
 					loop.treeFingerprint = nowFp;
 					const firstReport = loop.revOutput ?? "";
 					const firstModel = revTask.state.model ?? "";
-					lifecycle.retireReviewer(loop);
+					const previousFindings = loop.recheckFix?.findings;
+					parkFixer(loop, revTask);
+					loop.rechecks = (loop.rechecks ?? 0) + 1;
+					loop.recheckFix = undefined;
 					loop.recheckOf = firstModel;
 					loop.relookUsed = true;
 					loop.verdictRetryUsed = false;
 					loop.jevRetryUsed = false;
 					loop.revJev = undefined;
-					const gitRaw = await runGitSummaryFn(loop.cwd);
+					const recheckPrompt = await currentReviewPrompt(loop, implTask) + "\n\n" +
+						buildRecheckPrompt(changed, firstReport, loop) +
+						(previousFindings ? "\n[Previous re-check findings]\n" + sanitizeRelay(previousFindings, "reviewer-findings").wrapped : "");
 					if (isStaleLoop(loop, g)) return false;
-					const checksSummary = implTask.checks?.length ? formatChecksSummary(implTask.checksResult, true, true) : "checks: none";
-					const recheckPrompt =
-						buildReviewerPrompt({
-							effectiveContract: loop.effectiveContract,
-							round: loop.round,
-							implTarget: loop.implTarget,
-							allowedFiles: loop.allowedFiles,
-							scope: loop.scope,
-							checksSummary,
-							gitRaw,
-							implOutput: implTask.state.output,
-						}) +
-						"\n\n" +
-						buildRecheckPrompt(changed, firstReport, { allowedFiles: loop.allowedFiles, scope: loop.scope });
 					const sentRecheck = await sendToReviewer(loop, recheckPrompt, g, { isFullRoundPrompt: true });
 					if (!sentRecheck || isStaleLoop(loop, g)) return false;
 					return await waitAndHandleReview(loop, g);
@@ -1866,6 +2069,23 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 			}
 		}
 		if (verdict === "fail") {
+			if (loop.recheckOf !== undefined) {
+				const fp = await computeTreeFingerprintRetryFn(loop.cwd);
+				if (isStaleLoop(loop, g)) return false;
+				if (!isKnownTreeFingerprint(fp) || fp !== loop.treeFingerprint) {
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "tree-changed" });
+					return false;
+				}
+				if ((loop.rechecks ?? 1) >= MAX_RECHECKS) {
+					await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "recheck-max" });
+					return false;
+				}
+				restoreParkedFixer(loop);
+				loop.recheckFix = { findings: revTask.state.output, fresh: !loop.revId };
+				loop.verdictRetryUsed = loop.jevRetryUsed = false;
+				loop.revJev = undefined;
+				return await sendRecheckFix(loop, implTask, g);
+			}
 			if (loop.round >= MAX_AUTO_REVIEW_ROUNDS) {
 				await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "max-rounds" });
 				return false;
@@ -1894,13 +2114,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		}
 		if (!loop.verdictRetryUsed) {
 			loop.verdictRetryUsed = true;
-			const sentRetry = await sendToReviewer(
-				loop,
-				buildInvalidVerdictRetryPrompt({ allowedFiles: loop.allowedFiles, scope: loop.scope }),
-				g,
-			);
-			if (!sentRetry || isStaleLoop(loop, g)) return false;
-			return await waitAndHandleReview(loop, g);
+			return await retryVerdict(loop, buildInvalidVerdictRetryPrompt(loop), g);
 		}
 		await finalizeLoop(loop, { status: "escalated", round: loop.round, reason: "invalid-verdict" });
 		return false;
@@ -1995,6 +2209,8 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		const implTask = tasks.get(implId);
 		if (!implTask) return false;
 		const text = loop.worktree ? remapText(rawText, loop.worktree) : rawText;
+		if (loop.peer) { lifecycle.retireReviewer(loop.peer); loop.peer = undefined; }
+		if (loop.recheckOf !== undefined) restoreParkedFixer(loop);
 		applyIntervention(loop, text, nowFn());
 		syncLoopClockAndTimer(loop);
 		try { tasks.abortChecksStage(implTask); abortChecksForTask(implId); } catch { /* ignore */ }

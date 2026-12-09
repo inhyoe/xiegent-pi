@@ -92,6 +92,7 @@ import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArg
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
+	type ReviewerSlot,
 	type AutoReviewOutcome,
 	autoReviewPhaseLabel,
 	buildReviewerPrompt,
@@ -798,10 +799,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
 		if (expected && expected !== bound) return refuseResume("닫혔거나 결속이 바뀐 작업");
 		if (!expected && spec.target === "agent:reviewer" && isAgyModel(spec.model)) {
-			const readOnly = (reason: string) => {
+			const readOnly = async (reason: string) => {
+				if (state.id && findLoopByRevId(state.id)?.recheckFix) return refuse(`Writable reviewer unavailable: ${reason}`, reason);
 				logRoute(redactText(`agy-review-fix: ${maskModel(spec.model)} read-only: ${reason}`));
 				return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
 			};
+			const stage = state.id ? findLoopByRevId(state.id)?.panelStage : undefined;
+			if (stage === "judging" || stage === "narrow") return readOnly("judgment only");
 			if (!isAgyReviewerFixAttempt(spec)) return readOnly("not an editable first reviewer");
 			const t = loadTable(), policy = testDeps?.agyWritePolicy;
 			if (!t.ok) return readOnly("role table unreadable");
@@ -1653,9 +1657,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return skips;
 	};
 	/** The auto reviewer's spec; undefined when no upper model can review the implementation (never the configured Sonnet). */
-	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string): Promise<ChildSpec | undefined> => {
+	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string, peerOf?: string): Promise<ChildSpec | undefined> => {
 		const implTask = tasks.get(loop.implId);
 		const label = `auto-review: ${implTask?.state.label ?? loop.implId}`;
+		if (peerOf) {
+			const t = loadTable(), accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			if (!t.ok || !companyOfRef(t.table, peerOf, accounts) || !companyOfRef(t.table, implTask?.state.model, accounts)) return undefined;
+		}
 		let spec: ChildSpec;
 		if (agents.has("reviewer")) {
 			// impl_model: in pi alone the paired reviewer runs on another company than the implementer (spec 2-1); elsewhere ignored.
@@ -1676,10 +1684,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				return message;
 			};
 			try {
-				spec = await build(loop.recheckOf || undefined);
+				spec = await build(peerOf ?? (loop.recheckOf || undefined));
 			} catch (e) {
 				const message = noReviewer(e);
 				if (!loop.recheckOf) {
+					if (peerOf) return undefined;
 					logRoute(`auto-review: ${message}`);
 					return undefined;
 				}
@@ -1737,9 +1746,27 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		// The first reviewer keeps the edit and write buildSpecs gave it (none while RO mode is on) and fixes what it finds
 		// (2026-12-07). The second reviewer's re-check is read-only: a second round of edits would go unreviewed.
-		const recheck = loop.recheckOf !== undefined;
+		const recheck = !!peerOf || loop.recheckOf !== undefined;
+		if (peerOf || loop.recheckFix) {
+			if (!peerOf && !spec.tools.some(t => t === "edit" || t === "write")) return undefined;
+			const t = loadTable();
+			if (!t.ok) return undefined;
+			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			const implCompany = companyOfRef(t.table, implTask?.state.model, accounts);
+			const fixerCompany = companyOfRef(t.table, peerOf ?? (loop.peer?.revId ? tasks.get(loop.peer.revId)?.state.model : undefined), accounts);
+			const independent = (ref: string | undefined): ref is string => {
+				const company = companyOfRef(t.table, ref, accounts);
+				return !!company && !!implCompany && company !== implCompany && (!peerOf || !!fixerCompany) && company !== fixerCompany;
+			};
+			const chain = [spec.model, ...(spec.fallback ?? [])].filter(independent);
+			if (!chain.length) return undefined;
+			const lr = spec.limitRoute;
+			spec = { ...spec, model: chain[0], fallback: chain.slice(1),
+				...(lr ? { limitRoute: { ...lr, candidates: lr.candidates.filter(c => independent(c.model)), fallback: lr.fallback?.filter(c => independent(c.model)) } } : {}) };
+		}
 		return {
 			...spec,
+			...(loop.panelStage ? { systemPrompt: spec.systemPrompt + "\n\nAutomatic panel review overrides the one-round direct_fixes instructions above: BOTH reviewers only judge the initial change; never edit during judgment or narrow re-check. Only reviewer A may edit, and only on a subsequent [Repair blocking findings] assignment. Blockers and Nits are separate, individually labelled findings; never fix a Nit." } : {}),
 			...(recheck ? { editLimit: undefined, tools: spec.tools.filter((t) => t !== "edit" && t !== "write") } : spec.tools.some(t => t === "edit" || t === "write") ? { reviewFix: true } : {}),
 			files: undefined,
 		};
@@ -1770,16 +1797,20 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		loop: AutoReviewLoopRecord,
 		prompt: string,
 		g: number,
-		opts?: { isFullRoundPrompt?: boolean },
+		opts?: { isFullRoundPrompt?: boolean; peer?: ReviewerSlot },
 	): Promise<boolean> => {
+		const slot = opts?.peer ?? loop;
+		const peerOf = opts?.peer && loop.revId ? tasks.get(loop.revId)?.state.model ?? loop.revSpec?.model : undefined;
+		if (opts?.peer && !peerOf) return false;
 		const reviewWorktree = loop.reviewBase ? loop.worktree : undefined;
 		if (reviewWorktree) prompt = remapText(prompt, reviewWorktree);
 		const o = owner();
-		if (!loop.revId) {
-			const baseSpec = await buildReviewerSpec(loop, prompt);
+		if (!slot.revId) {
+			const baseSpec = await buildReviewerSpec(loop, prompt, peerOf);
 			// The /usage answers took time: a loop cancelled meanwhile registers no reviewer.
 			if (isStaleLoop(loop, g)) return false;
 			if (!baseSpec) {
+				if (opts?.peer) return false;
 				// No reviewer can run: end the loop now with the reason, so the result is delivered instead of waiting 45 minutes.
 				await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 				return false;
@@ -1798,54 +1829,57 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					item: { description: spec.label, prompt, subagent_type: "reviewer", cwd: loop.cwd },
 				});
 			}
-			loop.revId = revTask.id;
+			slot.revId = revTask.id;
 			reviewerChosenFor.set(revTask.id, tasks.get(loop.implId)?.state.model ?? "");
-			loop.revResumeKey = revState.resumeKey;
-			loop.revSpec = baseSpec;
-			loop.revTokensSeen = 0;
-			loop.revCostSeen = 0;
+			slot.revResumeKey = revState.resumeKey;
+			slot.revSpec = baseSpec;
+			slot.revTokensSeen = 0;
+			slot.revCostSeen = 0;
 			arState.pausedIds.add(revTask.id);
 			idleCloser.pause(revTask.id);
 			startResumedRun(revTask, spec);
 			refreshWidget();
 			return true;
 		}
-		const revTask = tasks.get(loop.revId);
+		const revTask = tasks.get(slot.revId);
 		if (!revTask || loop.phase === "done" || loop.phase === "finalizing") return false;
 		// The implementer moved (a limit handover in a fix round) onto the reviewer's model or company: a new reviewer, chosen
 		// for the model the implementation now runs on, reviews this round in a fresh session (Requirement 4).
 		const implNow = tasks.get(loop.implId)?.state.model;
-		const chosenFor = reviewerChosenFor.get(loop.revId);
+		const chosenFor = reviewerChosenFor.get(slot.revId);
 		// Balanced spec R1: the next round's pair is decided again by the implementation's company, so a move to another
 		// company (Astra -> Max Opus) also picks a new reviewer, even when the old one does not clash with it.
 		const replaceReviewer = routesByTable() && implNow !== undefined && implNow !== chosenFor && (reviewSideClash(revTask.state.model, implNow) || implCompanyMoved(chosenFor, implNow));
 		if (replaceReviewer) {
 			logRoute(`auto-review: the implementation now runs on ${maskModel(implNow)}; reviewer ${maskModel(revTask.state.model)} is replaced for this round`);
-			loop.revSpec = undefined;
-			reviewerChosenFor.set(loop.revId, implNow);
+			slot.revSpec = undefined;
+			reviewerChosenFor.set(slot.revId, implNow);
 		}
-		const s = o.sessions.get(loop.revId);
+		const s = o.sessions.get(slot.revId);
+		if (!opts?.peer && loop.recheckFix && (!s?.alive || !s.idle || replaceReviewer || !slot.revSpec?.reviewFix ||
+			(slot.revSpec.editLimit && !readOnlyIsOff()) || (rests.get(revTask.state.model ?? "") ?? 0) > nowFn())) return false;
 		if (!replaceReviewer && s && s.alive && s.idle) {
 			const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
 			if (requiresLinkedWorktreeBarrier(barrierTarget)) {
-				const lease = await leaseBarrier(barrierTarget, loop.revId);
-				if (!lease.ok) return false;
+				const lease = await leaseBarrier(barrierTarget, slot.revId);
+				if (!lease.ok || isStaleLoop(loop, g)) return false;
 			}
-			if (!tasks.reopen(loop.revId)) return false;
+			if (!tasks.reopen(slot.revId)) return false;
 			startFollowUpOn(revTask, s, prompt);
 			return true;
 		}
-		recordSession(loop.revId, revTask.state.resumeKey);
-		const key = loop.revResumeKey ?? revTask.state.resumeKey;
+		recordSession(slot.revId, revTask.state.resumeKey);
+		const key = slot.revResumeKey ?? revTask.state.resumeKey;
 		const rec = !replaceReviewer && key && sessionStore ? sessionStore.get(key) : undefined;
 		const file = rec && sessionStore ? sessionStore.fileFor(rec.sessionId) : undefined;
-		const base = loop.revSpec ?? (await buildReviewerSpec(loop, prompt));
+		const base = slot.revSpec ?? (await buildReviewerSpec(loop, prompt, peerOf));
 		if (isStaleLoop(loop, g)) return false;
 		if (!base) {
+			if (opts?.peer) return false;
 			await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 			return false;
 		}
-		if (replaceReviewer) loop.revSpec = base;
+		if (replaceReviewer) slot.revSpec = base;
 		let nextPrompt = prompt;
 		if ((!rec || !file || !sessionStore) && !opts?.isFullRoundPrompt) {
 			const implTask = tasks.get(loop.implId);
@@ -1867,12 +1901,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (revTask.state.status === "cancelled") revTask.state.status = "error";
 		const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
 		if (requiresLinkedWorktreeBarrier(barrierTarget)) {
-			const lease = await leaseBarrier(barrierTarget, loop.revId);
+			const lease = await leaseBarrier(barrierTarget, slot.revId);
 			if (!lease.ok) return false;
 		}
-		if (!tasks.reopen(loop.revId)) return false;
-		loop.revTokensSeen = 0;
-		loop.revCostSeen = 0;
+		if (!tasks.reopen(slot.revId)) return false;
+		slot.revTokensSeen = 0;
+		slot.revCostSeen = 0;
 		let nextSpec: ChildSpec;
 		if (rec && file && sessionStore) {
 			sessionStore.touch(key!);
@@ -1882,7 +1916,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const last = lastRef ? { model: lastRef, thinking: capThinking(lastRef, base.thinking) } : {};
 			nextSpec = { ...base, ...last, prompt: nextPrompt, session: { dir: sessionStore.dir, resume: file } };
 			revTask.sessionId = rec.sessionId;
-			plannedSessions.set(loop.revId, {
+			plannedSessions.set(slot.revId, {
 				sessionId: rec.sessionId,
 				spec: nextSpec,
 				item: { description: revTask.state.label, prompt: nextPrompt, subagent_type: "reviewer", cwd: loop.cwd },
@@ -1893,11 +1927,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const freshId = sessionStore ? newSessionId() : undefined;
 			nextSpec = freshId && sessionStore ? { ...base, prompt: nextPrompt, session: { dir: sessionStore.dir, id: freshId } } : { ...base, prompt: nextPrompt };
 			if (freshId && sessionStore) {
-				const newKey = freeKey(loop.revId, freshId);
+				const newKey = freeKey(slot.revId, freshId);
 				revTask.state.resumeKey = newKey;
 				revTask.sessionId = freshId;
-				loop.revResumeKey = newKey;
-				plannedSessions.set(loop.revId, {
+				slot.revResumeKey = newKey;
+				plannedSessions.set(slot.revId, {
 					sessionId: freshId,
 					spec: nextSpec,
 					item: { description: revTask.state.label, prompt: nextPrompt, subagent_type: "reviewer", cwd: loop.cwd },
@@ -1972,6 +2006,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		now: nowFn,
 		sendToImplementer,
 		sendToReviewer,
+		peerIndependent: (impl, fixer, peer) => {
+			const t = loadTable();
+			if (!t.ok) return false;
+			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			const [i, a, b] = [impl, fixer, peer].map(ref => companyOfRef(t.table, ref, accounts));
+			return !!i && !!a && !!b && b !== a && b !== i;
+		},
 		note: (line) => logRoute(line),
 		moveToReviewWorktree,
 		git: {
@@ -3162,7 +3203,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Active auto-review loops own both their implementer and paired reviewer sessions.
 		for (const loop of arState.loops.values()) {
 			if (loop.phase === "done") continue;
-			if (loop.implResumeKey === key || loop.revResumeKey === key) {
+			if ([loop.implResumeKey, loop.revResumeKey, loop.peer?.revResumeKey, loop.parkedFixer?.revResumeKey].includes(key)) {
 				throw new Error(`${key} belongs to active auto-review loop ${loop.implId}: use task_send("${loop.implId}", message) instead of resume.`);
 			}
 		}
@@ -4101,6 +4142,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				};
 				checkChild(t, "implementer");
 				if (activeLoop.revId) checkChild(tasks.get(activeLoop.revId), "reviewer");
+				if (activeLoop.peer?.revId) checkChild(tasks.get(activeLoop.peer.revId), "reviewer");
 				candidates.sort((a, b) => a.q.at - b.q.at || (a.q.id < b.q.id ? -1 : a.q.id > b.q.id ? 1 : 0));
 				for (const c of candidates) {
 					const ans = c.worktree ? remapText(params.message, c.worktree) : params.message;
