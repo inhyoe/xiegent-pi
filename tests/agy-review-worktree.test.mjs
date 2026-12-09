@@ -80,7 +80,7 @@ process.on("exit", () => { process.argv[1] = prevArgv1; });
 
 // The shipped table names no pi model for OpenAI: route them as `openai/<id>` so Astra, the first reviewer of both an
 // agy Neon (Google) and a Max Sonnet (Anthropic) implementation, is a fake pi child.
-const shippedTable = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+const shippedTable = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-opus-fable.json", import.meta.url), "utf8"));
 for (const [id, m] of Object.entries(shippedTable.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 const agentDir = process.env.PI_CODING_AGENT_DIR;
 fs.mkdirSync(agentDir, { recursive: true });

@@ -31,7 +31,7 @@ function repo(t) {
 const key = {platform:{os:'win32',arch:'x64',build:'26100.9974'},agyVersion:'1.5.21',combo:'2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40', envPolicy:{envAllowVersion:1,hooks:'238f914f38b81c2061901b19cfc6935dd5ef5064bf1ebf4d31d937d1d1452b5a'}};
 async function setup(t, o={}) {
  const {dir,top,root,head} = repo(t), fake = makeFakeAgyWrite(path.join(dir,'fake'));
- const cfg = JSON.parse(fs.readFileSync(new URL('../config/role-model-table.json',import.meta.url)));
+ const cfg = JSON.parse(fs.readFileSync(new URL('./fixtures/role-model-table.before-opus-fable.json',import.meta.url)));
  for (const [id,m] of Object.entries(cfg.models)) if(m.company==='openai') m.pi={ref:`openai/${id}`,canEdit:true};
  const impl=o.impl??'gpt-6.2-sol'; Object.assign(cfg.roles.backend,{other:[impl],hard:[impl]});
  if(o.noAnthropic)Object.assign(cfg.roles.verifier,{other:['agy-claude-opus-5-5'],hard:['agy-claude-opus-5-5']});

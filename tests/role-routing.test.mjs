@@ -15,7 +15,8 @@ const withOpenaiRefs = (t) => {
 	for (const [id, m] of Object.entries(t.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 	return t;
 };
-const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "config", "role-model-table.json"), "utf8")));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the company-pair behavior these tests are about.
+const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "fixtures", "role-model-table.before-opus-fable.json"), "utf8")));
 const SHIPPED_AGENTS = JSON.parse(fs.readFileSync(path.join(ROOT, "config", "xiegent-task.json"), "utf8")).agents;
 
 /** A login state: `providers` are logged in; every ref whose provider is not in `known` is unknown to pi. */

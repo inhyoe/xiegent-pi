@@ -31,7 +31,14 @@ interface RouteCandidate {
 
 export type RoleRoute =
 	| { ok: true; model: string; modelId: string; thinking?: string; skipped: Skipped[]; line: string; candidates: RouteCandidate[] }
-	| { ok: false; reason: string; skipped: Skipped[]; line: string };
+	| {
+			ok: false;
+			reason: string;
+			skipped: Skipped[];
+			line: string;
+			/** A verifier request whose every candidate was excluded or unusable: the caller refuses it (NO_REVIEWER) instead of keeping the mapping. */
+			noCandidate?: true;
+	  };
 
 export type TableLoad = { ok: true; table: Record<string, unknown> } | { ok: false; warning: string };
 
@@ -91,7 +98,7 @@ export function loadMergedRoleModelTable(readShipped: () => string, readUser?: (
 
 const skipText = (skipped: Skipped[]): string => (skipped.length ? `; skipped ${skipped.map((s) => `${s.id}: ${s.reason}`).join(", ")}` : "");
 
-function fail(role: string, stage: string, reason: string, skipped: Skipped[]): RoleRoute {
+function fail(role: string, stage: string, reason: string, skipped: Skipped[]): Extract<RoleRoute, { ok: false }> {
 	return { ok: false, reason, skipped, line: `role-model ${role} (${stage}): ${reason}${skipText(skipped)}; using the xiegent-task.json mapping` };
 }
 
@@ -492,10 +499,12 @@ const VERIFIER_OTHER_FIRST = "gpt-6.2-sol";
 // Requirement 4 (quality-first spec 2026-12-05): a reviewer is always an upper model (Opus, Fable, Astra, Neon).
 /** Step 1, independent candidates by implementation company; any other company uses REVIEWER_ANY. */
 // Balanced spec 2026-12-06, Requirement 1: the review pairs by implementation company; an Opus seat is Max Opus, then agy Opus.
+// Owner decision 2026-12-09: the shipped table lists Opus and Fable only, so for an OpenAI or Google implementation Fable follows Opus
+// (an id the role's list does not hold is skipped below); a table that still lists the others (an owner's own) keeps its order.
 const REVIEWER_INDEPENDENT: Record<string, readonly string[]> = {
 	anthropic: ["gpt-6.2-astra", "gemini-4-neon"],
-	openai: ["gemini-4-neon", "claude-opus-5-5", "agy-claude-opus-5-5"],
-	google: ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
+	openai: ["gemini-4-neon", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
+	google: ["gpt-6.2-astra", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
 };
 const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
 /** Step 2, another upper model of the implementation's company (독립성 낮음). */
@@ -591,6 +600,9 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
  * - No usable model of an independent company, or the reviewer company unknown or equal to the implementation's: the
  *   pick falls to a company already used and its line says "독립성 낮음" and why. Nothing usable at all, or an unknown
  *   implementation model or role: `ok: false` (the caller keeps the xiegent-task.json mapping) and the line says why.
+ * - A verifier never takes the implementation's model or the reviewer's (any path or account of the same maker's model). With
+ *   no model left, or every one resting, `ok: false` carries `noCandidate`: the caller refuses the verifier (NO_REVIEWER), because
+ *   the mapping would run the reviewer's own model. The other failures (unknown role or implementation model) are unmarked.
  * - `candidates` lists the usable models for a later 429: independent ones first, the low-independence ones last (`low`).
  */
 export function pickReviewModel(input: {
@@ -622,12 +634,19 @@ export function pickReviewModel(input: {
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
 	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (독립성 낮음)`, skipped);
 
+	// A verifier is neither the implementation's model nor the reviewer's, on any path or account (the maker's model, canonicalOf).
+	const excluded = new Set<string>();
+	for (const ref of [input.implModel, input.reviewerModel]) {
+		const known = tableModelOfRef(table, ref, input.accounts);
+		if (known) excluded.add(canonicalOf(models, known.id));
+	}
+
 	// Candidates by company: [company] -> usable refs in table order.
 	const byCompany = new Map<string, { ref: string; id: string }[]>();
 	const ids = (order as unknown[]).filter((x): x is string => typeof x === "string");
 	if (role === "verifier" && stage === "other") ids.sort((a, b) => Number(b === VERIFIER_OTHER_FIRST) - Number(a === VERIFIER_OTHER_FIRST));
 	for (const id of ids) {
-		if (!own(models, id) || !isRecord(models[id])) continue;
+		if (!own(models, id) || !isRecord(models[id]) || excluded.has(canonicalOf(models, id))) continue;
 		const m = models[id] as Record<string, unknown>;
 		const pi = isRecord(m.pi) ? m.pi : undefined;
 		const base = typeof pi?.ref === "string" ? pi.ref : "";
@@ -673,7 +692,7 @@ export function pickReviewModel(input: {
 		for (const c of usable(company)) lowCands.push({ model: c.ref, modelId: c.id, company, low: true });
 	}
 	const candidates = [...independentCands, ...lowCands];
-	if (candidates.length === 0) return fail(role, stage, "no usable candidate in any company (독립성 낮음, nothing to pick)", skipped);
+	if (candidates.length === 0) return { ...fail(role, stage, "no usable candidate in any company (독립성 낮음, nothing to pick)", skipped), noCandidate: true };
 	const chosen = candidates[0];
 	const pairText = `implementation ${implCompany} -> ${role} ${chosen.company}`;
 	if (!chosen.low && lowReasons.length === 0) {

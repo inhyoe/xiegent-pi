@@ -2983,7 +2983,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * pickReviewModel). Same "no" cases as routeRole (not mode A, no registry auth API, bad table, owner overlay). An agy model
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
-	/** null: a reviewer the table routes found no usable model (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
+	/** null: a reviewer the table routes found no usable model, or a verifier with no candidate left (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
 	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
 		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
@@ -3011,7 +3011,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
 		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
-		if (!r.ok) return stage === "reviewer" ? null : undefined;
+		// A verifier with no candidate left (the implementation's and the reviewer's models are excluded) is refused like a reviewer with
+		// none: the mapping would run the reviewer's own model. Its other failures keep the mapping.
+		if (!r.ok) return stage === "reviewer" || r.noCandidate ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
 		return { route: r, implCompany: companyOfRef(t.table, item.impl_model, accounts), reviewerCompany, companyOf: (ref) => companyOfRef(t.table, ref, accounts) };
 	};
@@ -3565,7 +3567,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		),
 		hard: Type.Optional(Type.Boolean({ description: "Only when pi runs alone (not inside Orca): true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
 		impl_model: Type.Optional(Type.String({ description: "Only when pi runs alone and subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
-		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on the third company, different from both." })),
+		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
 		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 		mustRead: Type.Optional(
 			Type.Array(Type.String(), {
