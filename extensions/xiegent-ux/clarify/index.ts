@@ -123,11 +123,11 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 				pi.sendUserMessage(
 					[
 						CLARIFY_MARKER,
-						`다음 요청을 명확해질 때까지 구체화하라. 답이 오면 경계선을 다시 세고, 남은 경계선이 없을 때만 진행한다. 한 번 묻고 끝내지 않는다.`,
-						`요청문: ${text}`,
-						`설계 문서 위치: ${designDir}/YYYY-MM-DD-<slug>-design.md (합의한 질문과 답은 이 문서의 '## Clarifications'에 기록)`,
+						`Clarify the request below until it is clear. After an answer, recount boundaries and proceed only when no boundaries remain. Do not stop after asking once.`,
+						`Request: ${text}`,
+						`Design doc path: ${designDir}/YYYY-MM-DD-<slug>-design.md (record agreed Q&A under '## Clarifications' in this doc)`,
 						clarifyInstructions(designDir, { mode: "command", verdictTool }),
-						`"스킵"이라 답하면 기본값을 한 줄 고지하고 진행한다.`,
+						`If the user replies "스킵", announce the defaults in one line and proceed.`,
 					].join("\n\n"),
 				);
 			},
@@ -137,8 +137,8 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 
 export function clarifyShortInstructions(opts: { verdictTool?: boolean } = {}): string {
 	return opts.verdictTool === true
-		? "첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 먼저 내고 텍스트 첫 줄에도 쓴다(사실 질문은 생략). 나머지 규칙은 앞선 [xiegent-clarify] 안내와 같다."
-		: "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄을 먼저 쓴다(사실 질문은 생략). 나머지 규칙은 앞선 [xiegent-clarify] 안내와 같다.";
+		? "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict first and also write it on the first text line (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions."
+		: "First action: write the '명확한가: 예/아니오 - N/10' verdict line on the first text line first (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
 }
 
 export function clarifyInstructions(
@@ -148,24 +148,24 @@ export function clarifyInstructions(
 	const mode = opts.mode ?? "command";
 	const hasTool = opts.verdictTool ?? false;
 	const factual = mode === "injected";
-	const factualSkip = ` 해석 하나뿐인 사실 질문(읽기·탐색만, 파일 변경·다단계 작업·제품/설계 결정 아님)은 판정 블록·${hasTool ? "이 제출" : "이 판정 줄"}을 생략.`;
+	const factualSkip = ` Omit verdict block and ${hasTool ? "submission" : "verdict line"} for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).`;
 	const firstAction =
 		(hasTool
-			? "첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 내고 텍스트 첫 줄에도 쓴다. 질문형 제안이면 첫 줄은 답, 판정은 아래. 그전 변경·parallel_plan·ask_user·구현 task는 gate가 차단."
-			: "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄. 질문형 제안이면 첫 줄은 답, 판정은 아래.") +
+			? "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then."
+			: "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.") +
 		(factual ? factualSkip : "");
 	return [
 		firstAction,
-		"저장소·문맥 먼저 읽고 직접 판정: 5축 목표/범위·비목표/입출력 예시/제약·금지/검증 = Clear 2/Partial 1/Missing 0, N/10(예=10/10만).",
-		...(factual ? [] : ["답 첫머리는 항상 판정 블록."]),
-		"할 일: 번호별 무엇→끝 기준, 안 할 것; 부족한 것: Clear 아닌 축별 근거; 스스로 채운 것: 사실·추천안(추정 표시·Partial); 경계선: 번복 어려운 갈림; 질문: 경계선만.",
-		"전부 Clear면 명확한가: 예 - 10/10. 경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'.",
-		"ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드. 권장안 먼저·제목 끝 ' (추천)'·이유는 설명, 마지막은 기본값을 설명에 적은 '스킵', 주관식 허용.",
-		"경계선 재계산, 비면 진행(직전 답이면 이어감). 2라운드 뒤 남은 경계선은 추천안 채택으로 닫고 진행·보고.",
-		"목표 없는 수단→focus-lens.",
-		`quick(요청 자체가 명세, 채팅으로 끝)/small(합의 한 줄 요약)/project(설계: ${designDir}/YYYY-MM-DD-<slug>-design.md). ## Clarifications: - Q: …`,
-		"project만 HARD-GATE: 승인 전 제품 코드 금지.",
-		"builder-check: Answered=요구 충족 / Minor=사소한 차이(그냥 진행) / Theirs=내 판단 밖·되돌리기 어려운 결정(라운드 남으면 질문, 아니면 결정 요청에 남김). 스킵이면 기본값을 한 줄 고지하고 진행.",
+		"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
+		...(factual ? [] : ["Always start reply with verdict block."]),
+		"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
+		"All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.",
+		"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
+		"Recount boundaries; proceed if empty (continue if replying to prior answer). After 2 rounds, close remaining boundaries with recommended choices, proceed, and report.",
+		"Means without a goal -> focus-lens.",
+		`quick (request is spec, finish in chat)/small (1-line agreement summary)/project (design: ${designDir}/YYYY-MM-DD-<slug>-design.md). ## Clarifications: - Q: ...`,
+		"project only HARD-GATE: no product code before approval.",
+		"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:'). On '스킵', state default in 1 line and proceed.",
 	].join("\n");
 }
 
@@ -292,9 +292,9 @@ export default function xiegentClarify(pi: ExtensionAPI): void {
 		name: CLARIFY_VERDICT_TOOL,
 		label: "Clarify verdict",
 		description: [
-			"clarify-gate의 판정 줄을 제출한다.",
-			"verdict에 판정 줄('명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10', N은 0~9. 전체 판정 블록도 가능)을 넣어 호출하라.",
-			"점수가 있고 판정과 맞는 판정 줄이면 게이트가 해제되고, 아니면 해제되지 않는다. 명령을 실행하거나 파일을 건드리지 않는다.",
+			"Submit the verdict line for clarify-gate.",
+			"Call with the verdict line in verdict ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9; a full verdict block is also accepted).",
+			"A verdict line with a matching score unlocks the gate; otherwise it stays blocked. Runs no commands and touches no files.",
 		].join(" "),
 		parameters: {
 			type: "object",

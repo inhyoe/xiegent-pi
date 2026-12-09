@@ -416,8 +416,8 @@ test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds ne
 
 const CLARIFY_WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. 대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
-const SHORT_WITH_TOOL = "첫 행동: clarify_verdict에 '명확한가: 예/아니오 - N/10'을 먼저 내고 텍스트 첫 줄에도 쓴다(사실 질문은 생략). 나머지 규칙은 앞선 [xiegent-clarify] 안내와 같다.";
-const SHORT_NO_TOOL = "첫 행동: 텍스트 첫 줄에 '명확한가: 예/아니오 - N/10' 판정 줄을 먼저 쓴다(사실 질문은 생략). 나머지 규칙은 앞선 [xiegent-clarify] 안내와 같다.";
+const SHORT_WITH_TOOL = "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict first and also write it on the first text line (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
+const SHORT_NO_TOOL = "First action: write the '명확한가: 예/아니오 - N/10' verdict line on the first text line first (omit for factual questions). Other rules match the earlier [xiegent-clarify] instructions.";
 
 /** Wires clarifyExtension (optionally behind wireClarifyGate, as the default export does) on a fake pi. */
 function clarifyWire(opts = {}, { gateWiring = false } = {}) {
@@ -451,10 +451,10 @@ function clarifyWire(opts = {}, { gateWiring = false } = {}) {
 
 test("R4-S1: first eligible turn gets the full text, the next the short block; compaction and session start reset to full", () => {
 	assert.equal(clarifyShortInstructions({ verdictTool: true }), SHORT_WITH_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_WITH_TOOL), 204);
+	assert.equal(Buffer.byteLength(SHORT_WITH_TOOL), 215);
 	assert.equal(clarifyShortInstructions(), SHORT_NO_TOOL);
 	assert.equal(clarifyShortInstructions({ verdictTool: false }), SHORT_NO_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_NO_TOOL), 186);
+	assert.equal(Buffer.byteLength(SHORT_NO_TOOL), 194);
 	const w = clarifyWire({ gate: emptyClarifyGateState() });
 	assert.equal(w.handlers.session_start?.length, 1);
 	assert.equal(w.handlers.session_compact?.length, 1);

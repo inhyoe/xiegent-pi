@@ -1003,13 +1003,13 @@ test("B2-1: clarify_verdict returns one message per verdictIssue result and clea
 	assert.ok(tool && typeof tool.execute === "function", "clarify_verdict must have an execute");
 	assert.ok(
 		tool.description.includes(
-			"verdict에 판정 줄('명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10', N은 0~9. 전체 판정 블록도 가능)을 넣어 호출하라.",
+			"Call with the verdict line in verdict ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9; a full verdict block is also accepted).",
 		),
 		`the description must state the scored verdict format: ${tool.description}`,
 	);
 	assert.ok(
 		tool.description.includes(
-			"점수가 있고 판정과 맞는 판정 줄이면 게이트가 해제되고, 아니면 해제되지 않는다. 명령을 실행하거나 파일을 건드리지 않는다.",
+			"A verdict line with a matching score unlocks the gate; otherwise it stays blocked. Runs no commands and touches no files.",
 		),
 		`the description must state the unblock condition: ${tool.description}`,
 	);
