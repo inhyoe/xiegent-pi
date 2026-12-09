@@ -39,7 +39,7 @@ const SHORT_FILE_TEXT =
 // The strings the user sees, spelled out here on purpose: importing GATE_HINT_CUSTOM_TYPE/KOREAN_NOTICE from the
 // product modules would make a reverted fix fail this scene with an import error instead of a behavior assertion.
 const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
-const GATE_HINT_MARK = "게이트 단계(parallel_plan·판정·회고 저장) 전에는 bash의 모든 부분이 알려진 읽기여야 실행된다";
+const GATE_HINT_MARK = "Before a gate step (parallel_plan, verdict, saving a retro), bash runs only when every part is a known read";
 const KOREAN_NOTICE_MARK = "[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다";
 
 const FINAL_ANSWER = "폴더에는 메모와 인수인계 요약, 릴리스 체크리스트 세 파일이 있고, 인수인계 요약을 읽었습니다.";

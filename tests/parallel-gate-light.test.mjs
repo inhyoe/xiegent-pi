@@ -861,7 +861,7 @@ test("display: the status line shows 생략(Jev 1-hard) or 필요, nothing on fa
 		const guidelines = await g.prompt(REQUEST);
 		assert.deepEqual(g.statusTexts(), ["plan: 생략(Jev 0.82)"]);
 		assert.ok(
-			guidelines.some((line) => line.includes("가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다. 단 마스킹한 글이 8000자를 넘거나, 앞 대화와 묶어 판정한 글이 2000자를 넘으면 가운데를 확인하지 못했으므로 light로 판정돼도 계획이 필요하다.")),
+			guidelines.some((line) => line.includes("When a request is judged light, you may edit up to 3 non-.md files without a plan. However, if the masked text exceeds 8000 characters or the text judged with prior conversation exceeds 2000 characters, the middle was not checked, so a plan is required even when judged light.")),
 			`the light guideline sentence must be injected: ${JSON.stringify(guidelines)}`,
 		);
 	}
