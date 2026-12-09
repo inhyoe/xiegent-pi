@@ -99,20 +99,20 @@ export const GATE_FORMS_GUIDELINE = [
 
 /** Short reminder attached to each new user request, right before the first tool call. */
 export const GATE_HINT_MESSAGE =
-	"[gate-hint] 게이트 단계(parallel_plan·판정·회고 저장) 전에는 bash의 모든 부분이 알려진 읽기여야 실행된다. 막히는 것: 모르는 프로그램(pi-bolt·node -e·python -c·옵션 붙은 tasklist), git fetch/pull/checkout, 명령 앞 X=1 할당, cat·wc·echo 외 xargs, rg·find·sed·awk·git 인자 안의 ~·$·백틱·글롭(루프 변수 \"$s\" 포함). 대신 -g '*.md'와 절대 경로를 쓴다.";
+	"[gate-hint] Before a gate step (parallel_plan, verdict, saving a retro), bash runs only when every part is a known read. Blocked: unknown programs (pi-bolt, node -e, python -c, tasklist with options), git fetch/pull/checkout, X=1 assignment before a command, xargs other than cat/wc/echo, and ~, $, backticks, or globs in rg/find/sed/awk/git arguments (including loop variable \"$s\"). Use -g '*.md' and absolute paths instead.";
 export const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 
 const GUIDELINES = [
 	"Before the first file change (edit, write, mutating bash) or a task call with two or more backend/frontend/designer/planner items in this request, call parallel_plan: list the parts with the role, files, and dependencies of each (one part is normal when the work is one feature). Reading, research, a single implementer task, devops/qa tasks, and plain git add/commit/push are never blocked.",
-	"가벼운 요청으로 판정되면 .md 제외 3파일까지는 계획 없이 고칠 수 있다. 단 마스킹한 글이 8000자를 넘거나, 앞 대화와 묶어 판정한 글이 2000자를 넘으면 가운데를 확인하지 못했으므로 light로 판정돼도 계획이 필요하다.",
-	"작은 작업(.md 제외 3파일 이하, 가드·비밀·인증 아님)은 조사 하위작업·설계 문서·리뷰어 없이 리드가 직접 고치고, 바꾼 모듈을 쓰는 시험과 typecheck만 돌린 뒤 올린다(전체 검증은 CI).",
+	"When a request is judged light, you may edit up to 3 non-.md files without a plan. However, if the masked text exceeds 8000 characters or the text judged with prior conversation exceeds 2000 characters, the middle was not checked, so a plan is required even when judged light.",
+	"For small tasks (at most 3 non-.md files; not guards, secrets, or auth), fix them directly as the lead without research subtasks, a design doc, or a reviewer. Run only typecheck and tests that use the changed module before submitting (CI runs full verification).",
 	"After the plan, dispatch every ready part (no dependency, another role) in one task call with [Pn] in each description before editing anything.",
 	"Edit only files of your own lead parts (at most 3 non-.md files in total) or of parts already dispatched; anything else needs a new parallel_plan call.",
 	"A force push, commit --amend, or branch deletion is always blocked: fix it with a new commit.",
 	"Read-only data analysis (counting, filtering, or aggregating logs, JSON, or session JSONL files) needs no parallel_plan: use read, grep, or find, or ctx_execute with language javascript when that tool is available. Do not write scripts to temp files or pipe heredocs into node or python through bash for this: the gates count those as file changes and block them.",
 	GATE_FORMS_GUIDELINE,
 	...(process.platform === "win32" ? ["On Windows, do not use ctx_execute with language shell or ctx_batch_execute: their shell processes hang."] : []),
-	"구현 담당(리드 직접·하위 분리)은 사용자에게 묻지 않고 리드가 정한다: .md 제외 3파일 이하·한 기능이면 리드가 직접 하고, 넘거나 병렬로 나눌 수 있으면 구현 역할에 맡긴다. 사용자가 담당을 말하면 그대로 따른다.",
+	"Decide implementation ownership (lead directly vs. delegating) without asking the user: do it directly as the lead if it is one feature and at most 3 non-.md files, or delegate to implementer roles if it exceeds that or can be split in parallel. If the user specifies who should implement it, follow that.",
 ];
 
 /** Test seams for the light path (R3). The real extension loading passes none of these. */
@@ -134,7 +134,7 @@ export interface GateOptions {
  * lead tracked a multi-step request with the plan and prose only, so the user saw no progress list). The plan does not
  * show progress; the todo list does.
  */
-export const TODO_HINT = "[todo-hint] 열린 todo가 0개다: 이 계획의 파트와 남은 단계를 todo로 하나씩 만들고, 단계가 끝날 때마다 completed로 바꿔라.";
+export const TODO_HINT = "[todo-hint] 0 open todos: create a todo for each part of this plan and each remaining step, and mark each step completed as it finishes.";
 
 /** True when the session's last todo snapshot has no pending or in_progress item; false when the session cannot be read. */
 function noOpenTodo(ctx: unknown): boolean {

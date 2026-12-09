@@ -10,7 +10,7 @@ export const LONG_TURN_MS = 120_000;
 export const LONG_TURN_OUTPUT_TOKENS = 5_000;
 
 export const LONG_TURN_NOTICE =
-	"[xiegent-replycheck] 방금 응답을 만드는 데 2분 또는 5천 토큰 넘게 걸렸다. 긴 edit·write 인자는 문서·소절(40줄 안팎)마다 나눠 한 번에 하나씩 edit한다.";
+	"[xiegent-replycheck] Your last response took over 2 minutes or 5,000 tokens. Split long edit/write arguments by document or section (around 40 lines) and edit one at a time.";
 
 const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 

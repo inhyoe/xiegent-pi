@@ -30,8 +30,8 @@ import { tmpDir } from "./tmp.mjs";
 // The notice texts and the seen-file name are written out here instead of imported: the fix commits under
 // revert proof (ad38d34, 1b3db60, fc19157) may have added or moved these exports, and a reverted export
 // would fail this file at import time with a SyntaxError instead of failing a behavioral assertion.
-const KOREAN_NOTICE = "[xiegent-replycheck] 다음에 보이는 텍스트는 한국어로 쓴다";
-const KOREAN_DRIFT_NOTICE = "방금 보이는 글이 영어였다";
+const KOREAN_NOTICE = "[xiegent-replycheck] Write your next visible text to the user in Korean";
+const KOREAN_DRIFT_NOTICE = "Your last visible text was in English. Reply to the user in Korean";
 const FAILURE_NOTICE_SEEN_FILE = "memory-failure-notice-seen.json";
 
 /** Enough English prose for replycheck to call a tool result "mostly English" (>=40 letters, <30% Hangul). */
@@ -61,6 +61,7 @@ test("R7-1 한국어 요청 1번에 도구를 3번 부르면 KOREAN_NOTICE는 �
 		assert.equal(results.length, 3, `three tool results in the run: ${JSON.stringify(results)}`);
 		assert.equal(count(results, ENGLISH), 3, "all three results carry the English text the notice is about");
 		assert.equal(count(results, KOREAN_NOTICE), 1, `one KOREAN_NOTICE per run, not one per tool result: ${results.map((r) => r.includes(KOREAN_NOTICE))}`);
+		assert.match(KOREAN_NOTICE, /\bKorean\b/);
 	} finally {
 		s.dispose();
 	}
@@ -132,6 +133,7 @@ test("R8-1 영어 문장 뒤 도구를 부르면 그 도구 결과에 KOREAN_DRI
 		assert.equal(s.lastAssistantText(), KOREAN);
 		const [result] = s.toolResultTexts();
 		assert.equal(result.split(KOREAN_DRIFT_NOTICE).length - 1, 1, `exactly one drift notice in the tool result: ${result}`);
+		assert.match(KOREAN_DRIFT_NOTICE, /\bKorean\b/);
 	} finally {
 		s.dispose();
 	}

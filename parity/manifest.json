@@ -282,7 +282,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "2c42e6243f945a7ad5d80d6394fba8fca70fc94dd91d0d7237ee349f0a5ada4a"
+      "sha256": "03fa3b937ac892f76ae2ba0296684ac6501603c58286cf08fbb0959ebe7e1021"
     },
     {
       "id": "core-review-warden-rules",
@@ -525,14 +525,14 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "2f88c2d873dfa85ba7d4543a3725486e54c3449c9e17ed0a6098a6f15dca8ea7"
+      "sha256": "beb1525a20e39dd4d78c79be7a12052923b556cc4dee1c1015887daff778fe15"
     },
     {
       "id": "config-model-prompts",
       "kind": "adapted",
       "pi": "config/model-prompts.md",
       "agy": "config/model-prompts.md",
-      "piSha256": "2302734071a47d0f37471503122ba00a697b640f3389dd6c9cbafe0d725bf691",
+      "piSha256": "004b2a11e103f2f542e8d3caf27097d3b3e782dfc83acdeafd211a1f5ac56ae3",
       "agySha256": "a7963b5e2523444b8bb9c4954894639f5b4c67d150ae6bfc59e9289eccaced45"
     },
     {

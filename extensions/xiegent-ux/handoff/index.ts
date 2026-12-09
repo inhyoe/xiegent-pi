@@ -26,7 +26,7 @@ import { pendingWakeups } from "../../shared/wake-state.ts";
 import {
 	COMPACT_FALLBACK_WARN,
 	OVERFLOW_FALLBACK_WARN,
-	STATE_INCOMPLETE,
+	STATE_INCOMPLETE_WARN,
 	buildStructuredSummary,
 	computeCompactionThreshold,
 	formatThresholdWarn,
@@ -233,7 +233,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			}
 			if (built.incomplete) {
 				armed = false;
-				notifyWarn(ctx, `handoff: ${STATE_INCOMPLETE.trim()}`);
+				notifyWarn(ctx, STATE_INCOMPLETE_WARN);
 				return;
 			}
 			if (!claimFollowup(settleKey(ctx), "handoff")) return;

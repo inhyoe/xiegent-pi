@@ -68,25 +68,25 @@ export function hasStreamingVerdictLine(text: unknown): boolean {
 
 /** R3 차단 사유 (설계 3절 문구 그대로). 해제 채널은 clarify_verdict 제출이다. */
 export const BLOCK_REASON =
-	"[clarify-gate] 작업·질문 전에 clarify_verdict로 판정 줄('명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10', N은 0~9)을 먼저 제출하고, 보이는 텍스트 첫 줄에도 같은 판정 줄을 써라. 사실 질문이면 판정 없이 답만 하고 변경 도구를 쓰지 마라.";
+	"[clarify-gate] Before any work or questions, submit the verdict line ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9) via clarify_verdict first, and write the same verdict line on the first line of your visible text. For a factual question, answer without a verdict and do not use mutating tools.";
 
 /** R3 해제 채널: provider-agnostic 판정 제출 도구. 일부 provider는 tool-bearing assistant 메시지에 text 블록을 두지 않아(thinking+toolCall만) 텍스트 기반 해제가 동작하지 않으므로, 텍스트가 없어도 이 도구 호출로 판정을 기록한다. */
 export const CLARIFY_VERDICT_TOOL = "clarify_verdict";
 
 /** clarify_verdict 실행 성공 확인 (짧게, 명령 실행·파일 변경 없음). */
-export const VERDICT_TOOL_OK = "[clarify-gate] 판정 기록됨.";
+export const VERDICT_TOOL_OK = "[clarify-gate] Verdict recorded.";
 
 /** clarify_verdict 입력에 유효한 판정 줄이 없을 때의 도구 결과 (요구 형식 고지). */
 export const VERDICT_TOOL_FORMAT =
-	"[clarify-gate] 판정 줄이 없다. verdict에 '명확한가: 예/아니오 - N/10' 형식의 판정 줄을 넣어 호출하라.";
+	"[clarify-gate] Missing verdict line. Call with a verdict line formatted as '명확한가: 예/아니오 - N/10' in verdict.";
 
 /** clarify_verdict 입력의 판정 줄에 점수가 없을 때의 도구 결과. */
 export const VERDICT_TOOL_NO_SCORE =
-	"[clarify-gate] 판정 줄에 점수가 없다. 같은 줄에 '명확한가: 예 - 10/10' 또는 '명확한가: 아니오 - N/10'(N은 0~9, 반각 숫자) 형식으로 다시 제출하라.";
+	"[clarify-gate] Verdict line is missing a score. Resubmit on the same line as '명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10' (N=0..9, ASCII digits).";
 
 /** clarify_verdict 입력의 판정과 점수가 어긋날 때의 도구 결과. */
 export const VERDICT_TOOL_MISMATCH =
-	"[clarify-gate] 판정과 점수가 맞지 않는다. 다섯 축이 모두 Clear일 때만 '예 - 10/10'이고, 하나라도 Clear가 아니면 '아니오 - N/10'(N은 0~9)이다. 다시 매겨 제출하라.";
+	"[clarify-gate] Verdict and score do not match. Use '예 - 10/10' only when all 5 axes are Clear; if any axis is not Clear, use '아니오 - N/10' (N=0..9). Re-score and resubmit.";
 
 /** R3 차단 대상 구현 역할. */
 export const IMPLEMENTER_ROLES = ["backend", "frontend", "designer", "devops", "qa"];
