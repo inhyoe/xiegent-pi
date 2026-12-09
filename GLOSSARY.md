@@ -28,7 +28,7 @@ _피할 말_: 파킹, 스태시, 입양.
 **유휴 정리 (idle closer)**: 완료 뒤 추가 지시를 기다리며 살아 있는 자식 프로세스를, 완료 알림을 본 리드 턴이 끝났거나 `keepAliveMs`(기본 600,000ms)가 지났을 때 닫는 수명 정책. 모듈: `extensions/xiegent-task/idle-closer.ts`.
 _피할 말_: 유휴 종료, 자동 닫기, keep-alive 타이머.
 
-**자동 리뷰 루프 (auto-review loop)**: 구현 작업(backend·frontend·planner) 하나와 그 숨은 리뷰어가 PASS가 나거나 라운드 상한에 닿을 때까지 구현→검사→리뷰→수정을 되풀이하는 묶음. 루프마다 기록 하나가 구현 작업 id로 저장되고, 기록은 `globalThis`에 있어 `/reload`를 넘긴다. 기록을 만들고(`openLoop`) 찾고(`findLoopByRevId`·`findLoopByAnyTaskId`) 주인 없는 것을 지우는(`dropLoopsWithoutTask`) 일은 한 모듈이 맡는다. 모듈: `extensions/xiegent-task/auto-review.ts`.
+**자동 리뷰 루프 (auto-review loop)**: 기본 꺼짐이며 `XIEGENT_AUTO_REVIEW=on`일 때만 도는, 구현 작업(backend·frontend·planner) 하나와 그 숨은 리뷰어가 PASS가 나거나 라운드 상한에 닿을 때까지 구현→검사→리뷰→수정을 되풀이하는 묶음. 루프마다 기록 하나가 구현 작업 id로 저장되고, 기록은 `globalThis`에 있어 `/reload`를 넘긴다. 기록을 만들고(`openLoop`) 찾고(`findLoopByRevId`·`findLoopByAnyTaskId`) 주인 없는 것을 지우는(`dropLoopsWithoutTask`) 일은 한 모듈이 맡는다. 모듈: `extensions/xiegent-task/auto-review.ts`.
 _피할 말_: 리뷰 세션, 검증 루프, 페어.
 
 ## 작업 계획

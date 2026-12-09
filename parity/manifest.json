@@ -92,7 +92,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/gate/gate.ts",
       "agy": "core/guard/gate/gate.ts",
-      "sha256": "1026c14b2f1be488e875e057c2ada229303550153f8d7ca0dc324a2e2511d840"
+      "sha256": "67df60749ceb7ec5d7f697fd4643009c824208cd52153f9caca9c63cf0160e9b"
     },
     {
       "id": "core-guard-guardrails-gate",
@@ -555,6 +555,13 @@
       "platform": "pi",
       "path": "extensions/shared/git-timeout-cleanup.ts",
       "reason": "cleanup after a memory or guard git call killed on its timeout (pi #150 items 1-2, agy #353 and #355, fixed in pi only); xiegent-agy is frozen and keeps its old cleanup"
+    },
+    {
+      "id": "shared-end-review-state",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/end-review-state.ts",
+      "reason": "end-review marks shared by xiegent-task and the pi gate: per-task auto review is off by default and one final reviewer must pass before the lead commits; agy has no task auto-review loop or commit gate"
     },
     {
       "id": "config-models-example",
