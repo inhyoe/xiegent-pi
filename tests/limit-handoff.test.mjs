@@ -17,7 +17,8 @@ const withOpenaiRefs = (t) => {
 	for (const [id, m] of Object.entries(t.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 	return t;
 };
-const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "config", "role-model-table.json"), "utf8")));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the company-pair behavior these tests are about.
+const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "fixtures", "role-model-table.before-opus-fable.json"), "utf8")));
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
@@ -433,10 +434,12 @@ test("P4: no usable model in a pair company -> a lower-independence choice, flag
 	assert.equal(r.model, NEON, "Anthropic implementation, OpenAI not logged in -> the other independent company (Google)");
 	assert.doesNotMatch(r.line, /독립성 낮음/, "still a different company from the implementation");
 	const v = pickReviewModel({ table: TABLE, role: "verifier", implModel: OPUS, reviewerModel: NEON, hard: true, check: noOpenai });
-	assert.equal(v.ok, true);
+	// Unit B3 (2026-12-09): a verifier never falls back to the implementation's own model (Opus) or the reviewer's (Neon), so with
+	// OpenAI the only other company and not logged in, nothing is left: a flagged no-candidate failure instead of a lower-independence pick.
+	assert.equal(v.ok, false);
+	assert.equal(v.noCandidate, true);
 	assert.match(v.line, /독립성 낮음/);
-	assert.match(v.line, /openai/);
-	assert.ok(["anthropic", "google"].includes(company(v.model)), "falls to a company already used, never an unusable one");
+	assert.deepEqual(v.skipped.map((s) => [s.id, s.reason]), [["gpt-6.2-astra", "no-login"], ["gpt-6.2-sol", "no-login"]], "the unusable company's models are named; Opus and Neon are not candidates");
 	// Nothing usable: DeepSeek is still the last resort (quality-first Requirement 4), never Sonnet.
 	const nothing = pickReviewModel({ table: TABLE, role: "reviewer", implModel: OPUS, hard: true, check: () => "no-login" });
 	assert.equal(nothing.ok, true);
@@ -489,13 +492,14 @@ test("BM1-5: first reviewer by the real implementation: agy Opus -> Astra, Astra
 	assert.equal(review(AGY_OPUS).model, ASTRA);
 	assert.equal(review(ASTRA).model, NEON);
 	assert.equal(review(NEON).model, ASTRA);
-	assert.deepEqual(review(ASTRA).candidates.filter((c) => !c.low).map((c) => c.model), [NEON, OPUS, AGY_OPUS], "no Fable in the OpenAI independent order");
-	assert.deepEqual(review(NEON).candidates.filter((c) => !c.low).map((c) => c.model), [ASTRA, OPUS, AGY_OPUS]);
+	// Unit B1 (2026-12-09): Fable follows Max Opus in the OpenAI and Google independent orders (the shipped table lists Opus and Fable only).
+	assert.deepEqual(review(ASTRA).candidates.filter((c) => !c.low).map((c) => c.model), [NEON, OPUS, FABLE, AGY_OPUS], "Fable right after Opus in the OpenAI independent order");
+	assert.deepEqual(review(NEON).candidates.filter((c) => !c.low).map((c) => c.model), [ASTRA, OPUS, FABLE, AGY_OPUS]);
 	const noNeon = (ref) => (ref === NEON ? "limit-rest" : undefined);
 	assert.equal(review(ASTRA, noNeon).model, OPUS);
 	const noNeonOpus = (ref) => (ref === NEON || ref === OPUS ? "limit-rest" : undefined);
 	const a = review(ASTRA, noNeonOpus);
-	assert.equal(a.model, AGY_OPUS);
+	assert.equal(a.model, FABLE, "unit B1: with Neon and Max Opus resting, Fable comes before agy Opus");
 	assert.doesNotMatch(a.line, /독립성 낮음/);
 	const anth = review(OPUS, (ref) => (ref === ASTRA ? "limit-rest" : undefined));
 	assert.equal(anth.model, NEON);

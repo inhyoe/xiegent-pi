@@ -31,7 +31,7 @@ function repo(t) {
 const key = {platform:{os:'win32',arch:'x64',build:'26100.9974'},agyVersion:'1.5.21',combo:'2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40', envPolicy:{envAllowVersion:1,hooks:'238f914f38b81c2061901b19cfc6935dd5ef5064bf1ebf4d31d937d1d1452b5a'}};
 async function setup(t, o={}) {
  const {dir,top,root,head} = repo(t), fake = makeFakeAgyWrite(path.join(dir,'fake'));
- const cfg = JSON.parse(fs.readFileSync(new URL('../config/role-model-table.json',import.meta.url)));
+ const cfg = JSON.parse(fs.readFileSync(new URL('./fixtures/role-model-table.before-opus-fable.json',import.meta.url)));
  for (const [id,m] of Object.entries(cfg.models)) if(m.company==='openai') m.pi={ref:`openai/${id}`,canEdit:true};
  const impl=o.impl??'gpt-6.2-sol'; Object.assign(cfg.roles.backend,{other:[impl],hard:[impl]});
  if(o.noAnthropic)Object.assign(cfg.roles.verifier,{other:['agy-claude-opus-5-5'],hard:['agy-claude-opus-5-5']});
@@ -39,7 +39,7 @@ async function setup(t, o={}) {
  const tablePath=path.join(dir,'table.json'); fs.writeFileSync(tablePath,JSON.stringify(cfg));
  const pluginDir=path.join(dir,'plugin'); for(const [p,v] of [['hooks/lib/common.mjs','lib'],['hooks/gate.mjs','gate'],['hooks.json','{}']]) put(pluginDir,p,v);
  const agentDir=process.env.PI_CODING_AGENT_DIR; fs.mkdirSync(agentDir,{recursive:true}); fs.copyFileSync(new URL('../config/xiegent-task.json',import.meta.url),path.join(agentDir,'xiegent-task.json'));
- for(const [k,v] of Object.entries({XIEGENT_DIFFICULTY:'off',XIEGENT_GIT_LIFECYCLE:'on',XIEGENT_AUTO_REVIEW:undefined,PI_TASK_DEPTH:undefined})) { const prev=process.env[k]; t.after(()=>{if(prev===undefined)delete process.env[k];else process.env[k]=prev;}); if(v===undefined) delete process.env[k]; else process.env[k]=v; }
+ for(const [k,v] of Object.entries({XIEGENT_DIFFICULTY:'off',XIEGENT_GIT_LIFECYCLE:'on',XIEGENT_AUTO_REVIEW:'on',PI_TASK_DEPTH:undefined})) { const prev=process.env[k]; t.after(()=>{if(prev===undefined)delete process.env[k];else process.env[k]=prev;}); if(v===undefined) delete process.env[k]; else process.env[k]=v; }
  const prevRO=globalThis[READONLY_STATE_KEY]?.readOnly; publishReadOnly(o.ro===true); t.after(()=>{if(prevRO===undefined)delete globalThis[READONLY_STATE_KEY];else publishReadOnly(prevRO);});
  const piFile=path.join(dir,'pi.mjs'), log=path.join(dir,'pi.log');
  fs.writeFileSync(piFile,`import fs from 'node:fs';\nconst arg=k=>process.argv[process.argv.indexOf(k)+1], model=arg('--model');\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>{buf+=s;if(!buf.includes('\\n'))return;process.stdin.removeAllListeners('data');const impl=model.includes(${JSON.stringify(impl)});if(impl)fs.writeFileSync('a.txt','new');const a=fs.readFileSync('a.txt','utf8');fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv,model,a,cwd:process.cwd()})+'\\n');const text=impl?'Done: changed a.txt\\nVerified: checked\\nOpen: none' :'PASS\\na.txt:1 verified';const message={role:'assistant',content:[{type:'text',text}],stopReason:'stop',provider:model.split('/')[0],model:model.slice(model.indexOf('/')+1),usage:{input:1,output:1}};process.stdout.write(JSON.stringify({type:'message_end',message})+'\\n'+JSON.stringify({type:'agent_settled'})+'\\n');process.stdin.destroy();});`);

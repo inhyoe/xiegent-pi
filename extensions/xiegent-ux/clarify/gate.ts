@@ -94,7 +94,7 @@ export const IMPLEMENTER_ROLES = ["backend", "frontend", "designer", "devops", "
 /** R3 허용 조사 역할 (task 위임). */
 export const RESEARCH_ROLES = ["explore", "librarian"];
 
-/** 게이트 상태: 주입된 실행의 판정 대기 여부 + /clarify command 모드 예약 + 스트리밍 델타 누적 버퍼. */
+/** 게이트 상태: /clarify command 실행·마커 실행의 판정 대기 여부 + /clarify command 모드 예약 + 스트리밍 델타 누적 버퍼. */
 export interface ClarifyGateState {
 	verdictPending: boolean;
 	commandArmed: boolean;
@@ -115,20 +115,16 @@ export function armForCommandRun(state: ClarifyGateState): void {
 }
 
 /**
- * 실행 시작 시 상태 초기화 (R1·R4 보수적 기본값: 매 주입 실행마다 판정 줄 요구).
- * command 예약이나 프롬프트의 마커가 있으면 pending, 주입 여부는 뒤이어 도는
- * 주입 핸들러가 markInjected로 기록한다. command 예약은 여기서 소비한다.
+ * 실행 시작 시 상태 초기화. command 예약이나 프롬프트의 마커가 있으면 pending이다
+ * (명시 /clarify 경로: 판정 줄 전에는 변경·질문을 막는다). 그 밖의 실행은 자동 주입을
+ * 받았더라도 pending이 아니다(2026-12-09: 불명확하면 ask_user로 묻고 명확하면 판정 없이
+ * 진행하므로 자동 주입이 판정을 강제하지 않는다). command 예약은 여기서 소비한다.
  */
 export function beginRun(state: ClarifyGateState, promptHasMarker: boolean): void {
 	const armed = state.commandArmed;
 	state.commandArmed = false;
 	state.verdictPending = armed || promptHasMarker;
 	state.streamedText = "";
-}
-
-/** 주입 핸들러가 실제로 주입했을 때 호출한다 (R1: 주입된 실행만 대상). */
-export function markInjected(state: ClarifyGateState): void {
-	state.verdictPending = true;
 }
 
 /** assistant 텍스트에 판정 줄이 나오면 pending을 해제한다 (R2). 해제했으면 true. */

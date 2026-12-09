@@ -87,17 +87,19 @@ test("default instructions cover the contract lines", () => {
 	);
 });
 
-// 모드 분기: injected에만 사실 질문 분기 문장, command에만 판정 블록 우선 문장.
-const INJECTED_BRANCH =
-	" Omit verdict block and verdict line for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).";
-const INJECTED_BRANCH_TOOL =
-	" Omit verdict block and submission for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).";
+// 모드 분기: command만 판정 우선("First action: ..." + 판정 블록 먼저), injected는 판정을 강제하지 않는다
+// (불명확하면 ask_user로 묻고, 명확하면 판정 줄도 clarify_verdict 호출도 없이 바로 진행. 2026-12-09).
 const COMMAND_BRANCH = "Always start reply with verdict block.";
 const TOOL_FIRST =
 	"First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then.";
-const TOOL_FIRST_INJECTED = `${TOOL_FIRST}${INJECTED_BRANCH_TOOL}`;
+const TOOL_FIRST_INJECTED =
+	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line and no clarify_verdict call.";
 const TEXT_FIRST = "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
-const TEXT_FIRST_INJECTED = `${TEXT_FIRST}${INJECTED_BRANCH}`;
+const TEXT_FIRST_INJECTED =
+	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
+// 주입 모드의 '전부 Clear' 줄: 판정 줄 없이 진행한다. command 모드는 예전 줄 그대로.
+const ALL_CLEAR_INJECTED =
+	"All Clear: proceed directly, no verdict line. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.";
 
 // 압축 전(HEAD ded3aa5) 바이트. 이 60%를 넘으면 주입 텍스트가 다시 비대해진 것이다.
 const OLD_BYTES = {
@@ -107,33 +109,37 @@ const OLD_BYTES = {
 	command: 2599,
 };
 
-test("injected mode has the factual-question branch, command mode always verdicts", () => {
+test("injected mode asks only when unclear and never demands a verdict first, command mode always verdicts", () => {
 	const injected = instructionText(clarifyInstructions("docs/specs", { mode: "injected" }));
 	const command = instructionText(clarifyInstructions("docs/specs", { mode: "command" }));
-	assert.ok(injected.includes(INJECTED_BRANCH), `injected mode must skip the verdict block for factual questions:\n${injected}`);
-	assert.ok(injected.includes("single-interpretation"), "the exemption needs the single-interpretation qualifier");
-	assert.ok(injected.includes("multi-step work"), "the exemption must exclude multi-step tasks");
-	assert.ok(injected.includes("file changes"), "the exemption must exclude file changes");
-	assert.ok(injected.includes("product/design decisions"), "the exemption must exclude product/design decisions");
-	assert.ok(injected.includes("read/explore"), "the exemption needs the read-only qualifier");
+	assert.ok(injected.includes("Unclear request:"), `injected mode must say what to do when the request is unclear:\n${injected}`);
+	assert.ok(injected.includes("ask with ask_user"), `an unclear request is asked with ask_user:\n${injected}`);
+	assert.ok(injected.includes("Clear request"), `injected mode must say what to do when the request is clear:\n${injected}`);
+	assert.ok(injected.includes("proceed directly, no verdict line"), `a clear request proceeds with no verdict line:\n${injected}`);
+	assert.ok(injected.includes("single-interpretation"), "the factual-question case needs the single-interpretation qualifier");
 	assert.ok(!injected.includes(COMMAND_BRANCH), `injected mode must not demand a verdict block first:\n${injected}`);
+	assert.ok(!injected.includes("First action"), `injected mode must not order a first-action verdict:\n${injected}`);
 	assert.ok(command.includes(COMMAND_BRANCH), `command mode must always start with a verdict block:\n${command}`);
-	assert.ok(!command.includes(INJECTED_BRANCH), `command mode must not have the factual-question branch:\n${command}`);
+	assert.ok(!command.includes("Unclear request:"), `command mode must not have the injected branch:\n${command}`);
+	assert.ok(!command.includes("proceed directly, no verdict line"), `command mode must never waive the verdict:\n${command}`);
 	const def = instructionText(clarifyInstructions("docs/specs"));
 	assert.ok(def.includes(COMMAND_BRANCH), `default mode is command and must verdict first:\n${def}`);
 });
 
-test("verdictTool=true pins the tool-first line (injected carries the factual skip)", () => {
+test("verdictTool=true pins the tool-first line (command) and the no-demand line (injected)", () => {
 	const injected = instructionText(clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true }));
 	const command = instructionText(clarifyInstructions("docs/specs", { mode: "command", verdictTool: true }));
-	assert.equal(injected.split("\n")[0], TOOL_FIRST_INJECTED, `injected tool-first line:\n${injected}`);
+	assert.equal(injected.split("\n")[0], TOOL_FIRST_INJECTED, `injected first line:\n${injected}`);
 	assert.equal(command.split("\n")[0], TOOL_FIRST, `command tool-first line:\n${command}`);
-	assert.ok(injected.includes(INJECTED_BRANCH_TOOL), `injected tool-first line must carry the factual exception:\n${injected}`);
 	assert.ok(!command.includes("factual question"), `command mode has no factual skip (explicit /clarify always verdicts):\n${command}`);
 	assert.ok(!command.toLowerCase().includes("omit"), `command mode must not tell the model to skip the verdict in any wording:\n${command}`);
-	assert.ok(injected.includes("clarify_verdict"), `tool mode must name the unblock tool:\n${injected}`);
 	assert.ok(command.includes("clarify_verdict"), `tool mode must name the unblock tool:\n${command}`);
-	assert.ok(injected.includes("parallel_plan") && command.includes("parallel_plan"), "gate-blocked tools must be named");
+	assert.ok(command.includes("parallel_plan"), "gate-blocked tools must be named in command mode");
+	// The injected text names the tool only to forbid the call, and no longer talks about a gate.
+	assert.ok(injected.includes("no clarify_verdict call"), `injected tool mode must tell a clear request to skip the call:\n${injected}`);
+	for (const demand of ["to clarify_verdict", "submit '명확한가", "Gate blocks", "parallel_plan", "First action"]) {
+		assert.ok(!injected.includes(demand), `injected tool mode must not demand a submission (${demand}):\n${injected}`);
+	}
 });
 
 test("verdictTool=false and default opts use the text-only first action", () => {
@@ -189,7 +195,6 @@ test("every variant carries the option rules and skip-default notice", () => {
 // 계약 리터럴: 게이트가 파싱하는 문구와 지시가 이름으로 부르는 값들.
 test("every variant carries the required literals", () => {
 	const REQUIRED = [
-		"명확한가: 예/아니오 - N/10",
 		" (추천)",
 		"스킵",
 		"focus-lens",
@@ -205,7 +210,14 @@ test("every variant carries the required literals", () => {
 		for (const verdictTool of [true, false]) {
 			const text = instructionText(clarifyInstructions("docs/specs", { mode, verdictTool }));
 			// 게이트가 켜진 변형만 해제 도구를 이름으로 부른다(꺼져 있으면 그 도구가 없다).
-			const required = verdictTool ? [...REQUIRED, "clarify_verdict", "parallel_plan"] : REQUIRED;
+			// command는 판정 형식 전체와 차단 도구(parallel_plan)를 말하고, injected는 판정을 강제하지 않는다:
+			// 불명확할 때 쓰는 '아니오' 형식만 말하고 차단 도구는 말하지 않는다(clarify_verdict는 호출 금지로만 나온다).
+			const required = [
+				...REQUIRED,
+				mode === "command" ? "명확한가: 예/아니오 - N/10" : "명확한가: 아니오 - N/10",
+				...(verdictTool ? ["clarify_verdict"] : []),
+				...(verdictTool && mode === "command" ? ["parallel_plan"] : []),
+			];
 			for (const literal of required) {
 				assert.ok(text.includes(literal), `${mode}/${verdictTool} missing ${JSON.stringify(literal)}:\n${text}`);
 			}
@@ -250,10 +262,10 @@ test("a custom designDir flows into the design doc path", () => {
 });
 
 // B3 계약: 바뀐 문구 다섯 개가 글자 그대로 들어가고, 뺀 문구는 들어가지 않는다.
+const ALL_CLEAR_COMMAND = "All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.";
 const B3_CHANGED_LINES = [
 	"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
 	"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
-	"All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.",
 	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
 	"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:'). On '스킵', state default in 1 line and proceed.",
 ];
@@ -268,6 +280,9 @@ test("B3-1: every variant carries the five changed lines verbatim and drops the 
 			for (const line of B3_CHANGED_LINES) {
 				assert.ok(text.includes(line), `${label} missing ${JSON.stringify(line)}:\n${text}`);
 			}
+			// The all-Clear line differs by mode: command keeps the verdict, injected proceeds without one.
+			assert.ok(text.includes(mode === "command" ? ALL_CLEAR_COMMAND : ALL_CLEAR_INJECTED), `${label} missing its all-Clear line:\n${text}`);
+			assert.ok(!text.includes(mode === "command" ? ALL_CLEAR_INJECTED : ALL_CLEAR_COMMAND), `${label} carries the other mode's all-Clear line:\n${text}`);
 			for (const removed of B3_REMOVED_LINES) {
 				assert.ok(!text.includes(removed), `${label} must drop ${JSON.stringify(removed)}:\n${text}`);
 			}
@@ -324,6 +339,26 @@ test("F2: Theirs is limited to hard-to-reverse decisions and the round cap, in i
 	assert.ok(instructionText(clarifyInstructions("docs/specs")).includes("Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:')"));
 	assert.ok(skill.includes("되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 2라운드를 쎨으면 보고의 결정 요청에 남기고 진행한다."));
 	assert.ok(!skill.includes("**이것만** 다시 질문한다"));
+});
+
+test("SKILL.md: auto-injection asks only when unclear and needs no verdict; only /clarify demands one", () => {
+	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	for (const literal of [
+		"자동 주입은 판정 제출을 요구하지 않는다: 불명확하면 `ask_user`로 묻고, 명확하면 판정 줄도 `clarify_verdict` 호출도 없이 바로 진행한다",
+		"판정 블록은 불명확해서 물을 때와 `/clarify` 명시 호출에서만 쓴다",
+		"**`/clarify` 명시 호출(게이트 도구를 쓰는 실행)의 첫 행동: 어떤 도구보다 먼저 `clarify_verdict`에 판정 줄",
+		"게이트가 켜진 `/clarify` 실행은 먼저 `clarify_verdict`에 판정 줄을 제출한다",
+	]) {
+		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
+	}
+	// The old wording ordered the verdict submission for every injected work request.
+	for (const old of [
+		"**작업 요청(게이트 도구를 쓰는 실행)의 첫 행동",
+		"게이트가 켜진 작업 요청은 먼저 `clarify_verdict`에 판정 줄을 제출한다",
+		"판정 블록은 작업 요청(파일 변경·다단계 작업·제품/설계 결정)과 `/clarify` 명시 호출에서만 쓴다",
+	]) {
+		assert.ok(!skill.includes(old), `SKILL.md must drop ${JSON.stringify(old)}`);
+	}
 });
 
 test("F3: a question-form proposal answers first and the verdict line follows, tool and text variants", () => {

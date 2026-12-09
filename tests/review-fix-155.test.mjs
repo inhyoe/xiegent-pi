@@ -37,7 +37,8 @@ const withOpenaiRefs = (t) => {
 	for (const [id, m] of Object.entries(t.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 	return t;
 };
-const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8")));
+// The table before the 2026-12-09 owner decision (review = Opus or Fable): the company-pair behavior these tests are about.
+const TABLE = withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("tests/fixtures/role-model-table.before-opus-fable.json", REPO), "utf8")));
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
 fs.writeFileSync(TABLE_PATH, JSON.stringify(TABLE));
 const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO), "utf8");
@@ -149,7 +150,7 @@ async function makeExt({ providers = ["anthropic", "openai", "commandcode"], ses
 	process.env.XG_RF_AGY_LOG = agyLog;
 	process.env.XG_RF_PLAN = planFile;
 	if (sessionId) process.env.XIEGENT_TASK_RESUME = "on";
-	if (autoReview) delete process.env.XIEGENT_AUTO_REVIEW;
+	if (autoReview) process.env.XIEGENT_AUTO_REVIEW = "on";
 	delete globalThis[Symbol.for("xiegent.auto-review.v1")];
 	process.argv[1] = fakePi;
 
@@ -485,8 +486,9 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 				single_reason: "RF2b verifier 1",
 			}, undefined, undefined, ext.ctx);
 			assert.deepEqual(readAgySpawns().slice(a0).map((s) => s.model), [NEON]);
-			assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [OPUS]);
-			assert.match(ext.logs.join("\n"), /독립성 낮음/, "handover from Neon to reviewer company Opus must log 독립성 낮음");
+			// Unit B3 (2026-12-09): the verifier never hands over to the reviewer's own model (Opus): it goes to the next candidate, Sol.
+			assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [SOL]);
+			assert.match(ext.logs.join("\n"), /독립성 낮음/, "handover from Neon to the next candidate must log 독립성 낮음");
 
 			const p1 = readSpawns().length;
 			const a1 = readAgySpawns().length;
@@ -500,7 +502,7 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 				single_reason: "RF2b verifier 2",
 			}, undefined, undefined, ext.ctx);
 			assert.deepEqual(readAgySpawns().slice(a1), [], "resting Neon must be skipped on the 2nd call");
-			assert.deepEqual(readSpawns().slice(p1).map((s) => s.model), [OPUS]);
+			assert.deepEqual(readSpawns().slice(p1).map((s) => s.model), [SOL], "unit B3: Sol, not the reviewer's Opus");
 			assert.match(ext.logs.join("\n"), /gemini-4-neon: limit-rest/);
 		} finally {
 			await ext.cleanup();

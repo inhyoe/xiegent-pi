@@ -50,7 +50,7 @@ process.env.XIEGENT_ROUTE_LOG = "0";
 // task routing's own Jev call is the only classifier call.
 delete process.env.XIEGENT_DIFFICULTY;
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_AUTO_REVIEW;
+process.env.XIEGENT_AUTO_REVIEW = "on";
 delete process.env.XIEGENT_TASK_RESUME;
 delete process.env.XIEGENT_TASK_KEEP_ALIVE_MS;
 

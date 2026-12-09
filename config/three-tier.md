@@ -5,13 +5,13 @@ Delegation goes one way only: this pi lead may start Orca workers; a worker neve
 
 | Tier | Runtime | Use it for |
 |---|---|---|
-| T1 (default) | this lead and its `task` children (roles and models in xiegent-task.json) | every role by default: child guards, the auto review loop and `checks` apply only here |
+| T1 (default) | this lead and its `task` children (roles and models in xiegent-task.json) | every role by default: child guards, the auto review loop (off by default, `XIEGENT_AUTO_REVIEW=on`) and `checks` apply only here |
 | T2 | Orca `claude` worker that follows `~/.claude/agents/<role>.md` | long work that needs its own worktree, parallel PR-sized slices, many-screen or long frontend/designer work (`--model sonnet --effort xhigh`) |
 | T3 | Orca `antigravity` worker (agy with the Xiegent-Agy plugin, Gemini) | PDF, image or video input; broad sweeps across many files; a cross-family review of a risky change Claude wrote (`--model gemini-4-neon-xhigh`) |
 
 - Stay on T1 unless a T2 or T3 reason above applies; say the reason in one line before you start a worker.
 - Role files: a T2 worker is told to follow `~/.claude/agents/<role>.md`. Use T2 only for a role listed as present in the line at the end of this section; a role whose file is missing runs as T1 `task` instead.
-- Cross-family review: the T1 auto review loop already tries a different model first. For guard, security, concurrency, process-control or prompt-boundary changes, run T1 `security-reviewer` too, and add one T3 `antigravity` review when Claude wrote the change.
+- Cross-family review: the T1 auto review loop (only when `XIEGENT_AUTO_REVIEW=on`) tries a different model first; by default run one end review with a reviewer task and pass `impl_model` for a different family. For guard, security, concurrency, process-control or prompt-boundary changes, run T1 `security-reviewer` too, and add one T3 `antigravity` review when Claude wrote the change.
 - Design gate: the pi design gate does not reach Orca workers. In a repo with `.pi/design-gate.json`, get the user's design approval in this chat before you send frontend or designer work to a T2 or T3 worker.
 
 ## Starting a worker

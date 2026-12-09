@@ -1,0 +1,484 @@
+// End review, task side (design docs/specs/2026-12-09-end-review-design.md §4.2, §4.4 first bullet, §5 task rows):
+// a backend/frontend task that changed a repository marks it pending, a later reviewer PASS clears it.
+// Every scenario drives the real xiegentTask factory, the registered task/task_cancel tools and real git repos in
+// temp folders; the agy row drives runAgyWriteTask. The marks are read back through the shared state module.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { AUTO_REVIEW_STATE_KEY } from "../extensions/xiegent-task/auto-review.ts";
+import { runControlledGit } from "../extensions/xiegent-task/agy-acceptance.ts";
+import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.ts";
+import { resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
+import { runAgyWriteTask } from "../extensions/xiegent-task/agy-write-task.ts";
+import { createChildState } from "../extensions/xiegent-task/child-run.ts";
+import { pendingFor, resetEndReviewStore, resolveRepo, taskInfoFor } from "../extensions/shared/end-review-state.ts";
+import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
+import { tmpDir } from "./tmp.mjs";
+
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+const git = (cwd, ...args) =>
+	execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const tmpRoot = tmpDir("xg-endreview-task-");
+const stubRoot = path.join(tmpRoot, "stubs");
+const writeStub = (pkg, code) => {
+	const dir = path.join(stubRoot, "node_modules", ...pkg.split("/"));
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: pkg, version: "0.0.0", type: "module", main: "index.js" }));
+	fs.writeFileSync(path.join(dir, "index.js"), code);
+};
+writeStub("@earendil-works/pi-coding-agent", "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;\nexport const getMarkdownTheme = () => ({});\n");
+writeStub("@earendil-works/pi-tui", "export class Container { addChild() {} }\nexport class Markdown {}\nexport class Spacer {}\nexport class Text { constructor(text) { this.text = text; } }\nexport const truncateToWidth = (s) => s;\n");
+writeStub("typebox", "export const Type = new Proxy({}, { get: () => (...a) => ({ a }) });\n");
+fs.cpSync(new URL("../extensions/", import.meta.url), path.join(stubRoot, "extensions"), { recursive: true });
+const agentDir = path.join(tmpRoot, "agent");
+fs.mkdirSync(agentDir, { recursive: true });
+fs.writeFileSync(
+	path.join(agentDir, "xiegent-task.json"),
+	JSON.stringify({ agents: { backend: { model: "p/m" }, frontend: { model: "p/m" }, reviewer: { model: "p/m" } }, retries: 0, parallelGuard: false, splitGuard: false }),
+);
+process.env.PI_CODING_AGENT_DIR = agentDir;
+process.env.XIEGENT_BRIEF_GUARD ??= "off";
+process.env.XIEGENT_DIFFICULTY = "off";
+process.env.XIEGENT_AUTO_REVIEW = "off"; // the per-task loop is not under test: end review must work without it
+// tests/hermetic-env.mjs defaults end review to off; every test here needs it on. Each test file is its own process, so restoring at exit is enough.
+const endReviewBefore = process.env.XIEGENT_END_REVIEW;
+process.env.XIEGENT_END_REVIEW = "on";
+process.on("exit", () => {
+	if (endReviewBefore === undefined) delete process.env.XIEGENT_END_REVIEW;
+	else process.env.XIEGENT_END_REVIEW = endReviewBefore;
+});
+delete process.env.PI_TASK_DEPTH;
+delete process.env.XIEGENT_TASK_RESUME;
+
+const indexHref = pathToFileURL(path.join(stubRoot, "extensions", "xiegent-task", "index.ts")).href;
+let copySeq = 0;
+let repoSeq = 0;
+
+function resetGlobals() {
+	delete globalThis[Symbol.for("xiegent.task.handoff")];
+	delete globalThis[Symbol.for("xiegent-task.owner")];
+	delete globalThis[AUTO_REVIEW_STATE_KEY];
+	delete globalThis[Symbol.for("xiegent.checks.v1")];
+	delete globalThis[Symbol.for("xiegent.task-slots.v1")];
+	resetEndReviewStore();
+}
+
+function createFakeClock(startMs = 1_000_000_000) {
+	let current = startMs;
+	let nextId = 1;
+	const timers = new Map();
+	return {
+		now: () => current,
+		setTimer: (fn, ms) => {
+			const id = nextId++;
+			timers.set(id, { id, at: current + Math.max(0, ms), fn });
+			return id;
+		},
+		clearTimer: (h) => timers.delete(h),
+		async advance(ms) {
+			const target = current + ms;
+			for (;;) {
+				await settleMicrotasks();
+				let earliest = null;
+				for (const t of timers.values()) if (t.at <= target && (!earliest || t.at < earliest.at)) earliest = t;
+				if (!earliest) break;
+				timers.delete(earliest.id);
+				if (earliest.at > current) current = earliest.at;
+				earliest.fn();
+				await settleMicrotasks();
+			}
+			current = target;
+			await settleMicrotasks();
+		},
+	};
+}
+async function settleMicrotasks() {
+	for (let i = 0; i < 30; i++) await Promise.resolve();
+	await new Promise((r) => setImmediate(r));
+}
+async function until(cond, what, ms = 8000) {
+	const end = Date.now() + ms;
+	for (;;) {
+		if (await cond()) return;
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
+
+const assistantMsg = (text) => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	stopReason: "stop",
+	provider: "p",
+	model: "m",
+	usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+});
+const mockStream = () => {
+	const em = new EventEmitter();
+	em.setEncoding = () => {};
+	em.push = (chunk) => { if (chunk !== null) queueMicrotask(() => em.emit("data", String(chunk))); else queueMicrotask(() => em.emit("end")); };
+	em.end = () => queueMicrotask(() => em.emit("end"));
+	return em;
+};
+/** A fake `pi --mode rpc` child: `onPrompt({ message, cwd, rec })` decides what each prompt does. */
+function createFakeSpawn(onPrompt) {
+	let pid = 70_000;
+	const spawnFn = (command, args, spawnOpts) => {
+		const proc = new EventEmitter();
+		proc.pid = ++pid;
+		proc.exitCode = null;
+		const stdout = mockStream();
+		const stderr = mockStream();
+		const stdin = new EventEmitter();
+		stdin.destroyed = false;
+		const rec = {
+			emitLine: (obj) => { if (proc.exitCode === null) stdout.push(`${JSON.stringify(obj)}\n`); },
+			emitTextAndSettle: (text) => {
+				rec.emitLine({ type: "turn_start" });
+				rec.emitLine({ type: "message_end", message: assistantMsg(text) });
+				rec.emitLine({ type: "agent_end" });
+				rec.emitLine({ type: "agent_settled" });
+			},
+			exitNow: (code = 0) => {
+				if (proc.exitCode !== null) return;
+				proc.exitCode = code;
+				stdout.end();
+				stderr.end();
+				queueMicrotask(() => { proc.emit("exit", code); proc.emit("close", code); });
+			},
+		};
+		proc.kill = (sig = "SIGTERM") => { rec.exitNow(sig === "SIGKILL" ? 137 : 143); return true; };
+		let buf = "";
+		stdin.write = (chunk) => {
+			buf += String(chunk);
+			let nl;
+			while ((nl = buf.indexOf("\n")) !== -1) {
+				const line = buf.slice(0, nl);
+				buf = buf.slice(nl + 1);
+				let msg;
+				try { msg = JSON.parse(line); } catch { continue; }
+				if (msg.type === "prompt") void onPrompt({ message: String(msg.message ?? ""), cwd: spawnOpts.cwd, rec });
+			}
+			return true;
+		};
+		stdin.end = () => rec.exitNow(0);
+		proc.stdin = stdin;
+		proc.stdout = stdout;
+		proc.stderr = stderr;
+		return proc;
+	};
+	return { spawnFn };
+}
+
+async function createInstance(clock, spawnFn, opts = {}) {
+	const { default: factory } = await import(`${indexHref}?copy=${++copySeq}`);
+	const handlers = {};
+	const tools = {};
+	const sent = [];
+	const deps = {
+		sessionRoot: path.join(tmpRoot, `sessions-${copySeq}`),
+		codegraphOpts: { pathDirs: [], log: () => {} },
+		runGitSummary: async () => "## main\n",
+		gitStatus: async () => "## main\n",
+		classifyJev: async () => ({ answers: {} }),
+		now: clock.now,
+		setTimer: clock.setTimer,
+		clearTimer: clock.clearTimer,
+		spawnFn,
+		...opts.deps,
+	};
+	factory(
+		{
+			on: (e, h) => ((handlers[e] ??= []).push(h), () => {}),
+			registerTool: (t) => (tools[t.name] = t),
+			registerCommand: () => {},
+			registerMessageRenderer: () => {},
+			sendMessage: async (m) => sent.push(m),
+		},
+		deps,
+	);
+	const ctx = {
+		hasUI: opts.hasUI ?? true,
+		mode: "tui",
+		ui: { notify: () => {}, setWidget: () => {} },
+		cwd: opts.cwd ?? tmpRoot,
+		modelRegistry: { findOfType: () => undefined, find: (provider, id) => ({ provider, id }), classify: async () => ({ answers: {}, stopReason: "stop" }) },
+		sessionManager: { getSessionId: () => "1a2b3c4d-0000-4000-8000-000000000000" },
+	};
+	for (const h of handlers.session_start ?? []) await h({ reason: opts.startReason ?? "startup" }, ctx);
+	return {
+		tools,
+		sent,
+		ctx,
+		shutdown: async (reason = "exit") => { for (const h of handlers.session_shutdown ?? []) await h({ reason }, ctx); },
+	};
+}
+
+function makeRepo(name = "repo") {
+	const dir = path.join(tmpRoot, `${name}-${++repoSeq}`);
+	fs.mkdirSync(dir, { recursive: true });
+	git(dir, "init", "-q", "-b", "main");
+	fs.writeFileSync(path.join(dir, "README.md"), "hello\n");
+	git(dir, "add", "-A");
+	git(dir, "commit", "-q", "-m", "init");
+	return fs.realpathSync(dir);
+}
+
+/** The fake child writes a unique line into README.md of its cwd when the prompt holds WRITE; HOLD keeps it running; the reviewer text follows VERDICT:. */
+function childBehaviour(held = []) {
+	let n = 0;
+	return createFakeSpawn(({ message, cwd, rec }) => {
+		if (message.includes("WRITE")) fs.appendFileSync(path.join(cwd, "README.md"), `change ${++n}\n`);
+		if (message.includes("HOLD")) { held.push(rec); return; }
+		const verdict = /VERDICT:(PASS|FAIL|MAYBE)/.exec(message)?.[1];
+		if (verdict === "PASS") rec.emitTextAndSettle("PASS\nVerified README.md:1");
+		else if (verdict === "FAIL") rec.emitTextAndSettle("FAIL\nREADME.md:1 is wrong");
+		else if (verdict === "MAYBE") rec.emitTextAndSettle("It looks fine to me, no verdict line.");
+		else rec.emitTextAndSettle("Done: finished\nVerified: ok\nOpen: none");
+	});
+}
+
+async function startTask(inst, role, prompt, cwd) {
+	const res = await inst.tools.task.execute("call", { description: `${role} job`, prompt, subagent_type: role, cwd }, undefined, undefined, inst.ctx);
+	return res.details.background[0];
+}
+const noteOf = (inst, id) => inst.sent.find((m) => m.content.includes(`<task-notification task_id="${id}"`))?.content;
+async function finish(inst, clock, id) {
+	await until(async () => { await clock.advance(600); return noteOf(inst, id) !== undefined; }, `completion notification of ${id}`);
+	return noteOf(inst, id);
+}
+const repoOf = (cwd) => resolveRepo(cwd);
+const pendingAt = (cwd) => pendingFor(repoOf(cwd));
+
+test("a backend task that changed the repository marks it pending, two tasks record both ids, and the notification carries the end-review line", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const repo = makeRepo();
+	const a = await startTask(inst, "backend", "WRITE part one", repo);
+	const b = await startTask(inst, "frontend", "WRITE part two", repo);
+	const noteA = await finish(inst, clock, a);
+	await finish(inst, clock, b);
+	const pending = pendingAt(repo);
+	assert.deepEqual(pending?.taskIds.sort(), [a, b].sort());
+	assert.match(noteA, new RegExp(`\\nend-review: pending for ${repo.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} — when all implementation is done, run one reviewer over the whole diff before committing\\.\\n</task-notification>`));
+	assert.deepEqual(taskInfoFor(a), { target: "agent:backend", cwd: repo }, "the gate can tell which task a task_send reaches");
+	await inst.shutdown();
+});
+
+test("a task that changed nothing leaves no mark and no line (positive control: the same task with a change marks)", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const repo = makeRepo();
+	const idle = await startTask(inst, "backend", "just look around", repo);
+	const note = await finish(inst, clock, idle);
+	assert.equal(pendingAt(repo), undefined);
+	assert.doesNotMatch(note, /end-review:/);
+	const changed = await startTask(inst, "backend", "WRITE something", repo);
+	await finish(inst, clock, changed);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [changed]);
+	await inst.shutdown();
+});
+
+test("an unreadable fingerprint with a known repository stays pending", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn, { deps: { computeTreeFingerprint: async () => "unknown" } });
+	const repo = makeRepo();
+	const id = await startTask(inst, "backend", "just look around", repo);
+	await finish(inst, clock, id);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [id]);
+	await inst.shutdown();
+});
+
+test("a task whose cwd is outside any repository makes no mark, and a later task in a repository still does", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const outside = path.join(tmpRoot, "not-a-repo");
+	fs.mkdirSync(outside, { recursive: true });
+	process.env.GIT_CEILING_DIRECTORIES = tmpRoot; // never find a repository above the temp folder
+	try {
+		const id = await startTask(inst, "backend", "WRITE in a plain folder", outside);
+		const note = await finish(inst, clock, id);
+		assert.doesNotMatch(note, /end-review:/);
+		assert.equal(resolveRepo(outside), undefined);
+		const repo = makeRepo();
+		const second = await startTask(inst, "backend", "WRITE in a repository", repo);
+		await finish(inst, clock, second);
+		assert.deepEqual(pendingAt(repo)?.taskIds, [second]);
+	} finally {
+		delete process.env.GIT_CEILING_DIRECTORIES;
+	}
+	await inst.shutdown();
+});
+
+test("a cancelled task that already changed files marks the repository", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const repo = makeRepo();
+	const id = await startTask(inst, "backend", "WRITE then HOLD", repo);
+	await until(() => held.length > 0, "the child to start");
+	await inst.tools.task_cancel.execute("cancel", { task_id: id });
+	await until(async () => { await clock.advance(600); return pendingAt(repo) !== undefined; }, "the cancelled task's mark");
+	assert.deepEqual(pendingAt(repo).taskIds, [id]);
+	await inst.shutdown();
+});
+
+test("a reviewer PASS that started after the change clears the mark; FAIL, a missing verdict and an earlier start do not; a new task marks again", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const repo = makeRepo();
+	const impl = await startTask(inst, "backend", "WRITE feature", repo);
+	await finish(inst, clock, impl);
+	assert.ok(pendingAt(repo));
+
+	for (const verdict of ["FAIL", "MAYBE"]) {
+		await clock.advance(1000);
+		const r = await startTask(inst, "reviewer", `review the whole diff VERDICT:${verdict}`, repo);
+		await finish(inst, clock, r);
+		assert.ok(pendingAt(repo), `${verdict} keeps the mark`);
+	}
+
+	// A reviewer that started before the last implementer finished does not count, even with PASS.
+	await clock.advance(1000);
+	const early = await startTask(inst, "reviewer", "review early HOLD", repo);
+	await until(() => held.length > 0, "the early reviewer to start");
+	await clock.advance(1000);
+	const late = await startTask(inst, "backend", "WRITE late change", repo);
+	await finish(inst, clock, late);
+	assert.deepEqual(pendingAt(repo).taskIds.sort(), [impl, late].sort());
+	await clock.advance(1000);
+	held[0].emitTextAndSettle("PASS\nVerified README.md:1");
+	await finish(inst, clock, early);
+	assert.deepEqual(pendingAt(repo)?.taskIds.sort(), [impl, late].sort(), "the early reviewer's PASS left the mark");
+	await clock.advance(1000);
+	const stale = await startTask(inst, "reviewer", "review again VERDICT:PASS", repo);
+	await finish(inst, clock, stale);
+	assert.equal(pendingAt(repo), undefined, "a PASS started after the last change clears it");
+
+	await clock.advance(1000);
+	const again = await startTask(inst, "backend", "WRITE after the review", repo);
+	await finish(inst, clock, again);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [again], "a new implementer after the PASS marks again, with only its own id");
+	await inst.shutdown();
+});
+
+test("a worktree implementer and a reviewer in the main checkout share one mark; /reload keeps it", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const first = await createInstance(clock, childBehaviour().spawnFn);
+	const repo = makeRepo();
+	const wt = path.join(tmpRoot, `wt-${repoSeq}`);
+	git(repo, "worktree", "add", "-q", "-b", "side", wt);
+	const impl = await startTask(first, "backend", "WRITE in the worktree", wt);
+	await finish(first, clock, impl);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [impl], "the main checkout sees the worktree's mark");
+	assert.equal(pendingAt(wt), pendingAt(repo));
+
+	// /reload: a new factory instance in the same process; the mark lives on globalThis.
+	await first.shutdown();
+	const second = await createInstance(clock, childBehaviour().spawnFn);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [impl], "the mark survives the reload");
+	await clock.advance(1000);
+	const reviewer = await startTask(second, "reviewer", "review everything VERDICT:PASS", repo);
+	await finish(second, clock, reviewer);
+	assert.equal(pendingAt(wt), undefined, "a PASS in the main checkout clears the worktree's mark");
+	await second.shutdown();
+});
+
+test("a backend task started before /reload and finished after it marks the repository", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const behaviour = childBehaviour(held);
+	const first = await createInstance(clock, behaviour.spawnFn);
+	const repo = makeRepo();
+	const id = await startTask(first, "backend", "WRITE then HOLD", repo);
+	await until(() => held.length > 0, "the child to start");
+	// /reload: the retiring instance hands the running task to the next one, which settles it.
+	await first.shutdown("reload");
+	const second = await createInstance(clock, behaviour.spawnFn, { startReason: "reload" });
+	assert.equal(pendingAt(repo), undefined, "nothing is marked while the task runs");
+	held[0].emitTextAndSettle("Done: finished\nVerified: ok\nOpen: none");
+	await finish(second, clock, id);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [id], "the adopting instance marks the change made before the reload");
+	await second.shutdown();
+});
+
+test("XIEGENT_END_REVIEW=off records nothing; print mode records nothing", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const repo = makeRepo();
+	process.env.XIEGENT_END_REVIEW = "off";
+	try {
+		const inst = await createInstance(clock, childBehaviour().spawnFn);
+		const id = await startTask(inst, "backend", "WRITE while off", repo);
+		const note = await finish(inst, clock, id);
+		assert.doesNotMatch(note, /end-review:/);
+		assert.equal(pendingAt(repo), undefined);
+		await inst.shutdown();
+	} finally {
+		process.env.XIEGENT_END_REVIEW = "on";
+	}
+	// Print mode: the call waits for the child; the session is not a lead session, so no mark.
+	const printInst = await createInstance(clock, childBehaviour().spawnFn, { hasUI: false });
+	await printInst.tools.task.execute("call", { description: "print job", prompt: "WRITE in print mode", subagent_type: "backend", cwd: repo }, undefined, undefined, printInst.ctx);
+	assert.equal(pendingAt(repo), undefined);
+	// Positive control: the same call in a UI session marks.
+	const uiInst = await createInstance(clock, childBehaviour().spawnFn);
+	const id = await startTask(uiInst, "backend", "WRITE in a ui session", repo);
+	await finish(uiInst, clock, id);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [id]);
+	await printInst.shutdown();
+	await uiInst.shutdown();
+});
+
+function agyFixture(taskId) {
+	const base = tmpDir("xg-endreview-agy-");
+	const source = path.join(base, "src");
+	fs.mkdirSync(source);
+	git(source, "init", "-q", "-b", "main");
+	fs.writeFileSync(path.join(source, "a.txt"), "old\n");
+	fs.writeFileSync(path.join(source, "b.txt"), "keep\n");
+	git(source, "add", "-A");
+	git(source, "commit", "-q", "-m", "base");
+	const fake = makeFakeAgyWrite(path.join(base, "fake"));
+	const spec = { label: "write", target: "agent:backend", prompt: "edit a.txt", model: "agy/gemini-4-neon-medium", cwd: source, timeoutMs: 15_001 };
+	const deps = { pluginDir: path.join(base, "plugin"), platform: () => ({ os: process.platform, arch: process.arch, build: "123" }), runVersion: () => "1.5.21" };
+	fs.mkdirSync(path.join(deps.pluginDir, "hooks"), { recursive: true });
+	fs.writeFileSync(path.join(deps.pluginDir, "hooks.json"), "{}");
+	const baseEnv = { ...process.env, XIEGENT_AGY_BIN: fake.bin };
+	const key = computeAgyWriteKey({ ...deps, resolveBin: () => resolveAgyBin({ env: baseEnv }) });
+	const run = () =>
+		runAgyWriteTask(spec, createChildState(spec), 1, undefined, () => {}, { codegraphOpts: { baseEnv }, writePolicy: { deps, list: { version: 1, entries: [key] } } },
+			{ source, files: ["a.txt"], taskId, root: path.join(base, "clones"), runGit: runControlledGit });
+	return { source, fake, run };
+}
+
+test("an adopted agy change marks the source repository with its ref; a rejected adoption does not", async () => {
+	resetGlobals();
+	const ok = agyFixture("t7-a1");
+	ok.fake.setPlan({ actions: [{ write: { path: "a.txt", content: "new\n" } }], response: "edited a.txt" });
+	const state = await ok.run();
+	assert.equal(state.status, "completed", state.error);
+	const pending = pendingFor(resolveRepo(ok.source));
+	assert.deepEqual(pending?.taskIds, ["t7-a1"]);
+	assert.deepEqual(pending?.agyRefs, ["refs/xiegent/agy/t7-a1"]);
+
+	const bad = agyFixture("t8-a1");
+	bad.fake.setPlan({ actions: [{ write: { path: "a.txt", content: "new\n" } }, { write: { path: "b.txt", content: "changed\n" } }], response: "claims success" });
+	assert.equal((await bad.run()).status, "error");
+	assert.equal(pendingFor(resolveRepo(bad.source)), undefined, "nothing was adopted, so nothing is pending");
+});

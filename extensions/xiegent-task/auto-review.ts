@@ -12,7 +12,6 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isOff } from "../shared/flags.ts";
 import type { classifyJev, ClassifierRegistry } from "../shared/jev-fallback.ts";
 import { stripInvisible } from "../shared/invisible.ts";
 import { redactText } from "../shared/redact.ts";
@@ -197,7 +196,7 @@ export function getAutoReviewState(): AutoReviewSharedState {
 }
 
 export function isAutoReviewEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-	return !isOff("XIEGENT_AUTO_REVIEW", env);
+	return ["on", "1", "true"].includes((env.XIEGENT_AUTO_REVIEW ?? "").trim().toLowerCase());
 }
 
 export function isAutoReviewTarget(target: string | undefined): target is AutoReviewTarget {
