@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { BatchResult, Hashes, Proposal, Scope } from "./store.ts";
+import { NEAR_CAP_BYTES, rulesTextBytes, type BatchResult, type Hashes, type Proposal, type Scope } from "./store.ts";
 import { maskMemory } from "./screen.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 
@@ -25,7 +25,7 @@ export interface ReflectionInput {
 	rules: { global: string; project: string };
 	/** One line per note: "<scope>/notes/<name>.md: <description>", at most 40 lines. */
 	notes: string[];
-	/** Scopes whose rules exceed 80% of the 8,000-character cap: the child should also merge and clean up there. */
+	/** Scopes whose rules exceed 80% of the 16,000-byte cap: the child should also merge and clean up there. */
 	nearCap: Scope[];
 }
 
@@ -91,7 +91,6 @@ export interface ReflectDeps {
 export type ReflectTrigger = "settled" | "compact" | "manual";
 
 const DEFAULT_MAX_INPUT_BYTES = 65536;
-const NEAR_CAP_CHARS = 6400;
 
 function prefixOf(m: ConvMessage): string {
 	if (m.role === "user") return "[user]";
@@ -247,8 +246,8 @@ export function createReflector(
 			const slice = listed.slice(0, 40);
 			const notes = slice.map((n) => deps.mask(`${n.scope}/notes/${n.name}: ${n.description}`));
 			const nearCap: Scope[] = [];
-			if (globalRules.length > NEAR_CAP_CHARS) nearCap.push("global");
-			if (projectRules.length > NEAR_CAP_CHARS) nearCap.push("project");
+			if (rulesTextBytes(globalRules) > NEAR_CAP_BYTES) nearCap.push("global");
+			if (rulesTextBytes(projectRules) > NEAR_CAP_BYTES) nearCap.push("project");
 			const rels: string[] = [
 				deps.relPath("global", "rules:all"),
 				deps.relPath("project", "rules:all"),

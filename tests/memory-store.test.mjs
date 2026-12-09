@@ -367,16 +367,44 @@ test("rules add appends; replace/remove need old exactly once", SLOW, async () =
 	);
 });
 
-test("rules are capped at 8,000 characters per scope, across all sections", async () => {
+test("rules are capped at 16,000 UTF-8 bytes per scope, across all sections", async () => {
 	const home = freshHome();
 	const cwd = freshWork();
-	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "x".repeat(5000), cwd });
+	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "x".repeat(9000), cwd });
 	await assert.rejects(
-		applyWrite(home, { scope: "global", target: "rules:coding", action: "add", text: "y".repeat(5000), cwd }),
-		/cap 8000/,
+		applyWrite(home, { scope: "global", target: "rules:coding", action: "add", text: "y".repeat(9000), cwd }),
+		/18001 bytes \(cap 16000\)/,
 	);
 	// The other scope has its own budget.
-	await applyWrite(home, { scope: "project", target: "rules:coding", action: "add", text: "z".repeat(5000), cwd });
+	await applyWrite(home, { scope: "project", target: "rules:coding", action: "add", text: "z".repeat(9000), cwd });
+});
+
+test("rules cap counts UTF-8 bytes at exact Korean and ASCII boundaries", async () => {
+	const cwd = freshWork();
+	{
+		const home = freshHome();
+		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "가".repeat(5333), cwd });
+		assert.equal(parseRules(readRules(home, "global", cwd)).all[0].length, 5333);
+	}
+	{
+		const home = freshHome();
+		await assert.rejects(
+			applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "가".repeat(5334), cwd }),
+			/16002 bytes \(cap 16000\)/,
+		);
+	}
+	{
+		const home = freshHome();
+		await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "a".repeat(16000), cwd });
+		assert.equal(parseRules(readRules(home, "global", cwd)).all[0].length, 16000);
+	}
+	{
+		const home = freshHome();
+		await assert.rejects(
+			applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "a".repeat(16001), cwd }),
+			/16001 bytes \(cap 16000\)/,
+		);
+	}
 });
 
 test("notes add refuses an existing name; search matches description and body", async () => {

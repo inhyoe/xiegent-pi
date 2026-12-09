@@ -17,8 +17,8 @@ import {
 	gitTimeoutForArgs,
 	lockPath,
 	markPullHoldingLock,
-	parseRules,
 	releaseLock,
+	rulesTextBytes,
 	runGitAsyncText,
 	runGitSyncBuffer,
 	runGitSyncText,
@@ -418,16 +418,14 @@ function rulesOverCapNotice(home: string, sessionKey: string): string | undefine
 	const overScopes: string[] = [];
 	for (const rel of listRulesRelPaths(home)) {
 		const text = fs.readFileSync(path.join(home, rel), "utf8");
-		const doc = parseRules(text);
-		const len = (["all", "coding", "review"] as const).map((s) => doc[s].join("\n")).join("\n").length;
-		if (len > SCOPE_CAP) {
+		if (rulesTextBytes(text) > SCOPE_CAP) {
 			overScopes.push(rel === "global/rules.md" ? "global" : rel.split("/")[1]);
 		}
 	}
 	if (overScopes.length === 0) return undefined;
 	if (!noteOnce(sessionKey, "memory-rules-over-cap")) return undefined;
 	// A rules write over the cap tidies the scope once and retries (index.ts writeAfterCapTidy), so the user has nothing to clean up.
-	return `xiegent: 기억 규칙이 ${SCOPE_CAP}자를 넘었습니다(${overScopes.join(", ")}) — 줄은 모두 남았고, 다음 규칙 저장 때 자동 정리가 먼저 돕니다`;
+	return `xiegent: 기억 규칙이 ${SCOPE_CAP}바이트를 넘었습니다(${overScopes.join(", ")}) — 줄은 모두 남았고, 다음 규칙 저장 때 자동 정리가 먼저 돕니다`;
 }
 
 export async function pullMemory(home: string, opts: PullMemoryOptions): Promise<PullResult> {

@@ -138,6 +138,8 @@ test("buildReflectionPrompt adds the near-cap instruction only when set", () => 
 	assert.doesNotMatch(plain, /Near-cap cleanup/);
 	const capped = buildReflectionPrompt({ ...baseInput, nearCap: ["global"] });
 	assert.match(capped, /Near-cap cleanup for global/);
+	assert.match(capped, /80% of the 16,000-byte cap/);
+	assert.doesNotMatch(capped, /8,000-character/);
 	assert.match(capped, /merge duplicates/);
 	assert.doesNotMatch(capped, /Near-cap cleanup for project/);
 	const both = buildReflectionPrompt({ ...baseInput, nearCap: ["global", "project"] });

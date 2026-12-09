@@ -1,4 +1,4 @@
-// A Reflection batch rejected by the store's rules cap (8,000 chars) runs one
+// A Reflection batch rejected by the store's rules cap (16,000 UTF-8 bytes) runs one
 // cap-triggered tidy after Reflection, past the 24h cooldown, at most once an
 // hour. Driven through the REAL extension factory: Reflection answers through
 // opts.reflectionRunner, the tidy child is a fake pi script (process.argv[1]),
@@ -17,7 +17,7 @@ const MEMORY_HOME = process.env.XIEGENT_MEMORY_HOME;
 const TASK_DEPTH = process.env.PI_TASK_DEPTH;
 const CONSENT = process.env.XIEGENT_MEMORY_CONSENT;
 
-const FILLER = "가".repeat(8000);
+const FILLER = "가".repeat(5334);
 const TIDY = { enabled: true, cooldownHours: 24, maxArchivePerRun: 3, maxRuleRemovalRatio: 0.25 };
 const ADD = JSON.stringify([{ scope: "global", target: "rules:all", action: "add", text: "반성이 더하는 새 규칙", reason: "r" }]);
 
@@ -148,7 +148,7 @@ test("reflection cap: a rejected batch runs one cap tidy inside the 24h cooldown
 	await withFakeTidy(async ({ calls }) => {
 		await reflect(h);
 		assert.ok(
-			h.notes.some((n) => /memory: reflection failed: .*rules for this scope are \d+ characters \(cap 8000\)/.test(n)),
+			h.notes.some((n) => /memory: reflection failed: .*rules for this scope are \d+ bytes \(cap 16000\)/.test(n)),
 			`the reflection must hit the cap, got ${JSON.stringify(h.notes)}`,
 		);
 		await waitFor(() => tidyLog(h).length === 1);
@@ -164,7 +164,7 @@ test("reflection cap: a second cap failure within the hour starts no second cap 
 		await waitFor(() => tidyLog(h).length === 1);
 		// The tidy proposed nothing, so the rules stay over the cap and the retried batch fails again.
 		await h.commands.reflect({}, h.ctx);
-		assert.equal(h.notes.filter((n) => /rules for this scope are \d+ characters \(cap 8000\)/.test(n)).length >= 1, true);
+		assert.equal(h.notes.filter((n) => /rules for this scope are \d+ bytes \(cap 16000\)/.test(n)).length >= 1, true);
 		await delay(800);
 		assert.equal(tidyLog(h).length, 1, `no second tidy, got ${JSON.stringify(tidyLog(h).map((r) => r.trigger))}`);
 		assert.equal(calls(), 1);

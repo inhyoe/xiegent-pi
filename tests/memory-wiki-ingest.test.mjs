@@ -252,8 +252,8 @@ test("T2: when Reflection fails (rules cap exceeded), ingest still runs and thei
 	fs.mkdirSync(home, { recursive: true });
 	fs.mkdirSync(cwd, { recursive: true });
 	ensureRepo(home);
-	// Fill project rules near the 8,000-char cap so Reflection's add fails.
-	const nearCapLine = "r".repeat(7900);
+	// Fill project rules near the 16,000-byte cap so Reflection's add fails.
+	const nearCapLine = "r".repeat(15900);
 	await applyWrite(home, { scope: "project", target: "rules:all", action: "add", text: `- ${nearCapLine}`, cwd });
 
 	const h = createHarness({

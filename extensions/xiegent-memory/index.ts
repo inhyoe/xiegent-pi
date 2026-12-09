@@ -102,6 +102,7 @@ import {
 	readWorklog,
 	recentCommits,
 	relPath,
+	rulesTextBytes,
 	scopeDir,
 	searchNotes,
 	searchWikiAndRaw,
@@ -234,13 +235,12 @@ function logJudgment(file: string, entry: Record<string, unknown>): void {
 }
 const SECRET_LIMIT = "Secret screen limit: shapeless secrets (a bare random string with no name) are not caught.";
 
-/** Store cap error of one scope's rules: "xiegent-memory: rules for this scope are N characters (cap 8000); clean them up first". */
-const CAP_ERROR = /^xiegent-memory: rules for this scope are (\d+) characters \(cap \d+\); clean them up first$/;
+/** Store cap error of one scope's rules: "xiegent-memory: rules for this scope are N bytes (cap 16000); clean them up first". */
+const CAP_ERROR = /^xiegent-memory: rules for this scope are (\d+) bytes \(cap \d+\); clean them up first$/;
 
-/** Chars of one scope's rules as the store's checkCap counts them (all three sections, joined by one newline). */
-function rulesChars(home: string, scope: Scope, cwd: string): number {
-	const doc = parseRules(readRules(home, scope, cwd));
-	return (["all", "coding", "review"] as const).map((s) => doc[s].join("\n")).join("\n").length;
+/** UTF-8 bytes of one scope's rules as the store's checkCap counts them. */
+function rulesBytes(home: string, scope: Scope, cwd: string): number {
+	return rulesTextBytes(readRules(home, scope, cwd));
 }
 
 /**
@@ -277,25 +277,25 @@ async function writeAfterCapTidy(home: string, req: WriteRequest, tidier: Tidier
 		const msg = (e as Error).message ?? String(e);
 		if (!CAP_ERROR.test(msg) || !req.target.startsWith("rules:")) throw e;
 		const scope = req.scope;
-		const after = () => rulesChars(home, scope, req.cwd);
+		const after = () => rulesBytes(home, scope, req.cwd);
 		// The tidy aims at the scope's size on disk now, not the rejected write's size.
-		const capChars = after();
+		const capBytes = after();
 		let tidyError: string | undefined;
 		// Never a second concurrent writer: wait for a running tidy, and for Reflection, which holds the same hashes.
 		await waitOther();
 		if (tidier.running) {
 			await tidier.whenIdle(); // a tidy is already running: wait for it, never start another one
 		} else {
-			({ error: tidyError } = await tidier.runForCap({ scope, chars: capChars }));
+			({ error: tidyError } = await tidier.runForCap({ scope, bytes: capBytes }));
 		}
 		if (tidyError !== undefined) throw new Error(`${msg}; ${tidyError}`);
 		const trimmed = after();
-		const stillOver = (m: string) => new Error(`${m}; 자동 정리 뒤에도 ${scope} 규칙이 ${after()}자다`);
-		if (trimmed >= capChars) throw stillOver(msg);
+		const stillOver = (m: string) => new Error(`${m}; 자동 정리 뒤에도 ${scope} 규칙이 ${after()}바이트다`);
+		if (trimmed >= capBytes) throw stillOver(msg);
 		try {
 			const attempt = await writeOnce(home, req);
 			// M is the size the tidy left before this save, not including the line being saved.
-			return { ...attempt, note: `자동 정리로 ${scope} 규칙을 ${capChars}자 → ${trimmed}자로 줄인 뒤 저장했다.` };
+			return { ...attempt, note: `자동 정리로 ${scope} 규칙을 ${capBytes}바이트 → ${trimmed}바이트로 줄인 뒤 저장했다.` };
 		} catch (e2: unknown) {
 			const msg2 = (e2 as Error).message ?? String(e2);
 			if (!CAP_ERROR.test(msg2)) throw e2;
@@ -589,8 +589,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					if (CAP_ERROR.test((e as Error).message ?? String(e))) {
 						try {
 							for (const scope of new Set(items.filter((p) => p.target.startsWith("rules:")).map((p) => p.scope))) {
-								const chars = rulesChars(home, scope, cwdNow());
-								if (!reflectCapGoal || chars > reflectCapGoal.chars) reflectCapGoal = { scope, chars };
+								const bytes = rulesBytes(home, scope, cwdNow());
+								if (!reflectCapGoal || bytes > reflectCapGoal.bytes) reflectCapGoal = { scope, bytes };
 							}
 						} catch {
 							/* the cap goal is best-effort; the original error still reaches the log */

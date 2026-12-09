@@ -14,7 +14,7 @@
  * git common dir, else the cwd path), so clones and worktrees of one repo
  * share one dir.
  * rules.md has a frontmatter description and `## all` / `## coding` / `## review`
- * sections with one `- ` line per item (8,000 characters per section).
+ * sections with one `- ` line per item (16,000 UTF-8 bytes per scope).
  *
  * Every write is one transaction: lock -> commit pending changes -> read ->
  * validate -> secret-screen -> write -> git add -> commit -> release. A lock is
@@ -71,7 +71,8 @@ function notifyAfterCommit(home: string): void {
 	}
 }
 
-export const SCOPE_CAP = 8000;
+export const SCOPE_CAP = 16000;
+export const NEAR_CAP_BYTES = Math.floor(SCOPE_CAP * 0.8);
 export const LOCK_WAIT_MS = 5000;
 /**
  * A rules line carrying this marker records a user instruction or decision.
@@ -1249,11 +1250,25 @@ export function serializeRules(doc: RulesDoc): string {
 	);
 }
 
+/** UTF-8 byte length of a scope's rules across all non-empty sections joined by "\n". */
+export function rulesScopeBytes(doc: RulesDoc): number {
+	const joined = (["all", "coding", "review"] as RulesSectionName[])
+		.map((s) => doc[s].join("\n"))
+		.filter((s) => s.length > 0)
+		.join("\n");
+	return Buffer.byteLength(joined, "utf8");
+}
+
+/** UTF-8 byte length of parsed rules text using the same measurement as checkCap. */
+export function rulesTextBytes(text: string): number {
+	return rulesScopeBytes(parseRules(text));
+}
+
 /** The cap applies to a scope's rules as a whole (all three sections together). */
 function checkCap(doc: RulesDoc): void {
-	const len = (["all", "coding", "review"] as RulesSectionName[]).map((s) => doc[s].join("\n")).join("\n").length;
-	if (len > SCOPE_CAP) {
-		throw new Error(`xiegent-memory: rules for this scope are ${len} characters (cap ${SCOPE_CAP}); clean them up first`);
+	const bytes = rulesScopeBytes(doc);
+	if (bytes > SCOPE_CAP) {
+		throw new Error(`xiegent-memory: rules for this scope are ${bytes} bytes (cap ${SCOPE_CAP}); clean them up first`);
 	}
 }
 

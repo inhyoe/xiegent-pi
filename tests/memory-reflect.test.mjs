@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { autoApplyBatch } from "../extensions/xiegent-memory/index.ts";
 import { createReflector, toConversation } from "../extensions/xiegent-memory/reflect.ts";
-import { applyBatch, ensureRepo, fileHashes, memoryHome, readRules, relPath } from "../extensions/xiegent-memory/store.ts";
+import { applyBatch, ensureRepo, fileHashes, memoryHome, readRules, relPath, serializeRules } from "../extensions/xiegent-memory/store.ts";
 import { tmpDir } from "./tmp.mjs";
 
 function deferred() {
@@ -496,23 +496,32 @@ test("summary line format groups rules by scope/section and notes by scope/notes
 	assert.equal(fake.calls.applyBatch[0].message, "reflection: 4 changes");
 });
 
-test("nearCap is set only when rules exceed 6400 characters", async () => {
+const serializedRule = (item) => serializeRules({ description: "", all: [item], coding: [], review: [] });
+
+test("nearCap is set only when rules exceed 12,800 UTF-8 bytes", async () => {
 	const fake = makeFake({
-		readRules: (scope) => (scope === "global" ? "g".repeat(6400) : "p".repeat(6401)),
+		readRules: (scope) => serializedRule(scope === "global" ? "g".repeat(12800) : "p".repeat(12801)),
 	});
 	const r = createReflector(fake, { everyToolCalls: 25 });
 	await r.reflectNow([U("hi")]);
 	assert.deepEqual(fake.calls.buildPrompt[0].nearCap, ["project"]);
 
-	const fake2 = makeFake({ readRules: () => "x".repeat(6400) });
+	const fake2 = makeFake({ readRules: () => serializedRule("x".repeat(12800)) });
 	const r2 = createReflector(fake2, { everyToolCalls: 25 });
 	await r2.reflectNow([U("hi")]);
 	assert.deepEqual(fake2.calls.buildPrompt[0].nearCap, []);
 
-	const fake3 = makeFake({ readRules: () => "y".repeat(6401) });
+	const fake3 = makeFake({ readRules: () => serializedRule("y".repeat(12801)) });
 	const r3 = createReflector(fake3, { everyToolCalls: 25 });
 	await r3.reflectNow([U("hi")]);
 	assert.deepEqual(fake3.calls.buildPrompt[0].nearCap.sort(), ["global", "project"]);
+
+	const fakeKo = makeFake({
+		readRules: (scope) => serializedRule(scope === "global" ? "가".repeat(4266) : "나".repeat(4267)),
+	});
+	const rKo = createReflector(fakeKo, { everyToolCalls: 25 });
+	await rKo.reflectNow([U("hi")]);
+	assert.deepEqual(fakeKo.calls.buildPrompt[0].nearCap, ["project"]);
 });
 
 test("notes are capped at 40 lines and read both scopes", async () => {

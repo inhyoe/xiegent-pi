@@ -167,13 +167,25 @@ test("an invalid item rejects the whole batch with no file or git change", async
 		const h0 = head(home);
 		await assert.rejects(
 			applyBatch(home, [
-				{ scope: "global", target: "rules:all", action: "add", text: "x".repeat(5000), cwd },
-				{ scope: "global", target: "rules:coding", action: "add", text: "y".repeat(5000), cwd },
+				{ scope: "global", target: "rules:all", action: "add", text: "x".repeat(9000), cwd },
+				{ scope: "global", target: "rules:coding", action: "add", text: "y".repeat(9000), cwd },
 			]),
-			/cap 8000/,
+			/18001 bytes \(cap 16000\)/,
 		);
 		assert.equal(head(home), h0);
 		assert.equal(status(home), "");
+	}
+	// UTF-8 byte boundary: 5,333 Korean chars (15,999 B) passes; 5,334 (16,002 B) rejects atomically
+	{
+		const home = freshHome();
+		const cwd = freshWork();
+		await applyBatch(home, [{ scope: "global", target: "rules:all", action: "add", text: "가".repeat(5333), cwd }]);
+		const h0 = head(home);
+		await assert.rejects(
+			applyBatch(home, [{ scope: "global", target: "rules:all", action: "replace", old: "가".repeat(5333), text: "가".repeat(5334), cwd }]),
+			/16002 bytes \(cap 16000\)/,
+		);
+		assert.equal(head(home), h0);
 	}
 });
 
@@ -832,14 +844,14 @@ test("without protectRules the same protected-line remove applies as today (the 
 test("protectRules: the cap error wins over the protected-line error", async () => {
 	const { home, cwd } = await rulesHome([PROTECTED, PLAIN]);
 	const before = readRules(home, "global", cwd);
-	const err = await applyBatch(home, [{ scope: "global", target: "rules:all", action: "replace", old: PROTECTED, text: `- ${"x".repeat(8001)}`, cwd }], {
+	const err = await applyBatch(home, [{ scope: "global", target: "rules:all", action: "replace", old: PROTECTED, text: `- ${"x".repeat(16001)}`, cwd }], {
 		protectRules: PROTECTED_RULES_LINE,
 	}).then(
 		() => null,
 		(e) => e,
 	);
 	assert.ok(err instanceof Error, "the batch must fail");
-	assert.match(err.message, /cap 8000/);
+	assert.match(err.message, /bytes \(cap 16000\)/);
 	assert.doesNotMatch(err.message, /refusing to change a protected rules line/);
 	assert.equal(readRules(home, "global", cwd), before);
 });
