@@ -273,10 +273,11 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 		if (colon <= 0) return { ok: false, error: "malformed frontmatter line" };
 		const key = line.slice(0, colon).trim();
 		if (!REQUIRED_KEY_SET.has(key)) return { ok: false, error: "unknown frontmatter key" };
-		if (key in fields) return { ok: false, error: `duplicate frontmatter key ${key}` };
+		if (key !== "sources" && key in fields) return { ok: false, error: `duplicate frontmatter key ${key}` };
 		const valPart = line.slice(colon + 1);
 		if (key === "sources") {
 			const trimmed = valPart.trim();
+			let nextItems: string[];
 			if (trimmed === "") {
 				const items: string[] = [];
 				i++;
@@ -300,23 +301,34 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 					}
 					break;
 				}
-				fields[key] = items;
-				continue;
-			}
-			// One single-line value is a list of one source (2026-12-07: the first real ingest wrote `sources: session:<id>`
-			// and the whole page was dropped as "invalid sources list").
-			if (!trimmed.startsWith("[")) {
+				nextItems = items;
+			} else if (!trimmed.startsWith("[")) {
+				// One single-line value is a list of one source (2026-12-07: the first real ingest wrote `sources: session:<id>`
+				// and the whole page was dropped as "invalid sources list").
 				const one = parseYamlScalar(trimmed);
 				if (!one.ok) return { ok: false, error: `sources ${one.error}` };
-				fields[key] = [one.value];
 				i++;
 				if (i < fmLines.length && /^[ \t]+\S/.test(fmLines[i])) return { ok: false, error: "sources must be a single line or a list" };
-				continue;
+				nextItems = [one.value];
+			} else {
+				const parsed = parseInlineSources(trimmed);
+				if (!parsed.ok) return { ok: false, error: parsed.error };
+				i++;
+				nextItems = parsed.items;
 			}
-			const parsed = parseInlineSources(trimmed);
-			if (!parsed.ok) return { ok: false, error: parsed.error };
-			fields[key] = parsed.items;
-			i++;
+			const existing = fields[key];
+			if (Array.isArray(existing)) {
+				const merged: string[] = [];
+				const seen = new Set<string>();
+				for (const item of [...existing, ...nextItems]) {
+					if (seen.has(item)) continue;
+					seen.add(item);
+					merged.push(item);
+				}
+				fields[key] = merged;
+			} else {
+				fields[key] = nextItems;
+			}
 			continue;
 		}
 		// Indented continuation lines fold into one line with a single space, like a YAML plain scalar

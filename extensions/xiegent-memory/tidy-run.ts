@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { Proposal } from "./store.ts";
 import type { TidyNoteInput } from "./tidy.ts";
 import { sanitizeChildText } from "./child-text.ts";
+import { isValidTarget, normalizeProposalTarget } from "./reflect-run.ts";
 import { TASK_DEPTH_ENV } from "../shared/task-env.ts";
 
 function piInvocation(args: string[]): { command: string; args: string[] } {
@@ -77,16 +78,6 @@ export function buildTidyPrompt(input: {
 	].join("\n");
 }
 
-function isValidTarget(target: unknown): boolean {
-	if (typeof target !== "string") return false;
-	if (/^rules:(all|coding|review)$/.test(target)) return true;
-	const m = target.match(/^notes\/(.+)$/);
-	if (!m) return false;
-	const name = m[1];
-	if (!name.endsWith(".md") || name === ".md" || name.startsWith(".") || name.includes("/") || name.includes("\\")) return false;
-	return true;
-}
-
 function isNotesTarget(target: unknown): boolean {
 	return typeof target === "string" && target.startsWith("notes/");
 }
@@ -147,9 +138,11 @@ export function parseTidyProposals(text: string): Proposal[] {
 		if (p.action !== "add" && p.action !== "replace" && p.action !== "remove" && p.action !== "archive") {
 			throw new Error(`tidy: proposal ${i}: unknown action ${JSON.stringify(p.action)}`);
 		}
-		if (!isValidTarget(p.target)) {
+		const target = typeof p.target === "string" ? normalizeProposalTarget(p.target) : p.target;
+		if (!isValidTarget(target)) {
 			throw new Error(`tidy: proposal ${i}: bad target ${JSON.stringify(p.target)}`);
 		}
+		p.target = target;
 		if (typeof p.reason !== "string" || !p.reason.trim()) {
 			throw new Error(`tidy: proposal ${i}: "reason" is required`);
 		}
