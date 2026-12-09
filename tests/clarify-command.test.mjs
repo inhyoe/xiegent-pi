@@ -111,15 +111,15 @@ test("empty args notify once and send nothing", async () => {
 // 새 지시문 기준: 마커, 판정 블록, 라운드당 경계선 1~4개, ask_user, designDir 경로.
 const REQUIRED_SNIPPETS = [
 	"[xiegent-clarify]",
-	"명확해질 때까지",
-	"답 첫머리는 항상 판정 블록.",
+	"Clarify the request below until it is clear",
+	"Always start reply with verdict block.",
 	"명확한가: 예/아니오 - N/10",
 	"부족한 것:",
 	"스스로 채운 것:",
-	"라운드당 1~4개",
+	"1-4 per round",
 	"ask_user",
 	"questions",
-	"설계 문서 위치: docs/specs/YYYY-MM-DD-<slug>-design.md",
+	"Design doc path: docs/specs/YYYY-MM-DD-<slug>-design.md",
 	"## Clarifications",
 	"스킵",
 ];
@@ -138,7 +138,7 @@ test("any non-empty request delegates exactly once with the full protocol", asyn
 		assert.equal(sent.length, 1, `must delegate exactly once, got ${JSON.stringify(sent)}`);
 		const text = sent[0];
 		assert.ok(text.includes(CLARIFY_MARKER), `must carry the clarify marker: ${JSON.stringify(text)}`);
-		assert.ok(text.includes(`요청문: ${request.trim()}`), `must carry the trimmed request: ${JSON.stringify(text)}`);
+		assert.ok(text.includes(`Request: ${request.trim()}`), `must carry the trimmed request: ${JSON.stringify(text)}`);
 		for (const snippet of REQUIRED_SNIPPETS) {
 			assert.ok(text.includes(snippet), `missing ${JSON.stringify(snippet)}: ${JSON.stringify(text)}`);
 		}
@@ -153,8 +153,8 @@ test("any non-empty request delegates exactly once with the full protocol", asyn
 
 // 경계선 하나면 question, 둘 이상이면 questions 배열을 쓴다.
 // 권장안·스킵·주관식 허용이 같은 블록에 들어간다.
-const ASK_USER_BLOCK = "ask_user 라운드당 1~4개(1=question, 2~4=questions 배열), 최대 2라운드";
-const ALL_CLEAR_BLOCK = "경계선 없으면 아니오여도 '질문: 없음 - 추천안으로 진행'";
+const ASK_USER_BLOCK = "ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds";
+const ALL_CLEAR_BLOCK = "No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'";
 
 test("the delegation embeds the ask_user questions rule after the all-Clear block", async () => {
 	const { clarifyExtension } = indexModule;
@@ -164,10 +164,10 @@ test("the delegation embeds the ask_user questions rule after the all-Clear bloc
 	const text = sent[0];
 	assert.ok(text.includes(ALL_CLEAR_BLOCK), `missing the all-Clear block: ${JSON.stringify(text)}`);
 	assert.ok(text.includes(ASK_USER_BLOCK), `missing the ask_user questions block: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("마지막은 기본값을 설명에 적은 '스킵'"), `missing the last-option skip with its default: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("제목 끝 ' (추천)'"), `missing the recommended-title suffix: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("last '스킵' with default in description"), `missing the last-option skip with its default: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("title ends ' (추천)'"), `missing the recommended-title suffix: ${JSON.stringify(text)}`);
 	assert.ok(text.includes("스킵"), `missing the skip choice: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("주관식"), `missing the freeform allowance: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("freeform"), `missing the freeform allowance: ${JSON.stringify(text)}`);
 	for (const removed of REMOVED_SNIPPETS) {
 		assert.ok(!text.includes(removed), `the old one-per-turn rule must be gone, found ${JSON.stringify(removed)}: ${JSON.stringify(text)}`);
 	}
@@ -183,7 +183,7 @@ test("the delegated request text is trimmed", async () => {
 	const notices = await runHandler(command, `  ${VAGUE_SHORT}  \n`);
 	assert.deepEqual(notices, [], `/clarify must not answer with a notice, got ${JSON.stringify(notices)}`);
 	assert.equal(sent.length, 1, `must delegate exactly once, got ${JSON.stringify(sent)}`);
-	assert.ok(sent[0].includes(`요청문: ${VAGUE_SHORT}`), `must carry the trimmed request: ${JSON.stringify(sent[0])}`);
+	assert.ok(sent[0].includes(`Request: ${VAGUE_SHORT}`), `must carry the trimmed request: ${JSON.stringify(sent[0])}`);
 });
 
 test("a custom designDir overrides the design doc location", async () => {
@@ -192,7 +192,7 @@ test("a custom designDir overrides the design doc location", async () => {
 	const notices = await runHandler(command, VAGUE_SHORT);
 	assert.deepEqual(notices, [], `/clarify must not answer with a notice, got ${JSON.stringify(notices)}`);
 	assert.equal(sent.length, 1, `must delegate exactly once, got ${JSON.stringify(sent)}`);
-	assert.ok(sent[0].includes("설계 문서 위치: design/specs/"), `must use the custom designDir: ${JSON.stringify(sent[0])}`);
+	assert.ok(sent[0].includes("Design doc path: design/specs/"), `must use the custom designDir: ${JSON.stringify(sent[0])}`);
 	assert.ok(
 		sent[0].includes("design/specs/YYYY-MM-DD-<slug>-design.md"),
 		`instructions must use the custom designDir: ${JSON.stringify(sent[0])}`,

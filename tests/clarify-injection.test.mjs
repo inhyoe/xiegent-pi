@@ -25,7 +25,7 @@ const WORK_REQUEST =
 	"대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
 
 const INJECTED_BRANCH =
-	" 해석 하나뿐인 사실 질문(읽기·탐색만, 파일 변경·다단계 작업·제품/설계 결정 아님)은 판정 블록·이 판정 줄을 생략.";
+	" Omit verdict block and verdict line for a single-interpretation factual question (read/explore only; no file changes, multi-step work, or product/design decisions).";
 
 /** Wires the extension on a fake pi and returns the before_agent_start handler. */
 function wireInjection(extension, ...extensionArgs) {
