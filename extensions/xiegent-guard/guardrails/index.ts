@@ -40,6 +40,7 @@ import {
 	findGhPrMergeBucketBlock,
 	findGitDirBashTarget,
 	findLiveBashTarget,
+	liveScanMergeCommand,
 	gateReadOnlyToolCall,
 	GUARDRAILS_TAG,
 	isGitDirOrVerifyPath,
@@ -50,6 +51,7 @@ import {
 	READONLY_ON_NOTICE,
 	resolveCandidatePath,
 	userToggleText,
+	type BucketHelperOpts,
 	type GuardrailsState,
 } from "./gate.ts";
 import {
@@ -75,7 +77,13 @@ export interface GuardrailsOptions {
 	 * slow or failing one). Defaults to repo.ts's single `git rev-parse` run.
 	 */
 	gitProbe?: GitProbeFn;
+	/** Merge readiness helper override (tests inject a custom helperPath or platform). */
+	bucketHelper?: BucketHelperOpts;
 }
+
+const DEFAULT_BUCKET_HELPER_PATH = path
+	.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "pr-merge-ready.mjs")
+	.replaceAll("\\", "/");
 
 interface LiveInfo {
 	root: string;
@@ -103,6 +111,7 @@ const aliasValueIn = (name: string, dir: string) => readGitAliasValue(dir, name)
 
 export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: GuardrailsOptions = {}): void {
 	const child = opts.child ?? isChild();
+	const bucketHelperOpts: BucketHelperOpts = opts.bucketHelper ?? { helperPath: DEFAULT_BUCKET_HELPER_PATH };
 	// RO mode is shared beyond this extension (a reviewer child must not get edit), so the
 	// current value goes out as soon as the state exists and again on every change below.
 	publishReadOnly(state.readOnly);
@@ -228,7 +237,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				if (command !== undefined && command !== "") {
 					const block = findGhPrMergeAutoBlock(command);
 					if (block !== undefined) return { block: true, reason: block.reason };
-					const bucketBlock = findGhPrMergeBucketBlock(command);
+					const bucketBlock = findGhPrMergeBucketBlock(command, bucketHelperOpts);
 					if (bucketBlock !== undefined) return { block: true, reason: bucketBlock.reason };
 				}
 			}
@@ -282,7 +291,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 					const command = stringField(input, "command");
 					if (command !== undefined && command !== "") {
 						const target = findLiveBashTarget(
-							command,
+							liveScanMergeCommand(command, bucketHelperOpts.helperPath),
 							cwd,
 							liveInfo.root,
 							(raw, dir) => {
