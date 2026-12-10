@@ -121,7 +121,7 @@ test("statusBlock is absent when every task is finished and delivered", () => {
 
 test("statusBlock keeps finished delivered tasks that are idle-open or in a loop phase", () => {
 	const open = new Set();
-	const { reg } = fakeRegistry(open, { loopPhaseLabel: (id) => (id === "t2" ? "auto-review r1/3 reviewing" : undefined) });
+	const { reg } = fakeRegistry(open, { loop: { phaseLabel: (id) => (id === "t2" ? "auto-review r1/3 reviewing" : undefined) } });
 	const openTask = addTask(reg, "open delivered", { status: "completed", startedAt: NOW - 120_000, endedAt: NOW - 60_000, output: "ok" });
 	openTask.delivered = true;
 	open.add(openTask.id);

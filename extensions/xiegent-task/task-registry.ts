@@ -83,6 +83,19 @@ export interface Handoff {
 	settle?: (t: BgTask) => void;
 }
 
+/** Auto-review loop hooks the registry calls; every field is optional. */
+export interface RegistryLoopAdapter {
+	/** True keeps this settle away from the normal verify/checks/notify path; onLoopSettle drives it. */
+	interceptSettle?: (t: BgTask) => boolean;
+	onLoopSettle?: (t: BgTask) => void;
+	/** A task is being cancelled / dropped without /reload (cancel, stash, non-reload adopt). */
+	onTaskGone?: (t: BgTask) => void;
+	/** Phase label for statusBlock/output; default reads the shared loop state. */
+	phaseLabel?: (id: string) => string | undefined;
+	/** Paired reviewer task id for `/tasks`; default reads the shared loop state. */
+	reviewerId?: (implId: string) => string | undefined;
+}
+
 export interface RegistryHooks {
 	/** Delivers one batched completion message (pi.sendMessage in the extension). */
 	send: (msg: { content: string; tasks: ChildState[]; quiet?: boolean }) => void;
@@ -113,15 +126,8 @@ export interface RegistryHooks {
 	isOpen?: (id: string) => boolean;
 	/** Called after each flush with the ids whose completion notifications were delivered. */
 	onDelivered?: (ids: string[]) => void;
-	/** Auto-review: true keeps this settle away from the normal verify/checks/notify path; onLoopSettle drives it. */
-	interceptSettle?: (t: BgTask) => boolean;
-	onLoopSettle?: (t: BgTask) => void;
-	/** Auto-review: a task is being cancelled / dropped without /reload (cancel, stash, non-reload adopt). */
-	onTaskGone?: (t: BgTask) => void;
-	/** Auto-review phase label for statusBlock/output; default reads the shared loop state. */
-	loopPhaseLabel?: (id: string) => string | undefined;
-	/** Auto-review paired reviewer task id for `/tasks`; default reads the shared loop state. */
-	loopReviewerId?: (implId: string) => string | undefined;
+	/** Auto-review loop adapter; absent or partial means the normal path and shared-loop-state defaults. */
+	loop?: RegistryLoopAdapter;
 	now?: () => number;
 	setTimer?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (h: unknown) => void;
@@ -469,7 +475,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 	};
 	/** Background settle path: Jev mark first (reviewer only, once per task), then checks, then the git block, then the usual delivery. A reopen during the await drops the stale result silently; the follow-up settles on its own. */
 	const verifyThenSettle = (t: BgTask) => {
-		if (hooks.interceptSettle?.(t)) { hooks.onLoopSettle?.(t); return; }
+		if (hooks.loop?.interceptSettle?.(t)) { hooks.loop.onLoopSettle?.(t); return; }
 		if (t.hidden) { t.verifying = false; t.verified = true; t.settled = true; t.finish(); try { hooks.onChange?.(); } catch { /* isolated */ } return; }
 		if (t.verified) return onSettled(t);
 		if (t.verifying) return; // the check in flight settles the task when it ends, through whichever instance owns it then
@@ -606,7 +612,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			delete (globalThis as any)[HANDOFF_KEY];
 			if (reason !== "reload") {
 				for (const t of h.tasks) {
-					try { hooks.onTaskGone?.(t); } catch { /* isolated */ }
+					try { hooks.loop?.onTaskGone?.(t); } catch { /* isolated */ }
 					abortChecks(t);
 					if (!isDone(t.state)) t.controller.abort();
 				}
@@ -630,7 +636,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 				(globalThis as any)[HANDOFF_KEY] = retired;
 			} else {
 				for (const t of bg.values()) {
-					try { hooks.onTaskGone?.(t); } catch { /* isolated */ }
+					try { hooks.loop?.onTaskGone?.(t); } catch { /* isolated */ }
 					abortChecks(t);
 					if (!isDone(t.state)) t.controller.abort();
 				}
@@ -649,7 +655,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			const t = bg.get(id);
 			if (!t) throw new Error(`No background task ${id}. Known: ${[...bg.keys()].join(", ") || "none"}`);
 			const s = t.state;
-			const phase = (hooks.loopPhaseLabel ?? autoReviewPhaseLabel)(t.id);
+			const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
 			const head = `${t.id} ${s.target} "${leadText(s.label)}" status=${s.status}${phase ? `\n${phase}` : ""}${s.resumeKey ? `\nresume: ${s.resumeKey}` : ""}`;
 			const timing = timingLines(s);
 			const timingLine = timing ? `\n${timing}` : "";
@@ -681,11 +687,11 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			if (targets.length === 0) return { found: false, cancelled: [] };
 			const cancelled: string[] = [];
 			for (const t of targets) {
-				const phase = (hooks.loopPhaseLabel ?? autoReviewPhaseLabel)(t.id);
+				const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
 				const loopActive = Boolean(phase || t.holdDelivery);
 				if (isDone(t.state)) {
 					if (loopActive) {
-						try { hooks.onTaskGone?.(t); } catch { /* isolated */ }
+						try { hooks.loop?.onTaskGone?.(t); } catch { /* isolated */ }
 						Object.assign(t.state, { status: "cancelled", error: "cancelled", endedAt: t.state.endedAt ?? now() });
 						t.holdDelivery = false;
 						onSettled(t);
@@ -705,7 +711,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 				Object.assign(t.state, { status: "cancelled", error: "cancelled", endedAt: now() });
 				t.controller.abort();
 				t.holdDelivery = false;
-				try { hooks.onTaskGone?.(t); } catch { /* isolated */ }
+				try { hooks.loop?.onTaskGone?.(t); } catch { /* isolated */ }
 				onSettled(t);
 				if (!t.hidden) cancelled.push(t.id);
 			}
@@ -716,9 +722,9 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			const out: string[] = [];
 			for (const t of bg.values()) {
 				if (t.hidden) continue;
-				const phase = (hooks.loopPhaseLabel ?? autoReviewPhaseLabel)(t.id);
+				const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
 				out.push(leadText(`${t.id} ${t.state.status.padEnd(9)} ${t.state.target} "${leadText(t.state.label)}" ${usageLine(t.state)}${phase ? ` (${phase})` : ""}`));
-				const revId = hooks.loopReviewerId ? hooks.loopReviewerId(t.id) : getAutoReviewState().loops.get(t.id)?.revId;
+				const revId = hooks.loop?.reviewerId ? hooks.loop.reviewerId(t.id) : getAutoReviewState().loops.get(t.id)?.revId;
 				const rev = revId ? bg.get(revId) : undefined;
 				if (rev) out.push(formatReviewerTaskRow(rev, leadText));
 			}
@@ -734,7 +740,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			const listed: BgTask[] = [];
 			let folded = 0;
 			for (const t of all) {
-				const phase = (hooks.loopPhaseLabel ?? autoReviewPhaseLabel)(t.id);
+				const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
 				if (isDone(t.state) && t.delivered && !phase && !hooks.isOpen?.(t.id)) folded++;
 				else listed.push(t);
 			}
@@ -743,7 +749,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			const lines = [`Background tasks (${all.length}) — live status:`];
 			for (const t of shown) {
 				const s = t.state;
-				const phase = (hooks.loopPhaseLabel ?? autoReviewPhaseLabel)(t.id);
+				const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
 				let status: string;
 				if (phase) {
 					status = phase;

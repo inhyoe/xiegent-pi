@@ -1226,17 +1226,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		track,
 		isOpen: isOpenTask,
 		onDelivered: (ids) => owner().closer?.notified(ids),
-		interceptSettle: (t) => t.hidden === true || (arState.loops.has(t.id) && arState.loops.get(t.id)!.phase !== "done"),
-		onLoopSettle: (t) => {
-			resolveRunWaiters(t.id);
-			void recordEndReview(t);
+		loop: {
+			interceptSettle: (t) => t.hidden === true || (arState.loops.has(t.id) && arState.loops.get(t.id)!.phase !== "done"),
+			onLoopSettle: (t) => {
+				resolveRunWaiters(t.id);
+				void recordEndReview(t);
+			},
+			onTaskGone: (t) => {
+				bindingStore.close(t.id, t.state);
+				const ownerLoop = findLoopByAnyTaskId(t.id);
+				if (ownerLoop && ownerLoop.phase !== "done") cancelLoopFn(ownerLoop.implId);
+			},
+			phaseLabel: (id) => autoReviewPhaseLabel(id),
 		},
-		onTaskGone: (t) => {
-			bindingStore.close(t.id, t.state);
-			const ownerLoop = findLoopByAnyTaskId(t.id);
-			if (ownerLoop && ownerLoop.phase !== "done") cancelLoopFn(ownerLoop.implId);
-		},
-		loopPhaseLabel: (id) => autoReviewPhaseLabel(id),
 		now: nowFn,
 		setTimer: setTimerFn,
 		clearTimer: clearTimerFn,
