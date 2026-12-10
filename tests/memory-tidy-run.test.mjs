@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import xiegentMemory from "../extensions/xiegent-memory/index.ts";
+import { ensureRepo, serializeRules } from "../extensions/xiegent-memory/store.ts";
 import { parseRecallLog, retention } from "../extensions/xiegent-memory/tidy.ts";
 import { buildTidyPrompt, parseTidyProposals, runTidyModel } from "../extensions/xiegent-memory/tidy-run.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -275,6 +278,80 @@ test("runTidyModel rejects with timed out after timeoutMs", async () => {
 		withFake(`setTimeout(() => { ${msgEnd(`{ role: "assistant", content: [{ type: "text", text: "late" }], stopReason: "stop" }`)} }, 5000);\n`, () =>
 			runTidyModel("hello", { model: "p/m", timeoutMs: 100 }),
 		),
-		/timed out/,
+		/tidy child timed out after 100 ms/,
 	);
+});
+
+test("opts.tidyRunner replaces the tidy child when a cap failure starts a tidy", async () => {
+	const saved = Object.fromEntries(["PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME", "PI_TASK_DEPTH", "XIEGENT_MEMORY_CONSENT"].map((k) => [k, process.env[k]]));
+	const root = tmpDir("xmemtr-");
+	const home = path.join(root, "memory");
+	fs.mkdirSync(home, { recursive: true });
+	ensureRepo(home);
+	const agentDir = path.join(root, "agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(agentDir, "xiegent-memory.json"),
+		JSON.stringify({ enabled: true, tidy: { enabled: true, cooldownHours: 24, maxArchivePerRun: 3, maxRuleRemovalRatio: 0.25 }, wiki: { enabled: false } }),
+	);
+	process.env.XIEGENT_MEMORY_HOME = home;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	process.env.PI_TASK_DEPTH = "0";
+	process.env.XIEGENT_MEMORY_CONSENT = "off";
+	fs.mkdirSync(path.join(home, "global"), { recursive: true });
+	fs.writeFileSync(path.join(home, "global", "rules.md"), serializeRules({ description: "t", all: ["가".repeat(5334)], coding: [], review: [] }));
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: home });
+	git("add", "-A");
+	git("commit", "-q", "-m", "seed");
+	fs.writeFileSync(path.join(home, ".git", "xiegent-memory.last-tidy"), `${Date.now() - 3_600_000}\n`);
+	const events = {};
+	const commands = {};
+	const tidyPrompts = [];
+	// process.argv[1] is the real test file, so a spawned child would not answer "[]": only the seam can.
+	xiegentMemory(
+		{
+			on: (e, h) => {
+				events[e] = h;
+				return () => {};
+			},
+			registerTool: () => {},
+			registerCommand: (name, def) => {
+				commands[name] = def.handler;
+			},
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+		},
+		{
+			reflectionRunner: async () => JSON.stringify([{ scope: "global", target: "rules:all", action: "add", text: "새 규칙", reason: "r" }]),
+			wikiRunner: async () => "[]",
+			tidyRunner: async (prompt) => {
+				tidyPrompts.push(prompt);
+				return "[]";
+			},
+		},
+	);
+	const ctx = {
+		cwd: tmpDir("xmemtr-work-"),
+		mode: "print",
+		hasUI: false,
+		modelRegistry: undefined,
+		ui: { notify: () => {}, confirm: async () => true },
+		sessionManager: {
+			getBranch: () => [{ type: "message", message: { role: "user", content: "규칙 하나 기억해 둬" } }],
+			getSessionId: () => "s1",
+			getSessionFile: () => undefined,
+		},
+	};
+	try {
+		await events.session_start?.({ reason: "startup" }, ctx);
+		await commands.reflect({}, ctx);
+		const t0 = Date.now();
+		while (tidyPrompts.length === 0 && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(tidyPrompts.length, 1, "the tidyRunner seam must receive the tidy prompt");
+	} finally {
+		for (const [k, v] of Object.entries(saved)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
 });
