@@ -1,5 +1,5 @@
 /**
- * Pure helpers for reviewer visibility (widget / `/tasks` rows) and the read-only child session
+ * Pure helpers for reviewer visibility (`/tasks` rows) and the read-only child session
  * viewer (Requirements 1-4 of docs/specs/2026-11-15-reviewer-row-session-view-design.md).
  *
  * Defensive purpose: child session transcripts are untrusted text drawn to the terminal, so
@@ -17,7 +17,7 @@
  */
 import * as fs from "node:fs";
 import { type ChildState, type DisplayItem, isDone } from "./child-run.ts";
-import { type Fg, elapsed, idleFor, statusIcon, tps, usageLine } from "./render.ts";
+import { usageLine } from "./render.ts";
 
 export const MAX_TAIL_BYTES = 512 * 1024;
 export const MAX_VIEW_LINES = 2000;
@@ -704,49 +704,6 @@ export function createNativeRecord(native: NativeViewOptions, opts: { sessionFil
 			return out;
 		},
 	};
-}
-
-/**
- * Formats the indented reviewer row directly under the implementer row in the bottom widget:
- * ` ↳ <spinner> reviewer · agent:reviewer(<model>:<thinking>) · <revId> · r<round>/<max> · <N tools> · <tok/s> · <elapsed>`
- * While the loop is still active but the reviewer's own turn has ended (`waiting`), the status reads
- * `waiting r<round>/<max>` (muted, ○ icon) instead of `done`.
- */
-export function formatReviewerWidgetRow(
-	s: ChildState,
-	round: number | undefined,
-	maxRounds: number,
-	fg: Fg,
-	frame: number,
-	now = Date.now(),
-	waiting = false,
-): string {
-	const icon = waiting ? fg("muted", "○") : isDone(s) ? statusIcon(s, fg) : fg("accent", WIDGET_SPINNER[frame % WIDGET_SPINNER.length]);
-	const model = s.model ? `(${s.model}${s.thinking ? `:${s.thinking}` : ""})` : "";
-	const parts: string[] = [fg("text", "reviewer"), fg("muted", `${s.target}${model}`)];
-	if (s.id) parts.push(fg("muted", s.id));
-	if (round !== undefined && !waiting) parts.push(fg("accent", `r${round}/${maxRounds}`));
-	if (s.route) parts.push(fg("muted", `route:${s.route}`));
-	if (!isDone(s)) {
-		if (s.status === "queued") {
-			if (s.failures > 0) parts.push(fg("warning", `failed ${s.failures}`), fg("warning", "retrying"));
-			else parts.push(fg("muted", "queued"));
-		} else {
-			if (s.usage.toolCalls > 0) parts.push(fg("muted", `${s.usage.toolCalls} tools`));
-			if (s.failures > 0) parts.push(fg("muted", `retried ${s.failures}`));
-		}
-		const idle = idleFor(s, now);
-		if (idle) parts.push(fg("warning", idle));
-	} else if (waiting) {
-		parts.push(fg("muted", round !== undefined ? `waiting r${round}/${maxRounds}` : "waiting"));
-	} else {
-		parts.push(s.status === "completed" ? fg("success", "done") : fg(s.status === "cancelled" ? "muted" : "error", s.status));
-	}
-	const rate = tps(s.usage);
-	if (rate) parts.push(fg("muted", rate));
-	const e = elapsed(s, now);
-	if (e) parts.push(fg("muted", e));
-	return ` ↳ ${icon} ${parts.join(fg("muted", " · "))}`;
 }
 
 /**

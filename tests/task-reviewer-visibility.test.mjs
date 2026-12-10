@@ -1,4 +1,4 @@
-// Reviewer visibility in widget / /tasks and read-only session viewer tests
+// Reviewer visibility in footer / /tasks and read-only session viewer tests
 // (docs/specs/2026-11-15-reviewer-row-session-view-design.md, Requirements 1-4).
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -270,7 +270,7 @@ async function createInstance(opts = {}) {
 	const tools = {};
 	const commands = {};
 	const sent = [];
-	const widgets = new Map();
+	const statuses = new Map();
 	const notifications = [];
 	const sessionRoot = opts.sessionRoot ?? path.join(tmpRoot, `sessions-${copySeq}`);
 	// The first fingerprint call is the pre-spawn start fingerprint; these tests model an
@@ -307,10 +307,7 @@ async function createInstance(opts = {}) {
 		mode: opts.mode ?? "tui",
 		ui: {
 			notify: (msg, level) => notifications.push({ msg, level }),
-			setWidget: (key, renderFactory) => {
-				if (renderFactory === undefined) widgets.delete(key);
-				else widgets.set(key, renderFactory);
-			},
+			setStatus: (key, text) => statuses.set(key, text),
 			onTerminalInput: (fn) => {
 				inputListeners.add(fn);
 				return () => inputListeners.delete(fn);
@@ -346,19 +343,18 @@ async function createInstance(opts = {}) {
 		return undefined;
 	};
 	await fire("session_start", { reason: opts.startReason ?? "startup" });
-	return { tools, commands, sent, widgets, notifications, customCalls, sendTerminalInput, ctx, fire, sessionRoot };
+	return { tools, commands, sent, statuses, notifications, customCalls, sendTerminalInput, ctx, fire, sessionRoot };
 }
 
-function renderWidgetLines(inst, width = 200) {
-	const wf = inst.widgets.get("xiegent-task");
-	if (!wf) return [];
-	const comp = wf({ requestRender() {} }, { fg: (_c, s) => s, bold: (s) => s });
-	return comp.render(width);
+async function footer(inst) {
+	// The real 200 ms presentation ticker must see any advances of the injected task clock.
+	await new Promise((resolve) => setTimeout(resolve, 220));
+	return inst.statuses.get("0-xiegent-task");
 }
 
 // ================================================================== Requirement 1
 
-test("Req 1 Scenario (리뷰 중 별도 행 + 리뷰어 값 분리 + 끝난 뒤 사라짐 + 숨김 동작 유지)", async () => {
+test("Req 1 Scenario (리뷰 중 구현자 요약 + 리뷰 라운드 표시 + 끝난 뒤 사라짐 + 숨김 동작 유지)", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
 	let implRec;
@@ -372,7 +368,7 @@ test("Req 1 Scenario (리뷰 중 별도 행 + 리뷰어 값 분리 + 끝난 뒤 
 	});
 
 	const res = await inst.tools.task.execute("c1", { description: "feat-x", prompt: "implement x", subagent_type: "backend" }, undefined, undefined, inst.ctx);
-	const t1 = res.details.background[0];
+	assert.deepEqual(res.details.background, ["t1"]);
 	await clock.advance(10);
 
 	// Implementer emits 5 tool calls, then completes
@@ -388,21 +384,9 @@ test("Req 1 Scenario (리뷰 중 별도 행 + 리뷰어 값 분리 + 끝난 뒤 
 	revRec.emitToolCall("grep", { pattern: "x" }, { provider: "rev-prov", model: "rev-model" });
 	await clock.advance(1000);
 
-	// Scenario 1: 리뷰 중 별도 행
-	const lines = renderWidgetLines(inst, 240);
-	const t1Idx = lines.findIndex((l) => l.includes(t1));
-	assert.ok(t1Idx >= 0, `t1 row must exist in widget: ${JSON.stringify(lines)}`);
-	const revLine = lines[t1Idx + 1] ?? "";
-	assert.ok(revLine.trimStart().startsWith("↳"), `next line must start with ↳: ${JSON.stringify(revLine)}`);
-	assert.ok(revLine.includes("t2"), `reviewer row must contain t2: ${revLine}`);
-	assert.ok(revLine.includes("rev-prov/rev-model"), `reviewer row must show reviewer model: ${revLine}`);
-	// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 r1/1)
-	assert.ok(revLine.includes("r1/1"), `reviewer row must show round: ${revLine}`);
-
-	// Scenario 2: 리뷰어 값 분리 (impl 5 tools vs rev 2 tools)
-	assert.ok(revLine.includes("2 tools"), `reviewer row must show its own 2 tools: ${revLine}`);
-	assert.equal(revLine.includes("5 tools"), false, `reviewer row must not include impl 5 tools: ${revLine}`);
-	assert.equal(revLine.includes("impl-prov/impl-model"), false, `reviewer row must not show impl model: ${revLine}`);
+	// Only the implementer's short model and the paired review round belong in the footer.
+	// The implementer keeps the spinner while its auto review runs (a check mark would read as finished).
+	assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
 
 	// Scenario 4: 숨김 동작 유지 (statusBlock, task_send rejection, completion notification, pendingWakeCount)
 	const beforeRes = await inst.fire("before_agent_start");
@@ -425,18 +409,9 @@ test("Req 1 Scenario (리뷰 중 별도 행 + 리뷰어 값 분리 + 끝난 뒤 
 	assert.match(inst.sent[0].content, /task_id="t1"/);
 	assert.equal(inst.sent[0].content.includes('task_id="t2"'), false);
 
-	const linesBefore8s = renderWidgetLines(inst, 240);
-	const revAfterDone = linesBefore8s.find((l) => l.includes("t2"));
-	assert.ok(revAfterDone, `reviewer row remains for RECENT_MS with result icon: ${JSON.stringify(linesBefore8s)}`);
-	assert.ok(revAfterDone.includes("✓") && revAfterDone.includes("done"), `reviewer row shows result icon and done: ${revAfterDone}`);
-
+	assert.match(await footer(inst), /^✓ t1 backend impl-model \d+s ↳ r1\/1 │$/);
 	await clock.advance(8000);
-	const linesAfter8s = renderWidgetLines(inst, 240);
-	assert.equal(
-		linesAfter8s.some((l) => l.includes("t2")),
-		false,
-		`reviewer row must vanish after 8s: ${JSON.stringify(linesAfter8s)}`,
-	);
+	assert.equal(await footer(inst), undefined, "reviewer and implementer expire after 8 s");
 
 	// Also verify pendingWakeCount directly excludes hidden tasks
 	const reg = createTaskRegistry({ send: () => {} });
@@ -661,7 +636,7 @@ test("Req 4 Scenario: 깨진 줄 + 2,000줄 상한 + 읽기 오류 폴백", () =
 
 // ================================================================== Live Session Defect Regressions
 
-test("Defect 1 regression: widget shows 'retrying' only between attempts and switches to '<N> tools · retried 1' + fallback model once running", async () => {
+test("Defect 1 regression: footer shows the fallback model with queued between attempts and elapsed once running", async () => {
 	resetGlobals();
 	const retryAgentDir = path.join(tmpRoot, "agent-retry");
 	fs.mkdirSync(retryAgentDir, { recursive: true });
@@ -709,11 +684,7 @@ test("Defect 1 regression: widget shows 'retrying' only between attempts and swi
 		await clock.advance(20);
 		await flushMicrotasks();
 
-		// Between attempts (retry backoff 1500ms): status is queued, failures is 1 -> widget shows failed 1 · retrying and fallback model
-		const betweenLines = renderWidgetLines(inst, 240);
-		const betweenRow = betweenLines.find((l) => l.includes("t1")) ?? "";
-		assert.ok(betweenRow.includes("failed 1") && betweenRow.includes("retrying"), `between attempts must show 'failed 1' and 'retrying': ${betweenRow}`);
-		assert.ok(betweenRow.includes("fb-prov/fb-model"), `between attempts must show fallback model: ${betweenRow}`);
+		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore fb-model queued │$/);
 
 		// Wait for 1500ms retry backoff so attempt 2 starts running, then emit 2 tool calls on fallback model
 		await new Promise((r) => setTimeout(r, 1650));
@@ -726,13 +697,7 @@ test("Defect 1 regression: widget shows 'retrying' only between attempts and swi
 		rec2.emitToolCall("grep", { pattern: "x" }, { provider: "fb-prov", model: "fb-model" });
 		await clock.advance(100);
 
-		const runningLines = renderWidgetLines(inst, 240);
-		const runningRow = runningLines.find((l) => l.includes("t1")) ?? "";
-		assert.ok(runningRow.includes("2 tools"), `running attempt must show tool count: ${runningRow}`);
-		assert.ok(runningRow.includes("retried 1"), `running attempt must show 'retried 1': ${runningRow}`);
-		assert.equal(runningRow.includes("retrying"), false, `running attempt must not show 'retrying': ${runningRow}`);
-		assert.ok(runningRow.includes("fb-prov/fb-model"), `running attempt must show fallback model: ${runningRow}`);
-		assert.equal(runningRow.includes("primary-prov/primary-model"), false, `running attempt must not show primary model: ${runningRow}`);
+		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore fb-model \d+s │$/);
 
 		rec2.emitTextAndSettle("Done: ok", undefined, { provider: "fb-prov", model: "fb-model" });
 		await clock.advance(1000);
@@ -850,7 +815,7 @@ test("Defect 3 regression: hidden reviewer report_lead delivers once under implI
 
 // ================================================================== Issue #163: waiting reviewer stays visible
 
-test("Issue #163: loop active 동안 리뷰어 행이 waiting r1/1로 남고 (위젯+네비게이터), finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
+test("Issue #163: loop active 동안 footer에 리뷰 라운드가, 네비게이터에 waiting r1/1이 남고, finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
 	let implRec;
@@ -870,14 +835,11 @@ test("Issue #163: loop active 동안 리뷰어 행이 waiting r1/1로 남고 (�
 		await clock.advance(10);
 		assert.ok(revRec, "reviewer must spawn");
 
-		// Reviewer actively running: rendered as today (spinner/tools, no waiting)
+		// Running reviewer is summarized by round, not a second task; the implementer keeps the spinner meanwhile.
 		revRec.emitLine({ type: "turn_start" });
 		revRec.emitToolCall("read", { path: "a.ts" }, { provider: "rev-prov", model: "rev-model" });
 		await clock.advance(10);
-		const runningRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 r1/1)
-		assert.ok(runningRow.includes("r1/1") && runningRow.includes("1 tools"), `running reviewer row as today: ${runningRow}`);
-		assert.equal(runningRow.includes("waiting"), false, `running reviewer row must not say waiting: ${runningRow}`);
+		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
 
 		// 2026-12-07 사용자 결정: 리뷰 1라운드. 리뷰어 FAIL은 바로 escalated로 끝나 fixing 라운드가 없다.
 		// 리뷰어가 쉬는 동안 loop가 살아 있는 장면은 리드 개입(task_send)으로 구현자가 다시 도는 때다.
@@ -890,11 +852,7 @@ test("Issue #163: loop active 동안 리뷰어 행이 waiting r1/1로 남고 (�
 
 		// 9 s after the reviewer turn ended (past RECENT_MS): row stays as waiting r1/1 (2026-12-07 사용자 결정: 리뷰 1라운드), navigator still lists it
 		await clock.advance(9000);
-		const waitingRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		assert.ok(waitingRow, "reviewer row must stay visible while the loop is fixing");
-		assert.ok(waitingRow.includes("waiting r1/1"), `waiting row must show 'waiting r1/1': ${waitingRow}`);
-		assert.ok(waitingRow.includes("○"), `waiting row must use the muted idle icon: ${waitingRow}`);
-		assert.equal(waitingRow.includes("done"), false, `waiting row must not say done: ${waitingRow}`);
+		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
 
 		assert.deepEqual(inst.sendTerminalInput("\x1b[B"), { consume: true });
 		await flushMicrotasks();
@@ -912,17 +870,14 @@ test("Issue #163: loop active 동안 리뷰어 행이 waiting r1/1로 남고 (�
 		// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 waiting r1/1)
 		setLoopPhase(loop, "finalizing", clock.now());
 		await clock.advance(9000);
-		const finalizingRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		assert.ok(finalizingRow.includes("waiting r1/1"), `reviewer row must stay during finalizing: ${finalizingRow}`);
+		assert.match(await footer(inst), / ↳ r1\/1 │$/, "round remains while finalizing");
 
 		// done at T: shown at T+1000 (8 s runs from loop end, later than reviewer end), gone at T+9000
 		setLoopPhase(loop, "done", clock.now());
 		await clock.advance(1000);
-		const doneRow = renderWidgetLines(inst, 240).find((l) => l.includes("t2")) ?? "";
-		// 2026-12-07 사용자 결정: 리뷰 1라운드. 리드 개입으로 리뷰어 세션이 취소되므로 끝 행은 done이 아니라 cancelled다.
-		assert.ok(doneRow.includes("⊘") && doneRow.includes("cancelled"), `reviewer row shown as cancelled just after loop end: ${doneRow}`);
+		assert.match(await footer(inst), / ↳ r1\/1 │$/, "round briefly remains after loop end");
 		await clock.advance(8000);
-		assert.equal(renderWidgetLines(inst, 240).some((l) => l.includes("t2")), false, "reviewer row must vanish 8 s after the loop ended");
+		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s │$/, "only the running implementer remains");
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
@@ -968,9 +923,7 @@ test("stale loop regression: 이전 세션의 끝난 자동 리뷰 기록(t1→�
 		);
 		assert.deepEqual(res.details.background, ["t1", "t2"], "the new session reuses t1 and t2");
 		await clock.advance(1000);
-		const lines = renderWidgetLines(inst2, 240);
-		assert.equal(lines.filter((l) => l.includes("explore-")).length, 2, `both explore rows are plain rows: ${JSON.stringify(lines)}`);
-		assert.equal(lines.some((l) => l.trimStart().startsWith("↳")), false, `no reviewer row for unrelated tasks: ${JSON.stringify(lines)}`);
+		assert.match(await footer(inst2), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore (?:\S+ )?\d+s · [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t2 explore (?:\S+ )?\d+s │$/, "no stale review round on unrelated tasks");
 		assert.equal(getAutoReviewState().loops.has("t1"), false, "the stale loop record is dropped at session start");
 	} finally {
 		await inst2.fire("session_shutdown", { reason: "exit" });

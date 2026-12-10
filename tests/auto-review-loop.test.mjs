@@ -335,7 +335,7 @@ async function createInstance(opts = {}) {
 	const tools = {};
 	const commands = {};
 	const sent = [];
-	const widgets = new Map();
+	const statuses = new Map();
 	const notifications = [];
 	const sessionRoot = opts.sessionRoot ?? path.join(tmpRoot, `sessions-${copySeq}`);
 	// The first fingerprint call is the pre-spawn start fingerprint (R2 tier decision); these
@@ -376,7 +376,7 @@ async function createInstance(opts = {}) {
 		mode: "tui",
 		ui: {
 			notify: (msg, level) => notifications.push({ msg, level }),
-			setWidget: (key, renderFactory) => widgets.set(key, renderFactory),
+			setStatus: (key, text) => statuses.set(key, text),
 		},
 		cwd: opts.cwd ?? tmpRoot,
 		modelRegistry: opts.modelRegistry ?? {
@@ -392,7 +392,7 @@ async function createInstance(opts = {}) {
 		return res;
 	};
 	await fire("session_start", { reason: opts.startReason ?? "startup" });
-	return { tools, commands, sent, widgets, notifications, ctx, fire, sessionRoot, handlers };
+	return { tools, commands, sent, statuses, notifications, ctx, fire, sessionRoot, handlers };
 }
 
 let baseGitRepoTemplate;
@@ -2988,18 +2988,12 @@ test("Scenario 6-4: TUI/statusBlock/task_output phase labels, hidden reviewer ex
 		const b = await inst.fire("before_agent_start");
 		return b[0]?.message?.content ?? "";
 	};
-	const widgetText = () => {
-		const wFactory = inst.widgets.get("xiegent-task");
-		if (!wFactory) return "";
-		const comp = wFactory({ requestRender() {} }, { fg: (_c, s) => s });
-		return comp.render(200).join("\n");
-	};
 
 	// Phase 1: implementing
 	await clock.advance(10);
 	// 2026-12-07 user decision: one review round, so the phase label denominator is 1 and there is no reviewer-driven fixing phase.
 	assert.ok((await statusText()).includes("auto-review r1/1: implementing"));
-	assert.ok(widgetText().includes("auto-review r1/1: implementing"));
+	assert.match(inst.statuses.get("0-xiegent-task"), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend m \d+s │$/, "no review marker until there is a reviewer");
 
 	// Phase 2: checks
 	implRec.emitTextAndSettle("Done: impl 1\nVerified: ok\nOpen: none");
@@ -3516,7 +3510,7 @@ test("Finding 2 regression: reviewer crash + missing .jsonl during invalid-verdi
 
 // ---------------------------------------------------------------- OPEN Blocker Regression Tests
 
-test("Finding 1 OPEN regression: throwing widget requestRender/onChange during finalization does not block delivery, cleanup, or batch release", async () => {
+test("Finding 1 OPEN regression: throwing footer setStatus/onChange during finalization does not block delivery, cleanup, or batch release", async () => {
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const repo = path.join(tmpRoot, "f1-throw-render");
@@ -3548,23 +3542,23 @@ test("Finding 1 OPEN regression: throwing widget requestRender/onChange during f
 		inst.ctx,
 	);
 	const [t1, t2] = res.details.background;
-	// Mount the widget with a throwing requestRender() so hooks.onChange inside onSettled throws
-	const wFactory = inst.widgets.get("xiegent-task");
-	assert.ok(wFactory);
-	wFactory({ requestRender: () => { throw new Error("render boom"); } }, { fg: (_c, s) => s });
+	assert.ok(inst.statuses.get("0-xiegent-task"));
+	let renderErrors = 0;
+	inst.ctx.ui.setStatus = () => { renderErrors++; throw new Error("render boom"); };
 
 	await clock.advance(50);
 	t2Rec.emitTextAndSettle("Done: task two\nVerified: ok\nOpen: none");
 	await clock.advance(1000);
 
 	const t1Notes = inst.sent.filter((m) => m.content.includes(`task_id="${t1}"`));
-	assert.equal(t1Notes.length, 1, "t1 delivered exactly once despite throwing requestRender()");
+	assert.ok(renderErrors > 0, "throwing footer was exercised");
+	assert.equal(t1Notes.length, 1, "t1 delivered exactly once despite throwing setStatus()");
 	assert.match(t1Notes[0].content, /auto_review="pass"/);
 	assert.equal(getAutoReviewState().pausedIds.has(t1), false, "t1 cleaned up");
 	assert.equal(getAutoReviewState().loops.get(t1)?.phase, "done");
 
 	const t2Notes = inst.sent.filter((m) => m.content.includes(`task_id="${t2}"`));
-	assert.equal(t2Notes.length, 1, "batch peer t2 unblocked and delivered despite throwing requestRender()");
+	assert.equal(t2Notes.length, 1, "batch peer t2 unblocked and delivered despite throwing setStatus()");
 	assert.match(t2Notes[0].content, /auto_review="pass"/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
