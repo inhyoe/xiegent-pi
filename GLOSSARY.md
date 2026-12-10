@@ -43,3 +43,8 @@ _피할 말_: 토크나이저, 셸 파서(각 확장의 개별 구현을 가리�
 
 **bash 분석 (bash analyze)**: bash 해석 결과 위에서 `sudo`·`env`·`timeout` 같은 래퍼를 벗겨 실제 명령을 찾고, `sh -c`·`eval`·`node -e`·`find -exec` 등이 셸에 다시 해석시키는 코드를 뽑는 의미 분석 층. 모듈: `extensions/shared/bash-analyze.ts`.
 _피할 말_: bash 가드, 래퍼 추출기, 셸 파서.
+
+## 기억(memory)
+
+**모델 자식 실행 (model child run)**: 도구 없는 pi 자식 하나를 띄우고 마지막 assistant 글을 돌려받는 실행 하네스. Reflection·tidy·wiki ingest가 함께 쓴다. 모듈: `extensions/xiegent-memory/model-child-run.ts`.
+_피할 말_: reflection runner, tidy 하네스.

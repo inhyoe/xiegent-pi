@@ -341,6 +341,8 @@ export interface XiegentMemoryOptions {
 	shutdownWriteWaitMs?: number;
 	/** Test seam: replaces the Reflection child runner. */
 	reflectionRunner?: (prompt: string, signal: AbortSignal) => Promise<string>;
+	/** Test seam: replaces the tidy child runner. */
+	tidyRunner?: (prompt: string, signal: AbortSignal) => Promise<string>;
 	/** Test seam: replaces the wiki ingest child runner. */
 	wikiRunner?: (prompt: string, signal: AbortSignal) => Promise<string>;
 	/** Test seam: fake clock (epoch ms) for wiki ingest timestamps and unsaved session ids. */
@@ -649,7 +651,9 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					}
 				},
 				run: (prompt, signal) =>
-					runTidyModel(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
+					opts.tidyRunner
+						? opts.tidyRunner(prompt, signal)
+						: runTidyModel(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
 				parse: parseTidyProposals,
 				relPath: (scope, target) => relPath(scope, target, cwdNow()),
 				hashes: (rels) => fileHashes(home, rels),
