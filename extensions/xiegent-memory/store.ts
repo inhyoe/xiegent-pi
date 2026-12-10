@@ -73,6 +73,26 @@ function notifyAfterCommit(home: string): void {
 
 export const SCOPE_CAP = 16000;
 export const NEAR_CAP_BYTES = Math.floor(SCOPE_CAP * 0.8);
+
+const CAP_ERROR_BRAND = Symbol.for("xiegent.memory.capError.v1");
+
+/** A scope's rules are over SCOPE_CAP. Recognise it with isCapError, never by its message. */
+export class CapError extends Error {
+	readonly bytes: number;
+	readonly cap: number;
+	readonly [CAP_ERROR_BRAND] = true;
+	constructor(bytes: number, cap: number) {
+		super(`xiegent-memory: rules for this scope are ${bytes} bytes (cap ${cap}); clean them up first`);
+		this.name = "CapError";
+		this.bytes = bytes;
+		this.cap = cap;
+	}
+}
+
+/** Brand check (not instanceof) so a /reload'ed second module copy's CapError still matches. */
+export function isCapError(e: unknown): e is CapError {
+	return typeof e === "object" && e !== null && (e as Record<symbol, unknown>)[CAP_ERROR_BRAND] === true;
+}
 export const LOCK_WAIT_MS = 5000;
 /**
  * A rules line carrying this marker records a user instruction or decision.
@@ -1268,7 +1288,7 @@ export function rulesTextBytes(text: string): number {
 function checkCap(doc: RulesDoc): void {
 	const bytes = rulesScopeBytes(doc);
 	if (bytes > SCOPE_CAP) {
-		throw new Error(`xiegent-memory: rules for this scope are ${bytes} bytes (cap ${SCOPE_CAP}); clean them up first`);
+		throw new CapError(bytes, SCOPE_CAP);
 	}
 }
 

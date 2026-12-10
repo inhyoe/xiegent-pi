@@ -111,6 +111,7 @@ import {
 	waitForMemoryWrites,
 	type Action,
 	type BatchResult,
+	isCapError,
 	type ConsentReviewer,
 	type Hashes,
 	type RoleSections,
@@ -235,9 +236,6 @@ function logJudgment(file: string, entry: Record<string, unknown>): void {
 }
 const SECRET_LIMIT = "Secret screen limit: shapeless secrets (a bare random string with no name) are not caught.";
 
-/** Store cap error of one scope's rules: "xiegent-memory: rules for this scope are N bytes (cap 16000); clean them up first". */
-const CAP_ERROR = /^xiegent-memory: rules for this scope are (\d+) bytes \(cap \d+\); clean them up first$/;
-
 /** UTF-8 bytes of one scope's rules as the store's checkCap counts them. */
 function rulesBytes(home: string, scope: Scope, cwd: string): number {
 	return rulesTextBytes(readRules(home, scope, cwd));
@@ -259,7 +257,7 @@ async function writeOnce(home: string, req: WriteRequest): Promise<{ res: WriteR
 		flush();
 		return { res, downgraded: reviewer?.downgradeCount() ?? 0 };
 	} catch (e: unknown) {
-		if (!CAP_ERROR.test((e as Error).message ?? String(e))) flush();
+		if (!isCapError(e)) flush();
 		throw e;
 	}
 }
@@ -275,7 +273,7 @@ async function writeAfterCapTidy(home: string, req: WriteRequest, tidier: Tidier
 		return await writeOnce(home, req);
 	} catch (e: unknown) {
 		const msg = (e as Error).message ?? String(e);
-		if (!CAP_ERROR.test(msg) || !req.target.startsWith("rules:")) throw e;
+		if (!isCapError(e) || !req.target.startsWith("rules:")) throw e;
 		const scope = req.scope;
 		const after = () => rulesBytes(home, scope, req.cwd);
 		// The tidy aims at the scope's size on disk now, not the rejected write's size.
@@ -298,7 +296,7 @@ async function writeAfterCapTidy(home: string, req: WriteRequest, tidier: Tidier
 			return { ...attempt, note: `Auto-tidy trimmed ${scope} rules from ${capBytes} to ${trimmed} bytes before saving.` };
 		} catch (e2: unknown) {
 			const msg2 = (e2 as Error).message ?? String(e2);
-			if (!CAP_ERROR.test(msg2)) throw e2;
+			if (!isCapError(e2)) throw e2;
 			throw stillOver(msg2);
 		}
 	}
@@ -588,7 +586,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					);
 				} catch (e: unknown) {
 					// The rejected proposals are not retried: the next Reflection proposes them again from the conversation.
-					if (CAP_ERROR.test((e as Error).message ?? String(e))) {
+					if (isCapError(e)) {
 						try {
 							for (const scope of new Set(items.filter((p) => p.target.startsWith("rules:")).map((p) => p.scope))) {
 								const bytes = rulesBytes(home, scope, cwdNow());
@@ -1271,7 +1269,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				try {
 					({ res, downgraded } = await writeOnce(home, writeReq));
 				} catch (e: unknown) {
-					if (!CAP_ERROR.test((e as Error).message ?? String(e))) throw e;
+					if (!isCapError(e)) throw e;
 					throw new Error(`${(e as Error).message}; cannot fix with auto-tidy: memory tidy${tidyConfig.enabled === false ? " is disabled (tidy.enabled false)" : " is off"}`);
 				}
 			} else {
