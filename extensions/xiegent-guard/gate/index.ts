@@ -37,7 +37,7 @@ import { classifyDifficulty, isLightDecision, type RouteDecision } from "../../x
 import { classifyJev } from "../../shared/jev-fallback.ts";
 import { readTodoState } from "../../xiegent-review/continue/continue.ts";
 import { branchMessages } from "../../xiegent-review/replycheck/replycheck.ts";
-import { emptyLightMemory, judgeLightMessage, keepRecent, keptMessage, RECENT_MAX, restoreLightMemory, type LightDeps, type LightMemory } from "./light-verdict.ts";
+import { emptyLightMemory, judgeLightMessage, checkpointData, keepRecent, keptMessage, seedLightMemoryFromBranch, type LightDeps, type LightMemory } from "./light-verdict.ts";
 import { isOff } from "../../shared/flags.ts";
 import {
 	isOrcaWorker,
@@ -47,7 +47,7 @@ import {
 } from "../../shared/orca-worker.ts";
 import { findOrcaDelegation, isOrcaRedelegationAllowed, orcaDelegationReason } from "../../shared/orca-delegation.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
-import { isPlanApproval, isSystemEnvelope, promptKind } from "./prompt-kind.ts";
+import { isPlanApproval, promptKind } from "./prompt-kind.ts";
 import { isShortAnswer } from "../../shared/short-answer.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { blockingPending, endReviewBlockReason, isEndReviewEnabled, resolveRepo, taskInfoFor, type RepoId } from "../../shared/end-review-state.ts";
@@ -249,54 +249,15 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 		}
 	}
 
-	function checkpointData({ anchor, workLight }: LightMemory) {
-		return { v: 1, anchor, workLight };
-	}
-
 	/** Restore only a heavy checkpoint; otherwise seed from the branch's unrated user messages. */
 	function seedLightMemory(ctx: unknown): void {
 		if (lightSeeded) return;
 		try {
 			const branch = (ctx as { sessionManager?: { getBranch?: () => unknown } } | null | undefined)?.sessionManager?.getBranch?.();
 			if (!Array.isArray(branch)) return;
-			let restored: LightMemory | undefined;
-			let start = 0;
-			for (let i = branch.length - 1; i >= 0; i--) {
-				const entry = branch[i];
-				if (entry?.type !== "custom" || entry.customType !== "xiegent-light") continue;
-				restored = restoreLightMemory(entry.data);
-				if (restored) start = i + 1;
-				break; // A newer invalid/light checkpoint supersedes older heavy ones too.
-			}
-			const recent: string[] = [];
-			let first: string | undefined;
-			for (let i = branch.length - 1; i >= start; i--) {
-				const e = branch[i] as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
-				if (e?.type !== "message" || e.message?.role !== "user") continue;
-				const c = e.message.content;
-				const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { type?: unknown; text?: unknown } | null) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("\n") : "";
-				if (text.trim() === "" || isSystemEnvelope(text)) continue;
-				if (recent.length === RECENT_MAX) {
-					first = text; // Without a checkpoint, also protect the oldest unrated request.
-					continue;
-				}
-				const kept = keptMessage(text);
-				if (restored && kept === restored.anchor) continue;
-				recent.push(kept);
-				if (restored && recent.length === RECENT_MAX) break;
-			}
-			recent.reverse();
-			if (first !== undefined) recent.unshift(keptMessage(first));
-			// A late branch may already contain some local messages. Consume each matching tail entry only once.
-			const tail = recent.slice(Math.max(0, recent.length - lightMemory.recent.length));
-			for (const local of lightMemory.recent) {
-				const match = tail.indexOf(local);
-				if (match < 0) recent.push(local);
-				else tail.splice(match, 1);
-			}
-			const memory = restored ?? lightMemory;
-			lightMemory = { ...memory, recent: keepRecent(recent, memory.anchor === "") };
-			if (restored) lastLightEntry = JSON.stringify(checkpointData(restored));
+			const seeded = seedLightMemoryFromBranch(branch, lightMemory);
+			lightMemory = seeded.memory;
+			if (seeded.lastEntry !== undefined) lastLightEntry = seeded.lastEntry;
 			lightSeeded = true;
 		} catch {
 			// Keep local memory and retry the branch on the next prompt.

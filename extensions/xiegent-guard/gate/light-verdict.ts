@@ -16,6 +16,7 @@
  */
 import { isLightDecision, type RouteDecision } from "../../xiegent-review/jev/difficulty.ts";
 import { redactText } from "../../shared/redact.ts";
+import { isSystemEnvelope } from "./prompt-kind.ts";
 
 /** The text sent to Jev is cut to this many characters (after masking the whole message). */
 export const LIGHT_STATE_CHARS = 8000;
@@ -71,6 +72,56 @@ export function restoreLightMemory(data: unknown): LightMemory | undefined {
 	const { v, anchor, workLight } = data as { v?: unknown; anchor?: unknown; workLight?: unknown };
 	if (v !== 1 || typeof anchor !== "string" || anchor.length === 0 || anchor.length > 2016 || anchor.includes("\u0000") || workLight !== false) return undefined;
 	return { anchor: maskedPrompt(anchor), workLight, recent: [] };
+}
+
+export function checkpointData({ anchor, workLight }: LightMemory) {
+	return { v: 1, anchor, workLight };
+}
+
+/**
+ * Rebuild the memory from a session branch: restore only a heavy checkpoint (the newest one decides), otherwise seed from
+ * the branch's unrated user messages. `local` is what the gate already remembers; its messages are merged in after the branch's.
+ * `lastEntry` is the serialized checkpoint just restored (undefined when none), so it is not written again.
+ */
+export function seedLightMemoryFromBranch(branch: readonly unknown[], local: LightMemory): { memory: LightMemory; lastEntry?: string } {
+	let restored: LightMemory | undefined;
+	let start = 0;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i] as { type?: unknown; customType?: unknown; data?: unknown } | null;
+		if (entry?.type !== "custom" || entry.customType !== "xiegent-light") continue;
+		restored = restoreLightMemory(entry.data);
+		if (restored) start = i + 1;
+		break; // A newer invalid/light checkpoint supersedes older heavy ones too.
+	}
+	const recent: string[] = [];
+	let first: string | undefined;
+	for (let i = branch.length - 1; i >= start; i--) {
+		const e = branch[i] as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
+		if (e?.type !== "message" || e.message?.role !== "user") continue;
+		const c = e.message.content;
+		const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { type?: unknown; text?: unknown } | null) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("\n") : "";
+		if (text.trim() === "" || isSystemEnvelope(text)) continue;
+		if (recent.length === RECENT_MAX) {
+			first = text; // Without a checkpoint, also protect the oldest unrated request.
+			continue;
+		}
+		const kept = keptMessage(text);
+		if (restored && kept === restored.anchor) continue;
+		recent.push(kept);
+		if (restored && recent.length === RECENT_MAX) break;
+	}
+	recent.reverse();
+	if (first !== undefined) recent.unshift(keptMessage(first));
+	// A late branch may already contain some local messages. Consume each matching tail entry only once.
+	const tail = recent.slice(Math.max(0, recent.length - local.recent.length));
+	for (const msg of local.recent) {
+		const match = tail.indexOf(msg);
+		if (match < 0) recent.push(msg);
+		else tail.splice(match, 1);
+	}
+	const base = restored ?? local;
+	const memory = { ...base, recent: keepRecent(recent, base.anchor === "") };
+	return restored ? { memory, lastEntry: JSON.stringify(checkpointData(restored)) } : { memory };
 }
 
 export interface LightDeps {

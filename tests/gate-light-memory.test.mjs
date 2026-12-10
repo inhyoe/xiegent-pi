@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
-import { restoreLightMemory } from "../extensions/xiegent-guard/gate/light-verdict.ts";
+import { checkpointData, emptyLightMemory, RECENT_MAX, restoreLightMemory, seedLightMemoryFromBranch } from "../extensions/xiegent-guard/gate/light-verdict.ts";
 
 const HEAVY = "Design and implement a distributed lock with leader election across all our services, and migrate the production database schema with zero downtime";
 const IMPLEMENT = "Great, now please implement it.";
@@ -219,6 +219,46 @@ test("R9 시드 실패 중 저장 0회, 복구한 heavy 항목은 로컬 light�
 	planRequired(await g.turn(IMPLEMENT));
 	assert.equal(g.seen.at(-1), [HEAVY, OK, IMPLEMENT].join("\n---\n"));
 	assert.equal(calls, 2);
+});
+
+test("R8 seedLightMemoryFromBranch: 빈 브랜치는 로컬 기억을 그대로 두고 lastEntry가 없다", () => {
+	const local = { anchor: "", workLight: null, recent: ["a"] };
+	assert.deepEqual(seedLightMemoryFromBranch([], local), { memory: local });
+	assert.deepEqual(seedLightMemoryFromBranch([user("one"), user("two")], emptyLightMemory()).memory.recent, ["one", "two"]);
+});
+
+test("R8 seedLightMemoryFromBranch: 깨진 체크포인트는 무시하고 이전 heavy도 대체한다", () => {
+	for (const data of [null, "str", { v: 1 }, { v: 1, anchor: HEAVY }, { v: 1, anchor: HEAVY, workLight: true }]) {
+		const r = seedLightMemoryFromBranch([checkpoint(heavyData), checkpoint(data), user("hi")], emptyLightMemory());
+		assert.deepEqual(r, { memory: { anchor: "", workLight: null, recent: ["hi"] } });
+	}
+});
+
+test("R8 seedLightMemoryFromBranch: 가장 최근 체크포인트를 쓰고 그 뒤 메시지만 모은다", () => {
+	const older = { v: 1, anchor: "older heavy task", workLight: false };
+	const r = seedLightMemoryFromBranch([user("before"), checkpoint(older), user("mid"), checkpoint(heavyData), user("after")], emptyLightMemory());
+	assert.deepEqual(r.memory, { anchor: HEAVY, workLight: false, recent: ["after"] });
+	assert.equal(r.lastEntry, JSON.stringify({ v: 1, anchor: HEAVY, workLight: false }));
+});
+
+test("R8 seedLightMemoryFromBranch: 앵커와 같은 메시지 중복은 제외한다", () => {
+	const r = seedLightMemoryFromBranch([checkpoint(heavyData), user(HEAVY), user("x"), user(HEAVY)], emptyLightMemory());
+	assert.deepEqual(r.memory.recent, ["x"]);
+});
+
+test("R8 seedLightMemoryFromBranch: 체크포인트 뒤 메시지가 RECENT_MAX 초과면 최근 것만, 체크포인트 없으면 가장 오래된 것도 보존한다", () => {
+	const msgs = Array.from({ length: RECENT_MAX + 6 }, (_, i) => user(`m${i}`));
+	const withCp = seedLightMemoryFromBranch([checkpoint(heavyData), ...msgs], emptyLightMemory());
+	assert.deepEqual(withCp.memory.recent, msgs.slice(-RECENT_MAX).map((m) => m.message.content));
+	const noCp = seedLightMemoryFromBranch(msgs, emptyLightMemory()).memory.recent;
+	assert.equal(noCp.length, RECENT_MAX);
+	assert.equal(noCp[0], "m0");
+	assert.equal(noCp.at(-1), `m${RECENT_MAX + 5}`);
+});
+
+test("R8 checkpointData는 세 필드만 저장하고 복원과 왕복한다", () => {
+	assert.deepEqual(checkpointData({ anchor: HEAVY, workLight: false, recent: ["x"] }), heavyData);
+	assert.deepEqual(restoreLightMemory(checkpointData({ anchor: HEAVY, workLight: false, recent: [] })), { anchor: HEAVY, workLight: false, recent: [] });
 });
 
 test("R8 복원 검증: v1·NUL 없는 1~2016자 앵커·false만 받으며 recent는 무시한다", () => {
