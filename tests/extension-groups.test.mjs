@@ -30,7 +30,7 @@ after(() => {
 const GROUPS = {
 	"xiegent-review/index.ts": ["redact/index.ts", "jev/index.ts", "warden/index.ts", "lead-429/index.ts", "replycheck/index.ts", "continue/index.ts", "completion-gate/index.ts"],
 	"xiegent-memory/group.ts": ["recall-carry.ts", "index.ts", "retro/index.ts", "skilldraft/index.ts"],
-	"xiegent-ux/index.ts": ["visual/index.ts", "clarify/index.ts", "notify/index.ts", "bg/index.ts", "handoff/index.ts", "git-lifecycle/index.ts", "thinking-pin/index.ts", "colab-status/index.ts", "model-notes/index.ts", "three-tier/index.ts", "agy-spec/index.ts", "portable-env/index.ts", "env-sync/index.ts", "auto-reload/index.ts", "skill-commands/index.ts"],
+	"xiegent-ux/index.ts": ["visual/index.ts", "clarify/index.ts", "notify/index.ts", "bg/index.ts", "handoff/index.ts", "git-lifecycle/index.ts", "thinking-pin/index.ts", "colab-status/index.ts", "model-notes/index.ts", "three-tier/index.ts", "agy-spec/index.ts", "portable-env/index.ts", "env-sync/index.ts", "auto-reload/index.ts", "skill-commands/index.ts", "cache-warm-identity/index.ts"],
 	"xiegent-guard/index.ts": ["noninteractive/index.ts", "longcall/index.ts", "gate/index.ts", "reads/index.ts", "design-gate/index.ts", "guardrails/index.ts", "write-guard/index.ts"],
 };
 
