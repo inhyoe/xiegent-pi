@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import { redactText } from "../shared/redact.ts";
 import { isProtectedPath } from "../xiegent-guard/design-gate/gate.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
-import { ADOPT_IDENTITY, applyAgyReviewChanges, checkAfterAgy, reportPaths, runControlledGit, snapshotForAgy, validAgyTaskId, type ReviewApplyOptions, type ReviewApplyResult, type RunGit } from "./agy-acceptance.ts";
+import { ADOPT_IDENTITY, applyAgyReviewChanges, reportPaths, runControlledGit, validAgyTaskId, type ReviewApplyOptions, type ReviewApplyResult, type RunGit } from "./agy-acceptance.ts";
 import { isAgyModel, runAgyChild, type AgyRunOpts } from "./agy-child.ts";
-import { prepareAgyClone } from "./agy-clone.ts";
+import { runAgyCloneRound } from "./agy-clone-round.ts";
 import { agyTableIdOf } from "./agy-write-route.ts";
 import { computeTreeFingerprint } from "./auto-review.ts";
 import { REVIEWER_DENIED_SEGMENTS } from "./child-guards.ts";
@@ -68,44 +68,19 @@ export function agyReviewFixReport(r: ReviewApplyResult, cleanup: string): strin
 }
 
 export async function runAgyReviewerFix(spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts: AgyRunOpts | undefined, target: Target, runReadOnly: (reason: string) => Promise<ChildState>, runAgy = runAgyChild): Promise<ChildState> {
-	let clone: Extract<Awaited<ReturnType<typeof prepareAgyClone>>, { ok: true }> | undefined;
-	let snap: Awaited<ReturnType<typeof snapshotForAgy>>, startTree: string;
-	try {
-		const base = await makeReviewBase(target);
-		startTree = base.startTree;
-		try {
-			const made = await prepareAgyClone({ ...target, source: target.top, baseOid: base.baseOid, fetchRef: base.fetchRef });
-			if (!made.ok) throw new Error(made.reason);
-			clone = made;
-		} finally { await base.release(); }
-		snap = await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.top, runGit: target.runGit });
-		if (snap.baseOid !== base.baseOid || snap.gitPaths.size) throw new Error("clone differs from review base");
-	} catch (e) {
-		clone?.release();
-		return runReadOnly(message(e) + (clone ? `\n격리 사본 정리: ${clone.cleanupCommand}` : ""));
-	}
-	try {
-		const info = { repoRoot: target.top, path: clone.dir };
-		const turn: ChildState = { ...state, items: [...state.items] };
-		await runAgy({ ...spec, prompt: remapText(spec.prompt, info), systemPrompt: remapText(spec.systemPrompt, info) }, turn, maxConcurrent, signal, () => {
-			if (turn.status === "completed" || turn.status === "error") return;
-			Object.assign(state, turn, { items: [...turn.items] }); onChange();
-		}, { ...opts, write: { cloneDir: clone.dir } });
-		let report: string;
-		if (turn.status === "completed") {
-			let result: ReviewApplyResult;
-			try {
-				const check = await checkAfterAgy(snap, { scope: { kind: "repo", denied: reviewerDeniedPath }, runGit: target.runGit });
-				result = !check.ok ? check : check.changed.length ? await applyAgyReviewChanges(snap, check, { ...target, startTree }) : { ok: true, paths: [] };
-			} catch (e) { result = { ok: false, reason: message(e) }; }
-			if (!result.ok) turn.reviewFixDiscarded = true;
-			report = agyReviewFixReport(result, clone.cleanupCommand);
-		} else {
-			report = redactText(`agy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n격리 사본 정리: ${clone.cleanupCommand}`);
-		}
-		Object.assign(state, turn, { output: `${turn.output}\n\n${report}` });
-		state.items.push({ type: "text", text: report });
-		onChange();
-		return state;
-	} finally { clone.release(); }
+	let base: Awaited<ReturnType<typeof makeReviewBase>>;
+	try { base = await makeReviewBase(target); }
+	catch (e) { return runReadOnly(message(e)); }
+	const result = await runAgyCloneRound({
+		kind: "review", source: target.top, taskId: target.taskId, root: target.root, runGit: target.runGit,
+		baseOid: base.baseOid, base, state, notify: onChange, denied: reviewerDeniedPath,
+		maxConcurrent, signal, childOpts: opts, runAgy,
+		spec(dir) {
+			const info = { repoRoot: target.top, path: dir };
+			return { ...spec, prompt: remapText(spec.prompt, info), systemPrompt: remapText(spec.systemPrompt, info) };
+		},
+		apply: (snap, check) => applyAgyReviewChanges(snap, check, { ...target, startTree: base.startTree }),
+		report: agyReviewFixReport,
+	});
+	return typeof result === "string" ? runReadOnly(result) : result;
 }
