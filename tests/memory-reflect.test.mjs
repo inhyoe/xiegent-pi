@@ -341,6 +341,78 @@ test("stale batch: one failure line and nothing else", async () => {
 	assert.deepEqual(fake.calls.notify, ["memory: reflection failed: stale snapshot"]);
 });
 
+const prop = (text) => ({ scope: "global", target: "rules:all", action: "add", text });
+const secretText = () => ["tok", "en: ", "abcdefgh", "12345"].join("");
+
+test("stale on the first save: re-hash, save once more without a second model run, no failure line", async () => {
+	let n = 0;
+	const fake = makeFake({
+		parse: () => [prop("x")],
+		hashes: (rels) => Object.fromEntries(rels.map((r) => [r, `h${n}`])),
+		applyBatch: async () => {
+			if (++n === 1) throw new Error("xiegent-memory: stale memory snapshot; global/rules.md changed since hashing, refusing batch");
+			return { commit: "abc", files: [] };
+		},
+	});
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const line = await r.reflectNow([U("hi")]);
+	assert.equal(line, "memory: +1 global/all (git -C /tmp/mem-home show)");
+	assert.equal(fake.calls.applyBatch.length, 2);
+	assert.equal(fake.calls.run.length, 1);
+	assert.equal(fake.calls.hashes.length, 2);
+	assert.notDeepEqual(fake.calls.applyBatch[1].expect, fake.calls.applyBatch[0].expect);
+	assert.deepEqual(fake.calls.notify, [line]);
+});
+
+test("stale twice: one failure line and the messages are kept for the next run", async () => {
+	const fake = makeFake({
+		parse: () => [prop("x")],
+		applyBatch: async () => {
+			throw new Error("stale memory snapshot; global/rules.md changed");
+		},
+	});
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const msgs = [U("first message")];
+	assert.match(await r.reflectNow(msgs), /^memory: reflection failed: stale memory snapshot/);
+	assert.equal(fake.calls.applyBatch.length, 2);
+	assert.equal(fake.calls.notify.length, 1);
+	await r.reflectNow(msgs);
+	assert.match(fake.calls.buildPrompt[1].conversation, /first message/);
+});
+
+test("a non-stale save error is not retried", async () => {
+	const fake = makeFake({
+		parse: () => [prop("x")],
+		applyBatch: async () => {
+			throw new Error("replace: old text not found");
+		},
+	});
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	assert.equal(await r.reflectNow([U("hi")]), "memory: reflection failed: replace: old text not found");
+	assert.equal(fake.calls.applyBatch.length, 1);
+});
+
+test("a secret-looking proposal is left out: the others are saved, the line counts it, the log has no body", async () => {
+	const fake = makeFake({ parse: () => [prop("first ok"), prop(secretText()), prop("third ok")] });
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const line = await r.reflectNow([U("hi")]);
+	assert.equal(fake.calls.applyBatch.length, 1);
+	assert.deepEqual(fake.calls.applyBatch[0].items.map((p) => p.text), ["first ok", "third ok"]);
+	assert.match(line, /^memory: \+2 global\/all .*1건 제외/);
+	assert.equal(fake.calls.appendLog.length > 0, true);
+	assert.equal(fake.calls.appendLog.join("\n").includes("abcdefgh12345"), false);
+	assert.equal(fake.calls.notify.join("\n").includes("abcdefgh12345"), false);
+});
+
+test("all proposals secret-looking: applyBatch is not called and no failure warning", async () => {
+	const fake = makeFake({ parse: () => [prop(secretText()), prop(secretText()), prop(secretText())] });
+	const r = createReflector(fake, { everyToolCalls: 25 });
+	const line = await r.reflectNow([U("hi")]);
+	assert.equal(fake.calls.applyBatch.length, 0);
+	assert.match(line, /3건 제외/);
+	assert.doesNotMatch(line, /reflection failed/);
+});
+
 test("a failed save keeps its messages for the next run: applyBatch failing once retries the same slice", async () => {
 	let fail = true;
 	const fake = makeFake({

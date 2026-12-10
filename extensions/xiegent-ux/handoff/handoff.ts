@@ -77,8 +77,13 @@ export const DECISION_STORAGE_MAX_CP = 1_000;
 export const REPORT_STORAGE_MAX_CP = 3_000;
 const SHRUNK_ITEM_CP = 300;
 
-export function formatThresholdWarn(effectiveThreshold: number, handoffAt: number): string {
-	return `handoff: 현재 모델의 pi 자동 압축 기준(${effectiveThreshold})이 유휴 인계 기준(${handoffAt}) 이하입니다. ~/.pi/agent/settings.json의 reserveTokens(예: Opus 150000)를 조정하세요.`;
+export function formatThresholdWarn(adjusted: number, effectiveThreshold: number): string {
+	return `handoff: pi 자동 압축 기준(${effectiveThreshold})의 90%(${adjusted})가 최소 인계 기준(${MIN_HANDOFF_AT})보다 작아 handoff를 쓸 수 없습니다. ~/.pi/agent/settings.json의 compaction.thresholdPercent를 올리거나 reserveTokens를 줄이세요.`;
+}
+
+/** pi 기준이 handoffAt 이하이면 floor(pi 기준 × 0.9), 아니면 handoffAt. */
+export function effectiveHandoffAt(handoffAt: number, piThreshold: number | undefined): number {
+	return piThreshold !== undefined && piThreshold <= handoffAt ? Math.floor(piThreshold * 0.9) : handoffAt;
 }
 
 export function parseHandoffAt(raw: unknown): number {
@@ -794,28 +799,22 @@ export function computeCompactionThreshold(
 		const root: Record<string, unknown> = isRecord(settings) ? settings : {};
 		const globalCompaction = isRecord(root.compaction) ? root.compaction : undefined;
 		if (globalCompaction?.enabled === false) return undefined;
-		let override: Record<string, unknown> | undefined;
-		if (isRecord(root.modelOverrides)) {
-			const fullId = model.provider && model.id ? `${model.provider}/${model.id}` : undefined;
-			const byFull = fullId ? root.modelOverrides[fullId] : undefined;
-			const byId = model.id ? root.modelOverrides[model.id] : undefined;
-			if (isRecord(byFull)) override = byFull;
-			else if (isRecord(byId)) override = byId;
-		}
-		const overrideCompaction = override && isRecord(override.compaction) ? override.compaction : undefined;
+		const overrides = isRecord(globalCompaction?.modelOverrides) ? globalCompaction.modelOverrides : undefined;
+		const fullId = model.provider && model.id ? `${model.provider}/${model.id}` : undefined;
+		const found = fullId && overrides ? overrides[fullId] : undefined;
+		const override = isRecord(found) ? found : undefined;
 		const reserveExplicit =
 			finiteNumber(override?.reserveTokens) ??
-			finiteNumber(overrideCompaction?.reserveTokens) ??
 			finiteNumber(globalCompaction?.reserveTokens);
 		const percentRaw =
 			finiteNumber(override?.thresholdPercent) ??
-			finiteNumber(overrideCompaction?.thresholdPercent) ??
 			finiteNumber(globalCompaction?.thresholdPercent);
 		const percent = percentRaw !== undefined && percentRaw >= 1 && percentRaw <= 100 ? percentRaw : undefined;
 		const byPercent = percent !== undefined ? Math.floor((model.contextWindow * percent) / 100) : undefined;
 		const byReserve = model.contextWindow - (reserveExplicit ?? 16_384);
 		if (reserveExplicit !== undefined && byPercent !== undefined) return Math.min(byReserve, byPercent);
 		if (reserveExplicit === undefined && byPercent !== undefined) return byPercent;
+		if (reserveExplicit === undefined) return Math.min(byReserve, Math.floor(model.contextWindow * 0.9));
 		return byReserve;
 	} catch {
 		return undefined;

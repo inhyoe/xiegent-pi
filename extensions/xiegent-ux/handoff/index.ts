@@ -29,7 +29,9 @@ import {
 	STATE_INCOMPLETE_WARN,
 	buildStructuredSummary,
 	computeCompactionThreshold,
+	effectiveHandoffAt,
 	formatThresholdWarn,
+	MIN_HANDOFF_AT,
 	parseHandoffAt,
 	shouldHandoffAtSettle,
 	type BuildInput,
@@ -97,6 +99,24 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	let warnedAtStart = false;
 	let armed = true;
 
+	const piThresholdOf = (ctx: unknown): number | undefined => {
+		let settings: unknown;
+		try {
+			settings = JSON.parse(fs.readFileSync(deps.settingsPath ?? defaultSettingsPath(), "utf8")) as unknown;
+		} catch {
+			settings = undefined;
+		}
+		const model = isRecord(ctx) && isRecord(ctx.model) ? ctx.model : undefined;
+		return computeCompactionThreshold(settings, model);
+	};
+	const appliedAt = (ctx: unknown): number => {
+		try {
+			return effectiveHandoffAt(handoffAt, piThresholdOf(ctx));
+		} catch {
+			return handoffAt;
+		}
+	};
+
 	const collectInput = (branchEntries: unknown, ctx: unknown): BuildInput => {
 		const snapshots = readSharedSnapshots();
 		return {
@@ -112,16 +132,9 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		try {
 			if (warnedAtStart) return;
 			warnedAtStart = true;
-			let settings: unknown;
-			try {
-				settings = JSON.parse(fs.readFileSync(deps.settingsPath ?? defaultSettingsPath(), "utf8")) as unknown;
-			} catch {
-				settings = undefined;
-			}
-			const model = isRecord(ctx) && isRecord(ctx.model) ? ctx.model : undefined;
-			const threshold = computeCompactionThreshold(settings, model);
-			if (threshold !== undefined && threshold <= handoffAt) {
-				notifyWarn(ctx, formatThresholdWarn(threshold, handoffAt));
+			const threshold = piThresholdOf(ctx);
+			if (threshold !== undefined && effectiveHandoffAt(handoffAt, threshold) < MIN_HANDOFF_AT) {
+				notifyWarn(ctx, formatThresholdWarn(effectiveHandoffAt(handoffAt, threshold), threshold));
 			}
 		} catch {
 			// Warning-only: ignore.
@@ -187,6 +200,8 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 
 	pi.on("agent_settled", (event, ctx) => {
 		try {
+			const settleAt = appliedAt(ctx);
+			if (settleAt < MIN_HANDOFF_AT) return; // 경고 문구와 같이: 조정값이 최소 미만이면 handoff 안 함
 			let tokens: unknown;
 			try {
 				const usage = isRecord(ctx) && typeof ctx.getContextUsage === "function"
@@ -197,7 +212,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 				tokens = undefined;
 			}
 			// §11.5-1 armed flag: re-arm only after tokens were seen below the line.
-			if (typeof tokens === "number" && Number.isFinite(tokens) && tokens < handoffAt) {
+			if (typeof tokens === "number" && Number.isFinite(tokens) && tokens < settleAt) {
 				armed = true;
 				return;
 			}
@@ -215,7 +230,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 				aborted: isRecord(event) ? event.aborted : undefined,
 				hasPendingMessages: hasPending,
 				tokens,
-				handoffAt,
+				handoffAt: settleAt,
 				armed,
 				wakeups: pendingWakeups(),
 				tasks: snapshots.tasks,
