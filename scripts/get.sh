@@ -18,12 +18,12 @@ main() {
 	if ! command -v node >/dev/null 2>&1; then
 		echo "오류: node가 없습니다. Node.js 22.18 이상을 https://nodejs.org 에서 설치하세요." >&2; missing=1
 	fi
+	# Official pi is the default. Pi-Bolt only runs when PI=pi-bolt is given; it is never picked on its own.
 	local pi="${PI:-}"
 	if [ -z "$pi" ]; then
 		if command -v pi >/dev/null 2>&1; then pi=pi
-		elif command -v pi-bolt >/dev/null 2>&1; then pi=pi-bolt
 		else
-			echo "오류: pi 또는 pi-bolt가 없습니다. pi는 'npm install -g @earendil-works/pi-coding-agent', Pi-Bolt는 https://github.com/opensec-git/Pi-Bolt 로 설치하세요." >&2; missing=1
+			echo "오류: pi가 없습니다. 'npm install -g @earendil-works/pi-coding-agent'로 공식 pi를 설치하세요. Pi-Bolt를 쓰려면 PI=pi-bolt 를 붙여 다시 실행하세요." >&2; missing=1
 		fi
 	elif ! command -v "$pi" >/dev/null 2>&1; then
 		echo "오류: PI=$pi 를 찾을 수 없습니다. 설치하거나 PI 값을 고치세요." >&2; missing=1

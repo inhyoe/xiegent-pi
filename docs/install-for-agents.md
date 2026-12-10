@@ -17,7 +17,7 @@ node --version
 pi --version        # Pi-Bolt를 쓰면: pi-bolt --version
 ```
 
-- git, Node.js 22.18 이상, `pi` 또는 `pi-bolt`가 모두 있어야 합니다. 없는 것은 사용자에게 설치를 부탁하고, 설치되면 이어갑니다.
+- git, Node.js 22.18 이상, 공식 `pi`가 모두 있어야 합니다. 없는 것은 사용자에게 설치를 부탁하고, 설치되면 이어갑니다. Pi-Bolt만 쓰는 사용자는 `pi-bolt`가 있으면 됩니다(3단계의 `PI=pi-bolt`).
 - Windows는 Git for Windows(Git Bash 포함)도 필요합니다.
 
 ## 2. 사용자에게 물을 것
@@ -42,7 +42,7 @@ irm https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.ps1 | i
 
 환경변수는 macOS·Linux에서 `bash` 앞에 붙이고(`curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=계정/xiegent-private bash`), Windows에서는 `$env:XIEGENT_PRIVATE_REPO = '계정/xiegent-private'`를 먼저 실행한 뒤 위 줄을 실행합니다.
 
-Pi-Bolt만 있으면 `PI`를 자동으로 `pi-bolt`로 잡습니다. 둘 다 있고 Pi-Bolt를 쓰려면 `PI=pi-bolt`를 붙입니다.
+기본 실행 파일은 공식 `pi`입니다. `pi`가 없으면 Pi-Bolt가 있어도 설치하지 않고 멈춥니다. Pi-Bolt를 쓰려면 사용자에게 확인한 뒤 `PI=pi-bolt`를 붙입니다.
 
 ## 4. 설치 확인
 
@@ -63,7 +63,7 @@ Windows에서 `HOME`과 `USERPROFILE`이 다르고 `PI_CODING_AGENT_DIR`를 따�
 
 | 증상 | 대처 |
 |---|---|
-| `git이 없습니다` / `node가 없습니다` / `pi 또는 pi-bolt가 없습니다` | 안내된 주소로 설치한 뒤 같은 명령을 다시 실행합니다. |
+| `git이 없습니다` / `node가 없습니다` / `pi가 없습니다` | 안내된 주소로 설치한 뒤 같은 명령을 다시 실행합니다. Pi-Bolt만 쓰는 사용자라면 `PI=pi-bolt`를 붙여 다시 실행합니다. |
 | `다른 원격의 저장소입니다` | 설치 폴더에 다른 저장소가 있습니다. 지우지 말고 사용자에게 알린 뒤 `XIEGENT_DIR=<다른 폴더>`로 실행합니다. |
 | `git 저장소가 아닙니다` | 같은 이름의 폴더가 이미 있습니다. 사용자 파일이므로 지우지 않습니다. 옮기도록 안내하거나 `XIEGENT_DIR`로 다른 폴더를 씁니다. |
 | `커밋하지 않은 변경이 있습니다` | 사용자가 설치 폴더를 고쳐 둔 것입니다. 커밋하거나 되돌릴지 사용자에게 묻고, 그 뒤 다시 실행합니다. 임의로 되돌리지 않습니다. |
@@ -78,6 +78,6 @@ Windows에서 `HOME`과 `USERPROFILE`이 다르고 `PI_CODING_AGENT_DIR`를 따�
 
 설치 후 사용자에게 다음을 전합니다. 로그인은 사용자가 직접 합니다.
 
-1. pi(또는 pi-bolt)를 열고 `/login`으로 가진 구독에 로그인합니다.
+1. pi(`PI=pi-bolt`로 설치했다면 pi-bolt)를 열고 `/login`으로 가진 구독에 로그인합니다.
 2. pi를 다시 시작하거나 `/reload`를 실행합니다.
 3. `/skill:xiegent-setup`으로 설치 상태 진단과 첫 사용 안내를 받습니다.
