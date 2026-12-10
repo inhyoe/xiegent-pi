@@ -38,32 +38,32 @@ export async function runAgyCloneRound(opts: Write | Review): Promise<ChildState
 					: await prepareAgyClone({ ...where, baseOid, ...(opts.kind === "review" ? { fetchRef: opts.base.fetchRef, runGit } : {}) });
 				if (!opened.ok) {
 					if (opts.kind === "review") return redactText(opened.reason);
-					return opts.fail(opened.reason === "busy" ? `agy 쓰기 거절: 같은 task의 클론이 사용 중 (${taskId})` : `agy 쓰기 준비 실패: ${opened.reason}`);
+					return opts.fail(opened.reason === "busy" ? `agy write rejected: clone for this task is in use (${taskId})` : `agy write setup failed: ${opened.reason}`);
 				}
 				clone = opened;
 			} finally { if (opts.kind === "review") await opts.base.release(); }
 			snap = clone.snapshot ?? await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: source, runGit });
 			if (snap.baseOid !== baseOid || (opts.kind === "review" && snap.gitPaths.size)) {
 				if (opts.kind === "review") throw new Error("clone differs from review base");
-				return opts.fail("agy 쓰기 준비 실패: 클론 HEAD가 고정한 OID와 다름", `격리 사본 정리: ${clone.cleanupCommand}`);
+				return opts.fail("agy write setup failed: clone HEAD differs from pinned OID", `Clone cleanup: ${clone.cleanupCommand}`);
 			}
 		} catch (e) {
-			const cleanup = clone ? `격리 사본 정리: ${clone.cleanupCommand}` : undefined;
+			const cleanup = clone ? `Clone cleanup: ${clone.cleanupCommand}` : undefined;
 			if (opts.kind === "review") return redactText(message(e)) + (cleanup ? `\n${cleanup}` : "");
 			if (!clone) throw e;
-			return opts.fail(`agy 쓰기 준비 실패: 스냅샷 (${message(e).split("\n")[0]})`, cleanup);
+			return opts.fail(`agy write setup failed: snapshot (${message(e).split("\n")[0]})`, cleanup);
 		}
 		try { return await runCheckedTurn(opts, clone, snap); }
 		catch (e) {
 			if (opts.kind === "review") throw e;
-			return opts.fail(`agy 쓰기 인수 실패: ${message(e).split("\n")[0]}`, `격리 사본 정리: ${clone.cleanupCommand}`);
+			return opts.fail(`agy write adoption failed: ${message(e).split("\n")[0]}`, `Clone cleanup: ${clone.cleanupCommand}`);
 		}
 	} finally { clone?.release(); }
 }
 
 async function runCheckedTurn(opts: Write | Review, clone: Clone, snap: AgySnapshot): Promise<ChildState> {
 	const { state, notify, runGit } = opts;
-	const cleanup = `격리 사본 정리: ${clone.cleanupCommand}`;
+	const cleanup = `Clone cleanup: ${clone.cleanupCommand}`;
 	// Only the host may publish completion, after it has checked and accepted the turn.
 	const turn: ChildState = { ...state, items: [...state.items] };
 	const spec = typeof opts.spec === "function" ? opts.spec(clone.dir) : opts.spec;
@@ -78,7 +78,7 @@ async function runCheckedTurn(opts: Write | Review, clone: Clone, snap: AgySnaps
 	}
 	let report: string;
 	if (turn.status !== "completed") {
-		report = redactText(`agy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n${cleanup}`);
+		report = redactText(`agy adopted 0 changes: write turn did not succeed\n${cleanup}`);
 		Object.assign(state, turn);
 		if (opts.kind === "review") state.output = `${turn.output}\n\n${report}`;
 	} else {

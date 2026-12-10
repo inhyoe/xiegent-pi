@@ -395,7 +395,7 @@ test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper m
 			assert.equal(panel[0], SONNET);
 			assert.deepEqual(panel.slice(1).sort(), [OPUS, SOL].sort());
 		});
-		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): anthropic\/claude-opus-5-5; implementation anthropic -> reviewer anthropic; 독립성 낮음/);
+		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): anthropic\/claude-opus-5-5; implementation anthropic -> reviewer anthropic; low independence/);
 	} finally {
 		await t.shutdown();
 		fs.rmSync(editFile, { force: true });
@@ -469,7 +469,7 @@ test("Finding 5: no usable upper model for the auto review: DeepSeek as the last
 		// The Gemini group is low, so Neon is skipped (agy-usage-low) and DeepSeek stays the last resort.
 		const got = await withGeminiUsage([0.1, 0.9], () => reviewed(t, "backend", {}, 2, OPUS));
 		assert.deepEqual(got, [OPUS, "commandcode/deepseek/deepseek-v4.1-flash-fast"]);
-		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): commandcode\/deepseek\/deepseek-v4\.1-flash-fast; 독립성 낮음: no usable upper model/);
+		assert.match(t.logs.join("\n"), /role-model reviewer \(other\): commandcode\/deepseek\/deepseek-v4\.1-flash-fast; low independence: no usable upper model/);
 	} finally {
 		await t.shutdown();
 		fs.rmSync(editFile, { force: true });
@@ -548,7 +548,7 @@ test("Route shown: the auto reviewer of a Sonnet implementation that falls to Op
 			const text = r?.content?.[0]?.text ?? "";
 			if (/auto-review: edit app/.test(text) && /route:/.test(text)) route = text;
 		}
-		assert.match(route, /독립성 낮음/);
+		assert.match(route, /low independence/);
 		assert.match(route, /skipped gpt-6\.2-astra: no-login/);
 	} finally {
 		await t.shutdown();
@@ -703,7 +703,7 @@ test("#164 low 1: a reviewer resumed without impl_model keeps its recorded model
 	assert.deepEqual(first.calls, [OPUS]);
 	const again = await started(t, "reviewer", { resume: first.state.resumeKey });
 	assert.deepEqual(again.calls, [OPUS]);
-	assert.match(t.logs.join("\n"), /role-model reviewer \(resume\): recorded model anthropic\/claude-opus-5-5 kept \(독립성 낮음: 구현 모델 모름\)/);
+	assert.match(t.logs.join("\n"), /role-model reviewer \(resume\): recorded model anthropic\/claude-opus-5-5 kept \(low independence: implementation model unknown\)/);
 });
 
 test("#164 low 2: a resumed reviewer's 429 is never handed over to agy (it keeps no session)", async () => {

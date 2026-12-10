@@ -152,7 +152,7 @@ export interface ChildSpec {
 		fallback?: Array<{ model: string; company?: string; low?: boolean }>;
 	};
 	/**
-	 * The role-table decision line when the model left its usual order (a candidate skipped, 독립성 낮음, 구현 모델 모름), shown on
+	 * The role-table decision line when the model left its usual order (a candidate skipped, low independence, implementation model unknown), shown on
 	 * the child's route so the lead and the user see why (it otherwise only reached stderr). Absent when the usual first model ran.
 	 */
 	modelRoute?: string;

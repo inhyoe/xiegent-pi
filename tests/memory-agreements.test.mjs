@@ -171,8 +171,8 @@ async function seedRule(home, cwd, text = RULE) {
 // ---------- §7 pins ----------
 
 test("§7: notice strings, bytes, and the retro hint", () => {
-	assert.equal(NOTE_UNLINKED, "[xiegent-agreements] 관련 규칙을 규칙 줄 하나로 찾지 못해 재발 횟수에 넣지 않았다. 노트의 '관련 규칙:' 줄에 규칙 줄에서 그대로 옮긴 12자 이상을 쓰고 다시 저장하라.");
-	assert.equal(Buffer.byteLength(NOTE_UNLINKED), 219);
+	assert.equal(NOTE_UNLINKED, "[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's '관련 규칙:' line and save again.");
+	assert.equal(Buffer.byteLength(NOTE_UNLINKED), 212);
 	assert.equal(Buffer.byteLength(NOTICE_PREFIX), 58);
 	assert.equal(Buffer.byteLength(NOTICE_SUFFIX), 189);
 	assert.equal(RETRO_LINK_HINT, ' If a rules line exists, add one line to the note: 관련 규칙: "<12+ chars copied verbatim from that line>"');
@@ -242,7 +242,7 @@ test("2-3: unfindable quotes note NOTE_UNLINKED and never count; a fixed label r
 	]) {
 		const out = await pointOut(h, user, quote);
 		assert.equal(out.content.at(-1).text, NOTE_UNLINKED, quote);
-		assert.equal(Buffer.byteLength(out.content.at(-1).text), 219);
+		assert.equal(Buffer.byteLength(out.content.at(-1).text), 212);
 		assert.equal(fs.existsSync(ledgerPath(home)), false);
 	}
 	// (iii) two items contain the quote. The overlapping second rule exists
@@ -672,7 +672,7 @@ test("S1-6/R2 negative: replace with invalid scope keeps gate blocked and does n
 		{ toolName: "memory", toolCallId: id, isError: false, content: [{ type: "text", text: "Replaced" }] },
 		{ cwd },
 	);
-	assert.ok(res.content.at(-1).text.includes("[retro-gate] 회고로 인정되지 않았다"));
+	assert.ok(res.content.at(-1).text.includes("[retro-gate] Not accepted as a retro"));
 	assert.equal((await retroHandlers.get("tool_call")({ toolName: "edit", toolCallId: "e-inv", input: { path: "a.ts" } }, { cwd }))?.block, true);
 	assert.equal(fs.existsSync(ledgerPath(home)), false);
 });
@@ -693,7 +693,7 @@ test("S3-1: replacing a pre-existing note with a valid rule label keeps gate loc
 	assert.ok(out);
 	assert.equal(
 		out.content.at(-1).text,
-		"[retro-gate] 이번 지적 전에 있던 회고 노트는 replace로 인정되지 않는다. 이번 지적의 회고를 notes/retro-*.md에 add로 새로 저장하라 (문제 / 왜 놓쳤나 / 다음엔 / 원인 위치 / 처방·반증).",
+		"[retro-gate] Replacing a retro note that existed before this criticism does not count. Save a new retro for this criticism with action add to notes/retro-*.md (problem / why / next / owner / prescription & falsification).",
 	);
 	assert.equal((await h.toolCall("edit", { path: "a.ts" }))?.block, true);
 	assert.equal(fs.existsSync(ledgerPath(home)), false);

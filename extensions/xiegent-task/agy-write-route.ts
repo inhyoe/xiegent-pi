@@ -98,10 +98,10 @@ export async function planAgyWrite(opts: {
 		const out = await (opts.runGit ?? runControlledGit)(opts.spec.cwd, ["rev-parse", "--show-toplevel"]);
 		top = fs.realpathSync.native(out.replace(/\r?\n$/, ""));
 	} catch {
-		return { ok: false, reason: "저장소 최상위 폴더를 읽지 못함" };
+		return { ok: false, reason: "cannot read repository root folder" };
 	}
 	const files = repoRelativeFiles(opts.spec.files ?? [], top);
-	if (!files?.length) return { ok: false, reason: "files가 비었거나 저장소 밖에 있음" };
+	if (!files?.length) return { ok: false, reason: "files is empty or outside repository" };
 	const taskId = `${validAgyTaskId(opts.taskId) && opts.taskId.length <= 100 ? opts.taskId : "task"}-${randomBytes(4).toString("hex")}`;
 	return { ok: true, target: { source: top, files, taskId, ...(opts.root ? { root: opts.root } : {}), ...(opts.runGit ? { runGit: opts.runGit } : {}) } };
 }

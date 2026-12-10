@@ -212,7 +212,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/session-search.ts",
       "agy": "core/memory/session-search.ts",
-      "sha256": "c847193a45ce77a5105b78fb450640738362e29d82e290a8f6ae4d3c597bd1cc"
+      "sha256": "54edfc109ede0711fc251225e06da01b871a4653c061f0f7c8d0d1760861d517"
     },
     {
       "id": "core-memory-skilldraft-draft",
@@ -226,7 +226,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/store.ts",
       "agy": "core/memory/store.ts",
-      "sha256": "4a0bf5e3c80fac4e38bfe6437d825f54157e4616a3d60f9ebf3d98dae2ce1b9b"
+      "sha256": "c0d4b98f81ab8070ea0369b4ad116afcf04b44e03d54765329a526325ee6e05c"
     },
     {
       "id": "core-memory-sync-pull",
@@ -701,7 +701,7 @@
       "kind": "same",
       "pi": "skills/worklog",
       "agy": "skills/worklog",
-      "sha256": "7e32da8e0cf24b9c88422314e7a79e0dc236223ce305c6bf3c0cf7e7fbe1bf2f"
+      "sha256": "249597cf4a6a58f7dfbc291e61f8cf72f328202540844f91b452d55ff5bc315f"
     },
     {
       "id": "skill-writing-for-agents",

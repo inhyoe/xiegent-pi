@@ -14,7 +14,7 @@ test("trimNotificationBody keeps a body of exactly 4096 bytes, trims 4097", () =
 	assert.equal(trimNotificationBody(exact, "t1"), exact);
 	const over = trimNotificationBody("a".repeat(4097), "t1");
 	assert.notEqual(over, "a".repeat(4097));
-	assert.equal(over, `${"a".repeat(1024)}\n[… 중간 1 KB 생략 — 전체는 task_output("t1")]\n${"a".repeat(3072)}`);
+	assert.equal(over, `${"a".repeat(1024)}\n[… 1 KB omitted in middle — full output via task_output("t1")]\n${"a".repeat(3072)}`);
 });
 
 test("trimNotificationBody never splits a multi-byte character at the cut", () => {

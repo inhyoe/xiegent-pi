@@ -1275,7 +1275,7 @@ for (const scenario of ["D4 single-company", "D4 outside table", "D6 no verifier
 		assert.match(note,/auto_review="pass"/);
 		assert.equal(runs.length, scenario.startsWith("D4") ? 3 : 1);
 		if (scenario.startsWith("D4")) assert.ok(runs[1].args[runs[1].args.indexOf("--tools")+1].split(",").includes("edit"));
-		else assert.match(note,/A 단독/);
+		else assert.match(note,/by A alone/);
 	} finally {await inst.fire("session_shutdown",{reason:"exit"});process.env.PI_CODING_AGENT_DIR=agentDir;delete globalThis[READONLY_STATE_KEY];}
 });
 
@@ -1343,7 +1343,7 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		assert.match(followups[1].message, /Narrow read-only/);
 		const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
 		assert.match(note, /auto_review="pass"/);
-		assert.ok(note.includes("Nit(비차단)") && note.includes("b.ts:5 rename"));
+		assert.ok(note.includes("Nit (non-blocking)") && note.includes("b.ts:5 rename"));
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 		process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -1407,7 +1407,7 @@ for (const mode of ["live", "closed", "same-company", "limit"]) {
 
 // Unit B (2026-12-09, review = Opus or Fable): an Opus implementation is reviewed by Fable. After Fable's own fixes the re-check asks
 // for a verifier that is neither the implementation (Opus) nor the reviewer (Fable): the shipped table has none, so the auto re-check
-// takes the recorded path of buildReviewerSpec (a fresh read-only session of the reviewer, 독립성 낮음), not the silent mapping
+// takes the recorded path of buildReviewerSpec (a fresh read-only session of the reviewer, low independence), not the silent mapping
 // (agents.reviewer: Opus, Sonnet fallback) the failed verifier route used to fall back to.
 test("recheck without a verifier candidate (Opus implementation, Fable reviewer): the re-check takes the recorded path, a fresh read-only session on Fable", async () => {
 	resetSharedGlobals();
@@ -1446,7 +1446,7 @@ test("recheck without a verifier candidate (Opus implementation, Fable reviewer)
 		assert.ok(reviews.length >= 3, `the loop reached its re-check: ${reviews.length} review runs\n${routes.join("\n")}`);
 		assert.equal(reviews.every((r) => r.ref === FABLE), true, `every review ran on Fable, never Opus (the implementation) or the Sonnet fallback: ${reviews.map((r) => r.ref)}`);
 		assert.ok(routes.some((l) => /auto-review: no verifier for the re-check \(No usable reviewer/.test(l)), `the verifier refusal is on the route log:\n${routes.join("\n")}`);
-		assert.ok(routes.some((l) => /auto-review: re-check on anthropic\/claude-fable-5-2 in a fresh read-only session; 독립성 낮음/.test(l)), `the recorded fresh-session path:\n${routes.join("\n")}`);
+		assert.ok(routes.some((l) => /auto-review: re-check on anthropic\/claude-fable-5-2 in a fresh read-only session; low independence/.test(l)), `the recorded fresh-session path:\n${routes.join("\n")}`);
 		const recheck = reviews.at(-1);
 		assert.ok(!recheck.rec.args[recheck.rec.args.indexOf("--tools") + 1].split(",").some((t) => t === "edit" || t === "write"), "the re-check session is read-only");
 	} finally {
@@ -3248,7 +3248,7 @@ test("Scenario 7-4: (a) NUL + >32,767 chars + trailing secret, (b) 4-byte emoji 
 	assert.equal(outA.body.includes("\0"), false, "all NULs stripped");
 	assert.equal(outA.body.includes(secret), false, "trailing secret redacted before truncation");
 	assert.ok(outA.body.includes(redTok), "redaction marker present");
-	assert.ok(outA.body.includes("생략"), "24KB truncation applied");
+	assert.ok(outA.body.includes("omitted in middle"), "24KB truncation applied");
 
 	// (b) 4-byte emoji 😀 straddling 8,191B boundary -> no U+FFFD
 	const emojiInput = "a".repeat(8_191) + "😀" + "b".repeat(25_000);
@@ -3284,9 +3284,9 @@ test("Scenario 7-4: (a) NUL + >32,767 chars + trailing secret, (b) 4-byte emoji 
 	const emojiStraddle8191 = emojiPrefix + "a".repeat(8_191 - Buffer.byteLength(emojiPrefix, "utf8")) + "😀" + "b".repeat(25_000);
 	const emojiFit8188 = emojiPrefix + "a".repeat(8_188 - Buffer.byteLength(emojiPrefix, "utf8")) + "😀" + "b".repeat(25_000);
 	for (const fc of [
-		{ name: "nul-secret", text: inputA, check: (s) => !s.includes("\0") && !s.includes(secret) && s.includes(redTok) && s.includes("생략") },
-		{ name: "emoji-8191", text: emojiStraddle8191, check: (s) => !s.includes("\uFFFD") && s.includes("a".repeat(100)) && s.includes("b".repeat(100)) && s.includes("생략") },
-		{ name: "emoji-8188", text: emojiFit8188, check: (s) => !s.includes("\uFFFD") && s.includes("😀") && s.includes("b".repeat(100)) && s.includes("생략") },
+		{ name: "nul-secret", text: inputA, check: (s) => !s.includes("\0") && !s.includes(secret) && s.includes(redTok) && s.includes("omitted in middle") },
+		{ name: "emoji-8191", text: emojiStraddle8191, check: (s) => !s.includes("\uFFFD") && s.includes("a".repeat(100)) && s.includes("b".repeat(100)) && s.includes("omitted in middle") },
+		{ name: "emoji-8188", text: emojiFit8188, check: (s) => !s.includes("\uFFFD") && s.includes("😀") && s.includes("b".repeat(100)) && s.includes("omitted in middle") },
 		{ name: "over-1m", text: over1M, check: (s) => s.includes("[output exceeded 1 MiB safety cap; inspect session file directly]") && !s.includes("xxxx") },
 		{ name: "begin-1m", text: repeatedBeginValid, check: (s) => s.includes("BEGIN PRIVATE KEY"), maxMs: 1000 },
 		{ name: "space-24k", text: spaceBomb, check: (s) => s.includes("<" + " ".repeat(100)) && !s.includes("&lt;") },

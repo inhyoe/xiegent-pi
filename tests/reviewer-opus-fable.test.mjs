@@ -78,7 +78,7 @@ test("B3: an Astra or Neon implementation is reviewed by Opus, then Fable; with 
 		const r = review(impl);
 		assert.equal(r.ok, true, impl);
 		assert.deepEqual(models(r), [OPUS, FABLE], impl);
-		assert.equal(r.candidates.some((c) => c.low), false, `${impl}: another company, so not 독립성 낮음`);
+		assert.equal(r.candidates.some((c) => c.low), false, `${impl}: another company, so not low independence`);
 		assert.deepEqual(models(review(impl, usable({ resting: [OPUS] }))), [FABLE], `${impl}: Opus at its limit`);
 	}
 });
@@ -176,7 +176,7 @@ test("B5: a verifier whose reviewer model the table does not know still excludes
 	const r = verify(OPUS, "local/unknown-reviewer");
 	assert.equal(r.ok, true);
 	assert.deepEqual(models(r), [FABLE]);
-	assert.match(r.line, /독립성 낮음/);
+	assert.match(r.line, /low independence/);
 });
 
 test("B6: every verifier candidate is Anthropic, the reviewer's company, so the second reviewer of a panel (#93, needs a third company) cannot be picked on the shipped table", () => {

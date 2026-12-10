@@ -153,7 +153,7 @@ export function trimNotificationBody(text: string, id: string): string {
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes <= NOTIFY_BODY_MAX_BYTES) return text;
 	const omittedKb = Math.max(1, Math.round((bytes - NOTIFY_HEAD_BYTES - NOTIFY_TAIL_BYTES) / 1024));
-	const marker = `[… 중간 ${omittedKb} KB 생략 — 전체는 task_output("${id}")]`;
+	const marker = `[… ${omittedKb} KB omitted in middle — full output via task_output("${id}")]`;
 	return `${cutBytes(text, NOTIFY_HEAD_BYTES, true)}\n${marker}\n${cutBytes(text, bytes - NOTIFY_TAIL_BYTES, false)}`;
 }
 

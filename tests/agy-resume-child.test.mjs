@@ -53,7 +53,7 @@ test("3-4: an id with a separator, an option prefix, a space, a control characte
 	for (const id of ["", "-c1", "--model", "a/b", "a\\b", "../c1", "c1 x", "c1\n", "c1\0", ".c1", "x".repeat(129), 7, null]) {
 		const state = await run({ conversation: id });
 		assert.equal(state.status, "error", JSON.stringify(id));
-		assert.equal(state.error, "agy 이어 가기 거절: 잘못된 대화 id");
+		assert.equal(state.error, "agy resume rejected: invalid conversation id");
 		assert.equal(state.agyConversation, undefined);
 	}
 	assert.deepEqual(fake.readLog(), [], "no spawn for any invalid id");
@@ -65,7 +65,7 @@ test("3-3: an id agy does not know is a resume failure the CLI reported, not a n
 	fake.setPlan({ response: "should not show" });
 	const state = await run({ conversation: "gone1" });
 	assert.equal(state.status, "error");
-	assert.match(state.error, new RegExp(`^${AGY_RESUME_FAILED}: CLI가 대화 gone1를 거절함 \\(conversation "gone1" not found\\)`));
+	assert.match(state.error, new RegExp(`^${AGY_RESUME_FAILED}: CLI rejected conversation gone1 \\(conversation "gone1" not found\\)`));
 	assert.equal(state.agyConversation, undefined);
 	assert.equal(state.limit, undefined);
 	assert.deepEqual(conversationArgs(fake.readLog()[0].argv), ["gone1"]);
@@ -75,7 +75,7 @@ test("a missing conversation whose id looks like a quota code is not a usage lim
 	const { run } = fixture();
 	const state = await run({ conversation: "429" });
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 이어 가기 실패: CLI가/);
+	assert.match(state.error, /^agy resume failed: CLI rejected/);
 	assert.equal(state.limit, undefined);
 });
 
@@ -108,7 +108,7 @@ test("3-3: a turn that reports another conversation than the one asked for is no
 	const spawnFn = (cmd, args, o) => spawn(cmd, args.map((a) => (a === "c1" ? "c2" : a)), o);
 	const state = await run({ conversation: "c1", spawnFn });
 	assert.equal(state.status, "error");
-	assert.equal(state.error, `${AGY_RESUME_FAILED}: 같은 대화(c1)로 이어졌는지 확인할 수 없음`);
+	assert.equal(state.error, `${AGY_RESUME_FAILED}: cannot confirm continuation of the same conversation (c1)`);
 	assert.equal(state.agyConversation, undefined);
 	assert.notEqual(state.output, "answer of c2");
 });

@@ -48,7 +48,7 @@ for (const [name, plan] of Object.entries({ denied_actions: { denied: ["command"
 		fake.setPlan({ actions, ...plan });
 		const state = await run();
 		assert.equal(state.status, "error");
-		assert.match(state.error, /거절/);
+		assert.match(state.error, /rejected/);
 		assert.equal(fake.readLog().length, 1);
 		assert.equal(fs.readFileSync(path.join(clone, "edited"), "utf8"), "partial");
 	});
@@ -69,7 +69,7 @@ test("a 429 write turn is refused and still marked as a usage limit", async () =
 	fake.setPlan({ status: "ERROR", stderr: "429 Too Many Requests" });
 	const state = await run();
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 쓰기 거절: agy result ERROR/);
+	assert.match(state.error, /^agy write rejected: agy result ERROR/);
 	assert.match(state.error, /429 Too Many Requests/);
 	assert.equal(state.limit, "quota");
 });
@@ -79,7 +79,7 @@ test("a SUCCESS write turn denied by its tools is never read as a usage limit", 
 	fake.setPlan({ stderr: "Action automatically denied in headless mode: rate limit reached" });
 	const state = await run();
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 쓰기 거절: /);
+	assert.match(state.error, /^agy write rejected: /);
 	assert.equal(state.limit, undefined);
 });
 
@@ -90,7 +90,7 @@ test("write rejects missing, file and linked clone roots without running the mod
 	for (const invalid of [path.join(cwd, "missing"), fake.bin, link]) {
 		const state = await run(invalid);
 		assert.equal(state.status, "error");
-		assert.match(state.error, /거절/);
+		assert.match(state.error, /rejected/);
 	}
 	assert.deepEqual(fake.readLog(), []);
 });

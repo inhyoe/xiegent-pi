@@ -436,7 +436,7 @@ test("W4b-2 nothing changed is reported as no change and creates no ref", async 
 	const r = await adoptAgyChanges(before, check, { taskId: "t8", message: "agy: t8" });
 	assert.deepEqual({ ok: r.ok, changed: r.changed }, { ok: true, changed: false });
 	assert.equal(refOid(s.source, "t8"), undefined);
-	assert.match(agyAdoptionReport(r), /변경 없음/);
+	assert.match(agyAdoptionReport(r), /no agy changes/);
 });
 
 test("W4b-3 a deletion and an ignored file named in `files` are part of the commit exactly as checked", async () => {
@@ -465,7 +465,7 @@ test("W4b-4 adoption refuses: a failed check, a check it never saw, a work tree 
 	assert.equal(late.ok, false);
 	assert.match(late.reason, /changed after the check/);
 	assert.equal(refOid(s.source, "t1"), undefined, "nothing reaches the source");
-	assert.match(agyAdoptionReport(late, "rm -rf -- '/x'"), /인수 0건.*changed after the check/s);
+	assert.match(agyAdoptionReport(late, "rm -rf -- '/x'"), /adopted 0 changes.*changed after the check/s);
 });
 
 test("W4b-5 a second round builds on the first adopted commit and fast-forwards the same ref; an unrelated commit never overwrites it", async () => {
@@ -552,31 +552,31 @@ const names = (n) => Array.from({ length: n }, (_, i) => `p${i}`);
 const shown = (n) => names(n).map((p) => JSON.stringify(p)).join(", ");
 
 test("report caps: at most 20 paths show, the rest is `외 N개`, in both rejected and adopted reports", () => {
-	assert.equal(reportLine(agyAdoptionReport(rejected(names(0))), "관련 경로:"), undefined);
-	assert.equal(reportLine(agyAdoptionReport(rejected(names(20))), "관련 경로:"), `관련 경로: ${shown(20)}`);
-	assert.equal(reportLine(agyAdoptionReport(rejected(names(21))), "관련 경로:"), `관련 경로: ${shown(20)} 외 1개`);
-	assert.equal(reportLine(agyAdoptionReport(rejected(names(5000))), "관련 경로:"), `관련 경로: ${shown(20)} 외 4980개`);
-	assert.equal(reportLine(agyAdoptionReport(adopted(names(20))), "변경 파일:"), `변경 파일: ${shown(20)}`);
-	assert.equal(reportLine(agyAdoptionReport(adopted(names(21))), "변경 파일:"), `변경 파일: ${shown(20)} 외 1개`);
-	assert.equal(reportLine(agyAdoptionReport(adopted(names(5000))), "변경 파일:"), `변경 파일: ${shown(20)} 외 4980개`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(0))), "Related paths:"), undefined);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(20))), "Related paths:"), `Related paths: ${shown(20)}`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(21))), "Related paths:"), `Related paths: ${shown(20)} and 1 more`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(names(5000))), "Related paths:"), `Related paths: ${shown(20)} and 4980 more`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(20))), "Changed files:"), `Changed files: ${shown(20)}`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(21))), "Changed files:"), `Changed files: ${shown(20)} and 1 more`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(names(5000))), "Changed files:"), `Changed files: ${shown(20)} and 4980 more`);
 });
 
 test("report caps: a path over 200 chars is cut to 200 plus an ellipsis; escapes stay; reason and cleanup lines are untouched", () => {
 	const tricky = 'a\n<b>&"c"';
 	const report = agyAdoptionReport(rejected(["x".repeat(250), tricky, "y".repeat(200)]), "rm -rf -- '/x'");
 	assert.equal(
-		reportLine(report, "관련 경로:"),
-		`관련 경로: ${JSON.stringify("x".repeat(200) + "…")}, ${JSON.stringify(tricky)}, ${JSON.stringify("y".repeat(200))}`,
+		reportLine(report, "Related paths:"),
+		`Related paths: ${JSON.stringify("x".repeat(200) + "…")}, ${JSON.stringify(tricky)}, ${JSON.stringify("y".repeat(200))}`,
 	);
-	assert.equal(reportLine(report, "agy 변경 인수 0건:"), "agy 변경 인수 0건: changes outside files");
-	assert.equal(reportLine(report, "격리 사본 정리:"), "격리 사본 정리: rm -rf -- '/x'");
+	assert.equal(reportLine(report, "agy adopted 0 changes:"), "agy adopted 0 changes: changes outside files");
+	assert.equal(reportLine(report, "Clone cleanup:"), "Clone cleanup: rm -rf -- '/x'");
 });
 
 test("report caps: count original Unicode characters, not UTF-16 units or JSON escapes", () => {
-	assert.equal(reportLine(agyAdoptionReport(adopted([])), "변경 파일:"), "변경 파일: ");
+	assert.equal(reportLine(agyAdoptionReport(adopted([])), "Changed files:"), "Changed files: ");
 	const prefix = "a".repeat(198) + "\n😀";
 	const paths = [prefix, prefix + "z"];
 	const expected = `${JSON.stringify(prefix)}, ${JSON.stringify(prefix + "…")}`;
-	assert.equal(reportLine(agyAdoptionReport(rejected(paths)), "관련 경로:"), `관련 경로: ${expected}`);
-	assert.equal(reportLine(agyAdoptionReport(adopted(paths)), "변경 파일:"), `변경 파일: ${expected}`);
+	assert.equal(reportLine(agyAdoptionReport(rejected(paths)), "Related paths:"), `Related paths: ${expected}`);
+	assert.equal(reportLine(agyAdoptionReport(adopted(paths)), "Changed files:"), `Changed files: ${expected}`);
 });

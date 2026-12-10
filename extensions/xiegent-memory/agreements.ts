@@ -20,11 +20,12 @@ export const AGREEMENT_RULE_CHARS = 400;
 export const AGREEMENT_SUMMARY_CHARS = 80;
 export const AGREEMENT_THRESHOLD = 3;
 
+// Shown in the TUI too (ctx.ui.notify in retro/index.ts), so it stays Korean like other user-visible notices.
 export const NOTICE_PREFIX = '[xiegent-agreements] 이 규칙이 3번 깨졌습니다: "';
 export const NOTICE_SUFFIX =
 	'". 이번 보고 첫머리에 이 사실을 알리고, 문장 규칙을 더 쓰는 대신 가드·코드로 막는 구조 수정을 제안하세요. 작업은 멈추지 않아도 됩니다.';
 export const NOTE_UNLINKED =
-	"[xiegent-agreements] 관련 규칙을 규칙 줄 하나로 찾지 못해 재발 횟수에 넣지 않았다. 노트의 '관련 규칙:' 줄에 규칙 줄에서 그대로 옮긴 12자 이상을 쓰고 다시 저장하라.";
+	"[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's '관련 규칙:' line and save again.";
 /** Session-once warning when the ledger was corrupt or unwritable (§13.9 leaves the wording open). */
 export const LEDGER_PROBLEM_NOTICE =
 	"[xiegent-agreements] 재발 장부(agreements.json)가 손상되어 계수를 새로 시작했거나 이번 계수를 건너뛰었습니다.";

@@ -67,29 +67,29 @@ export async function runAgyWriteTask(
 		notify();
 		return state;
 	};
-	if (!validAgyTaskId(target.taskId)) return fail("agy 쓰기 준비 실패: 잘못된 task id");
-	if (!Array.isArray(target.files) || target.files.length === 0) return fail("agy 쓰기 준비 실패: files가 비어 있음");
+	if (!validAgyTaskId(target.taskId)) return fail("agy write setup failed: invalid task id");
+	if (!Array.isArray(target.files) || target.files.length === 0) return fail("agy write setup failed: files is empty");
 	const files = [...target.files];
-	if (files.some(f => !normalizeFilesEntry(f, target.platform))) return fail("agy 쓰기 준비 실패: 잘못된 files 경로");
+	if (files.some(f => !normalizeFilesEntry(f, target.platform))) return fail("agy write setup failed: invalid files path");
 	const { writePolicy, ...childOpts } = opts ?? {};
 	// Routing selects the model. Recheck the deployed tuple for this attempt, using the child's binary selection.
 	const decision = agyWriteDecision(undefined, {
 		...writePolicy?.deps,
 		resolveBin: () => resolveAgyBin({ env: childOpts.codegraphOpts?.baseEnv ?? process.env, platform: childOpts.platform }),
 	}, writePolicy?.list);
-	if (decision.reason) return fail(`agy 쓰기 준비 실패: ${decision.reason}`);
+	if (decision.reason) return fail(`agy write setup failed: ${decision.reason}`);
 	let baseOid: string;
 	if (target.continueFrom) {
 		// The next round's base is the host's own record, never the clone's or the source's current HEAD.
 		baseOid = String(target.continueFrom.headOid ?? "").toLowerCase();
-		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 이어 갈 기준 커밋이 잘못됨");
+		if (!OID.test(baseOid)) return fail("agy write setup failed: invalid continuation base commit");
 	} else {
 		try {
 			baseOid = (await runGit(target.source, ["rev-parse", "--verify", "HEAD^{commit}"])).trim().toLowerCase();
 		} catch (e) {
-			return fail(`agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함 (${firstLine(e)})`);
+			return fail(`agy write setup failed: cannot read starting HEAD (${firstLine(e)})`);
 		}
-		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함");
+		if (!OID.test(baseOid)) return fail("agy write setup failed: cannot read starting HEAD");
 	}
 	return runAgyCloneRound({
 		kind: "write", source: target.source, taskId: target.taskId, root: target.root || undefined, baseOid, runGit,
@@ -98,7 +98,7 @@ export async function runAgyWriteTask(
 		async adopt(snap, check, clone, turn) {
 			const adopt = await adoptAgyChanges(snap, check, { taskId: target.taskId, runGit });
 			const report = agyAdoptionReport(adopt, clone.cleanupCommand);
-			if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
+			if (!adopt.ok) return fail(`agy write adoption failed: ${adopt.reason}`, report);
 			// Only a verified, adopted round vouches for the clone's .git; the next reopen compares it before any git runs.
 			try { clone.recordVerified(); } catch { /* no record: the next reopen refuses, which fails closed */ }
 			Object.assign(state, turn, { endedAt: nowFn() });

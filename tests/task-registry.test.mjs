@@ -377,7 +377,7 @@ test("40KB body: notification keeps head, the Done tail and the omission marker"
 	assert.match(c, /Done: changed a\.ts/);
 	assert.match(c, /Verified: npm test/);
 	assert.match(c, /Open: none\n<\/task-notification>$/);
-	assert.ok(c.includes(`[… 중간 `) && c.includes(`생략 — 전체는 task_output("t1")]`), "omission marker names the task");
+	assert.ok(c.includes(`[… `) && c.includes(` KB omitted in middle — full output via task_output("t1")]`), "omission marker names the task");
 	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
 
@@ -392,7 +392,7 @@ test("error notification with a 40KB output keeps the Done tail and the marker",
 	assert.match(c, /ERROR: timed out after 20 minutes/);
 	assert.match(c, /Head: start of the report/);
 	assert.match(c, /Open: none\n<\/task-notification>$/);
-	assert.ok(c.includes(`생략 — 전체는 task_output("t1")]`), "omission marker names the task");
+	assert.ok(c.includes(`omitted in middle — full output via task_output("t1")]`), "omission marker names the task");
 	assert.equal(c.includes("[truncated:"), false, "no head-only cap before the trim");
 	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
@@ -404,7 +404,7 @@ test("3KB body arrives unchanged", async () => {
 	await complete(h, t, output);
 	const c = h.sent[0].content;
 	assert.equal(c.includes(output), true, "no trimming and no marker");
-	assert.equal(c.includes("생략"), false);
+	assert.equal(c.includes("omitted in middle"), false);
 });
 
 test("task_output still returns the full output", async () => {
@@ -431,7 +431,7 @@ test("a multi-byte cut point keeps valid text and drops no word", async () => {
 	const lone = c.match(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
 	assert.equal(lone, null, "no lone surrogate half in the notification");
 	assert.match(c, /Done: 끝/);
-	assert.match(c, /\[… 중간 \d+ KB 생략/);
+	assert.match(c, /\[… \d+ KB omitted in middle/);
 });
 
 test("hidden settled task is never queued for notification on /reload adopt or direct onSettled", async () => {

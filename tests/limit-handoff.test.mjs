@@ -226,8 +226,8 @@ test("S1c: limitRoute wording rules hold for RESOURCE_EXHAUSTED, quota_exceeded,
 
 	// Unreadable git HEAD twice (commitCheckFailed): bare 429 -> server rejected; confirmed quota -> usage limit
 	for (const [error, want, forbid] of [
-		[E429, /server rejected \(429\), not a confirmed quota on .*커밋 여부 확인 불가/, /usage limit/],
-		["429 quota exceeded, resets at 2026-12-09T00:00:00Z", /usage limit on .*커밋 여부 확인 불가/, /server rejected/],
+		[E429, /server rejected \(429\), not a confirmed quota on .*unable to verify commit status/, /usage limit/],
+		["429 quota exceeded, resets at 2026-12-09T00:00:00Z", /usage limit on .*unable to verify commit status/, /server rejected/],
 	]) {
 		const heads = ["a".repeat(40), undefined, undefined];
 		let i = 0;
@@ -350,7 +350,7 @@ test("S9: plain error after table exhaustion uses and identifies the configured 
 	assert.deepEqual(r.calls.map((c) => c.model), [OPUS, SONNET]);
 	assert.equal(s.status, "completed");
 	assert.match(r.notes[0], /configured fallback/);
-	assert.match(r.notes[0], / \(독립성 낮음\)$/);
+	assert.match(r.notes[0], / \(low independence\)$/);
 	assert.ok(s.items.some((i) => i.text.includes(r.notes[0])));
 });
 
@@ -397,7 +397,7 @@ test("P1: balanced spec R1 pairs: Google -> Astra / Opus, OpenAI -> Neon / Opus,
 	assert.equal(anthropic.verifier.model, NEON);
 	for (const [impl, p] of [["agy/gemini-4-neon-xhigh", google], [ASTRA, openai], [OPUS, anthropic]]) {
 		assert.equal(new Set(companies(impl, p)).size, 3, `three different companies for ${impl}`);
-		assert.doesNotMatch(p.reviewer.line + p.verifier.line, /독립성 낮음/);
+		assert.doesNotMatch(p.reviewer.line + p.verifier.line, /low independence/);
 	}
 	assert.equal(pairOf(SOL).reviewer.model, NEON, "Sol is OpenAI too");
 	assert.equal(pairOf(SONNET).reviewer.model, ASTRA, "Sonnet is Anthropic too (frontend)");
@@ -419,12 +419,12 @@ test("P3: Claude near its limit: the reviewer takes the 2nd company and the veri
 	assert.equal(g.verifier.ok, true);
 	assert.notEqual(company(g.verifier.model), "google", "never the implementation company while another is usable");
 	// the verifier is then the third company (Anthropic), which is resting too: low independence, said out loud
-	assert.match(g.verifier.line, /독립성 낮음/);
+	assert.match(g.verifier.line, /low independence/);
 	const openaiImpl = pickReviewModel({ table: TABLE, role: "reviewer", implModel: ASTRA, hard: true, check: opusResting });
 	assert.equal(openaiImpl.model, NEON, "OpenAI implementation, Claude at its limit -> reviewer Neon");
 	const v = pickReviewModel({ table: TABLE, role: "verifier", implModel: ASTRA, reviewerModel: NEON, hard: true, check: allLogged });
 	assert.equal(v.model, OPUS, "the verifier is the remaining company, Opus");
-	assert.doesNotMatch(v.line, /독립성 낮음/);
+	assert.doesNotMatch(v.line, /low independence/);
 });
 
 test("P4: no usable model in a pair company -> a lower-independence choice, flagged with the reason", () => {
@@ -432,19 +432,19 @@ test("P4: no usable model in a pair company -> a lower-independence choice, flag
 	const r = pickReviewModel({ table: TABLE, role: "reviewer", implModel: OPUS, hard: true, check: noOpenai });
 	assert.equal(r.ok, true);
 	assert.equal(r.model, NEON, "Anthropic implementation, OpenAI not logged in -> the other independent company (Google)");
-	assert.doesNotMatch(r.line, /독립성 낮음/, "still a different company from the implementation");
+	assert.doesNotMatch(r.line, /low independence/, "still a different company from the implementation");
 	const v = pickReviewModel({ table: TABLE, role: "verifier", implModel: OPUS, reviewerModel: NEON, hard: true, check: noOpenai });
 	// Unit B3 (2026-12-09): a verifier never falls back to the implementation's own model (Opus) or the reviewer's (Neon), so with
 	// OpenAI the only other company and not logged in, nothing is left: a flagged no-candidate failure instead of a lower-independence pick.
 	assert.equal(v.ok, false);
 	assert.equal(v.noCandidate, true);
-	assert.match(v.line, /독립성 낮음/);
+	assert.match(v.line, /low independence/);
 	assert.deepEqual(v.skipped.map((s) => [s.id, s.reason]), [["gpt-6.2-astra", "no-login"], ["gpt-6.2-sol", "no-login"]], "the unusable company's models are named; Opus and Neon are not candidates");
 	// Nothing usable: DeepSeek is still the last resort (quality-first Requirement 4), never Sonnet.
 	const nothing = pickReviewModel({ table: TABLE, role: "reviewer", implModel: OPUS, hard: true, check: () => "no-login" });
 	assert.equal(nothing.ok, true);
 	assert.equal(nothing.model, "commandcode/deepseek/deepseek-v4.1-flash-fast");
-	assert.match(nothing.line, /독립성 낮음: no usable upper model/);
+	assert.match(nothing.line, /low independence: no usable upper model/);
 });
 
 test("P5: unknown or missing implementation model -> Opus first with 구현 모름 (quality-first Requirement 4); unknown reviewer model, bad roles -> reason says why", () => {
@@ -453,18 +453,18 @@ test("P5: unknown or missing implementation model -> Opus first with 구현 모�
 		assert.equal(r.ok, true, String(impl));
 		// Balanced spec R1: the Opus seat is Max Opus, then agy Opus.
 		assert.deepEqual(r.candidates.map((c) => c.model), [OPUS, "agy/claude-opus-5-5-high", ASTRA, "anthropic/claude-fable-5-2"], String(impl));
-		assert.match(r.line, /구현 모델 모름/);
+		assert.match(r.line, /implementation model unknown/);
 	}
 	for (const role of ["backend", "__proto__", "constructor", "nope"]) {
 		assert.equal(pickReviewModel({ table: TABLE, role, implModel: OPUS, hard: true, check: allLogged }).ok, false, role);
 	}
 	const v = pickReviewModel({ table: TABLE, role: "verifier", implModel: OPUS, reviewerModel: "p/none", hard: true, check: allLogged });
 	assert.equal(v.ok, true, "an unknown reviewer model: the verifier still avoids the implementation company");
-	assert.match(v.line, /독립성 낮음/);
+	assert.match(v.line, /low independence/);
 	assert.notEqual(company(v.model), "anthropic");
 	const sameCompany = pickReviewModel({ table: TABLE, role: "verifier", implModel: OPUS, reviewerModel: SONNET, hard: true, check: allLogged });
 	assert.equal(sameCompany.ok, true);
-	assert.match(sameCompany.line, /독립성 낮음/, "reviewer and implementation on the same company: flagged, not hidden");
+	assert.match(sameCompany.line, /low independence/, "reviewer and implementation on the same company: flagged, not hidden");
 });
 
 test("P6: review candidates for a 429 hand over only to a distinct company first, low-independence ones last and flagged", () => {
@@ -478,7 +478,7 @@ test("P6: review candidates for a 429 hand over only to a distinct company first
 	assert.equal(next.ok, false);
 	const lowFirst = nextOnLimit({ candidates: [{ model: ASTRA, company: "openai" }, { model: OPUS, company: "anthropic", low: true }], current: ASTRA, committed: false, resting: never });
 	assert.equal(lowFirst.ok, true);
-	assert.match(lowFirst.line, /독립성 낮음/);
+	assert.match(lowFirst.line, /low independence/);
 });
 
 // ---------------------------------------------------------------- balanced spec 2026-12-06, Requirement 1 review pairs
@@ -500,10 +500,10 @@ test("BM1-5: first reviewer by the real implementation: agy Opus -> Astra, Astra
 	const noNeonOpus = (ref) => (ref === NEON || ref === OPUS ? "limit-rest" : undefined);
 	const a = review(ASTRA, noNeonOpus);
 	assert.equal(a.model, FABLE, "unit B1: with Neon and Max Opus resting, Fable comes before agy Opus");
-	assert.doesNotMatch(a.line, /독립성 낮음/);
+	assert.doesNotMatch(a.line, /low independence/);
 	const anth = review(OPUS, (ref) => (ref === ASTRA ? "limit-rest" : undefined));
 	assert.equal(anth.model, NEON);
-	assert.doesNotMatch(anth.line, /독립성 낮음/);
+	assert.doesNotMatch(anth.line, /low independence/);
 });
 
 test("BM1-8: an Opus implementation on either path removes both Opus paths from the review, even with every independent candidate at its limit", () => {
@@ -515,7 +515,7 @@ test("BM1-8: an Opus implementation on either path removes both Opus paths from 
 		const models = r.candidates.map((c) => c.model);
 		assert.ok(!models.includes(OPUS) && !models.includes(AGY_OPUS), `${impl}: ${models.join(", ")}`);
 		// Known implementation: 독립성 낮음; an account name without the accounts map stays 구현 모델 모름 (12-05 handling).
-		assert.match(r.line, acc || impl.startsWith("agy/") ? /독립성 낮음/ : /구현 모델 모름/, impl);
+		assert.match(r.line, acc || impl.startsWith("agy/") ? /low independence/ : /implementation model unknown/, impl);
 	}
 	assert.deepEqual(review(AGY_OPUS, independentDown).candidates.map((c) => c.model), [FABLE, DEEPSEEK]);
 	// A GPT implementation may try both Opus paths, each once.

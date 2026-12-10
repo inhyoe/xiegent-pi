@@ -341,19 +341,19 @@ test("Y2: verifier is the third company: OpenAI implementation + Opus reviewer -
 test("Y3: no impl_model: the reviewer routes Opus (Max, then agy) -> Astra -> Fable and logs 구현 모델 모름 (quality-first Requirement 4)", async () => {
 	const r = await run({ jobs: [review({})], providers: WITH_OPENAI });
 	assert.deepEqual(models(r), [OPUS]);
-	assert.deepEqual(r.logs, ["role-model reviewer (hard): anthropic/claude-opus-5-5; reviewer anthropic; 구현 모델 모름: implementation model not given; thinking xhigh"]);
+	assert.deepEqual(r.logs, ["role-model reviewer (hard): anthropic/claude-opus-5-5; reviewer anthropic; implementation model unknown: implementation model not given; thinking xhigh"]);
 	const blank = await run({ jobs: [review({ impl_model: "   " })], providers: WITH_OPENAI });
 	assert.deepEqual(models(blank), [OPUS]);
 	const unknown = await run({ jobs: [review({ impl_model: "mystery/model-1" })], providers: NO_OPENAI.filter((p) => p !== "anthropic").concat("openai") });
 	assert.deepEqual(unknown.spawned, [], "unknown implementation model, no Max login: the Opus slot's second path (agy Opus) comes before Astra");
 	assert.deepEqual(unknown.agySpawned.map((s) => s.model), ["claude-opus-5-5-high"]);
-	assert.match(unknown.logs.join("\n"), /구현 모델 모름: implementation model mystery\/model-1 is not in the table/);
+	assert.match(unknown.logs.join("\n"), /implementation model unknown: implementation model mystery\/model-1 is not in the table/);
 });
 
 test("Y4: no OpenAI login: reviewer takes the other independent company; the verifier is flagged 독립성 낮음 with the reason", async () => {
 	const r = await run({ jobs: [review({ impl_model: OPUS })], providers: NO_OPENAI });
 	assert.deepEqual(r.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "Anthropic implementation, no OpenAI: Neon reviews");
-	assert.doesNotMatch(r.logs.join("\n"), /독립성 낮음/);
+	assert.doesNotMatch(r.logs.join("\n"), /low independence/);
 	// Unit B3 (2026-12-09): the verifier is neither the implementation's model (Opus) nor the reviewer's (Neon), so with OpenAI not
 	// logged in nothing is left: the call is refused (NO_REVIEWER) instead of running Opus, the implementation's own company.
 	await assert.rejects(run({ jobs: [review({ impl_model: OPUS, reviewer_model: NEON })], providers: NO_OPENAI }), /^Error: No usable reviewer for implementation model/);

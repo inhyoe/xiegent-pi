@@ -451,7 +451,7 @@ export function nextOnLimit(input: {
 	if (input.committed) {
 		const same = open.find((c) => c.company !== undefined && c.company === currentCompany);
 		if (same) {
-			return { ok: true, model: same.model, company: same.company, low: same.low === true, line: `${w} on ${input.current}: the child already made a commit, so the company stays ${same.company}; switching to ${same.model}${same.low ? " (독립성 낮음)" : ""}` };
+			return { ok: true, model: same.model, company: same.company, low: same.low === true, line: `${w} on ${input.current}: the child already made a commit, so the company stays ${same.company}; switching to ${same.model}${same.low ? " (low independence)" : ""}` };
 		}
 		if (open.length > 0) {
 			return { ok: false, reason: "committed-no-same-company", line: `${w} on ${input.current}: the child already made a commit and no other ${currentCompany ?? "same-company"} candidate is left; the company is not changed after a commit, stopping so a human can decide (wait for the limit to reset or hand over)` };
@@ -460,7 +460,7 @@ export function nextOnLimit(input: {
 	}
 	const next = open[0];
 	if (next) {
-		return { ok: true, model: next.model, company: next.company, low: next.low === true, line: `${w} on ${input.current} before any commit; switching to the next role-table candidate ${next.model}${next.company ? ` (${next.company})` : ""}${next.low ? " (독립성 낮음)" : ""}` };
+		return { ok: true, model: next.model, company: next.company, low: next.low === true, line: `${w} on ${input.current} before any commit; switching to the next role-table candidate ${next.model}${next.company ? ` (${next.company})` : ""}${next.low ? " (low independence)" : ""}` };
 	}
 	const openFb = fbLater.filter(isOpen);
 	const fb = openFb[0];
@@ -476,7 +476,7 @@ export function nextOnLimit(input: {
 			model: fb.model,
 			company: fb.company,
 			low: fb.low === true,
-			line: `${w} on ${input.current} before any commit (no more role-table candidates); switching to configured fallback ${fb.model}${companyInfo}${fb.low ? " (독립성 낮음)" : ""}`,
+			line: `${w} on ${input.current} before any commit (no more role-table candidates); switching to configured fallback ${fb.model}${companyInfo}${fb.low ? " (low independence)" : ""}`,
 		};
 	}
 	return { ok: false, reason: "all-limited", line: `${w} on ${input.current}: every other candidate in the role table is at its limit or already tried; stopping` };
@@ -567,7 +567,7 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 		const company = companyOfId(REVIEWER_LAST);
 		if (ref && company && !candidates.some((c) => c.model === ref)) candidates.push({ model: ref, modelId: REVIEWER_LAST, company, low: true });
 	}
-	const unknown = implModel ? "" : `; 구현 모델 모름: implementation model ${impl ? `${impl} is not in the table` : "not given"}`;
+	const unknown = implModel ? "" : `; implementation model unknown: implementation model ${impl ? `${impl} is not in the table` : "not given"}`;
 	if (candidates.length === 0) {
 		// Nothing passed its check: DeepSeek is still the last resort (Sonnet, Sol and Terra are never reviewers), unless it is the implementation.
 		const m = own(models, REVIEWER_LAST) ? models[REVIEWER_LAST] : undefined;
@@ -579,13 +579,13 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 			model: ref,
 			modelId: REVIEWER_LAST,
 			skipped,
-			line: `role-model reviewer (${stage}): ${ref}; 독립성 낮음: no usable upper model, ${REVIEWER_LAST} as the last resort${unknown}${skipText(skipped)}`,
+			line: `role-model reviewer (${stage}): ${ref}; low independence: no usable upper model, ${REVIEWER_LAST} as the last resort${unknown}${skipText(skipped)}`,
 			candidates: [{ model: ref, modelId: REVIEWER_LAST, company, low: true }],
 		};
 	}
 	const chosen = candidates[0];
 	const pairText = implModel ? `implementation ${implModel.company} -> reviewer ${chosen.company}` : `reviewer ${chosen.company}`;
-	const low = chosen.low ? `; 독립성 낮음: no usable upper model of another company than ${implModel?.company}` : "";
+	const low = chosen.low ? `; low independence: no usable upper model of another company than ${implModel?.company}` : "";
 	return { ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model reviewer (${stage}): ${chosen.model}; ${pairText}${low}${unknown}${skipText(skipped)}`, candidates };
 }
 
@@ -632,7 +632,7 @@ export function pickReviewModel(input: {
 			: route;
 	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order));
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
-	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (독립성 낮음)`, skipped);
+	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (low independence)`, skipped);
 
 	// A verifier is neither the implementation's model nor the reviewer's, on any path or account (the maker's model, canonicalOf).
 	const excluded = new Set<string>();
@@ -692,12 +692,12 @@ export function pickReviewModel(input: {
 		for (const c of usable(company)) lowCands.push({ model: c.ref, modelId: c.id, company, low: true });
 	}
 	const candidates = [...independentCands, ...lowCands];
-	if (candidates.length === 0) return { ...fail(role, stage, "no usable candidate in any company (독립성 낮음, nothing to pick)", skipped), noCandidate: true };
+	if (candidates.length === 0) return { ...fail(role, stage, "no usable candidate in any company (low independence, nothing to pick)", skipped), noCandidate: true };
 	const chosen = candidates[0];
 	const pairText = `implementation ${implCompany} -> ${role} ${chosen.company}`;
 	if (!chosen.low && lowReasons.length === 0) {
 		return withEffort({ ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}${skipText(skipped)}`, candidates });
 	}
 	const why = chosen.low ? [`no usable model of ${independent.join(" or ") || "another company"}`, ...lowReasons] : lowReasons;
-	return withEffort({ ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}; 독립성 낮음: ${why.join("; ")}${skipText(skipped)}`, candidates });
+	return withEffort({ ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model ${role} (${stage}): ${chosen.model}; ${pairText}; low independence: ${why.join("; ")}${skipText(skipped)}`, candidates });
 }

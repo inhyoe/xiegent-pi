@@ -106,7 +106,7 @@ for (const units of [AGY_SPEC_LIMIT + 1, AGY_PASTE_LIMIT - ORCA_PREAMBLE_RESERVE
 		assert.ok(utf16Length(short) + ORCA_PREAMBLE_RESERVE <= AGY_PASTE_LIMIT);
 		assert.ok(short.startsWith("[xiegent-orca-worker] T3 시험 지시서\n"), "line 1 keeps the marker");
 		assert.ok(short.includes(fwd(full)), "short spec names the full file");
-		assert.match(short, /먼저 끝까지 읽고/);
+		assert.match(short, /Read & follow this file in full first/);
 		assert.match(short, /PDF를 5줄로 요약한다/, "goal lines are kept");
 		assert.match(short, /하위 위임 금지/);
 		// Running the same start again (the short spec now) passes.
@@ -161,11 +161,11 @@ test("a long inline --spec for antigravity is blocked, and the reason gives the 
 	assert.equal(v.action, "block");
 	assert.match(v.reason, /^\[xiegent-agy-spec\]/);
 	assert.match(v.reason, new RegExp(`${AGY_SPEC_LIMIT + 1} UTF-16`));
-	assert.match(v.reason, /한도 800/);
+	assert.match(v.reason, /limit 800/);
 	assert.match(v.reason, /4000/);
 	assert.match(v.reason, /--spec-file/);
-	assert.match(v.reason, /절대 경로/);
-	assert.match(v.reason, /먼저 그 파일을 끝까지 읽어라/);
+	assert.match(v.reason, /absolute path/);
+	assert.match(v.reason, /read that file in full first/);
 });
 
 test("an inline --spec at the limit passes; one unit over is blocked", () => {
@@ -223,8 +223,8 @@ test("an antigravity path that cannot be read with certainty is blocked, not pas
 	]) {
 		const v = checkAgyWorkerStart(cmd, opts(dir));
 		assert.equal(v.action, "block", cmd);
-		assert.match(v.reason, /한도 800/);
-		assert.match(v.reason, /절대 경로/);
+		assert.match(v.reason, /limit 800/);
+		assert.match(v.reason, /absolute path/);
 	}
 	// --task names an existing task: no spec text in this command.
 	assert.deepEqual(checkAgyWorkerStart(`orca orchestration worker-start --agent antigravity --task task_123`, opts(dir)), { action: "pass" });
@@ -281,7 +281,7 @@ test("a failed write blocks with the limit and the method instead of starting a 
 	});
 	assert.equal(v.action, "block");
 	assert.match(v.reason, /EACCES/);
-	assert.match(v.reason, /한도 800/);
+	assert.match(v.reason, /limit 800/);
 	assert.match(v.reason, /--spec-file/);
 });
 
@@ -328,7 +328,7 @@ test("the lead's bash and bg_run calls are checked; a block comes back as a tool
 
 	const blocked = await handler({ toolName: "bash", input: { command: `orca orchestration worker-start --agent antigravity --spec "${"x".repeat(900)}"` } }, ctx);
 	assert.equal(blocked.block, true);
-	assert.match(blocked.reason, /한도 800/);
+	assert.match(blocked.reason, /limit 800/);
 
 	assert.equal(await handler({ toolName: "read", input: { path: p } }, ctx), undefined);
 });
@@ -443,8 +443,8 @@ test("[H3] a relative --spec-file after cd/pushd in the same call is blocked, an
 	]) {
 		const v = checkAgyWorkerStart(cmd, opts(repoDir));
 		assert.equal(v.action, "block", cmd);
-		assert.match(v.reason, /절대 경로로 다시/);
-		assert.match(v.reason, /한도 800/);
+		assert.match(v.reason, /Pass an absolute path/);
+		assert.match(v.reason, /limit 800/);
 	}
 	assert.ok(fs.readFileSync(unrelated).equals(unrelatedBytes));
 	assert.ok(fs.readFileSync(realSpec).equals(realBytes));
@@ -473,8 +473,8 @@ test("[H4] only a temp-folder file or a file with the spec marker is rewritten; 
 		const before = fs.readFileSync(t);
 		const v = checkAgyWorkerStart(`orca orchestration worker-start --agent antigravity --spec-file "${fwd(t)}"`, o());
 		assert.equal(v.action, "block", t);
-		assert.match(v.reason, /임시 폴더 밖/);
-		assert.match(v.reason, /OS 임시 폴더\(temp\)/, "the method says to put the full spec in temp");
+		assert.match(v.reason, /outside the OS temp folder/);
+		assert.match(v.reason, /OS temp folder \(temp\)/, "the method says to put the full spec in temp");
 		assert.ok(fs.readFileSync(t).equals(before), t);
 		assert.deepEqual(fs.readdirSync(path.dirname(t)), [path.basename(t)], t);
 	}
@@ -501,7 +501,7 @@ test("[H4] only a temp-folder file or a file with the spec marker is rewritten; 
 	fs.symlinkSync(realDir, link, "junction");
 	const vj = checkAgyWorkerStart(`orca orchestration worker-start --agent antigravity --spec-file "${fwd(path.join(link, "secret-config.md"))}"`, o());
 	assert.equal(vj.action, "block");
-	assert.match(vj.reason, /링크나 정션/);
+	assert.match(vj.reason, /symlink or junction/);
 	assert.ok(fs.readFileSync(target).equals(targetBytes));
 	assert.deepEqual(fs.readdirSync(realDir), ["secret-config.md"]);
 });
@@ -564,7 +564,7 @@ for (const units of [AGY_SPEC_LIMIT + 1, 4096, 9000]) {
 		assert.ok(ORCA_PREAMBLE_MEASURED.largest + utf16Length(short) < AGY_PASTE_HARD_LIMIT);
 		assert.ok(short.startsWith(`${SPEC_MARKER} 긴 목표 줄이 있는 지시서\n`), "line 1 keeps the marker and title");
 		assert.ok(short.includes(fwd(path.join(dir, "spec.full.md"))), "the full file's absolute path");
-		assert.match(short, /먼저 끝까지 읽고/);
+		assert.match(short, /Read & follow this file in full first/);
 		assert.match(short, /- 목표 0: 가/, "the first goal line is kept, cut if needed");
 		assert.ok(short.includes(AGY_OVERWRITE_KO), "the limit is worded as in the block reason and three-tier");
 		assert.deepEqual(checkAgyWorkerStart(start("antigravity", p), opts(dir)), { action: "pass" });
@@ -579,7 +579,7 @@ test("[#110] shortSpec keeps its fixed parts within 300: a long title is cut, a 
 	assert.ok(utf16Length(s) <= SHORT_SPEC_LIMIT, `${utf16Length(s)}`);
 	assert.ok(s.startsWith(SPEC_MARKER), "the marker survives the cut");
 	assert.ok(s.includes(longPath));
-	assert.match(s, /먼저 끝까지 읽고/);
+	assert.match(s, /Read & follow this file in full first/);
 	// An emoji title cut at any length never leaves half a surrogate pair.
 	for (let pad = 0; pad < 4; pad++) {
 		const e = shortSpec(`${SPEC_MARKER} ${"a".repeat(pad)}${"😀".repeat(200)}\nbody`, "C:/f.md");
@@ -603,7 +603,7 @@ test("[#110] a path too long for a 300-unit short spec falls back to the 800 pas
 	assert.ok(utf16Length(short) > SHORT_SPEC_LIMIT && utf16Length(short) <= AGY_SPEC_LIMIT, `${utf16Length(short)}`);
 	assert.ok(ORCA_PREAMBLE_MEASURED.largest + utf16Length(short) < AGY_PASTE_HARD_LIMIT);
 	assert.ok(short.includes(fwd(path.join(deep, "spec.full.md"))));
-	assert.match(short, /먼저 끝까지 읽고/);
+	assert.match(short, /Read & follow this file in full first/);
 });
 
 test("[#110] the limit is worded one way: agy's 4,096 in the short spec, the block reason and three-tier", () => {
@@ -611,7 +611,7 @@ test("[#110] the limit is worded one way: agy's 4,096 in the short spec, the blo
 	const v = checkAgyWorkerStart(`orca orchestration worker-start --agent antigravity --spec "${"가".repeat(AGY_SPEC_LIMIT + 1)}"`, opts(dir));
 	assert.equal(v.action, "block");
 	assert.ok(v.reason.includes(AGY_OVERWRITE_KO));
-	assert.match(v.reason, /800 = 머리말 포함 붙여넣기 목표 4000 - Orca 머리말 몫 3200/);
+	assert.match(v.reason, /800 = paste target with preamble 4000 - Orca preamble reserve 3200/);
 	assert.doesNotMatch(v.reason, /약 4,096|~4,096/);
 	const rule = fs.readFileSync(new URL("../config/three-tier.md", import.meta.url), "utf8");
 	assert.match(rule, /agy 1\.5\.20 overwrites the front of a paste over 4,096 UTF-16 units/);
@@ -698,7 +698,7 @@ test("[#106] a spec a heredoc writes earlier in the same call, or a heredoc fed 
 		assert.equal(v.action, "block", cmd.slice(0, 80));
 		assert.match(v.reason, /1200 UTF-16/);
 		assert.match(v.reason, /heredoc/);
-		assert.match(v.reason, /한도 800/);
+		assert.match(v.reason, /limit 800/);
 	}
 	// A body whose length is not known here (unquoted delimiter with $VAR), an append, and a pipe stay blocked.
 	for (const cmd of [
@@ -750,7 +750,7 @@ test("[#115] ( ) < > end a word outside quotes: a subshell start is judged, a cd
 	const here = fs.readFileSync(long);
 	const v = checkAgyWorkerStart(`(cd sub && orca orchestration worker-start --agent antigravity --spec-file spec.md --json)`, opts(dir));
 	assert.equal(v.action, "block");
-	assert.match(v.reason, /절대 경로로 다시/);
+	assert.match(v.reason, /Pass an absolute path/);
 	assert.ok(fs.readFileSync(long).equals(here), "the original folder's spec.md is untouched");
 	assert.deepEqual(fs.readdirSync(dir).sort(), ["short.md", "spec.md", "sub"]);
 });
@@ -888,7 +888,7 @@ test("[#159-2] a folder change that ends with its command (env -C) or its subshe
 	]) {
 		const v = checkAgyWorkerStart(cmd, opts(dir));
 		assert.equal(v.action, "block", cmd);
-		assert.match(v.reason, /절대 경로로 다시/, cmd);
+		assert.match(v.reason, /Pass an absolute path/, cmd);
 	}
 });
 
@@ -1073,7 +1073,7 @@ test("[#123-1] a later start whose short spec cannot fit blocks the whole call b
 		}),
 	);
 	assert.equal(v.action, "block");
-	assert.match(v.reason, /경로가 너무 길다/);
+	assert.match(v.reason, /path too long/);
 	assert.deepEqual(writes, [], "nothing is written when a later start must be blocked");
 	assert.deepEqual(renames, []);
 	assert.ok(fs.readFileSync(first).equals(before), "the first spec is untouched");
@@ -1118,7 +1118,7 @@ test("[#123-1] a later start whose real full-copy name comes out longer (EEXIST 
 		}),
 	);
 	assert.equal(v.action, "block");
-	assert.match(v.reason, /경로가 너무 길다/);
+	assert.match(v.reason, /path too long/);
 	assert.deepEqual(renames, [], "no spec is replaced");
 	assert.ok(fs.readFileSync(first).equals(before), "the first spec is untouched");
 	assert.deepEqual(fs.readdirSync(root), ["first.md"], "the first start's .full copy and temp file are gone");

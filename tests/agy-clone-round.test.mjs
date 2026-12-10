@@ -55,7 +55,7 @@ test("snapshot failure releases the clone before the read-only fallback", async 
 		if (path.relative(c.target.top, cwd) && args.includes("HEAD^{commit}")) throw new Error("snapshot unavailable");
 		return runControlledGit(cwd, args);
 	} });
-	assert.match(result, /^snapshot unavailable\n격리 사본 정리: /);
+	assert.match(result, /^snapshot unavailable\nClone cleanup: /);
 });
 
 for (const status of ["error", "cancelled"]) test(`a turn ending in ${status} keeps its failure, adopts nothing and unlocks`, async () => {
@@ -67,7 +67,7 @@ for (const status of ["error", "cancelled"]) test(`a turn ending in ${status} ke
 	});
 	assert.equal(state.status, status);
 	assert.equal(state.error, status);
-	assert.match(state.output, /^turn\n\nagy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n격리 사본 정리: /);
+	assert.match(state.output, /^turn\n\nagy adopted 0 changes: write turn did not succeed\nClone cleanup: /);
 	assert.equal(fs.existsSync(path.join(c.target.top, "new.txt")), false);
 	await released(c);
 });
@@ -79,7 +79,7 @@ test("an allowed review edit is reported, applied to the worktree and unlocked",
 		Object.assign(turn, { status: "completed", output: "PASS" });
 	});
 	assert.equal(state.status, "completed");
-	assert.match(state.output, /^PASS\n\nagy 리뷰 수정 반영: 리뷰 worktree에 커밋 없이 1개 파일을 반영했다\./);
+	assert.match(state.output, /^PASS\n\nagy review fix applied: applied 1 file to review worktree without committing\./);
 	assert.equal(fs.readFileSync(path.join(c.target.top, "allowed.txt"), "utf8"), "accepted");
 	await released(c);
 });
@@ -91,7 +91,7 @@ test("out-of-scope review changes are discarded and unlock the clone", async () 
 		Object.assign(turn, { status: "completed", output: "PASS" });
 	});
 	assert.equal(state.reviewFixDiscarded, true);
-	assert.match(state.output, /agy 리뷰 수정 반영 0건:[^\n]*\n관련 경로: .*\.gitmodules/);
+	assert.match(state.output, /agy review fix applied 0 changes:[^\n]*\nRelated paths: .*\.gitmodules/);
 	assert.equal(fs.existsSync(path.join(c.target.top, ".gitmodules")), false);
 	await released(c);
 });
@@ -113,6 +113,6 @@ test("a throwing review acceptance adapter is reported under lock and then unloc
 		},
 	});
 	assert.equal(state.reviewFixDiscarded, true);
-	assert.match(state.output, /agy 리뷰 수정 반영 0건: apply unavailable\n격리 사본 정리: /);
+	assert.match(state.output, /agy review fix applied 0 changes: apply unavailable\nClone cleanup: /);
 	await released(c);
 });

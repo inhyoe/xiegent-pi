@@ -77,8 +77,8 @@ test("2-1: a write child edits a fresh clone and its change lands only in refs/x
 	assert.deepEqual(git(source, "diff", "--name-only", head, oid).split("\n"), ["a.txt"]);
 	assert.equal(git(source, "rev-parse", "HEAD"), head, "the live branch did not move");
 	assert.equal(fs.readFileSync(path.join(source, "a.txt"), "utf8"), "parent uncommitted\n");
-	assert.match(state.output, /^edited a\.txt\n\nagy 변경 인수: refs\/xiegent\/agy\/t1-a1 = [0-9a-f]{40}\n/);
-	assert.match(state.output, /격리 사본 정리: rm -rf -- '/);
+	assert.match(state.output, /^edited a\.txt\n\nagy adopted changes: refs\/xiegent\/agy\/t1-a1 = [0-9a-f]{40}\n/);
+	assert.match(state.output, /Clone cleanup: rm -rf -- '/);
 	assert.deepEqual(lockFiles(root), [], "the lock is released after adoption");
 	assert.ok(fs.existsSync(log.cwd), "the clone is kept for the cleanup command");
 });
@@ -90,13 +90,13 @@ test("2-2: a successful turn that also edits a file outside `files` adopts nothi
 	const state = await run({}, {}, { observe: (s) => updates.push(s.status) });
 	assert.ok(!updates.includes("completed"));
 	assert.doesNotMatch(state.output + JSON.stringify(state.items), /child claims success/);
-	assert.match(state.output, /agy 변경 인수 0건:[\s\S]+격리 사본 정리:/);
+	assert.match(state.output, /agy adopted 0 changes:[\s\S]+Clone cleanup:/);
 	assert.equal(git(source, "rev-parse", "HEAD"), head);
 	assert.equal(fs.readFileSync(path.join(source, "a.txt"), "utf8"), "parent uncommitted\n");
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 쓰기 인수 실패: check failed: changes outside files/);
+	assert.match(state.error, /^agy write adoption failed: check failed: changes outside files/);
 	assert.equal(state.limit, undefined);
-	assert.ok(state.items.some((i) => i.type === "text" && /agy 변경 인수 0건/.test(i.text) && /"b\.txt"/.test(i.text)));
+	assert.ok(state.items.some((i) => i.type === "text" && /agy adopted 0 changes/.test(i.text) && /"b\.txt"/.test(i.text)));
 	assert.equal(refOf(source, taskId), undefined);
 	assert.deepEqual(lockFiles(root), []);
 });
@@ -116,7 +116,7 @@ test("2-4: parent secrets stay out of the child env, and a second call on the he
 	assert.equal(lockFiles(root).length, 1, "the lock is held while the child runs");
 	const second = await run();
 	assert.equal(second.status, "error");
-	assert.match(second.error, /사용 중/);
+	assert.match(second.error, /in use/);
 	assert.equal(fake.readLog().length, 1, "no second spawn");
 	const state = await first;
 	assert.equal(state.status, "completed", state.error);
@@ -132,9 +132,9 @@ test("a failed write turn keeps its own error and limit and adopts nothing", asy
 	fake.setPlan({ status: "ERROR", stderr: "429 Too Many Requests" });
 	const state = await run();
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 쓰기 거절: agy result ERROR/);
+	assert.match(state.error, /^agy write rejected: agy result ERROR/);
 	assert.equal(state.limit, "quota");
-	assert.ok(state.items.some((i) => i.type === "text" && /^agy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n격리 사본 정리: /.test(i.text)));
+	assert.ok(state.items.some((i) => i.type === "text" && /^agy adopted 0 changes: write turn did not succeed\nClone cleanup: /.test(i.text)));
 	assert.equal(refOf(source, taskId), undefined);
 	assert.deepEqual(lockFiles(root), []);
 });
@@ -144,7 +144,7 @@ test("a bad task id or empty files never makes a clone or spawns agy", async () 
 	for (const over of [{ taskId: "../x" }, { taskId: "a.lock" }, { files: [] }, { files: [""] }, { files: ["a.txt", "../other"] }]) {
 		const state = await run(over);
 		assert.equal(state.status, "error");
-		assert.match(state.error, /^agy 쓰기 준비 실패: /);
+		assert.match(state.error, /^agy write setup failed: /);
 	}
 	assert.deepEqual(fake.readLog(), []);
 	assert.equal(fs.existsSync(root), false);
@@ -184,8 +184,8 @@ for (const [name, file, arrange] of [
 		};
 		const state = await run({}, {}, { runAgy });
 		assert.equal(childStatus, "completed");
-		assert.match(state.error, /^agy 쓰기 인수 실패: check failed:/);
-		assert.match(state.output, /agy 변경 인수 0건:/);
+		assert.match(state.error, /^agy write adoption failed: check failed:/);
+		assert.match(state.output, /agy adopted 0 changes:/);
 		assert.equal(refOf(source, taskId), undefined);
 		assert.equal(git(source, "rev-parse", "HEAD"), head);
 		assert.equal(fs.readFileSync(path.join(source, "a.txt"), "utf8"), "parent uncommitted\n");
@@ -227,7 +227,7 @@ for (const phase of ["snapshot", "nonzero", "timeout", "fetch", "exception"]) {
 		const state = await run({ runGit }, {}, { runAgy });
 		assert.equal(atFailure, 1);
 		assert.equal(state.status, "error");
-		assert.match(state.output, /격리 사본 정리:/);
+		assert.match(state.output, /Clone cleanup:/);
 		assert.equal(fake.readLog().length, ["snapshot", "exception"].includes(phase) ? 0 : 1);
 		assert.equal(refOf(source, taskId), undefined);
 		assert.equal(git(source, "rev-parse", "HEAD"), head);

@@ -57,7 +57,7 @@ export function resolveNoteScope(scope: unknown): Scope | undefined {
 }
 
 const STALE_REPLACE_WARNING =
-	"[retro-gate] 이번 지적 전에 있던 회고 노트는 replace로 인정되지 않는다. 이번 지적의 회고를 notes/retro-*.md에 add로 새로 저장하라 (문제 / 왜 놓쳤나 / 다음엔 / 원인 위치 / 처방·반증).";
+	"[retro-gate] Replacing a retro note that existed before this criticism does not count. Save a new retro for this criticism with action add to notes/retro-*.md (problem / why / next / owner / prescription & falsification).";
 
 function resolveCwd(ctx: unknown): string {
 	const cwdValue = (ctx as { cwd?: unknown } | null)?.cwd;
@@ -435,7 +435,7 @@ export default function xiegentRetro(pi: ExtensionAPI): void {
 			if (!check.released && check.retro && check.missing.length > 0) {
 				return withNote(
 					event,
-					`[retro-gate] 회고로 인정되지 않았다. 본문에 빠진 항목(${check.missing.join("·")})을 채워 notes/retro-*.md에 다시 저장하라 (문제 / 왜 놓쳤나 / 다음엔 / 원인 위치 / 처방·반증).`,
+					`[retro-gate] Not accepted as a retro. Fill in the missing items (${check.missing.join("·")}) in the body and save again to notes/retro-*.md (problem / why / next / owner / prescription & falsification).`,
 				);
 			}
 			return undefined;

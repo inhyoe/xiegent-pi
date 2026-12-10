@@ -80,7 +80,7 @@ test("each notice gives the exact UTC time or reason without provider error deta
 		[decide(undefined, 2), "12-08 17:19Z에 풀립니다. 같은 계정 연속 2회를 다 써서" + end],
 		[decide(undefined, 0, 20), "12-08 17:19Z에 풀립니다. 누적 20회를 다 써서" + end],
 	]) assert.equal(lead.noticeLine(decision, parse()), prefix + body);
-	assert.equal(lead.RESUME_BODY, "직전 요청이 공급자 한도(429)로 멈췄습니다. 이미 끝낸 일은 다시 하지 말고 중단된 지점부터 이어서 진행하세요.");
+	assert.equal(lead.RESUME_BODY, "The previous request stopped due to a provider rate limit (429). Do not repeat already completed work; continue from where it stopped.");
 	assert.equal(lead.RESUME_MESSAGE, `<xiegent-lead429>${lead.RESUME_BODY}</xiegent-lead429>`);
 });
 

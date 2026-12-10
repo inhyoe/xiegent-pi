@@ -205,7 +205,7 @@ test("T10: raw add enforces 32 KB limit, no duplicate, no replace/remove, secret
 	// Over 32 KB (40 KB)
 	await assert.rejects(
 		callTool({ action: "add", scope: "project", target: "raw/big.md", text: "출처: https://example.com\n" + "x".repeat(40 * 1024) }),
-		/32 KB 초과: big-1\.md, big-2\.md로 나눠 넣으세요/,
+		/exceeds 32 KB: split into big-1\.md, big-2\.md/,
 	);
 
 	// Secret-shaped content rejected

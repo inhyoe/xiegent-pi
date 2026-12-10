@@ -105,7 +105,7 @@ test("R1.5: control chars are stripped, heading lines are defused, 1501 code poi
 
 	await appendWorklog(home, cwd, "😀".repeat(1501), new Date(2026, 10, 24, 11, 0));
 	const cut = readMonth("2026-11");
-	assert.ok(cut.endsWith("…(잘림)\n"));
+	assert.ok(cut.endsWith("…(truncated)\n"));
 	assert.equal([...cut].filter((c) => c === "😀").length, 1500);
 });
 
@@ -115,12 +115,12 @@ test("R1-g: worklog text does not appear in memory search", async () => {
 	assert.deepEqual(searchNotes(home, "평범한단어xyz123", cwd), []);
 });
 
-test("R1 tool: add/read/replace through the memory tool; missing month reads (기록 없음)", async () => {
+test("R1 tool: add/read/replace through the memory tool; missing month reads (no entries)", async () => {
 	const { home, cwd, readMonth } = setup();
 	const { call } = memoryTool(home, cwd);
 	const now = new Date();
 	const month = monthOf(now);
-	assert.equal(textOf(await call({ action: "read", scope: "project", target: "worklog/1999-01.md" })), "(기록 없음)");
+	assert.equal(textOf(await call({ action: "read", scope: "project", target: "worklog/1999-01.md" })), "(no entries)");
 	const saved = await call({ action: "add", scope: "project", target: "worklog", text: "- 요청: 도구로 기록" });
 	assert.match(textOf(saved), /Saved to project worklog \(commit /);
 	const read = textOf(await call({ action: "read", scope: "project", target: `worklog/${month}.md` }));

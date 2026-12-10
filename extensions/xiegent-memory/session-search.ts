@@ -386,7 +386,7 @@ async function listSessionsByDate(opts: SearchOptions, range: DateRange): Promis
 		lines.push("no sessions in range");
 		return lines.join("\n");
 	}
-	for (const e of entries.slice(0, limit)) lines.push(`- ${localDateTimeStr(e.started)} · ${path.basename(e.file)} · ${e.first ?? "(찾지 못함)"}`);
+	for (const e of entries.slice(0, limit)) lines.push(`- ${localDateTimeStr(e.started)} · ${path.basename(e.file)} · ${e.first ?? "(not found)"}`);
 	return lines.join("\n");
 }
 

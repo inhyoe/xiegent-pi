@@ -242,7 +242,7 @@ test("read-only git commands cannot write files through output options, quoted o
 	]) {
 		const r = await g.call("bash", { command: cmd });
 		assert.equal(r.res?.block, true, cmd);
-		assert.match(r.res.reason, /파일을 쓰는 옵션/, cmd);
+		assert.match(r.res.reason, /file-writing options/, cmd);
 	}
 	for (const cmd of [
 		"git log --oneline",
@@ -271,7 +271,7 @@ test("output options of config-allowlisted git archive and format-patch are bloc
 	]) {
 		const r = await g.call("bash", { command: cmd });
 		assert.equal(r.res?.block, true, cmd);
-		assert.match(r.res.reason, /파일을 쓰는 옵션/, cmd);
+		assert.match(r.res.reason, /file-writing options/, cmd);
 	}
 	assert.equal((await g.call("bash", { command: "git archive HEAD" })).res, undefined);
 	assert.equal((await g.call("bash", { command: "git format-patch --stdout -1" })).res, undefined);
@@ -381,7 +381,7 @@ test("reviewer Flutter/Dart write options are blocked, quoted or not", async () 
 	]) {
 		const r = await g.call("bash", { command: cmd });
 		assert.equal(r.res?.block, true, cmd);
-		assert.match(r.res.reason, /파일을 쓰는 옵션/, cmd);
+		assert.match(r.res.reason, /file-writing options/, cmd);
 	}
 });
 
@@ -396,7 +396,7 @@ test("reviewer merge/branch coverage options are blocked with a role-neutral rea
 	for (const cmd of ["flutter test --merge-coverage", "flutter test --branch-coverage"]) {
 		const r = await g.call("bash", { command: cmd });
 		assert.equal(r.res?.block, true, cmd);
-		assert.match(r.res.reason, /파일을 쓰는 옵션/, cmd);
+		assert.match(r.res.reason, /file-writing options/, cmd);
 		assert.doesNotMatch(r.res.reason, /reviewer/, cmd);
 	}
 });
@@ -1844,7 +1844,7 @@ test("flutter-dart-forms F6: a command with a write option keeps the write-optio
 		"flutter analyze ../lib --write=x",
 	]);
 	for (const reason of reasons) {
-		assert.match(reason, /파일을 쓰는 옵션/);
+		assert.match(reason, /file-writing options/);
 		assert.doesNotMatch(reason, /is limited for this agent/);
 	}
 });
@@ -1861,7 +1861,7 @@ test("flutter-dart-forms F8: a broader or longer configured entry keeps what it 
 	// The write-option check does not depend on the entry a command passed on.
 	const golden = (await broad.call("bash", { command: "flutter test --update-goldens" })).res;
 	assert.equal(golden?.block, true);
-	assert.match(golden.reason, /파일을 쓰는 옵션/);
+	assert.match(golden.reason, /file-writing options/);
 	const longer = setup({ PI_TASK_BASH_ALLOW: "flutter test,flutter test --platform" });
 	assert.equal((await longer.call("bash", { command: "flutter test --platform chrome" })).res, undefined);
 	// This one passed on `flutter test` alone, so it is checked.
