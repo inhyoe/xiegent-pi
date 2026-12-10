@@ -23,6 +23,7 @@ import { childSpawnArgs, createChildState, runChild } from "../extensions/xiegen
 import { CODEGRAPH_TOOL_GLOB } from "../extensions/xiegent-task/codegraph-mcp.ts";
 import { TASK_DEPTH_ENV } from "../extensions/shared/task-env.ts";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -538,4 +539,219 @@ test("R3.3: explore, debugger, planner, and reviewer prompts keep frontmatter to
 			`${file} must name the real csearch tool (children never called the short name)`,
 		);
 	}
+});
+
+// ---- index idle timeout / max cap (fake spawn + fake clock, no real waiting) ----
+
+const IDLE_MS = 120_000;
+const MAX_MS = 1_800_000;
+const onlineHealthForIdle = async () => ({ ok: true, idleSeconds: 1, idleStopMin: 45, remainingMin: 44, atMs: Date.now() });
+
+function createFakeClock() {
+	let now = 0;
+	let nextId = 1;
+	const timers = [];
+	return {
+		timers,
+		setTimer: (fn, ms) => {
+			const timer = { id: nextId++, fn, at: now + ms, ms, cleared: false, fired: false };
+			timers.push(timer);
+			return timer;
+		},
+		clearTimer: (timer) => {
+			timer.cleared = true;
+		},
+		advance(ms) {
+			const target = now + ms;
+			for (;;) {
+				const due = timers.filter((t) => !t.cleared && !t.fired && t.at <= target).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+				if (!due) break;
+				now = Math.max(now, due.at);
+				due.fired = true;
+				due.fn();
+			}
+			now = target;
+		},
+		pending: () => timers.filter((t) => !t.cleared && !t.fired),
+	};
+}
+
+/** Fake child: kill() closes it (code null) unless `closeOnKill` is false. */
+function createFakeIndexChild({ closeOnKill = true } = {}) {
+	const child = new EventEmitter();
+	child.stderr = new EventEmitter();
+	child.pid = 4242;
+	child.exitCode = null;
+	child.killCalls = 0;
+	child.unref = () => {};
+	child.kill = () => {
+		child.killCalls++;
+		if (closeOnKill) child.emit("close", null);
+		return true;
+	};
+	return child;
+}
+
+async function startFakeIndex(childOpts, extraOpts = {}) {
+	const base = mkTempDir();
+	const repo = path.join(base, "repo");
+	initGitRepo(repo);
+	const clock = createFakeClock();
+	const child = createFakeIndexChild(childOpts);
+	let spawned = false;
+	const logs = [];
+	const promise = maybeIndexCsearchWorkspace({
+		cwd: repo,
+		uvCommand: process.execPath,
+		uvArgsPrefix: [],
+		csearchScript: path.join(base, "csearch.py"),
+		checkHealthFn: onlineHealthForIdle,
+		baseEnv: makeCleanBaseEnv(),
+		log: (line) => logs.push(line),
+		spawnFn: () => {
+			spawned = true;
+			return child;
+		},
+		setTimer: clock.setTimer,
+		clearTimer: clock.clearTimer,
+		...extraOpts,
+	});
+	await until(() => spawned, 5000, "fake index child spawned");
+	return { child, clock, logs, promise };
+}
+
+test("index: steady stderr progress for 130s then exit 0 is ok with no warning (idle timer re-armed, not killed at 120s)", async () => {
+	const { child, clock, logs, promise } = await startFakeIndex();
+	for (let t = 2; t <= 130; t += 2) {
+		clock.advance(2000);
+		child.stderr.emit("data", Buffer.from(`[색인] 파일 ${t}/645 · ${t}초 경과\n`));
+	}
+	assert.equal(child.killCalls, 0);
+	child.emit("close", 0);
+	const outcome = await promise;
+	assert.equal(outcome.kind, "started");
+	assert.deepEqual(outcome.result, { ok: true, exitCode: 0 });
+	assert.equal(logs.length, 0);
+});
+
+test("index: child that never writes stderr is killed by the idle limit, detail says no output", async () => {
+	const { child, clock, logs, promise } = await startFakeIndex();
+	clock.advance(IDLE_MS - 1);
+	assert.equal(child.killCalls, 0, "not killed before the idle limit");
+	clock.advance(1);
+	assert.equal(child.killCalls, 1);
+	const outcome = await promise;
+	assert.equal(outcome.result.ok, false);
+	assert.equal(outcome.result.reason, "timeout");
+	assert.equal(outcome.result.detail, "진행 출력 없이 120초 지남 · 마지막 출력: 없음");
+	assert.equal(logs.length, 1);
+	assert.ok(logs[0].endsWith("(timeout): 진행 출력 없이 120초 지남 · 마지막 출력: 없음"), logs[0]);
+});
+
+test("index: child that wrote a few lines then stalled reports the last lines (multi-line chunk, mid-line split, CRLF)", async () => {
+	const { child, clock, promise } = await startFakeIndex();
+	child.stderr.emit("data", "[색인] 1/9 파일\r\n[색인] 2/9 파일\r\n");
+	child.stderr.emit("data", Buffer.from("[색인] 임베딩 25"));
+	child.stderr.emit("data", Buffer.from("6/900 청크 · 40초 경과\r\n\r\n"));
+	clock.advance(IDLE_MS);
+	const outcome = await promise;
+	assert.equal(outcome.result.reason, "timeout");
+	assert.equal(
+		outcome.result.detail,
+		"진행 출력 없이 120초 지남 · 마지막 출력: [색인] 1/9 파일 / [색인] 2/9 파일 / [색인] 임베딩 256/900 청크 · 40초 경과",
+	);
+	assert.ok(!outcome.result.detail.includes("\r"));
+});
+
+test("index: last output keeps only the final 3 lines and at most 300 chars", async () => {
+	const { child, clock, promise } = await startFakeIndex();
+	child.stderr.emit("data", "a1\na2\na3\na4\n");
+	child.stderr.emit("data", `${"x".repeat(500)}END\n`);
+	clock.advance(IDLE_MS);
+	const { detail } = (await promise).result;
+	const last = detail.split("마지막 출력: ")[1];
+	assert.equal(last.length, 300);
+	assert.ok(last.endsWith("a4 / " + "x".repeat(500) + "END") || last.endsWith("x".repeat(290) + "END"));
+	assert.ok(!last.includes("a1") && !last.includes("a2"));
+});
+
+test("index: secrets in the stderr tail are masked before the warning is built", async () => {
+	const secret = ["ghp", "_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"].join("");
+	const { child, clock, logs, promise } = await startFakeIndex();
+	child.stderr.emit("data", `[색인] 인증 실패 ${secret}\n`);
+	clock.advance(IDLE_MS);
+	const { detail } = (await promise).result;
+	assert.ok(detail.includes("인증 실패"), "surrounding text kept");
+	assert.ok(!detail.includes(secret) && !logs[0].includes(secret));
+});
+
+test("index: output that keeps coming is still killed by the overall cap, detail names the cap", async () => {
+	const { child, clock, promise } = await startFakeIndex();
+	let t = 0;
+	while (child.killCalls === 0 && t < MAX_MS + 10_000) {
+		clock.advance(2000);
+		t += 2000;
+		if (child.killCalls === 0) child.stderr.emit("data", `[색인] ${t / 1000}초 경과\n`);
+	}
+	assert.equal(t, MAX_MS, "killed exactly at the cap, not before");
+	const outcome = await promise;
+	assert.equal(outcome.result.reason, "timeout");
+	assert.equal(
+		outcome.result.detail,
+		`전체 상한 30분 넘김 · 마지막 출력: [색인] ${(MAX_MS - 6000) / 1000}초 경과 / [색인] ${(MAX_MS - 4000) / 1000}초 경과 / [색인] ${(MAX_MS - 2000) / 1000}초 경과`,
+	);
+});
+
+test("index: indexMaxMs and indexTimeoutMs opts are honoured", async () => {
+	const { child, clock, promise } = await startFakeIndex(undefined, { indexTimeoutMs: 5_000, indexMaxMs: 60_000 });
+	clock.advance(5_000);
+	assert.equal(child.killCalls, 1);
+	assert.equal((await promise).result.detail, "진행 출력 없이 5초 지남 · 마지막 출력: 없음");
+	resetCsearchSlot();
+	const second = await startFakeIndex(undefined, { indexTimeoutMs: 5_000, indexMaxMs: 60_000 });
+	for (let i = 0; i < 20 && second.child.killCalls === 0; i++) {
+		second.clock.advance(4_000);
+		if (second.child.killCalls === 0) second.child.stderr.emit("data", "tick\n");
+	}
+	assert.equal((await second.promise).result.detail, "전체 상한 1분 넘김 · 마지막 출력: tick / tick / tick");
+});
+
+test("index: stderr arriving after the timeout fired does not re-arm the idle timer", async () => {
+	const { child, clock, promise } = await startFakeIndex({ closeOnKill: false });
+	clock.advance(IDLE_MS);
+	assert.equal(child.killCalls, 1);
+	const timersBefore = clock.timers.length;
+	child.stderr.emit("data", "late line\n");
+	assert.equal(clock.timers.length, timersBefore, "no new timer after the kill");
+	child.emit("close", null);
+	const outcome = await promise;
+	assert.equal(outcome.result.reason, "timeout");
+	assert.ok(outcome.result.detail.startsWith("진행 출력 없이 120초 지남"), "cause stays idle");
+});
+
+test("index: stderr arriving after close is ignored and no timer is left pending (clearTimer called)", async () => {
+	const { child, clock, promise } = await startFakeIndex();
+	child.stderr.emit("data", "x\n");
+	child.emit("close", 0);
+	assert.deepEqual((await promise).result, { ok: true, exitCode: 0 });
+	assert.equal(clock.pending().length, 0, "every timer cleared after close");
+	const timersBefore = clock.timers.length;
+	child.stderr.emit("data", "late\n");
+	assert.equal(clock.timers.length, timersBefore, "late data does not arm a timer");
+	assert.equal(clock.pending().length, 0);
+});
+
+test("index: nonzero exit still reports the stderr tail and shutdown-kill keeps its reason", async () => {
+	const { child, promise } = await startFakeIndex();
+	child.stderr.emit("data", "boom happened\n");
+	child.emit("close", 3);
+	const outcome = await promise;
+	assert.equal(outcome.result.reason, "nonzero-exit");
+	assert.equal(outcome.result.detail, "boom happened");
+	resetCsearchSlot();
+	const second = await startFakeIndex();
+	await shutdownCsearchInits("exit");
+	const shut = await second.promise;
+	assert.equal(shut.result.reason, "shutdown-killed");
+	assert.equal(shut.result.detail, "shutdown-killed");
 });

@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ColabClientOptions, type ColabHealthResult, checkHealth } from "../shared/colab-client.ts";
 import { DEFAULT_CSEARCH_SCRIPT, resolveCsearchScriptPath as resolveSharedCsearchScriptPath } from "../shared/csearch-script.ts";
+import { redactText } from "../shared/redact.ts";
 import { isChild } from "../shared/task-env.ts";
 
 export const CSEARCH_STATE_KEY = Symbol.for("xiegent.csearch.v1");
@@ -24,7 +25,12 @@ export const CSEARCH_SERVER_NAME = "csearch";
 export const CSEARCH_SEMANTIC_SEARCH_TOOL = "mcp__csearch__semantic_search";
 export const CSEARCH_TOOL_GLOB = "mcp__csearch__*";
 export const CSEARCH_DEFAULT_SCRIPT = DEFAULT_CSEARCH_SCRIPT;
+/** Idle limit: the index child is killed after this long without any stderr output (progress lines re-arm it). */
 export const CSEARCH_INDEX_TIMEOUT_MS = 120_000;
+/** Hard cap on one index run, however steadily it keeps printing progress. */
+export const CSEARCH_INDEX_MAX_MS = 1_800_000;
+const CSEARCH_LAST_OUTPUT_MAX_LINES = 3;
+const CSEARCH_LAST_OUTPUT_MAX_CHARS = 300;
 export const CSEARCH_STDERR_TAIL_BYTES = 4096;
 export const CSEARCH_ROLES = new Set(["explore", "debugger", "planner", "reviewer"]);
 
@@ -166,6 +172,7 @@ export interface CsearchIndexOpts {
 	checkHealthFn?: (opts?: ColabClientOptions) => Promise<ColabHealthResult>;
 	fetch?: typeof fetch;
 	indexTimeoutMs?: number;
+	indexMaxMs?: number;
 	spawnFn?: typeof spawn;
 	setTimer?: typeof setTimeout;
 	clearTimer?: typeof clearTimeout;
@@ -326,6 +333,25 @@ function hasOsPid(child: unknown, opts: CsearchIndexOpts | undefined): boolean {
 	return !opts?.spawnFn || child instanceof ChildProcess;
 }
 
+function formatIndexDuration(ms: number): string {
+	return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000}분` : `${Math.round(ms / 1000)}초`;
+}
+
+/** Cause plus the last non-empty stderr lines (secrets masked on the whole tail before cutting). */
+function timeoutDetail(cause: "idle" | "max" | undefined, idleMs: number, maxMs: number, tail: Buffer): string {
+	const lines = redactText(tail.toString("utf8"))
+		.split(/\r\n|\r|\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0)
+		.slice(-CSEARCH_LAST_OUTPUT_MAX_LINES);
+	const last = lines.length > 0 ? lines.join(" / ").slice(-CSEARCH_LAST_OUTPUT_MAX_CHARS) : "없음";
+	const head =
+		cause === "max"
+			? `전체 상한 ${formatIndexDuration(maxMs)} 넘김`
+			: `진행 출력 없이 ${Math.round(idleMs / 1000)}초 지남`;
+	return `${head} · 마지막 출력: ${last}`;
+}
+
 function killIndexTree(pid: number | undefined, platform: NodeJS.Platform, child: ChildProcess, osPid: boolean): void {
 	if (!osPid) {
 		try {
@@ -434,6 +460,7 @@ export async function maybeIndexCsearchWorkspace(opts?: CsearchIndexOpts): Promi
 
 		const scriptPath = resolveCsearchScriptPath({ csearchScript: opts?.csearchScript, csearchHome: opts?.csearchHome, baseEnv });
 		const indexTimeoutMs = opts?.indexTimeoutMs ?? CSEARCH_INDEX_TIMEOUT_MS;
+		const indexMaxMs = opts?.indexMaxMs ?? CSEARCH_INDEX_MAX_MS;
 		const setTimerFn = opts?.setTimer ?? setTimeout;
 		const clearTimerFn = opts?.clearTimer ?? clearTimeout;
 		const spawnFn = opts?.spawnFn ?? spawn;
@@ -482,6 +509,31 @@ export async function maybeIndexCsearchWorkspace(opts?: CsearchIndexOpts): Promi
 			}
 
 			let stderrTail: Buffer = Buffer.alloc(0);
+			let killReason: "timeout" | "shutdown-killed" | undefined;
+			let timeoutCause: "idle" | "max" | undefined;
+			let settled = false;
+			let idleHandle: ReturnType<typeof setTimeout> | undefined;
+			let maxHandle: ReturnType<typeof setTimeout> | undefined;
+
+			const clearHandle = (handle: ReturnType<typeof setTimeout> | undefined) => {
+				if (handle === undefined) return;
+				try {
+					clearTimerFn(handle);
+				} catch {
+					/* ignore */
+				}
+			};
+			const armIdleTimer = () => {
+				clearHandle(idleHandle);
+				idleHandle = setTimerFn(() => {
+					if (settled || killReason !== undefined) return;
+					killReason = "timeout";
+					timeoutCause = "idle";
+					killIndexTree(child.pid, platform, child, osPid);
+				}, Math.max(0, indexTimeoutMs));
+				(idleHandle as { unref?: () => void } | undefined)?.unref?.();
+			};
+
 			child.stderr?.on("data", (chunk: Buffer | string) => {
 				const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
 				const combined = stderrTail.length > 0 ? Buffer.concat([stderrTail, buf]) : buf;
@@ -489,24 +541,17 @@ export async function maybeIndexCsearchWorkspace(opts?: CsearchIndexOpts): Promi
 					combined.length > CSEARCH_STDERR_TAIL_BYTES
 						? combined.subarray(combined.length - CSEARCH_STDERR_TAIL_BYTES)
 						: combined;
+				if (!settled && killReason === undefined) armIdleTimer();
 			});
-
-			let killReason: "timeout" | "shutdown-killed" | undefined;
-			let settled = false;
-			let timerHandle: ReturnType<typeof setTimeout> | undefined;
 
 			const donePromise = new Promise<CsearchIndexRunResult>((resolve) => {
 				const settle = (exitCode: number | null, spawnErr: unknown) => {
 					if (settled) return;
 					settled = true;
-					if (timerHandle !== undefined) {
-						try {
-							clearTimerFn(timerHandle);
-						} catch {
-							/* ignore */
-						}
-						timerHandle = undefined;
-					}
+					clearHandle(idleHandle);
+					clearHandle(maxHandle);
+					idleHandle = undefined;
+					maxHandle = undefined;
 					if (spawnErr === undefined && killReason === undefined && exitCode === 0) {
 						resolve({ ok: true, exitCode: 0 });
 						return;
@@ -517,17 +562,21 @@ export async function maybeIndexCsearchWorkspace(opts?: CsearchIndexOpts): Promi
 					const detail =
 						spawnErr !== undefined
 							? errorMessage(spawnErr)
-							: killReason ?? (stderrText || `exit code ${exitCode ?? "null"}`);
+							: killReason === "timeout"
+								? timeoutDetail(timeoutCause, indexTimeoutMs, indexMaxMs, stderrTail)
+								: killReason ?? (stderrText || `exit code ${exitCode ?? "null"}`);
 					safeLog(log, `[xiegent-task] csearch index failed for ${cwd} (${reason}): ${detail}`);
 					resolve({ ok: false, reason, detail });
 				};
 
-				timerHandle = setTimerFn(() => {
-					if (settled) return;
-					killReason ??= "timeout";
+				armIdleTimer();
+				maxHandle = setTimerFn(() => {
+					if (settled || killReason !== undefined) return;
+					killReason = "timeout";
+					timeoutCause = "max";
 					killIndexTree(child.pid, platform, child, osPid);
-				}, Math.max(0, indexTimeoutMs));
-				(timerHandle as { unref?: () => void } | undefined)?.unref?.();
+				}, Math.max(0, indexMaxMs));
+				(maxHandle as { unref?: () => void } | undefined)?.unref?.();
 
 				child.once("error", (err) => {
 					settle(null, err);
