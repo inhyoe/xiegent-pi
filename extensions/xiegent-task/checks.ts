@@ -540,6 +540,7 @@ interface CheckSemaphoreState {
 	active: number;
 	queue: CheckWaiter[];
 	handles: Map<string, { abort: () => void }>;
+	nextExternalId?: number;
 	/** On the shared object (not a module variable) so /reload module copies do not stack exit listeners. */
 	exitHookInstalled?: boolean;
 	exitListener?: () => void;
@@ -604,6 +605,14 @@ export function acquireCheckPermit(key: string, opts: AcquireOpts = {}): Promise
 		}, waitCap);
 		state.queue.push(w);
 	});
+}
+export function registerCheckAbort(abort: () => void): () => void {
+	const state = getCheckSemaphore();
+	state.nextExternalId = (state.nextExternalId ?? 0) + 1;
+	// Task keys contain a colon; external keys never match a task prefix.
+	const key = `external-${state.nextExternalId}`;
+	state.handles.set(key, { abort });
+	return () => { state.handles.delete(key); };
 }
 export function abortChecksFor(key: string): void {
 	const state = getCheckSemaphore();

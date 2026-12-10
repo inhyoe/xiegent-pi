@@ -10,8 +10,8 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
 import {
-	abortAllChecks, abortChecksFor, acquireCheckPermit, buildCheckEnv, checkEntryRejection, filteredPathDirs, formatCheckEntry,
-	formatChecksFailureBlock, getCheckSemaphore, isInsidePath, resolveCheckCommand, runTaskChecks,
+	abortAllChecks, abortChecksFor, abortChecksForTask, acquireCheckPermit, buildCheckEnv, checkEntryRejection, filteredPathDirs, formatCheckEntry,
+	formatChecksFailureBlock, getCheckSemaphore, isInsidePath, registerCheckAbort, resolveCheckCommand, runTaskChecks,
 	sanitizeCheckOutput, validateCheck,
 } from "../extensions/xiegent-task/checks.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
@@ -1232,6 +1232,24 @@ test("S1 (factory): task_send to a closed task neutralizes the previous answer",
 		assert.equal(r.content[0].text.includes("<task-"), false, r.content[0].text);
 		for (const h of t.handlers.session_shutdown ?? []) await h({ reason: "quit" }, t.ctx);
 	} finally { setChildOut({ text: "Done: ok\nVerified: x\nOpen: none" }); }
+});
+
+test("external check aborts survive reload and task cancellation until shutdown", async (t) => {
+	const factory = await instance(gitRepo());
+	const copy = await import("../extensions/xiegent-task/checks.ts?external-abort-reload");
+	const calls = [];
+	const removed = registerCheckAbort(() => calls.push("removed"));
+	t.after(removed);
+	t.after(copy.registerCheckAbort(() => { calls.push("throws"); throw new Error("gone"); }));
+	t.after(registerCheckAbort(() => calls.push("remaining")));
+	removed();
+	removed();
+	abortChecksForTask("1");
+	abortChecksForTask("external");
+	for (const h of factory.handlers.session_shutdown) await h({ reason: "reload" }, factory.ctx);
+	assert.deepEqual(calls, []);
+	copy.abortAllChecks();
+	assert.deepEqual(calls, ["throws", "remaining"]);
 });
 
 test("S2 (factory): non-UI checks are aborted by the tool signal and by a non-reload shutdown", async () => {
