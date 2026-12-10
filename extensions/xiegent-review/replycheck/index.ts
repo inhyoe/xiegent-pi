@@ -29,20 +29,14 @@ import { pendingWakeups } from "../../shared/wake-state.ts";
 import { anchorUserText } from "../continue/continue.ts";
 import { longTurnNotice } from "./long-turn.ts";
 import {
-	KOREAN_DRIFT_NOTICE,
-	KOREAN_HEAD_NOTICE,
-	KOREAN_NOTICE,
 	REPLYCHECK_MARKER,
 	branchMessages,
+	composeToolResult,
 	decideFollowup,
 	hasEnglishAside,
-	isLongForeignResult,
 	messageText,
 	needsKoreanRewrite,
-	repeatedDriftNotice,
 	settledTurn,
-	toolResultNeedsNotice,
-	userAskedOtherLanguage,
 } from "./replycheck.ts";
 
 export default function xiegentReplycheck(pi: ExtensionAPI): void {
@@ -87,31 +81,12 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 	pi.on("tool_result", (event, ctx) => {
 		try {
 			if (isOrcaWorker()) return undefined;
-			// 긴 응답 경고는 언어 알림과 무관하게 이 결과 맨 앞에 한 번 붙는다.
-			const lead = longTurn ? [{ type: "text" as const, text: longTurn }] : [];
-			longTurn = undefined;
-			const leadOnly = () => (lead.length ? { content: [...lead, ...(Array.isArray(event.content) ? event.content : [])] } : undefined);
-			// drift 알림은 일반 알림이 이미 나갔어도 drift마다 나간다.
-			if (!drifted && noticed) return leadOnly();
-			const needsNotice = toolResultNeedsNotice(event.content);
-			const longForeign = isLongForeignResult(event.content);
-			if (!drifted && !needsNotice && !longForeign) return leadOnly();
-			try {
-				const messages = branchMessages(ctx.sessionManager.getBranch());
-				if (userAskedOtherLanguage(anchorUserText(messages))) return leadOnly();
-			} catch {
-				// 사용자 언어를 못 읽으면 알림은 붙인다(한국어가 기본).
-			}
-			noticed = true;
-			const isDrift = drifted;
-			drifted = false;
-			const content = Array.isArray(event.content) ? event.content : [];
-			if (isDrift && driftCount >= 2) {
-				return { content: [...lead, { type: "text" as const, text: repeatedDriftNotice(driftCount, lastDriftText) }, ...content] };
-			}
-			const head = longForeign ? [{ type: "text" as const, text: KOREAN_HEAD_NOTICE }] : [];
-			const tail = isDrift || (needsNotice && !longForeign) ? [{ type: "text" as const, text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] : [];
-			return { content: [...lead, ...head, ...content, ...tail] };
+			const out = composeToolResult(
+				{ noticed, drifted, driftCount, lastDriftText, longTurn },
+				{ content: event.content, readAnchor: () => anchorUserText(branchMessages(ctx.sessionManager.getBranch())) },
+			);
+			({ noticed, drifted, driftCount, lastDriftText, longTurn } = out.state);
+			return out.content ? { content: out.content as typeof event.content } : undefined;
 		} catch {
 			return undefined;
 		}

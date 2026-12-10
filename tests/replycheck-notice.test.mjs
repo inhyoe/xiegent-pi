@@ -487,3 +487,49 @@ test("long foreign result: short English and long Korean results get no head lin
 	assert.equal(logic.isLongForeignResult([text("a".repeat(1999))]), false);
 	assert.equal(logic.isLongForeignResult([text("a".repeat(2000))]), true);
 });
+
+// ---- composeToolResult: pure assembly rules ----
+const S0 = { noticed: false, drifted: false, driftCount: 0, lastDriftText: "", longTurn: undefined };
+const korAnchor = () => "요약해 줘";
+
+test("composeToolResult: second matching result in one run gets no second notice", () => {
+	const first = logic.composeToolResult(S0, { content: [text(ENGLISH)], readAnchor: korAnchor });
+	assert.deepEqual(first.content, [text(ENGLISH), text(KOREAN_NOTICE)]);
+	assert.equal(first.state.noticed, true);
+	const second = logic.composeToolResult(first.state, { content: [text(ENGLISH)], readAnchor: korAnchor });
+	assert.equal(second.content, undefined);
+});
+
+test("composeToolResult: long-turn warning goes first, before the drift notice; consumed once", () => {
+	const st = { ...S0, drifted: true, driftCount: 1, longTurn: "LONG" };
+	const out = logic.composeToolResult(st, { content: [text("x")], readAnchor: korAnchor });
+	assert.deepEqual(out.content, [text("LONG"), text("x"), text(KOREAN_DRIFT_NOTICE)]);
+	assert.equal(out.state.longTurn, undefined);
+	assert.equal(out.state.drifted, false);
+	const rep = logic.composeToolResult({ ...st, driftCount: 2, lastDriftText: "hi" }, { content: [text("x")], readAnchor: korAnchor });
+	assert.deepEqual(rep.content, [text("LONG"), text(logic.repeatedDriftNotice(2, "hi")), text("x")]);
+});
+
+test("composeToolResult: long-turn warning alone keeps content, state otherwise unchanged", () => {
+	const out = logic.composeToolResult({ ...S0, longTurn: "LONG" }, { content: [text("짧은 결과")], readAnchor: korAnchor });
+	assert.deepEqual(out.content, [text("LONG"), text("짧은 결과")]);
+	assert.deepEqual(out.state, S0);
+	assert.equal(logic.composeToolResult(S0, { content: [text("짧은 결과")], readAnchor: korAnchor }).content, undefined);
+});
+
+test("composeToolResult: other-language request skips notice; unreadable anchor still notices", () => {
+	const asked = logic.composeToolResult(S0, { content: [text(ENGLISH)], readAnchor: () => "answer in English please" });
+	assert.equal(asked.content, undefined);
+	assert.equal(asked.state.noticed, false);
+	for (const readAnchor of [() => undefined, () => "", () => { throw new Error("no branch"); }]) {
+		assert.deepEqual(logic.composeToolResult(S0, { content: [text(ENGLISH)], readAnchor }).content, [text(ENGLISH), text(KOREAN_NOTICE)]);
+	}
+});
+
+test("composeToolResult: empty or non-text content never throws", () => {
+	for (const bad of [[], undefined, null, "str", [null, 5, { type: "image" }]]) {
+		assert.equal(logic.composeToolResult(S0, { content: bad, readAnchor: korAnchor }).content, undefined);
+	}
+	const drift = logic.composeToolResult({ ...S0, drifted: true, driftCount: 1 }, { content: [], readAnchor: korAnchor });
+	assert.deepEqual(drift.content, [text(KOREAN_DRIFT_NOTICE)]);
+});
