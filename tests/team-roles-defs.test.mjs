@@ -230,23 +230,24 @@ test("A2-1: the shipped config has no modelRules, so every role and fallback kee
 	}
 });
 
-test("A2-1: the shipped config names no Antigravity, Google or Muse model and no Gemini model (D6, 2026-11-29)", () => {
+test("A2-1: the shipped config uses native Neon for cross-review and agy only for multimodal", () => {
 	// Catches: a provider the live pi does not have reintroduced anywhere in agents or categories (model,
 	// fallback, route.simple, panel): a child would fail on it, or wait out a 30-minute rest after a 403.
 	const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8"));
 	const { config } = parseTaskConfig(raw);
 	// `agy/` ids are not pi provider ids: they start the installed agy CLI headless and move to the fallback once on
-	// failure (extensions/xiegent-task/agy-child.ts), so D6's reasons do not apply. Design 2026-12-03 Requirement 4
-	// puts exactly two of them in the shipped config; every other id, those two categories' fallbacks included,
+	// failure (extensions/xiegent-task/agy-child.ts), so D6's reasons do not apply. Only multimodal uses agy;
+	// every other id, both categories' fallbacks included,
 	// stays under the pi provider assertions below.
 	const ids = configuredModelIds(config).filter((id) => !id.startsWith("agy/"));
 	const agyIds = configuredModelIds(config).filter((id) => id.startsWith("agy/"));
 	const agyModels = Object.entries(config.categories ?? {}).filter(([, c]) => c.model?.startsWith("agy/")).map(([name, c]) => `${name}=${c.model}`).sort();
-	assert.deepEqual(agyModels, ["cross-review=agy/gemini-4-neon-xhigh", "multimodal=agy/gemini-4-hydrogen-medium"], "agy/ ids are only the model of categories multimodal and cross-review");
-	assert.deepEqual(agyIds.sort(), ["agy/gemini-4-hydrogen-medium", "agy/gemini-4-neon-xhigh"], "no agy/ id in agents, fallback, route.simple or panel");
+	assert.deepEqual(agyModels, ["multimodal=agy/gemini-4-hydrogen-medium"], "agy/ ids are only the model of the multimodal category");
+	assert.deepEqual(agyIds.sort(), ["agy/gemini-4-hydrogen-medium"], "no agy/ id in agents, fallback, route.simple or panel");
 	assert.ok(ids.includes(config.categories.multimodal.fallback[0]) && ids.includes(config.categories["cross-review"].fallback[0]), "the two categories' fallbacks stay under the pi provider assertions");
-	assert.ok(ids.length > 0, "the shipped config names models");
-	for (const id of ids) {
+	assert.equal(config.categories["cross-review"].model, "google-ai-ultra/gemini-4-neon");
+	assert.deepEqual(ids.filter((id) => id.startsWith("google-ai-ultra/")), ["google-ai-ultra/gemini-4-neon"]);
+	for (const id of ids.filter((id) => id !== "google-ai-ultra/gemini-4-neon")) {
 		const provider = id.split("/")[0];
 		assert.ok(!["antigravity", "google", "muse-sdk"].includes(provider), `${id} uses no antigravity, google or muse-sdk provider`);
 		assert.ok(!/gemini|muse/i.test(id), `${id} is no Gemini or Muse model`);

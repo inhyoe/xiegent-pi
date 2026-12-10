@@ -103,7 +103,7 @@ const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
 const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.2-astra";
-const NEON = "agy/gemini-4-neon-xhigh";
+const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";
 
 const registryFor = (providers) => ({

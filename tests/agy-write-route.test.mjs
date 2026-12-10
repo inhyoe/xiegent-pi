@@ -56,7 +56,7 @@ const piSpawns = () => (fs.existsSync(piLog) ? fs.readFileSync(piLog, "utf8").sp
 
 // Backend tries Neon only; the configured pi fallback (xiegent-task.json) comes after it.
 const tablePath = path.join(tmp, "role-model-table.json");
-const table = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+const table = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-opus-fable.json", import.meta.url), "utf8"));
 table.roles.backend = { ...table.roles.backend, hard: ["gemini-4-neon"], other: ["gemini-4-neon"] };
 fs.writeFileSync(tablePath, JSON.stringify(table));
 const agentDir = process.env.PI_CODING_AGENT_DIR;

@@ -349,22 +349,23 @@ test("T11: every candidate skipped (no logins at all) keeps the mapping", async 
 	assert.match(logs[0], /no usable candidate/);
 });
 
-test("T12: the cross-review and multimodal categories are not routed by the table (agy headless path untouched)", async () => {
+test("T12: the cross-review and multimodal categories are not routed by the table (only multimodal uses agy)", async () => {
 	const src = fs.readFileSync(new URL("extensions/xiegent-task/index.ts", REPO), "utf8");
 	// routeRole is called from the subagent_type branch and for a resumed role child's limit candidates (attachSession, limitRoute only)
 	assert.equal((src.match(/routeRole\(/g) ?? []).length, 2, "two calls");
 	assert.match(src, /plan\.model && item\.hard !== true && lr\?\.role \? routeRole\(lr\.role, true, false\)/, "the resume call needs a role child's limitRoute");
 	assert.equal((src.match(/const routeRole = /g) ?? []).length, 1, "one definition");
 	const cfg = JSON.parse(SHIPPED_CONFIG);
-	assert.equal(cfg.categories["cross-review"].model, "agy/gemini-4-neon-xhigh");
+	assert.equal(cfg.categories["cross-review"].model, "google-ai-ultra/gemini-4-neon");
+	assert.equal(cfg.categories["cross-review"].thinking, "xhigh");
 	assert.deepEqual(cfg.categories["cross-review"].fallback, [DEEPSEEK]);
 	assert.equal(cfg.categories.multimodal.model, "agy/gemini-4-hydrogen-medium");
 	return (async () => {
-		const { spawned, agySpawned, logs } = await run({ jobs: [{ category: "cross-review" }, { category: "multimodal" }], providers: WITH_OPENAI });
-		assert.deepEqual(spawned, [], "cross-review and multimodal run via agy, not pi");
+		const { spawned, agySpawned, logs } = await run({ jobs: [{ category: "cross-review" }, { category: "multimodal" }], registry: registryFor(["google-ai-ultra"], { extraKnown: ["google-ai-ultra"] }) });
+		assert.deepEqual(spawned.map((s) => s.model), ["google-ai-ultra/gemini-4-neon"], "only cross-review runs via pi");
 		assert.deepEqual(
 			agySpawned.map((s) => s.model),
-			["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"],
+			["gemini-4-hydrogen-medium"],
 		);
 		assert.deepEqual(logs, [], "categories emit no role-model routing log");
 	})();

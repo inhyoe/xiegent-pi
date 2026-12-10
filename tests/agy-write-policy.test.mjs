@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { tmpDir } from "./tmp.mjs";
 import { agyWriteArgs } from "../extensions/xiegent-task/agy-child.ts";
 import { agyWriteCombo, agyWriteDecision, computeAgyWriteKey, logAgyWriteDisabled, matchPassList } from "../extensions/xiegent-task/agy-write-policy.ts";
@@ -46,7 +47,8 @@ test("factory routes normal backend to Neon only with a matching deployed tuple 
 		factory({ on() {}, registerCommand() {}, registerMessageRenderer() {}, registerTool(t) { tools[t.name] = t; } }, {
 			codegraphOpts: { baseEnv: { XIEGENT_AGY_WRITE_PASS_LIST: JSON.stringify(pass) } },
 			agyWritePolicy: { list, deps: policyDeps },
-			roleRouting: { env: {}, log: (l) => logs.push(l) },
+			// The shipped table runs Neon natively; the agy write gate is tested on the table where Neon is still an agy model.
+			roleRouting: { env: {}, tablePath: fileURLToPath(new URL("./fixtures/role-model-table.before-opus-fable.json", import.meta.url)), log: (l) => logs.push(l) },
 		});
 		const ctx = { cwd, hasUI: true, mode: "tui", modelRegistry: {
 			find: (p, id) => p === "anthropic" ? { provider: p, id } : undefined,

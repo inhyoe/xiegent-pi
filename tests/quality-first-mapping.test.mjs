@@ -242,6 +242,11 @@ async function spawned(t, role, extra = {}) {
 
 // ---------------------------------------------------------------- Requirement 1: the role table
 
+test("native Neon runs a writing role without an agy write grant or an effort suffix", async () => {
+	const t = await instance({ registry: fakeRegistry(["google-ai-ultra", "anthropic"]) });
+	for (const role of ["backend", "debugger"]) assert.deepEqual(await spawned(t, role), ["google-ai-ultra/gemini-4-neon"]);
+});
+
 test("Scenario 1-1: mode A backend without hard starts on Sonnet; while Sonnet rests on a limit the next backend starts on Sol", async () => {
 	fs.rmSync(failFile, { force: true });
 	const t = await instance();
@@ -250,11 +255,11 @@ test("Scenario 1-1: mode A backend without hard starts on Sonnet; while Sonnet r
 	try {
 		assert.equal((await spawned(t, "backend"))[0], SONNET, "the 429 that puts Sonnet to rest");
 		assert.deepEqual(await spawned(t, "backend"), [SOL], "Sonnet rests: Sol is the next candidate");
-		assert.match(t.logs.at(-1), /agy-claude-sonnet-5-5: agy-write-not-enabled/, "agy Sonnet is checked before Sol");
+		assert.match(t.logs.filter((line) => line.startsWith("role-model backend ")).at(-1), /agy-claude-sonnet-5-5: agy-write-not-enabled/, "agy Sonnet is checked before Sol");
 	} finally {
 		fs.rmSync(failFile, { force: true });
 	}
-	assert.match(t.logs[0], /^role-model backend \(other\): anthropic\/claude-sonnet-5-5; skipped gemini-4-neon: agy-write-not-enabled$/);
+	assert.match(t.logs[0], /^role-model backend \(other\): anthropic\/claude-sonnet-5-5; skipped gemini-4-neon: unknown-model$/);
 });
 
 test("Scenario 1-2: frontend hard has Sonnet as its only candidate", async () => {
@@ -280,7 +285,7 @@ test("Scenario 1-3: devops starts on the Codex account's gpt-6.1-terra; without 
 test("Scenario 3-1: mode B (ORCA_PANE_KEY only, no overlay) starts backend without hard on Sonnet and logs one route line", async () => {
 	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" } });
 	assert.deepEqual(await spawned(t, "backend"), [SONNET]);
-	assert.deepEqual(t.logs, ["role-model backend (other): anthropic/claude-sonnet-5-5; skipped gemini-4-neon: agy-write-not-enabled"]);
+	assert.deepEqual(t.logs, ["role-model backend (other): anthropic/claude-sonnet-5-5; skipped gemini-4-neon: unknown-model"]);
 });
 
 test("Scenario 3-2: a worker signal in the pane (mode C) or a bot token (mode D) keeps the xiegent-task.json mapping", async () => {

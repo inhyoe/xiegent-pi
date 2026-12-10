@@ -1,5 +1,5 @@
 {
-  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is a capability, not a write grant: an agy model with canEdit true is a write candidate only when the host write pass-list admits it (balanced spec 2026-12-06, Requirement 2; empty until then), else it is skipped (agy-write-not-enabled). config/xiegent-task.json uses agy/<id>-<effort> names; here the ref is the part before the effort and pi.effortByUse (write, review, default) picks the suffix. canonicalModel names the maker's model when the key differs (agy Claude), so a review never pairs a model with itself on another path. Balanced spec 2026-12-06, Requirement 1: backend/debugger, frontend/designer and the reviewer pairs. Owner decision 2026-12-09: a reviewer or verifier is Opus or Fable and no other model; the company-pair rules (another company first, a verifier that is neither the implementation nor the reviewer) still order and exclude within those two.",
+  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is a capability, not a write grant: an agy model with canEdit true is a write candidate only when the host write pass-list admits it (balanced spec 2026-12-06, Requirement 2; empty until then), else it is skipped (agy-write-not-enabled). Neon uses the native google-ai-ultra provider without an effort suffix or an agy write grant. Only agy refs carry effort in the name (for example, multimodal Hydrogen). canonicalModel names the maker's model when the key differs (agy Claude), so a review never pairs a model with itself on another path. Balanced spec 2026-12-06, Requirement 1: backend/debugger, frontend/designer and the reviewer pairs. Owner decision 2026-12-09: a reviewer or verifier is Opus or Fable and no other model; the company-pair rules (another company first, a verifier that is neither the implementation nor the reviewer) still order and exclude within those two.",
   "version": 1,
   "spec": "orca-xiegent spec 2026-12-04, sections 1-1, 1-2, 1-3 and 4",
   "models": {
@@ -24,9 +24,9 @@
     "gemini-4-neon": {
       "label": "Neon",
       "company": "google",
-      "cli": "agy",
+      "cli": "pi",
       "canonicalModel": "gemini-4-neon",
-      "pi": { "ref": "agy/gemini-4-neon", "canEdit": true, "effortByUse": { "write": "medium", "review": "xhigh", "default": "xhigh" } }
+      "pi": { "ref": "google-ai-ultra/gemini-4-neon", "canEdit": true }
     },
     "agy-claude-opus-5-5": {
       "label": "Opus 5.5 (agy)",
@@ -79,13 +79,13 @@
       "note": "effort xhigh is fixed by the owner"
     },
     "backend": {
-      "cli": ["agy", "claude", "codex"],
+      "cli": ["pi", "agy", "claude", "codex"],
       "hard": ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
       "other": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
       "effort": { "rule": "jev" }
     },
     "debugger": {
-      "cli": ["agy", "claude", "codex"],
+      "cli": ["pi", "agy", "claude", "codex"],
       "hard": ["gpt-6.2-astra", "claude-opus-5-5", "agy-claude-opus-5-5"],
       "other": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
       "effort": { "rule": "jev" },
