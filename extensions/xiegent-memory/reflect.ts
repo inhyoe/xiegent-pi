@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NEAR_CAP_BYTES, rulesTextBytes, type BatchResult, type Hashes, type Proposal, type Scope } from "./store.ts";
-import { maskMemory } from "./screen.ts";
+import { maskMemory, screenBatchTexts } from "./screen.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 
 /** One conversation message, already reduced to text by index.ts. */
@@ -282,9 +282,33 @@ export function createReflector(
 				return line;
 			}
 			parsed = proposals;
+			// The store's own screen, on the original text (not the masked one). The store keeps its final check.
+			const all = proposals;
+			proposals = all.filter((p) => screenBatchTexts([p.text ?? ""]).ok);
+			const dropped = all.length - proposals.length;
+			if (dropped > 0) {
+				// Targets only: the text never reaches the log.
+				const droppedTargets = all.filter((p) => !proposals.includes(p)).map((p) => ({ scope: p.scope, target: p.target }));
+				log(() => ({ t, trigger, secretScreenDropped: droppedTargets }));
+			}
+			if (proposals.length === 0) {
+				consumed = messages.length;
+				lastFailureLine = undefined;
+				const line = `memory: 비밀값 의심으로 ${dropped}건 제외, 저장할 제안 없음`;
+				deps.notify(line);
+				log(() => ({ t, trigger, proposals: logProposals(all, deps.mask), applied: 0 }));
+				return line;
+			}
 			let batch: BatchResult;
+			const message = `reflection: ${proposals.length} changes`;
 			try {
-				batch = await deps.applyBatch(proposals, expect, `reflection: ${proposals.length} changes`);
+				try {
+					batch = await deps.applyBatch(proposals, expect, message);
+				} catch (e: unknown) {
+					if (signal.aborted || shut || !/stale (memory )?snapshot/i.test(errorMessage(e))) throw e;
+					// Another session changed a file while the model ran: re-hash and save the same proposals once.
+					batch = await deps.applyBatch(proposals, deps.hashes(rels), message);
+				}
 			} catch (e: unknown) {
 				if (signal.aborted || shut) return undefined;
 				throw e;
@@ -292,7 +316,7 @@ export function createReflector(
 			if (signal.aborted || shut) return undefined;
 			consumed = messages.length;
 			lastFailureLine = undefined;
-			const line = summaryLine(proposals, deps.home);
+			const line = summaryLine(proposals, deps.home) + (dropped > 0 ? ` · 비밀값 의심으로 ${dropped}건 제외` : "");
 			deps.notify(line);
 			log(() => ({ t, trigger, proposals: logProposals(proposals, deps.mask), applied: batch.files.length }));
 			return line;

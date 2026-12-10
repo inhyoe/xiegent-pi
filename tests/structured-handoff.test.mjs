@@ -475,31 +475,91 @@ function tmpSettings(contents) {
 	return file;
 }
 
-test("S3-1 session_start warns once when the Opus threshold is 500k and never touches the file", async () => {
-	const body = JSON.stringify({ modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 500000 } } }, null, 2);
+const USER_SETTINGS = {
+	compaction: {
+		enabled: true,
+		reserveTokens: 16384,
+		keepRecentTokens: 20000,
+		thresholdPercent: 60,
+		modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 150000 } },
+	},
+};
+
+test("S3-1 user settings + Opus(1M): pi threshold 600000, applied handoff 540000, no warning, file untouched", async () => {
+	const body = JSON.stringify(USER_SETTINGS, null, 2);
 	const file = tmpSettings(body);
 	const beforeStat = fs.statSync(file);
 	const pi = wireFactory({ settingsPath: file });
 	const { ctx, state } = makeCtx({ model: OPUS });
 	await fire(pi, "session_start", { type: "session_start" }, ctx);
-	assert.equal(state.notices.length, 1, JSON.stringify(state.notices));
-	const [text, level] = state.notices[0];
-	assert.equal(level, "warning");
-	assert.ok(text.includes("500000"), text);
-	assert.ok(text.includes("600000"), text);
-	assert.ok(text.includes("reserveTokens"), text);
+	assert.deepEqual(state.notices, []);
 	assert.equal(fs.readFileSync(file, "utf8"), body);
 	assert.equal(fs.statSync(file).mtimeMs, beforeStat.mtimeMs);
-	assert.equal(logic.computeCompactionThreshold(JSON.parse(body), OPUS), 500_000);
+	assert.equal(logic.computeCompactionThreshold(USER_SETTINGS, OPUS), 600_000);
+	assert.equal(logic.effectiveHandoffAt(600_000, 600_000), 540_000);
 });
 
-test("S3-2 no warning once reserveTokens is 150000 (threshold 850k)", async () => {
-	const settings = { modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 150000 } } };
-	assert.equal(logic.computeCompactionThreshold(settings, OPUS), 850_000);
-	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify(settings)) });
-	const { ctx, state } = makeCtx({ model: OPUS });
+test("S3-2 override reserveTokens and general thresholdPercent are resolved separately", () => {
+	const c = (compaction) => logic.computeCompactionThreshold({ compaction }, OPUS);
+	const ov = { "anthropic/claude-opus-5-5": { reserveTokens: 150000 } };
+	assert.equal(c({ thresholdPercent: 60, modelOverrides: ov }), 600_000);
+	assert.equal(c({ thresholdPercent: 90, modelOverrides: ov }), 850_000);
+	assert.equal(c({ reserveTokens: 500000, thresholdPercent: 90 }), 500_000);
+});
+
+test("S3-2b override key without provider, wrong case, or only top-level modelOverrides is ignored", () => {
+	const base = { reserveTokens: 16384, thresholdPercent: 95 };
+	const ov = { reserveTokens: 150000 };
+	for (const key of ["claude-opus-5-5", "Anthropic/Claude-Opus-5-5"]) {
+		assert.equal(logic.computeCompactionThreshold({ compaction: { ...base, modelOverrides: { [key]: ov } } }, OPUS), 950_000, key);
+	}
+	assert.equal(logic.computeCompactionThreshold({ compaction: base, modelOverrides: { "anthropic/claude-opus-5-5": ov } }, OPUS), 950_000);
+	assert.equal(logic.computeCompactionThreshold({ compaction: { ...base, modelOverrides: { "anthropic/claude-opus-5-5": ov } } }, OPUS), 850_000);
+});
+
+test("S3-2c XIEGENT_HANDOFF_AT=300000 stays 300000; pi threshold above it is not adjusted", () => {
+	assert.equal(logic.effectiveHandoffAt(300_000, 600_000), 300_000);
+	assert.equal(logic.effectiveHandoffAt(600_000, 850_000), 600_000);
+	assert.equal(logic.effectiveHandoffAt(600_000, undefined), 600_000);
+});
+
+test("S3-2d settle uses the adjusted threshold: 550k tokens hands off under the user settings", async () => {
+	const settingsPath = tmpSettings(JSON.stringify(USER_SETTINGS));
+	const { pi, ctx, state } = settleSetup({ deps: { settingsPath }, ctx: { tokens: 550_000, model: OPUS } });
+	await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctx);
+	assert.equal(state.compactCalls, 1);
+	resetSlots();
+	const low = settleSetup({ deps: { settingsPath }, ctx: { tokens: 530_000, model: OPUS } });
+	await fire(low.pi, "agent_settled", { type: "agent_settled", aborted: false }, low.ctx);
+	assert.equal(low.state.compactCalls, 0);
+});
+
+test("S3-2f no compaction settings: pi default min(w-16384, floor(0.9w))", () => {
+	const win = (contextWindow) => ({ provider: "x", id: "m", contextWindow });
+	assert.equal(logic.computeCompactionThreshold({}, win(650_000)), 585_000);
+	assert.equal(logic.effectiveHandoffAt(600_000, 585_000), 526_500);
+	assert.equal(logic.computeCompactionThreshold({}, win(200_000)), 180_000);
+	assert.equal(logic.computeCompactionThreshold({ compaction: { reserveTokens: 16384 } }, win(200_000)), 183_616);
+});
+
+test("S3-2g adjusted threshold 999 (< MIN) never hands off, even at huge token counts; control: 1000-level window does", async () => {
+	const settingsPath = tmpSettings(JSON.stringify({ compaction: { thresholdPercent: 90 } }));
+	const small = settleSetup({ deps: { settingsPath }, ctx: { tokens: 5_000_000, model: { provider: "x", id: "m", contextWindow: 1234 } } });
+	await fire(small.pi, "agent_settled", { type: "agent_settled", aborted: false }, small.ctx);
+	assert.equal(small.state.compactCalls, 0);
+	resetSlots();
+	const ok = settleSetup({ deps: { settingsPath }, ctx: { tokens: 5_000_000, model: { provider: "x", id: "m", contextWindow: 1240 } } });
+	await fire(ok.pi, "agent_settled", { type: "agent_settled", aborted: false }, ok.ctx);
+	assert.equal(ok.state.compactCalls, 1);
+});
+
+test("S3-2e tiny window: adjusted threshold below 1000 warns exactly once, pointing at the fix", async () => {
+	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction: { thresholdPercent: 90 } })) });
+	const { ctx, state } = makeCtx({ model: { provider: "x", id: "tiny", contextWindow: 1000 } });
 	await fire(pi, "session_start", { type: "session_start" }, ctx);
-	assert.deepEqual(state.notices, []);
+	assert.equal(state.notices.length, 1, JSON.stringify(state.notices));
+	assert.equal(state.notices[0][1], "warning");
+	assert.match(state.notices[0][0], /thresholdPercent/);
 });
 
 test("S3-3 missing/broken settings, disabled compaction and unknown model warn nothing and throw nothing", async () => {
@@ -605,7 +665,7 @@ test("S5-1 XIEGENT_HANDOFF=off and child sessions register no handlers", () => {
 	}
 });
 
-test("S5-2 README lists handoff under xiegent-ux; features.md documents the switches in one 357-byte line", () => {
+test("S5-2 README lists handoff under xiegent-ux; features.md documents the switches in one 452-byte line", () => {
 	const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
 	assert.ok(readme.includes("`xiegent-ux`(visual·clarify·notify·handoff)"), "README xiegent-ux list must include handoff");
 	const features = fs.readFileSync(path.join(ROOT, "docs", "features.md"), "utf8");
@@ -613,7 +673,7 @@ test("S5-2 README lists handoff under xiegent-ux; features.md documents the swit
 	assert.ok(features.includes("XIEGENT_HANDOFF_AT"));
 	const line = features.split("\n").find((l) => l.startsWith("- **구조화 압축·유휴 인계**"));
 	assert.ok(line, "features line missing");
-	assert.equal(Buffer.byteLength(line.replace(/\r$/, ""), "utf8"), 357, line);
+	assert.equal(Buffer.byteLength(line.replace(/\r$/, ""), "utf8"), 452, line);
 });
 
 test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {
@@ -630,7 +690,7 @@ test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {
 		[logic.SHRUNK_TAIL, 14],
 	];
 	for (const [value, bytes] of pins) assert.equal(Buffer.byteLength(value, "utf8"), bytes, value);
-	assert.equal(Buffer.byteLength(logic.formatThresholdWarn(500000, 600000), "utf8"), 187);
+	assert.equal(Buffer.byteLength(logic.formatThresholdWarn(500, 1000), "utf8"), 230);
 });
 
 test("S11-1 first prompt and ask_user decision survive from before firstKeptEntryId", async () => {

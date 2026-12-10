@@ -69,7 +69,7 @@ export interface TaskConfig {
 	briefGuard: Record<string, never> | false;
 }
 
-const TOP_KEYS = new Set(["_comment", "agents", "categories", "maxConcurrent", "modelRules", "timeoutMinutes", "maxEffortTimeoutMinutes", "retries", "splitGuard", "parallelGuard", "briefGuard", "roleSkills"]);
+const TOP_KEYS = new Set(["_comment", "agents", "categories", "maxConcurrent", "modelRules", "timeoutMinutes", "maxEffortTimeoutMinutes", "retries", "splitGuard", "parallelGuard", "briefGuard", "roleSkills", "providerPackages"]);
 const ROLE_KEYS = new Set(["model", "thinking", "fallback", "bashAllow", "panel", "route", "timeoutMinutes"]);
 const CATEGORY_KEYS = new Set([...ROLE_KEYS, "description", "prompt_append", "tools"]);
 const PANEL_KEYS = new Set(["model", "thinking"]);

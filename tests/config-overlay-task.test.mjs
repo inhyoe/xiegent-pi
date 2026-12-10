@@ -257,6 +257,15 @@ test("O10: no shipped xiegent-task.json (only extensions/ copied) reads the user
 	assert.equal(warnings[0].msg.includes(tmp), false, "no local path in the warning");
 });
 
+test("O11b: providerPackages is a known key (0 warnings) while a truly unknown key still warns", async () => {
+	const known = await run({ jobs: [{ role: "backend" }], userConfig: '{"providerPackages": []}', env: MODE_C });
+	assert.deepEqual(configNotes(known.notes), []);
+	const unknown = await run({ jobs: [{ role: "backend" }], userConfig: '{"providerPackages": [], "bogusKey": 1}', env: MODE_C });
+	const msgs = configNotes(unknown.notes).map((n) => n.msg);
+	assert.equal(msgs.length, 1, JSON.stringify(msgs));
+	assert.match(msgs[0], /unknown key "bogusKey"/);
+});
+
 test("O11: a __proto__ key in the user file is only an unknown key warning and pollutes nothing", async () => {
 	const userConfig = '{"__proto__": {"polluted": 1, "agents": {"backend": {"model": "anthropic/claude-sonnet-5-5"}}}}';
 	const { notes, spawned } = await run({ jobs: [{ role: "backend" }], userConfig, env: MODE_C });
