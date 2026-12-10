@@ -90,7 +90,7 @@ import {
 	maybeIndexCsearchWorkspace,
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
-import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
+import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
@@ -775,8 +775,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	let sessionCwd: string | undefined;
 	const runChecksFor = (args: RunTaskChecksArgs & { signal?: AbortSignal }): Promise<ChecksResult> =>
 		testDeps?.runTaskChecks ? testDeps.runTaskChecks(args) : runTaskChecks(args);
-	/** Abort controllers of non-UI checks in flight (not in the registry): session shutdown and the tool signal reach them through here, by the same id/run handle runTaskChecks registers. */
-	const nonUiCheckControllers = new Set<AbortController>();
 	let ui: any; // ctx.ui of the live TUI session, set on session_start
 	let registry: any; // ctx.modelRegistry, for the reviewer Jev check; may stay undefined (fail-open)
 	/** The lead's current model provider (session_start, model_select, each task call): account hooks may move children onto its account. */
@@ -2476,10 +2474,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		sessionEnded = true;
 		scheduler.dispose();
 		tasks.stash(event.reason, rests);
-		if (event.reason !== "reload") {
-			for (const ctl of [...nonUiCheckControllers]) ctl.abort();
-			abortAllChecks();
-		}
+		if (event.reason !== "reload") abortAllChecks();
 		stopTicker();
 		try { terminalInputUnsub?.(); } catch { /* ignore */ }
 		terminalInputUnsub = undefined;
@@ -3910,13 +3905,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const info = routed[i].checksInfo;
 				if (!info?.checks?.length || s.status === "cancelled") return undefined;
 				const ctl = new AbortController();
-				nonUiCheckControllers.add(ctl);
+				const unregister = registerCheckAbort(() => ctl.abort());
 				const forwardAbort = (): void => ctl.abort();
 				if (signal?.aborted) ctl.abort();
 				else signal?.addEventListener?.("abort", forwardAbort, { once: true });
 				try { return await runChecksFor({ checks: [...info.checks], cwd: s.cwd, taskId: s.id ?? `noui-${i + 1}`, run: 0, roots: info.checksRoots, extraRoots: info.checksExtraRoots, signal: ctl.signal }); }
 				catch { return { status: "fail" as const, commands: [], reason: "harness error" }; }
-				finally { nonUiCheckControllers.delete(ctl); signal?.removeEventListener?.("abort", forwardAbort); }
+				finally { unregister(); signal?.removeEventListener?.("abort", forwardAbort); }
 			}));
 			const worktreeLines = await Promise.all(
 				states.map(async (s, i) => {
