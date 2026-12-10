@@ -58,7 +58,7 @@ import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
 import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
 import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReadsBody } from "./inline-reads.ts";
-import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, makeAgyBinding } from "./agy-bindings.ts";
+import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingStore } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
@@ -802,14 +802,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	 * records one; the next round of the same task (task_send, auto-review fix) continues that conversation in that clone.
 	 * Only this instance's memory holds them, and a closed task loses its binding.
 	 */
-	const agyBindings = new Map<string, AgyBinding>();
-	const agyContinuations = new WeakMap<ChildState, AgyBinding>();
-	const activeAgyWrites = new WeakSet<ChildState>();
+	const bindingStore = createAgyBindingStore();
 	const canRepair = (loop: AutoReviewLoopRecord | undefined): boolean =>
 		!!loop?.recheckFix && loop.recheckOf === undefined && loop.panelStage !== "judging" && loop.panelStage !== "narrow";
 	const runChildOrAgyWrite = async (spec: ChildSpec, state: ChildState, maxConcurrent: number, signal: AbortSignal | undefined, onChange: () => void, opts?: AgyRunOpts): Promise<ChildState> => {
-		const expected = agyContinuations.get(state);
-		const bound = state.id ? agyBindings.get(state.id) : undefined;
+		const expected = bindingStore.continuationFor(state);
+		const bound = bindingStore.get(state.id);
 		const refuse = (error: string, why: string): ChildState => {
 			logRoute(`agy-write: ${maskModel(spec.model)} not started: ${why}`);
 			Object.assign(state, { status: "error", error, endedAt: nowFn() });
@@ -818,7 +816,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return state;
 		};
 		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
-		if (expected && expected !== bound) return refuseResume("닫혔거나 결속이 바뀐 작업");
+		if (expected === "stale") return refuseResume("닫혔거나 결속이 바뀐 작업");
 		if (!expected && spec.target === "agent:reviewer" && isAgyModel(spec.model)) {
 			const readOnly = async (reason: string) => {
 				if (state.id && findLoopByRevId(state.id)?.recheckFix) return refuse(`Writable reviewer unavailable: ${reason}`, reason);
@@ -840,7 +838,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (expected) return refuseResume("역할 또는 쓰기 모델이 다름");
 			return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
 		}
-		activeAgyWrites.add(state);
+		bindingStore.beginWrite(state);
 		const t = bound ? readRoleTable() : loadTable();
 		const policy = testDeps?.agyWritePolicy;
 		const decision = t.ok
@@ -863,7 +861,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const agent = role && loadAgents().get(role);
 			const shipped = loadShippedAgents();
 			const current = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
-			if (!state.id || agyBindings.get(state.id) !== bound || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
+			if (!bindingStore.isCurrent(state.id, bound) || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
 				!(agent.tools.includes("edit") || agent.tools.includes("write")) || (agent.editLimit === "small" && !readOnlyIsOff()) ||
 				!routesByTable() || !hasRegistryAuthApi() || current.error || !shipped || overlayDecidesRole(current.config.agents, shipped, role)) {
 				return refuseResume("현재 역할에는 이 쓰기 권한이 없음");
@@ -874,11 +872,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			target = { ...plan.target, taskId: bound.cloneTaskId, continueFrom: { headOid: bound.headOid } };
 			runOpts = { ...runOpts, conversation: bound.conversation };
 		}
-		target = { ...target, onResult: ({ headOid }) => {
-			if (retired || !state.id || signal?.aborted || !activeAgyWrites.has(state) || state.status !== "completed") return;
-			const b = makeAgyBinding({ conversation: state.agyConversation ?? "", cloneTaskId: target.taskId, headOid, source: target.source, files: target.files, target: spec.target, model: spec.model ?? "", spec });
-			if (b && ![...agyBindings].some(([id, v]) => id !== state.id && v.conversation === b.conversation)) agyBindings.set(state.id, b);
-		} };
+		target = { ...target, onResult: ({ headOid }) => bindingStore.recordResult({ state, spec, target, headOid, retired, signal }) };
 		logRoute(`agy-write: ${maskModel(spec.model)} ${bound ? "continues its conversation" : "runs"} in clone ${target.taskId}`);
 		const result = await runAgyWriteTask(spec, state, maxConcurrent, signal, onChange, runOpts, target);
 		if (bound && result.status === "error" && !result.error?.startsWith(AGY_RESUME_FAILED)) result.error = `${AGY_RESUME_FAILED}: ${result.error ?? "쓰기 실패"}`;
@@ -1147,7 +1141,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		clearTimer: clearTimerFn,
 		close: (id, reason) => {
 			const o = owner();
-			agyBindings.delete(id); // a closed task is never continued, agy conversations included
+			bindingStore.close(id); // a closed task is never continued, agy conversations included
 			try {
 				o.sessions.get(id)?.close(reason);
 			} finally {
@@ -1169,7 +1163,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const isOpenTask = (id: string): boolean => {
 		const s = owner().sessions.get(id);
 		if (s) return s.alive && s.idle;
-		const task = agyBindings.has(id) ? tasks.get(id) : undefined;
+		const task = bindingStore.get(id) ? tasks.get(id) : undefined;
 		return !!task && isDone(task.state);
 	};
 	/** End review (design 2026-12-09 §4.2): start fingerprints of backend/frontend tasks, and the one-line notices owed to their completion notifications. */
@@ -1240,8 +1234,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			void recordEndReview(t);
 		},
 		onTaskGone: (t) => {
-			agyBindings.delete(t.id);
-			activeAgyWrites.delete(t.state);
+			bindingStore.close(t.id, t.state);
 			const ownerLoop = findLoopByAnyTaskId(t.id);
 			if (ownerLoop && ownerLoop.phase !== "done") cancelLoopFn(ownerLoop.implId);
 		},
@@ -1443,7 +1436,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		settle(t);
 		const o = owner();
 		const s = o.sessions.get(t.id);
-		if ((s?.alive && s?.idle) || (!s && agyBindings.has(t.id))) o.closer?.settled(t.id);
+		if ((s?.alive && s?.idle) || (!s && bindingStore.get(t.id))) o.closer?.settled(t.id);
 		else if (s?.alive) { /* a follow-up may already be running: keep the session */ }
 		else {
 			o.sessions.delete(t.id);
@@ -1567,7 +1560,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (binding) {
 			// The bound spec runs against the source; the visible task and its checks stay in the review checkout.
 			freshState.cwd = t.state.cwd;
-			agyContinuations.set(freshState, binding);
+			bindingStore.expectContinuation(freshState, binding);
 		}
 		freshState.id = t.id;
 		freshState.resumeKey = t.state.resumeKey;
@@ -1615,7 +1608,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (t.state.target !== bound.target || (t.state.cwd !== bound.spec.cwd && !inReview)) return `${AGY_RESUME_FAILED}: 작업의 역할 또는 저장소가 다름`;
 		const lease = await leaseBarrier(t.state, t.id);
 		if (!lease.ok) return lease.error;
-		if (agyBindings.get(t.id) !== bound || !isDone(t.state) || !tasks.reopen(t.id)) return closedText(t.id);
+		if (!bindingStore.isCurrent(t.id, bound) || !isDone(t.state) || !tasks.reopen(t.id)) return closedText(t.id);
 		startResumedRun(t, agyFollowUpSpec(bound, prompt), bound);
 		return undefined;
 	};
@@ -1631,7 +1624,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const o = owner();
 		const s = o.sessions.get(loop.implId);
 		if (isAgyModel(implTask.state.model)) {
-			const bound = agyBindings.get(implTask.id);
+			const bound = bindingStore.get(implTask.id);
 			if (!bound || !isDone(implTask.state)) return "session-restore-failed";
 			const error = await continueAgyTask(implTask, bound, prompt);
 			if (error) {
@@ -2510,8 +2503,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 				idleCloser.closed(id);
 			}
-			for (const id of agyBindings.keys()) idleCloser.closed(id);
-			agyBindings.clear();
+			bindingStore.clear(id => idleCloser.closed(id));
 			if (o.closer === idleCloser) o.closer = undefined;
 			if (o.drain === drainTask) o.drain = undefined;
 		} else {
@@ -4281,7 +4273,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const s = owner().sessions.get(t.id);
 			// An agy write task keeps no pi session: a finished one with a binding continues its own conversation and clone
 			// (balanced spec R3), on its agy model only. Without a binding it stays closed below.
-			const agyBound = !s && isDone(t.state) ? agyBindings.get(t.id) : undefined;
+			const agyBound = !s && isDone(t.state) ? bindingStore.get(t.id) : undefined;
 			if (agyBound) {
 				assertTaskFollowupBrief(t, params.message);
 				const error = await continueAgyTask(t, agyBound, params.message);
@@ -4341,7 +4333,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const hit = (text: string) => ({ content: [{ type: "text", text }], details: undefined });
 			const drop = (id: string) => {
 				const o = owner();
-				agyBindings.delete(id);
+				bindingStore.close(id);
 				o.sessions.delete(id);
 				releaseLeaseForClosedTask(id);
 				// The cursor stays: onBeforeCleanup drains the mailbox dir and removes the cursor when the dir is removed.
@@ -4373,8 +4365,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					drop(params.task_id);
 					return hit(`Closed: ${params.task_id}`);
 				}
-				const agyOpen = agyBindings.has(t.id);
-				activeAgyWrites.delete(t.state);
+				const agyOpen = bindingStore.get(t.id);
+				bindingStore.endWrite(t.state);
 				drop(params.task_id);
 				return hit(agyOpen ? `Closed: ${t.id}` : "Nothing was open.");
 			}
@@ -4390,7 +4382,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					drop(id);
 				}
 			}
-			for (const id of agyBindings.keys()) {
+			for (const id of bindingStore.boundIds()) {
 				const t = tasks.get(id);
 				if (t && isDone(t.state)) { drop(id); closed.push(id); }
 			}
