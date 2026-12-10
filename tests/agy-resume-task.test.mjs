@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { agyBindingMismatch, agyFollowUpSpec, makeAgyBinding } from "../extensions/xiegent-task/agy-bindings.ts";
+import { agyBindingMismatch, agyFollowUpSpec, createAgyBindingStore, makeAgyBinding } from "../extensions/xiegent-task/agy-bindings.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
 
@@ -235,6 +235,74 @@ test("after /reload, task_close on a running agy write task the new instance ado
 	assert.match(text(await next.task_close.execute("c", { task_id: id }, undefined, undefined, ctx)), new RegExp(`^Cancelled: ${id}$`));
 	await until(async () => /status=cancelled/.test(text(await next.task_output.execute("o", { task_id: id }, undefined, undefined, ctx))), `${id} cancelled`);
 	assert.deepEqual(refs(), [], "nothing adopted from the cancelled run");
+});
+
+const storeSpec = { target: "agent:backend", model: "agy/gemini-4-neon-medium", limitRoute: { role: "backend" } };
+const round = (id, conversation) => ({
+	state: { id, status: "completed", agyConversation: conversation }, spec: storeSpec,
+	target: { taskId: `${id}-0011aabb`, source: "/r", files: ["a"] }, headOid: "a".repeat(40), retired: false,
+});
+
+test("the binding store records a completed write, but not a conversation owned by another task", () => {
+	const store = createAgyBindingStore();
+	const first = round("t1", "c1"), second = round("t2", "c1");
+	for (const result of [first, second]) {
+		store.beginWrite(result.state);
+		store.recordResult(result);
+	}
+	assert.equal(store.get("t1")?.conversation, "c1");
+	assert.equal(store.get("t2"), undefined);
+});
+
+test("the binding store ignores inactive, cancelled, aborted, retired and unidentified write results", () => {
+	for (const reason of ["inactive", "cancelled", "aborted", "retired", "no id"]) {
+		const store = createAgyBindingStore(), result = round("t1", "c1");
+		if (reason !== "inactive") store.beginWrite(result.state);
+		if (reason === "cancelled") result.state.status = "cancelled";
+		if (reason === "aborted") result.signal = AbortSignal.abort();
+		if (reason === "retired") result.retired = true;
+		if (reason === "no id") delete result.state.id;
+		store.recordResult(result);
+		assert.equal(store.get(result.state.id), undefined, reason);
+		const next = round("t2", "c1");
+		store.beginWrite(next.state);
+		store.recordResult(next);
+		assert.equal(store.get("t2")?.conversation, "c1", reason);
+	}
+});
+
+test("the binding store rejects a pending continuation and a late result after close, even when the id is reused", () => {
+	const store = createAgyBindingStore(), first = round("t1", "c1");
+	store.beginWrite(first.state);
+	store.recordResult(first);
+	const binding = store.get("t1");
+	const next = round("t1", "c1");
+	store.expectContinuation(next.state, binding);
+	assert.equal(store.continuationFor(next.state), binding);
+	store.beginWrite(next.state);
+	store.close("t1", next.state);
+	store.recordResult(next);
+	assert.equal(store.get("t1"), undefined);
+	const replacement = round("t1", "c2");
+	store.beginWrite(replacement.state);
+	store.recordResult(replacement);
+	assert.equal(store.get("t1")?.conversation, "c2");
+	assert.equal(store.continuationFor(next.state), "stale");
+});
+
+test("the binding store is instance-local and clears every bound id after notifying the idle closer", () => {
+	const store = createAgyBindingStore();
+	for (const id of ["t2", "t1"]) {
+		const result = round(id, `c${id}`);
+		store.beginWrite(result.state);
+		store.recordResult(result);
+	}
+	assert.equal(createAgyBindingStore().get("t2"), undefined);
+	const closed = [];
+	store.clear(id => closed.push([id, store.get(id)?.conversation]));
+	assert.deepEqual(closed, [["t2", "ct2"], ["t1", "ct1"]]);
+	assert.equal(store.get("t2"), undefined);
+	assert.equal(store.get("t1"), undefined);
 });
 
 test("a binding fits only its role, agy model and source; the follow-up keeps that model alone", () => {

@@ -7,7 +7,8 @@
  * restart or /reload loses it and a continuation then fails instead of starting a new conversation. Each continuation
  * recomputes the role, model, source top and scope and must match the binding before anything spawns.
  */
-import type { ChildSpec } from "./child-run.ts";
+import type { ChildSpec, ChildState } from "./child-run.ts";
+import type { AgyWriteTarget } from "./agy-write-task.ts";
 import { agyModelName, validAgyConversationId } from "./agy-child.ts";
 
 export interface AgyBinding {
@@ -26,6 +27,41 @@ export interface AgyBinding {
 	model: string;
 	/** The spec of the round, so a follow-up runs with the same role, tools, scope and limits. */
 	spec: ChildSpec;
+}
+
+export function createAgyBindingStore() {
+	const bindings = new Map<string, AgyBinding>();
+	const continuations = new WeakMap<ChildState, AgyBinding>();
+	const activeWrites = new WeakSet<ChildState>();
+	const get = (id: string | undefined) => id ? bindings.get(id) : undefined;
+	const isCurrent = (id: string | undefined, binding: AgyBinding) => get(id) === binding;
+	return {
+		get,
+		isCurrent,
+		expectContinuation(state: ChildState, binding: AgyBinding) { continuations.set(state, binding); },
+		continuationFor(state: ChildState): AgyBinding | "stale" | undefined {
+			const expected = continuations.get(state);
+			return expected && !isCurrent(state.id, expected) ? "stale" : expected;
+		},
+		beginWrite(state: ChildState) { activeWrites.add(state); },
+		endWrite(state: ChildState) { activeWrites.delete(state); },
+		recordResult({ state, spec, target, headOid, retired, signal }: {
+			state: ChildState; spec: ChildSpec; target: AgyWriteTarget; headOid: string; retired: boolean; signal?: AbortSignal;
+		}) {
+			if (retired || !state.id || signal?.aborted || !activeWrites.has(state) || state.status !== "completed") return;
+			const b = makeAgyBinding({ conversation: state.agyConversation ?? "", cloneTaskId: target.taskId, headOid, source: target.source, files: target.files, target: spec.target, model: spec.model ?? "", spec });
+			if (b && ![...bindings].some(([id, v]) => id !== state.id && v.conversation === b.conversation)) bindings.set(state.id, b);
+		},
+		boundIds(): Iterable<string> { return bindings.keys(); },
+		close(id: string, state?: ChildState) {
+			bindings.delete(id);
+			if (state) activeWrites.delete(state);
+		},
+		clear(closed: (id: string) => void) {
+			for (const id of bindings.keys()) closed(id);
+			bindings.clear();
+		},
+	};
 }
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
