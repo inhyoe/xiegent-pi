@@ -47,6 +47,10 @@ const withOpenaiRefs = (t) => {
 };
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
 fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "role-model-table.json"), "utf8")))));
+// The table before the 2026-12-11 role-mapping change: the tests of Opus:Astra 4:1 hard turns and hard-session resume
+// handoff mechanics read it, because the shipped table no longer puts Opus or Astra on coding/planning roles.
+const BEFORE_2026_12_11_TABLE = path.join(tmp, "role-model-table.before-2026-12-11.json");
+fs.writeFileSync(BEFORE_2026_12_11_TABLE, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "..", "tests", "fixtures", "role-model-table.before-2026-12-11.json"), "utf8")))));
 // The table before the 2026-12-09 owner decision (review = Opus or Fable): the tests of the multi-company reviewer chain (Astra, Neon,
 // DeepSeek) read it; they are about that behavior of role-routing.ts, which the shipped table no longer reaches.
 const REVIEW_TABLE = path.join(tmp, "role-model-table.review-chain.json");
@@ -247,29 +251,32 @@ test("native Neon runs a writing role without an agy write grant or an effort su
 	for (const role of ["backend", "debugger"]) assert.deepEqual(await spawned(t, role), ["google-ai-ultra/gemini-4-neon"]);
 });
 
-test("Scenario 1-1: mode A backend without hard starts on Sonnet; while Sonnet rests on a limit the next backend starts on Sol", async () => {
+test("Scenario 1-1: mode A backend without hard starts on Sol; while Sol rests on a limit the next backend starts on Sonnet", async () => {
 	fs.rmSync(failFile, { force: true });
 	const t = await instance();
-	assert.deepEqual(await spawned(t, "backend"), [SONNET]);
-	fs.writeFileSync(failFile, `${SONNET}\n`);
+	assert.deepEqual(await spawned(t, "backend"), [SOL]);
+	fs.writeFileSync(failFile, `${SOL}\n`);
 	try {
-		assert.equal((await spawned(t, "backend"))[0], SONNET, "the 429 that puts Sonnet to rest");
-		assert.deepEqual(await spawned(t, "backend"), [SOL], "Sonnet rests: Sol is the next candidate");
-		assert.match(t.logs.filter((line) => line.startsWith("role-model backend ")).at(-1), /agy-claude-sonnet-5-5: agy-write-not-enabled/, "agy Sonnet is checked before Sol");
+		assert.equal((await spawned(t, "backend"))[0], SOL, "the 429 that puts Sol to rest");
+		assert.deepEqual(await spawned(t, "backend"), [SONNET], "Sol rests and Neon is unavailable: Sonnet is the next candidate");
+		assert.match(t.logs.filter((line) => line.startsWith("role-model backend ")).at(-1), /skipped gpt-6\.2-sol: limit-rest, gemini-4-neon: unknown-model$/, "Sol rests and Neon is skipped before Sonnet");
 	} finally {
 		fs.rmSync(failFile, { force: true });
 	}
-	assert.match(t.logs[0], /^role-model backend \(other\): anthropic\/claude-sonnet-5-5; skipped gemini-4-neon: unknown-model$/);
+	assert.match(t.logs[0], /^role-model backend \(other\): openai\/gpt-6\.2-sol$/);
 });
 
-test("Scenario 1-2: frontend hard has Sonnet as its only candidate", async () => {
+test("Scenario 1-2: frontend hard prefers Sonnet and falls back to Neon; without either login it falls back to xiegent-task.json", async () => {
 	const t = await instance();
 	assert.deepEqual(await spawned(t, "frontend", { hard: true }), [SONNET]);
 	assert.deepEqual(t.logs, ["role-model frontend (hard): anthropic/claude-sonnet-5-5"]);
-	// Without an anthropic login the table has nothing else to offer: the one skipped candidate is Sonnet.
+	// Without anthropic, Neon is the second candidate when google-ai-ultra is logged in.
+	const onlyGoogle = await instance({ registry: fakeRegistry(["google-ai-ultra"]) });
+	assert.deepEqual(await spawned(onlyGoogle, "frontend", { hard: true }), ["google-ai-ultra/gemini-4-neon"]);
+	// Without anthropic or google-ai-ultra the table has nothing else to offer.
 	const noAnthropic = await instance({ registry: fakeRegistry(["openai", "commandcode"]) });
 	await spawned(noAnthropic, "frontend", { hard: true });
-	assert.deepEqual(noAnthropic.logs, ["role-model frontend (hard): no usable candidate; skipped claude-sonnet-5-5: no-login, agy-claude-sonnet-5-5: agy-write-not-enabled; using the xiegent-task.json mapping"]);
+	assert.deepEqual(noAnthropic.logs, ["role-model frontend (hard): no usable candidate; skipped claude-sonnet-5-5: no-login, gemini-4-neon: unknown-model; using the xiegent-task.json mapping"]);
 });
 
 test("Scenario 1-3: devops starts on the Codex account's gpt-6.1-terra; without an openai login it is Sonnet", async () => {
@@ -282,10 +289,10 @@ test("Scenario 1-3: devops starts on the Codex account's gpt-6.1-terra; without 
 
 // ---------------------------------------------------------------- Requirement 3: mode B routes through the table too
 
-test("Scenario 3-1: mode B (ORCA_PANE_KEY only, no overlay) starts backend without hard on Sonnet and logs one route line", async () => {
+test("Scenario 3-1: mode B (ORCA_PANE_KEY only, no overlay) starts backend without hard on Sol and logs one route line", async () => {
 	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" } });
-	assert.deepEqual(await spawned(t, "backend"), [SONNET]);
-	assert.deepEqual(t.logs, ["role-model backend (other): anthropic/claude-sonnet-5-5; skipped gemini-4-neon: unknown-model"]);
+	assert.deepEqual(await spawned(t, "backend"), [SOL]);
+	assert.deepEqual(t.logs, ["role-model backend (other): openai/gpt-6.2-sol"]);
 });
 
 test("Scenario 3-2: a worker signal in the pane (mode C) or a bot token (mode D) keeps the xiegent-task.json mapping", async () => {
@@ -307,7 +314,7 @@ test("Scenario 3-3: mode B with the user's overlay setting backend's model uses 
 
 test("Scenario 2-1: from turn 0, five mixed planner/backend/debugger hard children: backend and debugger start on Astra, only planners take the Opus x4 : Astra turn", async () => {
 	presetTurn(0);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	const firsts = [];
 	for (const role of ["planner", "backend", "debugger", "backend", "planner"]) firsts.push((await spawned(t, role, { hard: true }))[0]);
 	assert.deepEqual(firsts, [OPUS, ASTRA, ASTRA, ASTRA, OPUS]);
@@ -322,7 +329,7 @@ test("Scenario 2-1: from turn 0, five mixed planner/backend/debugger hard childr
 
 test("Scenario 2-2: on Astra's turn while Astra rests on every Codex account, the child starts on Opus and the turn moves one step", async () => {
 	presetTurn(4);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	fs.writeFileSync(failFile, `${ASTRA}\n`);
 	try {
 		assert.deepEqual(await spawned(t, "planner", { hard: true }), [ASTRA, OPUS], "the 429 that puts Astra to rest");
@@ -426,7 +433,7 @@ const ANTHROPIC_ACCTS = ["anthropic", "anthropic-2", "openai", "openai-2", "comm
 test("Finding 1: mode B, a hard planner session resumed without hard hands a 429 over to Opus on the other Anthropic account", async () => {
 	presetTurn(0);
 	const accts = twoAccounts("anthropic");
-	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, registry: fakeRegistry(ANTHROPIC_ACCTS) });
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
 		const first = await started(t, "planner", { hard: true });
 		assert.deepEqual(first.calls, [OPUS]);
@@ -482,7 +489,7 @@ const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
 test("Branch finding 1: a hard session that moved off Astra on an error resumes on the model it last ran on (Astra is not resting)", async () => {
 	presetTurn(4);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	fs.writeFileSync(errorFile, `${ASTRA}\n`);
 	let first;
 	try {
@@ -497,7 +504,7 @@ test("Branch finding 1: a hard session that moved off Astra on an error resumes 
 
 test("Branch finding 2: a hard planner session on Opus resumed without hard hands a 429 over to Astra (one account each)", async () => {
 	presetTurn(0);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	const first = await started(t, "planner", { hard: true });
 	assert.deepEqual(first.calls, [OPUS]);
 	fs.writeFileSync(failFile, `${OPUS}\n`);
@@ -512,7 +519,7 @@ test("Branch finding 2: a hard planner session on Opus resumed without hard hand
 test("Branch finding 3: a recorded Opus without a login now is not forced on resume: the hard session resumes on Astra and says why", async () => {
 	presetTurn(0);
 	const logins = ["anthropic", "openai", "commandcode"];
-	const t = await instance({ registry: fakeRegistry(logins) });
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, registry: fakeRegistry(logins) });
 	const first = await started(t, "planner", { hard: true });
 	assert.deepEqual(first.calls, [OPUS]);
 	logins.splice(logins.indexOf("anthropic"), 1);
@@ -523,7 +530,7 @@ test("Branch finding 3: a recorded Opus without a login now is not forced on res
 
 test("Branch finding 4: registering a scheduled hard child takes no Opus:Astra turn (only the firing does)", async () => {
 	presetTurn(4);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	Object.assign(t.ctx, { hasUI: true, mode: "tui" }); // a schedule needs an interactive session
 	try {
 		await t.tools.task.execute("call", { description: "later", prompt: brief("planner"), subagent_type: "planner", hard: true, single_reason: "one small change that cannot be split further", schedule: "+10m" }, undefined, undefined, t.ctx);
@@ -669,7 +676,7 @@ async function withFakeAgy(fn, result) {
 
 test("#164 medium 1: a hard planner session that started on Astra (its turn) resumed without hard hands Astra's 429 over to Opus", async () => {
 	presetTurn(4);
-	const t = await instance();
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	const first = await started(t, "planner", { hard: true });
 	assert.deepEqual(first.calls, [ASTRA]);
 	fs.writeFileSync(failFile, `${ASTRA}\n`);
@@ -684,7 +691,7 @@ test("#164 medium 1: a hard planner session that started on Astra (its turn) res
 test("#164 medium 2: no lead model and only the second Anthropic account logged in: a hard backend Opus session resumed without hard stays on Opus", async () => {
 	presetTurn(0);
 	const accts = twoAccounts("anthropic");
-	const t = await instance({ registry: fakeRegistry(ANTHROPIC_ACCTS) });
+	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
 		const first = await started(t, "planner", { hard: true });
 		assert.deepEqual(first.calls, [OPUS]);

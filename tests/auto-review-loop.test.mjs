@@ -1284,7 +1284,7 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 	publishReadOnly(false);
 	const dir = fs.mkdtempSync(path.join(tmpRoot, "panel-agent-"));
 	const A = "anthropic/claude-opus-5-5", B = "openai/gpt-6.2-astra", impl = "commandcode/deepseek/deepseek-v4.1-flash-fast";
-	const table = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+	const table = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-2026-12-11.json", import.meta.url), "utf8"));
 	table.models["gpt-6.2-astra"].pi = { ref: B, canEdit: true };
 	const tablePath = path.join(dir, "role-model-table.json");
 	const routes = [];
@@ -1435,7 +1435,7 @@ test("recheck without a verifier candidate (Opus implementation, Fable reviewer)
 	const inst = await createInstance({
 		modelRegistry: { find: (provider, id) => ({ provider, id }), hasConfiguredAuth: () => true, isUsingOAuth: () => true },
 		computeTreeFingerprint: fp.computeTreeFingerprint,
-		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath: path.resolve("config/role-model-table.json"), env: {}, shippedConfigPath: path.resolve("config/xiegent-task.json"), log: (l) => routes.push(l) } },
+		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath: path.resolve("tests/fixtures/role-model-table.before-2026-12-11.json"), env: {}, shippedConfigPath: path.resolve("config/xiegent-task.json"), log: (l) => routes.push(l) } },
 	});
 	try {
 		await inst.tools.task.execute("nover", { description: "nover", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);

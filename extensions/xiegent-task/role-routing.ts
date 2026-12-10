@@ -29,8 +29,13 @@ interface RouteCandidate {
 	low?: boolean;
 }
 
+export interface ThinkingRange {
+	min: string;
+	max: string;
+}
+
 export type RoleRoute =
-	| { ok: true; model: string; modelId: string; thinking?: string; skipped: Skipped[]; line: string; candidates: RouteCandidate[] }
+	| { ok: true; model: string; modelId: string; thinking?: string; thinkingRange?: ThinkingRange; skipped: Skipped[]; line: string; candidates: RouteCandidate[] }
 	| {
 			ok: false;
 			reason: string;
@@ -175,15 +180,15 @@ export function pickRoleModel(input: {
 			skipped.push({ id, reason: why });
 			continue;
 		}
-		const effort = isRecord(entry.effort) ? entry.effort : undefined;
-		const thinking = effort?.rule === "fixed" && typeof effort.value === "string" ? effort.value : undefined;
+		const resolved = resolveEffort(entry.effort);
 		return {
 			ok: true,
 			model: ref,
 			modelId: id,
-			...(thinking ? { thinking } : {}),
+			...(resolved.thinking ? { thinking: resolved.thinking } : {}),
+			...(resolved.thinkingRange ? { thinkingRange: resolved.thinkingRange } : {}),
 			skipped,
-			line: `role-model ${role} (${stage}): ${ref}${thinking ? ` thinking ${thinking}` : ""}${skipText(skipped)}`,
+			line: `role-model ${role} (${stage}): ${ref}${resolved.note ? ` ${resolved.note}` : ""}${skipText(skipped)}`,
 			candidates: usableCandidates(models, order, check, id),
 		};
 	}
@@ -283,6 +288,74 @@ export function takeHardTurn(random: () => number = Math.random): string | undef
 	const v = typeof s.next === "number" && Number.isInteger(s.next) && s.next >= 0 ? s.next : Math.floor(random() * 1024);
 	s.next = v + 1;
 	return v % 5 === 4 ? "gpt-6.2-astra" : undefined;
+}
+
+const THINKING_ORDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function parseEffortRange(effort: unknown): ThinkingRange | undefined {
+	if (!isRecord(effort) || effort.rule !== "range") return undefined;
+	if (typeof effort.min !== "string" || typeof effort.max !== "string") return undefined;
+	const lo = THINKING_ORDER.indexOf(effort.min);
+	const hi = THINKING_ORDER.indexOf(effort.max);
+	if (lo < 0 || hi < 0 || lo > hi) return undefined;
+	return { min: effort.min, max: effort.max };
+}
+
+/** Clamps a thinking level into [range.min, range.max] along THINKING_ORDER; unknown values pass through unchanged. */
+export function clampThinking(level: string, range: ThinkingRange): string {
+	const i = THINKING_ORDER.indexOf(level);
+	const lo = THINKING_ORDER.indexOf(range.min);
+	const hi = THINKING_ORDER.indexOf(range.max);
+	if (i < 0 || lo < 0 || hi < 0 || lo > hi) return level;
+	return THINKING_ORDER[Math.min(Math.max(i, lo), hi)];
+}
+
+function resolveEffort(effort: unknown): { thinking?: string; thinkingRange?: ThinkingRange; note?: string } {
+	if (!isRecord(effort)) return {};
+	if (effort.rule === "fixed" && typeof effort.value === "string" && effort.value !== "") {
+		return { thinking: effort.value, note: `thinking ${effort.value}` };
+	}
+	const range = parseEffortRange(effort);
+	if (range) return { thinking: range.max, thinkingRange: range, note: `thinking ${range.min}..${range.max}` };
+	return {};
+}
+
+export const REVIEWER_TURN_KEY = Symbol.for("xiegent.reviewerTurn.v1");
+
+/** The reviewer rotation state shared by every copy of this module (`next`: the value the next new reviewer child takes; tests preset it). */
+export function reviewerTurnState(): { next?: number } {
+	const g = globalThis as unknown as Record<symbol, { next?: number } | undefined>;
+	const cur = g[REVIEWER_TURN_KEY];
+	if (cur && typeof cur === "object") return cur;
+	const fresh: { next?: number } = {};
+	g[REVIEWER_TURN_KEY] = fresh;
+	return fresh;
+}
+
+/** Takes the turn of one new reviewer child: starts at a random 0..1023 and increments by one per call. */
+export function takeReviewerTurn(random: () => number = Math.random): number {
+	const s = reviewerTurnState();
+	const v = typeof s.next === "number" && Number.isInteger(s.next) && s.next >= 0 ? s.next : Math.floor(random() * 1024);
+	s.next = v + 1;
+	return v;
+}
+
+/** Expands positive integer weights in `rotation` (for ids present in `order`) into an interleaved slot cycle. */
+function expandRotation(rotation: unknown, order: unknown[]): string[] {
+	if (!isRecord(rotation)) return [];
+	const entries: { id: string; weight: number; idx: number }[] = [];
+	let idx = 0;
+	for (const [id, w] of Object.entries(rotation)) {
+		if (!order.includes(id) || typeof w !== "number" || !Number.isInteger(w) || w <= 0) continue;
+		entries.push({ id, weight: w, idx: idx++ });
+	}
+	if (entries.length === 0) return [];
+	const slots: { id: string; k: number; weight: number; idx: number }[] = [];
+	for (const e of entries) {
+		for (let k = 0; k < e.weight; k++) slots.push({ id: e.id, k, weight: e.weight, idx: e.idx });
+	}
+	slots.sort((a, b) => (a.k + 1) * b.weight - (b.k + 1) * a.weight || a.idx - b.idx);
+	return slots.map((s) => s.id);
 }
 
 const SHAPE_KEYS = ["model", "thinking", "fallback", "panel", "route"] as const;
@@ -519,7 +592,12 @@ const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.
  * The implementation's own model is never a candidate, on any account. Every usable model becomes a candidate for a
  * later limit or error retry, so no configured fallback (Sonnet) is needed.
  */
-function pickReviewer(input: { table: Record<string, unknown>; implModel: string | undefined; accounts?: ReadonlyMap<string, string>; lastResort?: boolean; check: (ref: string) => string | undefined }, stage: string, order: unknown[]): RoleRoute {
+function pickReviewer(
+	input: { table: Record<string, unknown>; implModel: string | undefined; accounts?: ReadonlyMap<string, string>; lastResort?: boolean; advanceTurn?: boolean; check: (ref: string) => string | undefined },
+	stage: string,
+	order: unknown[],
+	rotation?: unknown,
+): RoleRoute {
 	const { table, check } = input;
 	const models = table.models as Record<string, unknown>;
 	const skipped: Skipped[] = [];
@@ -532,14 +610,68 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 		const m = own(models, id) ? models[id] : undefined;
 		return isRecord(m) && typeof m.company === "string" ? m.company : undefined;
 	};
-	const steps: { ids: readonly string[]; low: boolean }[] = implModel
-		? [
-				{ ids: (REVIEWER_INDEPENDENT[implModel.company] ?? REVIEWER_ANY).filter((id) => companyOfId(id) !== implModel.company), low: false },
-				{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
-				{ ids: [REVIEWER_LAST], low: true },
-			]
-		: [{ ids: REVIEWER_IMPL_UNKNOWN, low: false }];
 	const candidates: RouteCandidate[] = [];
+	let turnText = "";
+	const rotationSlots = expandRotation(rotation, order);
+	if (rotationSlots.length > 0) {
+		const usableById = new Map<string, RouteCandidate>();
+		const checkedIds = new Set<string>();
+		const seenRefs = new Set<string>();
+		for (const id of rotationSlots) {
+			if (checkedIds.has(id)) continue;
+			checkedIds.add(id);
+			const m = own(models, id) ? models[id] : undefined;
+			const pi = isRecord(m) && isRecord(m.pi) ? m.pi : undefined;
+			const base = typeof pi?.ref === "string" ? pi.ref : "";
+			const company = companyOfId(id);
+			if (!base || !company || !isRecord(m)) continue;
+			if (implModel && company === implModel.company) continue;
+			const ref = refFor(m, "review");
+			if (implModel?.id === id || (implCanon !== undefined && canonicalOf(models, id) === implCanon) || seenRefs.has(ref)) continue;
+			let why: string | undefined;
+			try {
+				why = check(ref);
+			} catch {
+				why = "check-failed";
+			}
+			if (why !== undefined) skipped.push({ id, reason: why });
+			else {
+				seenRefs.add(ref);
+				usableById.set(id, { model: ref, modelId: id, company });
+			}
+		}
+		const filteredSlots = rotationSlots.filter((id) => usableById.has(id));
+		if (filteredSlots.length > 0) {
+			const turn =
+				input.advanceTurn !== false
+					? takeReviewerTurn()
+					: (() => {
+							const s = reviewerTurnState();
+							return typeof s.next === "number" && Number.isInteger(s.next) && s.next >= 0 ? s.next : 0;
+						})();
+			const pos = turn % filteredSlots.length;
+			turnText = `; turn ${pos + 1}/${filteredSlots.length}`;
+			for (let i = 0; i < filteredSlots.length; i++) {
+				const c = usableById.get(filteredSlots[(pos + i) % filteredSlots.length])!;
+				if (!candidates.some((x) => x.model === c.model)) candidates.push(c);
+			}
+		}
+	}
+	const steps: { ids: readonly string[]; low: boolean }[] =
+		rotationSlots.length > 0
+			? implModel
+				? [
+						{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
+						{ ids: [REVIEWER_LAST], low: true },
+					]
+				: []
+			: implModel
+				? [
+						{ ids: (REVIEWER_INDEPENDENT[implModel.company] ?? REVIEWER_ANY).filter((id) => companyOfId(id) !== implModel.company), low: false },
+						{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
+						{ ids: [REVIEWER_LAST], low: true },
+					]
+				: [{ ids: REVIEWER_IMPL_UNKNOWN, low: false }];
 	for (const step of steps) {
 		for (const id of step.ids) {
 			const m = own(models, id) ? models[id] : undefined;
@@ -586,7 +718,7 @@ function pickReviewer(input: { table: Record<string, unknown>; implModel: string
 	const chosen = candidates[0];
 	const pairText = implModel ? `implementation ${implModel.company} -> reviewer ${chosen.company}` : `reviewer ${chosen.company}`;
 	const low = chosen.low ? `; low independence: no usable upper model of another company than ${implModel?.company}` : "";
-	return { ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model reviewer (${stage}): ${chosen.model}; ${pairText}${low}${unknown}${skipText(skipped)}`, candidates };
+	return { ok: true, model: chosen.model, modelId: chosen.modelId, skipped, line: `role-model reviewer (${stage}): ${chosen.model}; ${pairText}${turnText}${low}${unknown}${skipText(skipped)}`, candidates };
 }
 
 /**
@@ -614,6 +746,8 @@ export function pickReviewModel(input: {
 	accounts?: ReadonlyMap<string, string>;
 	/** Auto review: DeepSeek stays at the end of the chain whatever its own check said (see pickReviewer). */
 	lastResort?: boolean;
+	/** Set false for dry previews or resume so the shared reviewer rotation counter does not advance. */
+	advanceTurn?: boolean;
 	check: (ref: string) => string | undefined;
 }): RoleRoute {
 	const { table, role, check } = input;
@@ -625,12 +759,17 @@ export function pickReviewModel(input: {
 	const entry = roles[role];
 	const order = isRecord(entry) ? entry[stage] : undefined;
 	if (!Array.isArray(order) || order.length === 0) return fail(role, stage, "role entry has no order list", skipped);
-	const effort = isRecord(entry) && isRecord(entry.effort) ? entry.effort : undefined;
+	const resolved = resolveEffort(isRecord(entry) ? entry.effort : undefined);
 	const withEffort = (route: RoleRoute): RoleRoute =>
-		route.ok && effort?.rule === "fixed" && typeof effort.value === "string" && effort.value !== ""
-			? { ...route, thinking: effort.value, line: `${route.line}; thinking ${effort.value}` }
+		route.ok && resolved.note
+			? {
+					...route,
+					...(resolved.thinking ? { thinking: resolved.thinking } : {}),
+					...(resolved.thinkingRange ? { thinkingRange: resolved.thinkingRange } : {}),
+					line: `${route.line}; ${resolved.note}`,
+				}
 			: route;
-	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order));
+	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order, isRecord(entry) ? entry.rotation : undefined));
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
 	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (low independence)`, skipped);
 

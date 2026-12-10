@@ -39,23 +39,24 @@ const COMPANIES = ["anthropic", "openai", "google", "deepseek"];
 const FIXED_EFFORTS = ["low", "medium", "high", "xhigh"]; // "max" is not used (team rules section 3)
 const STAGES = ["hard", "other"];
 
-// Spec 1-1 (table) with the 1-2 orders filled in. effort: Jev = chosen per task, fixed = owner's value.
+// Spec 1-1 (table) with the 2026-12-11 role-mapping orders filled in. effort: Jev = chosen per task, fixed = owner's value, range = Jev clamped to [min, max].
 const JEV = { rule: "jev" };
 const xhigh = { rule: "fixed", value: "xhigh" };
+const highXhigh = { rule: "range", min: "high", max: "xhigh" };
 const SPEC_1_1 = {
-	planner: { cli: ["claude", "codex"], hard: [OPUS, ASTRA], other: [SONNET, OPUS], effort: xhigh },
-	backend: { cli: ["pi", "agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
-	debugger: { cli: ["pi", "agy", "claude", "codex"], hard: [ASTRA, OPUS, AGY_OPUS], other: [NEON, SONNET, SOL], effort: JEV },
-	// Owner decision 2026-12-09 (plans/2026-12-09-adversarial-fixes.md, unit B): a reviewer or verifier is Opus or Fable and nothing else.
-	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, FABLE], other: [OPUS, FABLE], effort: xhigh },
-	verifier: { cli: "by-model", selection: "company-pair", hard: [OPUS, FABLE], other: [OPUS, FABLE], effort: xhigh },
+	planner: { cli: ["claude", "pi"], hard: [SONNET, NEON], other: [SONNET, NEON], effort: xhigh },
+	backend: { cli: ["pi", "claude", "codex"], hard: [NEON, SONNET, SOL], other: [SOL, NEON, SONNET], effort: JEV },
+	debugger: { cli: ["pi", "claude", "codex"], hard: [NEON, SONNET, SOL], other: [NEON, SOL, SONNET], effort: JEV },
+	// Owner decision 2026-12-11: reviewer and verifier are Opus, Neon or Astra; reviewer rotates 2:2:1; effort is high..xhigh.
+	reviewer: { cli: "by-model", selection: "company-pair", hard: [OPUS, NEON, ASTRA], other: [OPUS, NEON, ASTRA], rotation: { [OPUS]: 2, [NEON]: 2, [ASTRA]: 1 }, effort: highXhigh },
+	verifier: { cli: "by-model", selection: "company-pair", hard: [OPUS, NEON, ASTRA], other: [OPUS, NEON, ASTRA], effort: highXhigh },
 	"security-reviewer": { cli: ["claude"], hard: [FABLE, OPUS], other: [FABLE, OPUS], effort: xhigh },
-	frontend: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
-	designer: { cli: ["claude", "agy"], hard: [SONNET, AGY_SONNET], other: [SONNET, AGY_SONNET], effort: JEV },
-	explore: { cli: ["pi", "claude"], hard: [DEEPSEEK, SONNET], other: [DEEPSEEK, SONNET], effort: JEV },
-	librarian: { cli: ["pi", "claude"], hard: [DEEPSEEK, SONNET], other: [DEEPSEEK, SONNET], effort: JEV },
+	frontend: { cli: ["claude", "pi"], hard: [SONNET, NEON], other: [SONNET, NEON], effort: JEV },
+	designer: { cli: ["claude", "pi"], hard: [SONNET, NEON], other: [SONNET, NEON], effort: JEV },
+	explore: { cli: ["pi", "codex", "claude"], hard: [SOL, SONNET], other: [DEEPSEEK, SOL], effort: JEV },
+	librarian: { cli: ["pi", "codex", "claude"], hard: [SOL, SONNET], other: [DEEPSEEK, SOL], effort: JEV },
 	devops: { cli: ["codex", "claude", "pi"], hard: [TERRA, SONNET, DEEPSEEK], other: [TERRA, SONNET, DEEPSEEK], effort: JEV },
-	qa: { cli: ["pi", "claude"], hard: [DEEPSEEK, SONNET], other: [DEEPSEEK, SONNET], effort: JEV },
+	qa: { cli: ["pi", "codex", "claude"], hard: [SOL, SONNET], other: [DEEPSEEK, SOL], effort: JEV },
 };
 
 // Spec 1-3: first candidate per task type (key, role, stage, first).
@@ -127,6 +128,10 @@ function validateTable(table, knownIds = KNOWN_MODEL_IDS) {
 		const effort = entry.effort;
 		if (effort?.rule === "fixed") {
 			if (!FIXED_EFFORTS.includes(effort.value)) problems.push(`role ${role} has a fixed effort without a valid value`);
+		} else if (effort?.rule === "range") {
+			const lo = FIXED_EFFORTS.indexOf(effort.min);
+			const hi = FIXED_EFFORTS.indexOf(effort.max);
+			if (lo < 0 || hi < 0 || lo > hi) problems.push(`role ${role} has a range effort without a valid min..max`);
 		} else if (effort?.rule !== "jev") problems.push(`role ${role} has no effort rule`);
 	}
 	for (const type of table.taskTypes ?? []) {
@@ -143,18 +148,37 @@ test("R1.1 the table file exists and holds every role of spec 1-1 with CLI, hard
 	assert.ok(fs.existsSync(TABLE_FILE), "config/role-model-table.json exists");
 	const table = readTable();
 	assert.equal(table.version, 1);
-	const rows = Object.fromEntries(Object.entries(table.roles).map(([role, e]) => [role, { cli: e.cli, ...(e.selection ? { selection: e.selection } : {}), hard: e.hard, other: e.other, effort: e.effort }]));
+	const rows = Object.fromEntries(
+		Object.entries(table.roles).map(([role, e]) => [
+			role,
+			{
+				cli: e.cli,
+				...(e.selection ? { selection: e.selection } : {}),
+				hard: e.hard,
+				other: e.other,
+				...(e.rotation ? { rotation: e.rotation } : {}),
+				effort: e.effort,
+			},
+		]),
+	);
 	assert.deepEqual(rows, SPEC_1_1);
 });
 
-test("R1.2 the orders are exact: backend and debugger, hard and other (Astra > Max Opus > agy Opus; native Neon > Max Sonnet > Sol)", () => {
+test("R1.2 the orders are exact: backend and debugger, hard and other (Neon > Sonnet > Sol; Sol/Neon > Sonnet; no Opus, Astra or agy in coding roles)", () => {
 	const table = readTable();
-	assert.deepEqual(lookup(table, "backend", "hard").order, [ASTRA, OPUS, AGY_OPUS]);
-	assert.deepEqual(lookup(table, "backend", "other").order, [NEON, SONNET, SOL]);
-	assert.deepEqual(lookup(table, "debugger", "hard").order, [ASTRA, OPUS, AGY_OPUS]);
-	assert.deepEqual(lookup(table, "debugger", "other").order, [NEON, SONNET, SOL]);
-	// agy Sonnet is not in the usual order: it is inserted only after a Max Sonnet 429 (role-routing.test.mjs).
-	assert.ok(!lookup(table, "backend", "other").order.includes(AGY_SONNET));
+	assert.deepEqual(lookup(table, "backend", "hard").order, [NEON, SONNET, SOL]);
+	assert.deepEqual(lookup(table, "backend", "other").order, [SOL, NEON, SONNET]);
+	assert.deepEqual(lookup(table, "debugger", "hard").order, [NEON, SONNET, SOL]);
+	assert.deepEqual(lookup(table, "debugger", "other").order, [NEON, SOL, SONNET]);
+	// 2026-12-11 owner decision: coding roles never list Opus, Astra or agy models.
+	for (const role of ["planner", "backend", "debugger", "frontend", "designer", "explore", "librarian", "qa"]) {
+		for (const stage of STAGES) {
+			const order = lookup(table, role, stage).order;
+			for (const forbidden of [OPUS, ASTRA, AGY_OPUS, AGY_SONNET]) {
+				assert.ok(!order.includes(forbidden), `${role} ${stage} must not include ${forbidden}`);
+			}
+		}
+	}
 });
 
 test("R1.2b balanced spec R1 model contract: canonicalModel and pi.effortByUse (write, review, default) of agy Opus, agy Sonnet and Neon", () => {
@@ -196,42 +220,40 @@ test("R1.4 spec 1-3 handoff rules: next in order on a company limit, account pro
 
 // --- Requirement 2: the scenarios of spec Requirement 1-A come out of a table lookup ---
 
-test("R2.1 backend hard: first candidate is Astra (codex)", () => {
+test("R2.1 backend hard: first candidate is Neon (pi)", () => {
 	const table = readTable();
 	const got = lookup(table, "backend", "hard");
-	assert.equal(got.first, ASTRA);
-	assert.equal(table.models[got.first].cli, "codex");
-});
-
-test("R2.2 backend not hard: first candidate is Neon (pi)", () => {
-	const table = readTable();
-	const got = lookup(table, "backend", "other");
 	assert.equal(got.first, NEON);
 	assert.equal(table.models[got.first].cli, "pi");
 });
 
-test("R2.3 planner: Opus > Astra when hard, Sonnet > Opus otherwise, effort fixed at xhigh in both stages", () => {
+test("R2.2 backend not hard: first candidate is Sol (codex)", () => {
 	const table = readTable();
-	for (const [stage, order] of [["hard", [OPUS, ASTRA]], ["other", [SONNET, OPUS]]]) {
+	const got = lookup(table, "backend", "other");
+	assert.equal(got.first, SOL);
+	assert.equal(table.models[got.first].cli, "codex");
+});
+
+test("R2.3 planner: Sonnet > Neon in both stages, effort fixed at xhigh", () => {
+	const table = readTable();
+	for (const stage of STAGES) {
 		const got = lookup(table, "planner", stage);
-		assert.deepEqual(got.order, order);
+		assert.deepEqual(got.order, [SONNET, NEON]);
 		assert.deepEqual(got.effort, { rule: "fixed", value: "xhigh" });
 	}
 });
 
-test("R2.4 explore, librarian and qa: DeepSeek > Sonnet; devops: Terra > Sonnet > DeepSeek; in both stages", () => {
+test("R2.4 explore, librarian and qa: Sol > Sonnet when hard, DeepSeek > Sol otherwise; devops: Terra > Sonnet > DeepSeek", () => {
 	const table = readTable();
-	for (const [role, order, cli] of [
-		["explore", [DEEPSEEK, SONNET], ["pi", "claude"]],
-		["librarian", [DEEPSEEK, SONNET], ["pi", "claude"]],
-		["qa", [DEEPSEEK, SONNET], ["pi", "claude"]],
-		["devops", [TERRA, SONNET, DEEPSEEK], ["codex", "claude", "pi"]],
-	]) {
-		for (const stage of STAGES) {
-			const got = lookup(table, role, stage);
-			assert.deepEqual(got.order, order, `${role} ${stage}`);
-			assert.deepEqual(got.cli, cli, `${role} cli`);
-		}
+	for (const role of ["explore", "librarian", "qa"]) {
+		assert.deepEqual(lookup(table, role, "hard").order, [SOL, SONNET], `${role} hard`);
+		assert.deepEqual(lookup(table, role, "other").order, [DEEPSEEK, SOL], `${role} other`);
+		assert.deepEqual(lookup(table, role, "hard").cli, ["pi", "codex", "claude"], `${role} cli`);
+	}
+	for (const stage of STAGES) {
+		const got = lookup(table, "devops", stage);
+		assert.deepEqual(got.order, [TERRA, SONNET, DEEPSEEK], `devops ${stage}`);
+		assert.deepEqual(got.cli, ["codex", "claude", "pi"], "devops cli");
 	}
 });
 
@@ -244,31 +266,38 @@ test("R2.5 security-reviewer: Fable 5.2 first, Opus as the replacement, effort x
 	}
 });
 
-test("R2.6 reviewer and verifier (Opus or Fable only since 2026-12-09) are company pairs, so no single first candidate is named", () => {
+test("R2.6 reviewer and verifier (Opus, Neon or Astra since 2026-12-11) are company pairs, so no single first candidate is named", () => {
 	const table = readTable();
-	for (const [role, want] of [["reviewer", [OPUS, FABLE]], ["verifier", [OPUS, FABLE]]]) {
-		const got = lookup(table, role, "hard");
-		assert.equal(got.first, undefined, `${role} has no fixed first candidate`);
-		assert.deepEqual([...got.order].sort(), [...want].sort());
+	for (const role of ["reviewer", "verifier"]) {
+		for (const stage of STAGES) {
+			const got = lookup(table, role, stage);
+			assert.equal(got.first, undefined, `${role} ${stage} has no fixed first candidate`);
+			assert.deepEqual([...got.order].sort(), [OPUS, NEON, ASTRA].sort());
+			assert.deepEqual(got.effort, { rule: "range", min: "high", max: "xhigh" });
+		}
 	}
+	assert.deepEqual(table.roles.reviewer.rotation, { [OPUS]: 2, [NEON]: 2, [ASTRA]: 1 });
+	assert.equal(table.roles.verifier.rotation, undefined);
 });
 
-test("R2.7 balanced spec R1-R2: native Neon can write; a read-only agy model stays out of a writing child", () => {
+test("R2.7 balanced spec R1-R2: native Neon can write; OpenAI needs owner pi refs; a read-only agy model stays out of a writing child", () => {
 	const table = readTable();
-	assert.equal(lookup(table, "backend", "hard").first, ASTRA, "the Orca worker starts with Astra too");
-	// The shipped table names no pi model for OpenAI (#194): there a pi child starts on Max Opus. An owner's table that adds
-	// the OpenAI refs (~/.pi/agent/role-model-table.json) starts it on Astra, as the Orca worker does.
-	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: true }), OPUS);
-	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: false }), OPUS);
+	assert.equal(lookup(table, "backend", "hard").first, NEON, "the Orca worker starts backend hard with Neon");
+	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: true }), NEON);
+	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: false }), NEON);
+	// backend other starts with Sol for Orca; the shipped table names no pi model for OpenAI (#194), so a pi child starts on
+	// native Neon until an owner's overlay (~/.pi/agent/role-model-table.json) adds the OpenAI pi refs.
+	assert.equal(lookup(table, "backend", "other").first, SOL, "the Orca worker starts backend other with Sol");
+	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), NEON);
+	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: false }), NEON);
 	const owner = clone(table);
 	for (const [id, m] of Object.entries(owner.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
-	assert.equal(firstForPiChild(owner, "backend", "hard", { needsEdit: true }), ASTRA);
-	assert.equal(firstForPiChild(owner, "backend", "hard", { needsEdit: false }), ASTRA);
-	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), NEON);
+	assert.equal(firstForPiChild(owner, "backend", "other", { needsEdit: true }), SOL);
+	assert.equal(firstForPiChild(owner, "backend", "other", { needsEdit: false }), SOL);
 	// A test table with a read-only (agy) model first: a writing child must pass over it, a reading one may take it.
 	const readOnlyFirst = clone(table);
-	readOnlyFirst.roles.backend.hard = [HYDROGEN, OPUS];
-	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: true }), OPUS);
+	readOnlyFirst.roles.backend.hard = [HYDROGEN, NEON];
+	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: true }), NEON);
 	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: false }), HYDROGEN);
 });
 
@@ -277,12 +306,14 @@ test("R2.7 balanced spec R1-R2: native Neon can write; a read-only agy model sta
 test("R3.1 the table's models are exactly the known real ids (a typo fails here)", () => {
 	const table = readTable();
 	assert.deepEqual(Object.keys(table.models).sort(), [...KNOWN_MODEL_IDS].sort());
-	// The taskTypes rows stay as spec 1-3 wrote them (quality-first spec 2026-12-05, "안 하는 것"): exactly these three
-	// now name a model the new orders leave out; nothing else is wrong.
+	// The taskTypes rows stay as spec 1-3 wrote them (advisory rows not used by routing): exactly these five now name a model
+	// the 2026-12-11 coding orders leave out (Astra, Opus, Hydrogen); nothing else is wrong.
 	assert.deepEqual(validateTable(table), [
-		"task type multi-file-coherence: first gemini-4-neon is not in backend hard",
+		"task type cli-ops-failure-modes: first gpt-6.2-astra is not in backend hard",
+		"task type guard-security-long-session: first claude-opus-5-5 is not in backend hard",
 		"task type strict-short-format: first gemini-4-hydrogen is not in backend other",
-		"task type symptom-only-bug: first gemini-4-neon is not in debugger hard",
+		"task type intermittent-bug: first gpt-6.2-astra is not in debugger hard",
+		"task type failure-network-concurrency-cause: first claude-opus-5-5 is not in debugger hard",
 	]);
 });
 
@@ -400,6 +431,9 @@ test("B5 other broken tables: a dropped role, an extra role, a model on the wron
 	const badEffort = readTable();
 	badEffort.roles.planner.effort = { rule: "fixed", value: "max" };
 	assert.ok(validateTable(badEffort).includes("role planner has a fixed effort without a valid value"));
+	const badRange = readTable();
+	badRange.roles.reviewer.effort = { rule: "range", min: "xhigh", max: "high" };
+	assert.ok(validateTable(badRange).includes("role reviewer has a range effort without a valid min..max"));
 	const noEffort = readTable();
 	delete noEffort.roles.backend.effort;
 	assert.ok(validateTable(noEffort).includes("role backend has no effort rule"));
