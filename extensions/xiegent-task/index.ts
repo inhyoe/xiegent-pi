@@ -12,7 +12,7 @@
  * - `task_output` / `task_cancel` manage background children; completions are pushed back to
  *   the parent as one batched message (idle -> wakes the parent, busy -> steered in).
  * - TUI: the task call renders each child live (status, recent tool calls; Ctrl+O expands to the
- *   full trace and Markdown result) and a widget above the editor lists running background tasks.
+ *   full trace and Markdown result) and the footer summarizes live tasks.
  * - Each child is a separate `pi` process in JSON mode (oh-my-openagent's process runner). In-process
  *   children are not used: pi 1.1.0 gives extensions a ModelRegistry, not the ModelRuntime that
  *   createAgentSession needs, so providers registered by extensions would be missing.
@@ -62,8 +62,8 @@ import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingS
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
-import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
-import { type NativeViewOptions, type PiChatModule, formatReviewerWidgetRow, hasPiChatParts, readLeadRenderSettings } from "./session-view.ts";
+import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, usageLine } from "./render.ts";
+import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
 import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
@@ -128,7 +128,7 @@ const MAX_BATCH = 8;
 const CONFIG_PATH = path.join(getAgentDir(), "xiegent-task.json");
 const USER_AGENTS_DIR = path.join(getAgentDir(), "agents");
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-const WIDGET_KEY = "xiegent-task";
+const STATUS_KEY = "0-xiegent-task";
 /** Start of the error a reviewer gets when no upper model can review it (quality-first spec, Requirement 4). */
 const NO_REVIEWER = "No usable reviewer";
 const PARALLEL_OFF_LINE =
@@ -899,12 +899,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		});
 	let retrier = makeRetrier();
 
-	// ---- status lines below the editor: one line per live child (sync and background)
-	//   ⠹ Explore repo structure · agent:explore(provider/model:low) · failed 2 · retrying · 7s
-	const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+	// ---- compact footer summary for visible children (sync and background)
 	const RECENT_MS = 8000; // keep finished children visible briefly
 	const live = new Set<ChildState>();
-	let tuiRef: { requestRender(): void } | undefined;
 	let ticker: NodeJS.Timeout | undefined;
 	const visibleReviewerFor = (implId: string, now: number): { revState: ChildState; round: number; waiting: boolean } | undefined => {
 		const loop = arState.loops.get(implId);
@@ -993,79 +990,37 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		return undefined;
 	};
-	const statusLine = (s: ChildState, fg: Fg, frame: number, now = Date.now()): string => {
-		const arPhase = s.id ? autoReviewPhaseLabel(s.id) : undefined;
-		const icon = !arPhase && isDone(s) ? statusIcon(s, fg) : fg("accent", SPINNER[frame % SPINNER.length]);
-		const model = s.model ? `(${s.model}${s.thinking ? `:${s.thinking}` : ""})` : "";
-		const parts = [fg("text", s.label), fg("muted", `${s.target}${model}`)];
-		if (s.id) parts.push(fg("muted", s.id));
-		if (arPhase) parts.push(fg("accent", arPhase));
-		if (s.route) parts.push(fg("muted", `route:${s.route}`));
-		if (!isDone(s)) {
-			if (s.status === "queued") {
-				if (s.failures > 0) parts.push(fg("warning", `failed ${s.failures}`), fg("warning", "retrying"));
-				else parts.push(fg("muted", "queued"));
-			} else {
-				if (s.usage.toolCalls > 0) parts.push(fg("muted", `${s.usage.toolCalls} tools`));
-				if (s.failures > 0) parts.push(fg("muted", `retried ${s.failures}`));
-			}
-			const idle = idleFor(s, now);
-			if (idle) parts.push(fg("warning", idle));
-		} else if (!arPhase) {
-			parts.push(s.status === "completed" ? fg("success", "done") : fg(s.status === "cancelled" ? "muted" : "error", s.status));
-		}
-		const rate = tps(s.usage);
-		if (rate) parts.push(fg("muted", rate));
-		const e = elapsed(s, now);
-		if (e) parts.push(fg("muted", e));
-		return ` ${icon} ${parts.join(fg("muted", " · "))}`;
+	const publishStatus = (text: string | undefined) => {
+		try { ui?.setStatus?.(STATUS_KEY, text); } catch { /* presentation hook isolated */ }
 	};
 	const stopTicker = () => {
 		if (ticker) clearInterval(ticker);
 		ticker = undefined;
-		tuiRef = undefined;
-		ui?.setWidget(WIDGET_KEY, undefined);
+		publishStatus(undefined);
 	};
-	/** Mount the status lines (once) and keep the spinner moving until no child is visible. */
+	const refreshStatus = () => {
+		if (!ticker) return;
+		const now = nowFn();
+		const spinner = SPINNER[Math.floor(now / 200) % SPINNER.length];
+		const rows = visibleChildren().map(({ state: s, reviewer }) => {
+			// An implementer whose auto review is still running keeps the spinner: a check mark would read as finished.
+			const icon = isDone(s) && !(s.id && autoReviewPhaseLabel(s.id)) ? statusIcon(s, (_color, text) => text) : spinner;
+			return [icon, s.id, targetName(s.target), s.model?.split("/").pop(), s.status === "queued" ? "queued" : elapsed(s, now),
+				idleFor(s, now), reviewer && `↳ r${reviewer.round}/${MAX_AUTO_REVIEW_ROUNDS}`].filter(Boolean).join(" ");
+		});
+		if (rows.length === 0) stopTicker();
+		else publishStatus(sanitizeTerminalText(rows.join(" · ")).replace(/\s+/g, " ") + " │");
+	};
 	const track = (s: ChildState) => {
 		if (s.id && tasks.get(s.id)?.hidden) return;
 		live.add(s);
-		if (!ui || ticker) return;
-		ui.setWidget(
-			WIDGET_KEY,
-			(tui: { requestRender(): void }, theme: any) => {
-				tuiRef = tui;
-				const fg: Fg = theme.fg.bind(theme);
-				return {
-					render: (width: number) => {
-						const now = nowFn();
-						const frame = Math.floor(now / 200);
-						const lines: string[] = [];
-						for (const entry of visibleChildren()) {
-							lines.push(truncateToWidth(statusLine(entry.state, fg, frame, now), width));
-							if (entry.reviewer) {
-								lines.push(
-									truncateToWidth(
-										formatReviewerWidgetRow(entry.reviewer.revState, entry.reviewer.round, MAX_AUTO_REVIEW_ROUNDS, fg, frame, now, entry.reviewer.waiting),
-										width,
-									),
-								);
-							}
-						}
-						return lines;
-					},
-					invalidate: () => {},
-				};
-			},
-			{ placement: "belowEditor" },
-		);
-		ticker = setInterval(() => {
-			if (visibleChildren().length === 0) stopTicker();
-			else refreshWidget();
-		}, 200);
-		ticker.unref?.();
+		if (typeof ui?.setStatus !== "function") return;
+		if (!ticker) {
+			ticker = setInterval(refreshStatus, 200);
+			ticker.unref?.();
+		}
+		refreshStatus();
 	};
-	const refreshWidget = () => { try { tuiRef?.requestRender(); } catch { /* presentation hook isolated */ } };
 
 	/**
 	 * Advisory Jev check for reviewer children (fail-open, display-only).
@@ -1222,7 +1177,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		gitStatus: testDeps?.gitStatus ?? runGitStatus,
 		// End of a worktree task: report it (path, branch, counts, removal command). Nothing is removed.
 		worktreeReport: inspectWorktree,
-		onChange: refreshWidget,
+		onChange: refreshStatus,
 		track,
 		isOpen: isOpenTask,
 		onDelivered: (ids) => owner().closer?.notified(ids),
@@ -1572,7 +1527,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		idleCloser.running(t.id);
 		void runRouted(spec, freshState, t.controller.signal, () => {
 			if ((t.run ?? 0) !== runGen) return;
-			refreshWidget();
+			refreshStatus();
 			syncOwnerLoop(t.id);
 		}, makeLoopRunOpts(t, runGen)).then(
 			async () => {
@@ -1914,7 +1869,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			idleCloser.pause(revTask.id);
 			planPeer(revTask, spec);
 			startResumedRun(revTask, spec);
-			refreshWidget();
+			refreshStatus();
 			return true;
 		}
 		if (slot.revSpec?.reviewFix && (opts?.peer || !canRepair(loop))) {
@@ -2021,7 +1976,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		planPeer(revTask, nextSpec);
 		startResumedRun(revTask, withoutImplModel(nextSpec, implNow));
-		refreshWidget();
+		refreshStatus();
 		return true;
 	};
 	/**
@@ -2327,15 +2282,26 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		ownPromptsActive = 0;
 		openingOwnCustom = false;
 		if (ctx.mode === "tui" && ctx.hasUI && typeof ctx.ui?.onTerminalInput === "function") {
+			let tuiRef: { hasOverlay?(): boolean; getFocusedComponent?(): unknown } | undefined;
 			terminalInputUnsub = ctx.ui.onTerminalInput((data: string) => {
 				if (sessionEnded || retired) return undefined;
 				if (!matchNavKey(data, "down", { matchesKey: matchesKeyFn })) return undefined;
-				if (navOpen || externalPromptDepth > 0 || Boolean((tuiRef as any)?.hasOverlay?.())) return undefined;
-				const getFocused = (tuiRef as any)?.getFocusedComponent;
-				if (typeof getFocused === "function" && !isPromptEditorFocused(getFocused.call(tuiRef))) return undefined;
+				if (navOpen || externalPromptDepth > 0) return undefined;
 				if (typeof ctx.ui?.getEditorText !== "function" || typeof ctx.ui?.custom !== "function") return undefined;
 				if (String(ctx.ui.getEditorText() ?? "").length > 0) return undefined;
 				if (getNavigableAgents().length === 0) return undefined;
+				// Only TUI factories expose focus. Capture it on the first ↓ without leaving a widget mounted.
+				if (!tuiRef && typeof ctx.ui.setWidget === "function") {
+					const key = "xiegent-task-nav-focus";
+					ctx.ui.setWidget(key, (tui) => {
+						tuiRef = tui;
+						return { render: () => [], invalidate() {} };
+					});
+					ctx.ui.setWidget(key, undefined);
+				}
+				if (tuiRef?.hasOverlay?.()) return undefined;
+				const getFocused = tuiRef?.getFocusedComponent;
+				if (typeof getFocused === "function" && !isPromptEditorFocused(getFocused.call(tuiRef))) return undefined;
 				navOpen = true;
 				void runNavigatorFlow(ctx);
 				return { consume: true };
@@ -3205,7 +3171,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		owner().closer?.running(t.id);
 		void runRouted(spec, state, t.controller.signal, () => {
-			refreshWidget();
+			refreshStatus();
 			syncOwnerLoop(t.id);
 		}, makeLoopRunOpts(t)).then(
 			() => {
@@ -3882,7 +3848,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						signal,
 						() => {
 							emit();
-							refreshWidget();
+							refreshStatus();
 						},
 						testDeps
 							? {
@@ -3975,7 +3941,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const lines = d.children.map((s) => `${fg("muted", "○")} ${fg("accent", s.id ?? "")} ${fg("toolTitle", targetName(s.target))} ${fg("dim", s.label)}`);
 				for (const u of d.unsplittable ?? []) lines.push(`  ${fg("warning", `unsplittable "${u.description}"`)}: ${fg("dim", u.reason)}`);
 				for (const u of d.singleReason ?? []) lines.push(`  ${fg("warning", `single_reason "${u.description}"`)}: ${fg("dim", u.reason)}`);
-				return new Text(`${lines.join("\n")}\n${fg("muted", "running in background · status below the editor · /tasks")}`, 0, 0);
+				return new Text(`${lines.join("\n")}\n${fg("muted", "running in background · status in footer · /tasks")}`, 0, 0);
 			}
 			if (expanded) {
 				const c = new Container();

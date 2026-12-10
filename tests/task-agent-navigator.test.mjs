@@ -299,6 +299,7 @@ async function createInstance(opts = {}) {
 		mode: opts.mode ?? "tui",
 		ui: {
 			notify: (msg, level) => notifications.push({ msg, level }),
+			setStatus() {},
 			setWidget: (key, renderFactory) => {
 				if (renderFactory === undefined) widgets.delete(key);
 				else {
@@ -812,6 +813,7 @@ test("Finding 1 regression: built-in selector (Ctrl+L ModelSelector) keeps ↓ e
 	// Built-in selector (e.g. Ctrl+L ModelSelectorComponent) has focus, without ui_prompt_start or overlay
 	inst.setFocusedComponent({ render: () => ["Model Selector"], handleInput: () => {} });
 	assert.equal(inst.sendTerminalInput("\x1b[B"), undefined, "must not intercept ↓ when built-in selector has focus");
+	assert.equal(inst.widgets.size, 0, "checking focus must not leave a widget mounted");
 	await flushMicrotasks();
 	assert.equal(inst.customCalls.length, 0);
 

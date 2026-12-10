@@ -113,11 +113,6 @@ function badge(ui) {
 	return undefined;
 }
 
-/** The last drift line of every widget the extension drew (the reviewer rows live in the same widget). */
-function widgetLines(ui) {
-	return ui.widgets.flatMap((w) => w.lines ?? []).map((l) => String(l));
-}
-
 test("R4-1 커밋이 끝난 저장소에 실제 node_modules 폴더만 있으면 git 배지에 미커밋이 없다", async () => {
 	const root = makeRepo({ nodeModulesFiles: 3 });
 	// The user's own `git status` agrees with the expectation: only the untracked install folder.
@@ -306,13 +301,8 @@ test("R5-1 앞 세션의 루프 기록이 남아 있어도 같은 프로세스�
 	try {
 		await second.prompt("새 세션 요청");
 		assert.equal(second.lastAssistantText(), "second session", "the new session must have run its script to the end");
-		// The user-visible side first: the extension mounts its status widget as a component
-		// (setWidget(WIDGET_KEY, (tui, theme) => ({ render })) ), which the recording UI keeps as
-		// "[component]", so a reviewer row cannot show up as a recorded line here. This assertion still
-		// catches a widget that carries rows as plain lines; the deciding judgement below is the record list
-		// (design 4 R5: "표시를 못 잡으면 루프 기록 목록으로 판정하고 그 이유를 주석에 쓴다").
-		const reviewerRows = widgetLines(second.ui).filter((line) => line.includes("reviewer") || line.includes("↳"));
-		assert.deepEqual(reviewerRows, [], `the new session must not show the earlier session's reviewer row: ${JSON.stringify(reviewerRows)}`);
+		// No child in this session: the task footer must never publish a stale summary.
+		assert.deepEqual(second.ui.statuses.filter(({ key, text }) => key === "0-xiegent-task" && text !== undefined), []);
 		// A reviewer row is drawn only for a task of the running session, and this scene has no child task
 		// (that needs a child pi process), so the record list is the reachable half of the same judgement:
 		// while the record stays, the row appears as soon as a same-numbered task of the new session runs.

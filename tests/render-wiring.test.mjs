@@ -1,9 +1,4 @@
-// Regression test for the split of extensions/xiegent-task/index.ts into child-run.ts/render.ts:
-// the live statusline (widget below the editor) calls tps(s.usage) for every visible child, and
-// index.ts must import tps from ./render.ts. Node strips types without checking imports, so a
-// missing import only fails when the widget actually renders a child that has usage — this test
-// drives the real extension (stub pi packages + fake child, as tests/reload.test.mjs does) far
-// enough to render that line and asserts the tok/s rate appears instead of a ReferenceError.
+// Usage from a real child reaches task_output, but its live footer summary stays compact.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,7 +28,7 @@ fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ agen
 
 // Fake child: one turn that ends in a tool call (so the child stays "running" with usage and
 // model time recorded), then it idles until killed. Usage output > 0 with genMs > 0 makes
-// tps() return a "… tok/s" string for the statusline.
+// tps() return a "… tok/s" string for task_output.
 const child = path.join(tmp, "fake-pi.mjs");
 fs.writeFileSync(
 	child,
@@ -65,12 +60,12 @@ const until = async (cond, ms = 5000) => {
 	}
 };
 
-test("the live statusline renders a running child with usage (tps is imported in index.ts)", async () => {
+test("a running child exposes its rate in task_output, not in the footer", async () => {
 	const { default: factory } = await import(pathToFileURL(path.join(tmp, "extensions", "xiegent-task", "index.ts")).href);
 	const handlers = {};
 	const tools = {};
 	const sent = [];
-	let widgetFactory;
+	const statuses = new Map();
 	const pi = {
 		on: (e, h) => ((handlers[e] ??= []).push(h), () => {}),
 		registerTool: (t) => (tools[t.name] = t),
@@ -82,9 +77,7 @@ test("the live statusline renders a running child with usage (tps is imported in
 	const registry = { findOfType: () => undefined, classify: async () => ({ answers: {}, stopReason: "stop" }) };
 	const ui = {
 		notify() {},
-		setWidget(_key, fn) {
-			if (typeof fn === "function") widgetFactory = fn;
-		},
+		setStatus: (key, text) => statuses.set(key, text),
 	};
 	const ctx = { hasUI: true, mode: "tui", ui, cwd: tmp, modelRegistry: registry };
 	const fire = (e, event) => Promise.all((handlers[e] ?? []).map((h) => h(event, ctx)));
@@ -98,21 +91,13 @@ test("the live statusline renders a running child with usage (tps is imported in
 		ctx,
 	);
 	assert.match(res.content[0].text, /Started 1 background task/);
-	assert.equal(typeof widgetFactory, "function", "starting a child must mount the status widget");
-
-	const theme = { fg: (_c, s) => s, bold: (s) => s };
-	const widget = widgetFactory({ requestRender() {} }, theme);
-	let line = "";
 	try {
-		// Before the fix this render threw "ReferenceError: tps is not defined" once the child had usage.
-		await until(() => {
-			line = widget.render(200).join("\n");
-			return line.includes("tok/s");
-		});
-		assert.match(line, /review/, `statusline must show the child label: ${JSON.stringify(line)}`);
-		assert.match(line, /\d+(?:\.\d+)? tok\/s/, `statusline must show the tok/s rate from tps(): ${JSON.stringify(line)}`);
+		await until(() => res.details.children[0].usage.genMs > 0 && res.details.children[0].usage.output > 0);
+		const output = await tools.task_output.execute("out", { task_id: "t1" });
+		assert.match(output.content[0].text, /\d+(?:\.\d+)? tok\/s/);
+		assert.match(statuses.get("0-xiegent-task"), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 reviewer m \d+s │$/);
 	} finally {
-		await fire("session_shutdown", { reason: "quit" }); // aborts the child and stops the widget ticker, even on failure
+		await fire("session_shutdown", { reason: "quit" }); // aborts the child and stops the footer ticker, even on failure
 		await sleep(200);
 	}
 	assert.equal(sent.length, 0, "the aborted child delivers nothing");
