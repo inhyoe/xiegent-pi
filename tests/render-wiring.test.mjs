@@ -1,5 +1,6 @@
-// Usage from a real child reaches task_output, but its live footer summary stays compact.
+// Usage from a real child reaches task_output, and the live progress widget.
 import assert from "node:assert/strict";
+import { progressWidget } from "./progress-widget.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -60,12 +61,12 @@ const until = async (cond, ms = 5000) => {
 	}
 };
 
-test("a running child exposes its rate in task_output, not in the footer", async () => {
+test("a running child exposes its rate in task_output and the progress widget", async () => {
 	const { default: factory } = await import(pathToFileURL(path.join(tmp, "extensions", "xiegent-task", "index.ts")).href);
 	const handlers = {};
 	const tools = {};
 	const sent = [];
-	const statuses = new Map();
+	const widget = progressWidget();
 	const pi = {
 		on: (e, h) => ((handlers[e] ??= []).push(h), () => {}),
 		registerTool: (t) => (tools[t.name] = t),
@@ -77,7 +78,7 @@ test("a running child exposes its rate in task_output, not in the footer", async
 	const registry = { findOfType: () => undefined, classify: async () => ({ answers: {}, stopReason: "stop" }) };
 	const ui = {
 		notify() {},
-		setStatus: (key, text) => statuses.set(key, text),
+		setWidget: widget.setWidget,
 	};
 	const ctx = { hasUI: true, mode: "tui", ui, cwd: tmp, modelRegistry: registry };
 	const fire = (e, event) => Promise.all((handlers[e] ?? []).map((h) => h(event, ctx)));
@@ -95,9 +96,10 @@ test("a running child exposes its rate in task_output, not in the footer", async
 		await until(() => res.details.children[0].usage.genMs > 0 && res.details.children[0].usage.output > 0);
 		const output = await tools.task_output.execute("out", { task_id: "t1" });
 		assert.match(output.content[0].text, /\d+(?:\.\d+)? tok\/s/);
-		assert.match(statuses.get("0-xiegent-task"), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 reviewer m \d+s │$/);
+		await until(() => widget.read()?.includes(" tok/s · "));
+		assert.match(widget.read(), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · reviewer · m · 1 tools · \d+(?:\.\d+)? tok\/s · \d+s$/);
 	} finally {
-		await fire("session_shutdown", { reason: "quit" }); // aborts the child and stops the footer ticker, even on failure
+		await fire("session_shutdown", { reason: "quit" }); // aborts the child and stops the widget ticker, even on failure
 		await sleep(200);
 	}
 	assert.equal(sent.length, 0, "the aborted child delivers nothing");

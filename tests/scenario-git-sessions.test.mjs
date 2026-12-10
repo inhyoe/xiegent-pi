@@ -301,8 +301,8 @@ test("R5-1 앞 세션의 루프 기록이 남아 있어도 같은 프로세스�
 	try {
 		await second.prompt("새 세션 요청");
 		assert.equal(second.lastAssistantText(), "second session", "the new session must have run its script to the end");
-		// No child in this session: the task footer must never publish a stale summary.
-		assert.deepEqual(second.ui.statuses.filter(({ key, text }) => key === "0-xiegent-task" && text !== undefined), []);
+		// No child in this session: the task widget must never publish a stale summary.
+		assert.deepEqual(second.ui.widgets.filter(({ key, lines }) => key === "xiegent-task" && lines !== undefined), []);
 		// A reviewer row is drawn only for a task of the running session, and this scene has no child task
 		// (that needs a child pi process), so the record list is the reachable half of the same judgement:
 		// while the record stays, the row appears as soon as a same-numbered task of the new session runs.
