@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { progressWidget } from "./progress-widget.mjs";
 import { test } from "node:test";
 import task from "../extensions/xiegent-task/index.ts";
 import { createChildState } from "../extensions/xiegent-task/child-run.ts";
@@ -31,21 +32,40 @@ async function reload(t, ui) {
 	return { states, tools, tick(ms) { now += ms; t.mock.timers.tick(200); } };
 }
 
-test("footer publishes all visible tasks in order, advances the spinner, then clears after retention", async (t) => {
-	const calls = [];
-	const { states, tick } = await reload(t, { notify() {}, setStatus: (...args) => calls.push(args), setWidget() { assert.fail("task progress must not mount a widget"); } });
-	assert.deepEqual(calls.at(-1), ["0-xiegent-task", "⠋ t1 backend gpt-6.2-astra 4m55s · ⠋ t2 reviewer claude-opus-5-5 1m02s idle 1m · ⠋ t3 quick queued │"]);
+test("progress widget publishes one row per task in order, advances the spinner, then clears after retention", async (t) => {
+	const widget = progressWidget();
+	const statuses = [];
+	let placement;
+	const { states, tick } = await reload(t, {
+		notify() {},
+		setWidget(key, content, options) {
+			if (key === "xiegent-task" && content) placement = options?.placement;
+			widget.setWidget(key, content);
+		},
+		setStatus(key) { statuses.push(key); },
+	});
+	assert.equal(placement, "belowEditor");
+	assert.equal(widget.read(), " ⠋ t1 · backend · gpt-6.2-astra:medium · 4m55s\n ⠋ t2 · reviewer · claude-opus-5-5:medium · 1m02s · idle 1m\n ⠋ t3 · quick · queued");
 	tick(200);
-	assert.match(calls.at(-1)[1], /^⠙ t1 backend /);
+	assert.match(widget.read(), /^ ⠙ t1 · backend · /);
 	for (const state of states) Object.assign(state, { status: "completed", endedAt: 400_200 });
 	tick(200);
-	assert.match(calls.at(-1)[1], /^✓ t1 backend gpt-6\.2-astra 4m55s · ✓ t2 reviewer /);
+	assert.match(widget.read(), /^ ✓ t1 · backend · gpt-6\.2-astra:medium · 4m55s\n ✓ t2 · reviewer · /);
 	tick(7800);
-	assert.deepEqual(calls.at(-1), ["0-xiegent-task", undefined]);
+	assert.equal(widget.read(), undefined);
+	assert.ok(!statuses.includes("0-xiegent-task"), "task progress must not use the footer status");
 });
 
-for (const [mode, ui] of [["missing setStatus", { notify() {}, onTerminalInput() {}, setWidget() { assert.fail("no widget fallback"); } }], ["headless", undefined]]) {
-	test(`task tracking still works without a footer (${mode})`, async (t) => {
+test("progress widget shows tool calls and output tokens per second", async (t) => {
+	const widget = progressWidget();
+	const { states, tick } = await reload(t, { notify() {}, setWidget: widget.setWidget });
+	Object.assign(states[0].usage, { toolCalls: 2, output: 84, genMs: 2000 });
+	tick(200);
+	assert.equal(widget.read().split("\n")[0], " ⠙ t1 · backend · gpt-6.2-astra:medium · 2 tools · 42 tok/s · 4m55s");
+});
+
+for (const [mode, ui] of [["missing setWidget", { notify() {}, onTerminalInput() {} }], ["headless", undefined]]) {
+	test(`task tracking still works without a widget (${mode})`, async (t) => {
 		const { tools, tick } = await reload(t, ui);
 		tick(200);
 		const output = await tools.task_output.execute("out", { task_id: "t3" });

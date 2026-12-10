@@ -1,6 +1,7 @@
-// Reviewer visibility in footer / /tasks and read-only session viewer tests
+// Reviewer visibility in widget / /tasks and read-only session viewer tests
 // (docs/specs/2026-11-15-reviewer-row-session-view-design.md, Requirements 1-4).
 import assert from "node:assert/strict";
+import { progressWidget } from "./progress-widget.mjs";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -270,7 +271,7 @@ async function createInstance(opts = {}) {
 	const tools = {};
 	const commands = {};
 	const sent = [];
-	const statuses = new Map();
+	const widget = progressWidget();
 	const notifications = [];
 	const sessionRoot = opts.sessionRoot ?? path.join(tmpRoot, `sessions-${copySeq}`);
 	// The first fingerprint call is the pre-spawn start fingerprint; these tests model an
@@ -307,7 +308,7 @@ async function createInstance(opts = {}) {
 		mode: opts.mode ?? "tui",
 		ui: {
 			notify: (msg, level) => notifications.push({ msg, level }),
-			setStatus: (key, text) => statuses.set(key, text),
+			setWidget: widget.setWidget,
 			onTerminalInput: (fn) => {
 				inputListeners.add(fn);
 				return () => inputListeners.delete(fn);
@@ -343,13 +344,13 @@ async function createInstance(opts = {}) {
 		return undefined;
 	};
 	await fire("session_start", { reason: opts.startReason ?? "startup" });
-	return { tools, commands, sent, statuses, notifications, customCalls, sendTerminalInput, ctx, fire, sessionRoot };
+	return { tools, commands, sent, widget, notifications, customCalls, sendTerminalInput, ctx, fire, sessionRoot };
 }
 
-async function footer(inst) {
+async function progress(inst) {
 	// The real 200 ms presentation ticker must see any advances of the injected task clock.
 	await new Promise((resolve) => setTimeout(resolve, 220));
-	return inst.statuses.get("0-xiegent-task");
+	return inst.widget.read();
 }
 
 // ================================================================== Requirement 1
@@ -384,9 +385,9 @@ test("Req 1 Scenario (리뷰 중 구현자 요약 + 리뷰 라운드 표시 + �
 	revRec.emitToolCall("grep", { pattern: "x" }, { provider: "rev-prov", model: "rev-model" });
 	await clock.advance(1000);
 
-	// Only the implementer's short model and the paired review round belong in the footer.
+	// Only the implementer's usage and the paired review round belong in the widget.
 	// The implementer keeps the spinner while its auto review runs (a check mark would read as finished).
-	assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
+	assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · backend · impl-model:low · 5 tools · (?:\d+(?:\.\d+)? tok\/s · )?\d+s · ↳ r1\/1$/);
 
 	// Scenario 4: 숨김 동작 유지 (statusBlock, task_send rejection, completion notification, pendingWakeCount)
 	const beforeRes = await inst.fire("before_agent_start");
@@ -409,9 +410,9 @@ test("Req 1 Scenario (리뷰 중 구현자 요약 + 리뷰 라운드 표시 + �
 	assert.match(inst.sent[0].content, /task_id="t1"/);
 	assert.equal(inst.sent[0].content.includes('task_id="t2"'), false);
 
-	assert.match(await footer(inst), /^✓ t1 backend impl-model \d+s ↳ r1\/1 │$/);
+	assert.match(await progress(inst), /^ ✓ t1 · backend · impl-model:low · 5 tools · (?:\d+(?:\.\d+)? tok\/s · )?\d+s · ↳ r1\/1$/);
 	await clock.advance(8000);
-	assert.equal(await footer(inst), undefined, "reviewer and implementer expire after 8 s");
+	assert.equal(await progress(inst), undefined, "reviewer and implementer expire after 8 s");
 
 	// Also verify pendingWakeCount directly excludes hidden tasks
 	const reg = createTaskRegistry({ send: () => {} });
@@ -636,7 +637,7 @@ test("Req 4 Scenario: 깨진 줄 + 2,000줄 상한 + 읽기 오류 폴백", () =
 
 // ================================================================== Live Session Defect Regressions
 
-test("Defect 1 regression: footer shows the fallback model with queued between attempts and elapsed once running", async () => {
+test("Defect 1 regression: widget shows the fallback model with queued between attempts and elapsed once running", async () => {
 	resetGlobals();
 	const retryAgentDir = path.join(tmpRoot, "agent-retry");
 	fs.mkdirSync(retryAgentDir, { recursive: true });
@@ -684,7 +685,7 @@ test("Defect 1 regression: footer shows the fallback model with queued between a
 		await clock.advance(20);
 		await flushMicrotasks();
 
-		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore fb-model queued │$/);
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · explore · fb-model:low · queued$/);
 
 		// Wait for 1500ms retry backoff so attempt 2 starts running, then emit 2 tool calls on fallback model
 		await new Promise((r) => setTimeout(r, 1650));
@@ -697,7 +698,7 @@ test("Defect 1 regression: footer shows the fallback model with queued between a
 		rec2.emitToolCall("grep", { pattern: "x" }, { provider: "fb-prov", model: "fb-model" });
 		await clock.advance(100);
 
-		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore fb-model \d+s │$/);
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · explore · fb-model:low · 2 tools · (?:\d+(?:\.\d+)? tok\/s · )?\d+s$/);
 
 		rec2.emitTextAndSettle("Done: ok", undefined, { provider: "fb-prov", model: "fb-model" });
 		await clock.advance(1000);
@@ -815,7 +816,7 @@ test("Defect 3 regression: hidden reviewer report_lead delivers once under implI
 
 // ================================================================== Issue #163: waiting reviewer stays visible
 
-test("Issue #163: loop active 동안 footer에 리뷰 라운드가, 네비게이터에 waiting r1/1이 남고, finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
+test("Issue #163: loop active 동안 위젯에 리뷰 라운드가, 네비게이터에 waiting r1/1이 남고, finalizing에도 남으며, done 후 8초 뒤 사라진다", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
 	let implRec;
@@ -839,7 +840,7 @@ test("Issue #163: loop active 동안 footer에 리뷰 라운드가, 네비게이
 		revRec.emitLine({ type: "turn_start" });
 		revRec.emitToolCall("read", { path: "a.ts" }, { provider: "rev-prov", model: "rev-model" });
 		await clock.advance(10);
-		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · backend · impl-model:low · (?:\d+(?:\.\d+)? tok\/s · )?\d+s · ↳ r1\/1$/);
 
 		// 2026-12-07 사용자 결정: 리뷰 1라운드. 리뷰어 FAIL은 바로 escalated로 끝나 fixing 라운드가 없다.
 		// 리뷰어가 쉬는 동안 loop가 살아 있는 장면은 리드 개입(task_send)으로 구현자가 다시 도는 때다.
@@ -852,7 +853,7 @@ test("Issue #163: loop active 동안 footer에 리뷰 라운드가, 네비게이
 
 		// 9 s after the reviewer turn ended (past RECENT_MS): row stays as waiting r1/1 (2026-12-07 사용자 결정: 리뷰 1라운드), navigator still lists it
 		await clock.advance(9000);
-		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s ↳ r1\/1 │$/);
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · backend · impl-model:low · (?:\d+(?:\.\d+)? tok\/s · )?\d+s · ↳ r1\/1$/);
 
 		assert.deepEqual(inst.sendTerminalInput("\x1b[B"), { consume: true });
 		await flushMicrotasks();
@@ -870,14 +871,14 @@ test("Issue #163: loop active 동안 footer에 리뷰 라운드가, 네비게이
 		// 2026-12-07 사용자 결정: 리뷰 1라운드 (표기 waiting r1/1)
 		setLoopPhase(loop, "finalizing", clock.now());
 		await clock.advance(9000);
-		assert.match(await footer(inst), / ↳ r1\/1 │$/, "round remains while finalizing");
+		assert.match(await progress(inst), / · ↳ r1\/1$/, "round remains while finalizing");
 
 		// done at T: shown at T+1000 (8 s runs from loop end, later than reviewer end), gone at T+9000
 		setLoopPhase(loop, "done", clock.now());
 		await clock.advance(1000);
-		assert.match(await footer(inst), / ↳ r1\/1 │$/, "round briefly remains after loop end");
+		assert.match(await progress(inst), / · ↳ r1\/1$/, "round briefly remains after loop end");
 		await clock.advance(8000);
-		assert.match(await footer(inst), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend impl-model \d+s │$/, "only the running implementer remains");
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · backend · impl-model:low · \d+s$/, "only the running implementer remains");
 	} finally {
 		await inst.fire("session_shutdown", { reason: "exit" });
 	}
@@ -923,7 +924,7 @@ test("stale loop regression: 이전 세션의 끝난 자동 리뷰 기록(t1→�
 		);
 		assert.deepEqual(res.details.background, ["t1", "t2"], "the new session reuses t1 and t2");
 		await clock.advance(1000);
-		assert.match(await footer(inst2), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 explore (?:\S+ )?\d+s · [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t2 explore (?:\S+ )?\d+s │$/, "no stale review round on unrelated tasks");
+		assert.match(await progress(inst2), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · explore · (?:\S+ · )?\d+s\n [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t2 · explore · (?:\S+ · )?\d+s$/, "no stale review round on unrelated tasks");
 		assert.equal(getAutoReviewState().loops.has("t1"), false, "the stale loop record is dropped at session start");
 	} finally {
 		await inst2.fire("session_shutdown", { reason: "exit" });

@@ -3,6 +3,7 @@
 // task_cancel, task_output, task_close), event handlers, and real runChild / idleCloser / taskRegistry
 // timers via TaskTestDeps (no env-var seams except XIEGENT_AUTO_REVIEW in S1-2).
 import assert from "node:assert/strict";
+import { progressWidget } from "./progress-widget.mjs";
 import { execFileSync, spawn as realSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -335,7 +336,7 @@ async function createInstance(opts = {}) {
 	const tools = {};
 	const commands = {};
 	const sent = [];
-	const statuses = new Map();
+	const widget = progressWidget();
 	const notifications = [];
 	const sessionRoot = opts.sessionRoot ?? path.join(tmpRoot, `sessions-${copySeq}`);
 	// The first fingerprint call is the pre-spawn start fingerprint (R2 tier decision); these
@@ -376,7 +377,7 @@ async function createInstance(opts = {}) {
 		mode: "tui",
 		ui: {
 			notify: (msg, level) => notifications.push({ msg, level }),
-			setStatus: (key, text) => statuses.set(key, text),
+			setWidget: widget.setWidget,
 		},
 		cwd: opts.cwd ?? tmpRoot,
 		modelRegistry: opts.modelRegistry ?? {
@@ -392,7 +393,7 @@ async function createInstance(opts = {}) {
 		return res;
 	};
 	await fire("session_start", { reason: opts.startReason ?? "startup" });
-	return { tools, commands, sent, statuses, notifications, ctx, fire, sessionRoot, handlers };
+	return { tools, commands, sent, widget, notifications, ctx, fire, sessionRoot, handlers };
 }
 
 let baseGitRepoTemplate;
@@ -2993,7 +2994,7 @@ test("Scenario 6-4: TUI/statusBlock/task_output phase labels, hidden reviewer ex
 	await clock.advance(10);
 	// 2026-12-07 user decision: one review round, so the phase label denominator is 1 and there is no reviewer-driven fixing phase.
 	assert.ok((await statusText()).includes("auto-review r1/1: implementing"));
-	assert.match(inst.statuses.get("0-xiegent-task"), /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 backend m \d+s │$/, "no review marker until there is a reviewer");
+	assert.match(inst.widget.read(), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · backend · m · \d+s$/, "no review marker until there is a reviewer");
 
 	// Phase 2: checks
 	implRec.emitTextAndSettle("Done: impl 1\nVerified: ok\nOpen: none");
@@ -3510,10 +3511,10 @@ test("Finding 2 regression: reviewer crash + missing .jsonl during invalid-verdi
 
 // ---------------------------------------------------------------- OPEN Blocker Regression Tests
 
-test("Finding 1 OPEN regression: throwing footer setStatus/onChange during finalization does not block delivery, cleanup, or batch release", async () => {
+for (const failure of ["setWidget", "render", "requestRender"]) test(`throwing widget ${failure} does not block delivery, cleanup, or batch release`, async () => {
 	resetSharedGlobals();
 	const clock = createFakeClock();
-	const repo = path.join(tmpRoot, "f1-throw-render");
+	const repo = path.join(tmpRoot, `f1-throw-${failure}`);
 	initGitRepo(repo);
 	let t2Rec;
 	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
@@ -3529,6 +3530,15 @@ test("Finding 1 OPEN regression: throwing footer setStatus/onChange during final
 		cwd: repo,
 		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
 	});
+	let factory;
+	let renderErrors = 0;
+	const fail = () => { renderErrors++; throw new Error(failure); };
+	inst.ctx.ui.setWidget = (key, content) => {
+		inst.widget.setWidget(key, content);
+		if (key !== "xiegent-task") return;
+		factory = content;
+		if (failure === "setWidget") fail();
+	};
 	const res = await inst.tools.task.execute(
 		"call",
 		{
@@ -3542,23 +3552,25 @@ test("Finding 1 OPEN regression: throwing footer setStatus/onChange during final
 		inst.ctx,
 	);
 	const [t1, t2] = res.details.background;
-	assert.ok(inst.statuses.get("0-xiegent-task"));
-	let renderErrors = 0;
-	inst.ctx.ui.setStatus = () => { renderErrors++; throw new Error("render boom"); };
+	assert.ok(inst.widget.read());
+	if (failure !== "setWidget") {
+		const component = factory({ requestRender: () => failure === "requestRender" ? fail() : component.render(500) });
+		if (failure === "render") component.render = fail;
+	}
 
 	await clock.advance(50);
 	t2Rec.emitTextAndSettle("Done: task two\nVerified: ok\nOpen: none");
 	await clock.advance(1000);
 
 	const t1Notes = inst.sent.filter((m) => m.content.includes(`task_id="${t1}"`));
-	assert.ok(renderErrors > 0, "throwing footer was exercised");
-	assert.equal(t1Notes.length, 1, "t1 delivered exactly once despite throwing setStatus()");
+	assert.ok(renderErrors > 0, `throwing ${failure} was exercised`);
+	assert.equal(t1Notes.length, 1, `t1 delivered exactly once despite throwing ${failure}`);
 	assert.match(t1Notes[0].content, /auto_review="pass"/);
 	assert.equal(getAutoReviewState().pausedIds.has(t1), false, "t1 cleaned up");
 	assert.equal(getAutoReviewState().loops.get(t1)?.phase, "done");
 
 	const t2Notes = inst.sent.filter((m) => m.content.includes(`task_id="${t2}"`));
-	assert.equal(t2Notes.length, 1, "batch peer t2 unblocked and delivered despite throwing setStatus()");
+	assert.equal(t2Notes.length, 1, `batch peer t2 unblocked and delivered despite throwing ${failure}`);
 	assert.match(t2Notes[0].content, /auto_review="pass"/);
 	await inst.fire("session_shutdown", { reason: "exit" });
 });

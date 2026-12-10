@@ -62,7 +62,7 @@ import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingS
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
-import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, usageLine } from "./render.ts";
+import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
 import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
@@ -128,7 +128,12 @@ const MAX_BATCH = 8;
 const CONFIG_PATH = path.join(getAgentDir(), "xiegent-task.json");
 const USER_AGENTS_DIR = path.join(getAgentDir(), "agents");
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-const STATUS_KEY = "0-xiegent-task";
+/**
+ * The task progress widget: one short line per visible task, just above pi's footer (placement belowEditor). Not a footer
+ * status: pi's footer joins every extension status on one line and turns newlines into spaces (footer.js sanitizeStatusText),
+ * and replacing the footer (setFooter) would fight pi-multi-pass, which sets its own.
+ */
+const WIDGET_KEY = "xiegent-task";
 /** Start of the error a reviewer gets when no upper model can review it (quality-first spec, Requirement 4). */
 const NO_REVIEWER = "No usable reviewer";
 const PARALLEL_OFF_LINE =
@@ -990,13 +995,30 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		return undefined;
 	};
-	const publishStatus = (text: string | undefined) => {
-		try { ui?.setStatus?.(STATUS_KEY, text); } catch { /* presentation hook isolated */ }
+	let progressLines: string[] = [];
+	let progressTui: { requestRender(): void } | undefined;
+	const mountProgress = () => {
+		try {
+			ui?.setWidget?.(
+				WIDGET_KEY,
+				(tui: { requestRender(): void }) => {
+					progressTui = tui;
+					return { render: (width: number) => progressLines.map((l) => truncateToWidth(l, width)), invalidate: () => {} };
+				},
+				{ placement: "belowEditor" },
+			);
+		} catch { /* presentation hook isolated */ }
+	};
+	const publishProgress = (lines: string[]) => {
+		progressLines = lines;
+		try { progressTui?.requestRender(); } catch { /* presentation hook isolated */ }
 	};
 	const stopTicker = () => {
 		if (ticker) clearInterval(ticker);
 		ticker = undefined;
-		publishStatus(undefined);
+		progressLines = [];
+		progressTui = undefined;
+		try { ui?.setWidget?.(WIDGET_KEY, undefined); } catch { /* presentation hook isolated */ }
 	};
 	const refreshStatus = () => {
 		if (!ticker) return;
@@ -1005,17 +1027,21 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const rows = visibleChildren().map(({ state: s, reviewer }) => {
 			// An implementer whose auto review is still running keeps the spinner: a check mark would read as finished.
 			const icon = isDone(s) && !(s.id && autoReviewPhaseLabel(s.id)) ? statusIcon(s, (_color, text) => text) : spinner;
-			return [icon, s.id, targetName(s.target), s.model?.split("/").pop(), s.status === "queued" ? "queued" : elapsed(s, now),
-				idleFor(s, now), reviewer && `↳ r${reviewer.round}/${MAX_AUTO_REVIEW_ROUNDS}`].filter(Boolean).join(" ");
+			const model = s.model ? `${s.model.split("/").pop()}${s.thinking ? `:${s.thinking}` : ""}` : undefined;
+			const tools = s.status !== "queued" && s.usage.toolCalls > 0 ? `${s.usage.toolCalls} tools` : undefined;
+			const row = icon + " " + [s.id, targetName(s.target), model, tools, tps(s.usage), s.status === "queued" ? "queued" : elapsed(s, now),
+				idleFor(s, now), reviewer && `↳ r${reviewer.round}/${MAX_AUTO_REVIEW_ROUNDS}`].filter(Boolean).join(" · ");
+			return ` ${sanitizeTerminalText(row).replace(/\s+/g, " ")}`;
 		});
 		if (rows.length === 0) stopTicker();
-		else publishStatus(sanitizeTerminalText(rows.join(" · ")).replace(/\s+/g, " ") + " │");
+		else publishProgress(rows);
 	};
 	const track = (s: ChildState) => {
 		if (s.id && tasks.get(s.id)?.hidden) return;
 		live.add(s);
-		if (typeof ui?.setStatus !== "function") return;
+		if (typeof ui?.setWidget !== "function") return;
 		if (!ticker) {
+			mountProgress();
 			ticker = setInterval(refreshStatus, 200);
 			ticker.unref?.();
 		}
