@@ -416,7 +416,11 @@ export function normalizeRealPath(p: string, F: typeof fs = fs): string {
 
 /** One spelling for compared paths: realpath'd, forward slashes, folded on darwin/win32. */
 export function canonicalPathForCompare(p: string, platform: string = process.platform, F: typeof fs = fs): string {
-	let out = normalizeRealPath(p, F).split("\\").join("/");
+	return resolvedPathForCompare(normalizeRealPath(p, F), platform);
+}
+
+function resolvedPathForCompare(resolved: string, platform: string): string {
+	let out = resolved.split("\\").join("/");
 	if (out.length > 1 && !/^[A-Za-z]:\/$/.test(out)) out = out.replace(/\/+$/, "") || "/";
 	if (platform === "win32" || platform === "darwin") out = out.toLowerCase();
 	return out;
@@ -1604,6 +1608,39 @@ function isValidBranchForCas(branch: string): boolean {
 // Safe Reaper
 // ---------------------------------------------------------------------------
 
+// Inspect the entire shell before unlinking anything: even one real file preserves it all.
+function removeWorktreeShell(F: typeof fs, root: string, win: boolean): boolean {
+	const walk = (p: string, remove: boolean): boolean => {
+		const stat = F.lstatSync(p);
+		if (stat.isSymbolicLink()) {
+			if (p === root) return false;
+			if (!remove) return true;
+			if (win) F.rmdirSync(p);
+			else F.unlinkSync(p);
+			try {
+				F.lstatSync(p);
+				return false;
+			} catch (e) {
+				return errCode(e) === "ENOENT";
+			}
+		}
+		if (!stat.isDirectory()) return false;
+		for (const name of F.readdirSync(p)) if (!walk(path.join(p, name), remove)) return false;
+		if (remove) F.rmdirSync(p);
+		return true;
+	};
+	try {
+		return walk(root, false) && walk(root, true);
+	} catch {
+		try {
+			F.lstatSync(root);
+			return false;
+		} catch (e) {
+			return errCode(e) === "ENOENT";
+		}
+	}
+}
+
 interface ReapCandidate {
 	wtPath: string;
 	wtCanon: string;
@@ -1673,7 +1710,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		// the existing reasons (dirty, unmerged, ...) keep their precedence in the report.
 		const activityMs = wtGit ? readActivity({ path: entry.path, gitDir: wtGit.gitDir, commonGitDir, branch }) : undefined;
 		const nm = nodeModulesState(F, entry.path);
-		if (nm === "real" || nm === "error") { skip("real-node-modules"); continue; }
+		if (nm === "error") { skip("node-modules-unreadable"); continue; }
 		const clean = await isCleanWorktree(exec, entry.path, nm === "link");
 		if (clean === "failed") { skip("status-failed"); continue; }
 		if (clean === "dirty") { skip("dirty"); continue; }
@@ -1734,9 +1771,19 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				continue;
 			}
 			const nmAgain = nodeModulesState(F, cand.wtPath);
-			if (nmAgain === "real" || nmAgain === "error") {
-				report.skipped.push({ target: cand.wtPath, reason: "real-node-modules" });
+			if (nmAgain === "error") {
+				report.skipped.push({ target: cand.wtPath, reason: "node-modules-unreadable" });
 				continue;
+			}
+			// Refresh the registered paths under the lock, before the final clean/tip checks.
+			let peers: WorktreeEntry[] = [];
+			if (nmAgain === "real") {
+				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+				if (listed.code !== 0) {
+					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
+					continue;
+				}
+				peers = parseWorktreeListZ(listed.stdout);
 			}
 			const cleanAgain = await isCleanWorktree(exec, cand.wtPath, nmAgain === "link");
 			if (cleanAgain !== "clean") {
@@ -1770,6 +1817,39 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 					}
 					linkRemoved = true;
 				}
+			} else if (nmAgain === "real") {
+				const source = path.posix.join(cand.wtCanon, "node_modules");
+				try {
+					const shared = peers.some((entry) => {
+						if (entry.bare || entry.path === cand.wtPath) return false;
+						const other = path.join(entry.path, "node_modules");
+						try {
+							if (!F.lstatSync(other).isSymbolicLink()) return false;
+							const target = path.resolve(entry.path, F.readlinkSync(other));
+							return resolvedPathForCompare(F.realpathSync(target), platform) === source;
+						} catch (e) {
+							if (errCode(e) === "ENOENT") return false;
+							throw e;
+						}
+					});
+					if (shared) {
+						report.skipped.push({ target: cand.wtPath, reason: "node-modules-shared" });
+						continue;
+					}
+				} catch {
+					report.skipped.push({ target: cand.wtPath, reason: "node-modules-unreadable" });
+					continue;
+				}
+				try {
+					if (!F.lstatSync(nmPath).isDirectory() || resolvedPathForCompare(F.realpathSync(nmPath), platform) !== source) {
+						report.skipped.push({ target: cand.wtPath, reason: "node-modules-remove-failed" });
+						continue;
+					}
+					F.rmSync(nmPath, { recursive: true, force: true, maxRetries: 3 });
+				} catch {
+					report.skipped.push({ target: cand.wtPath, reason: "node-modules-remove-failed" });
+					continue;
+				}
 			}
 
 			const removeRes = await runMutatingGit(state, exec, ["worktree", "remove", "--", cand.wtPath], repoRoot, 10_000);
@@ -1785,6 +1865,9 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				continue;
 			}
 			report.reapedWorktrees.push(cand.wtPath);
+			if (!removeWorktreeShell(F, cand.wtPath, win)) {
+				report.skipped.push({ target: cand.wtPath, reason: "leftover-shell" });
+			}
 
 			// A lease may have landed while `worktree remove` was awaited; the CAS below only
 			// checks the SHA, not activation, so refresh the active set before deleting the
