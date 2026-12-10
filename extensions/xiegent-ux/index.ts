@@ -22,6 +22,7 @@ import portableEnv from "./portable-env/index.ts";
 import envSync from "./env-sync/index.ts";
 import autoReload from "./auto-reload/index.ts";
 import skillCommands from "./skill-commands/index.ts";
+import cacheWarmIdentity from "./cache-warm-identity/index.ts";
 
 export default (pi: ExtensionAPI) =>
 	runGroup(pi, "xiegent-ux", [
@@ -40,4 +41,5 @@ export default (pi: ExtensionAPI) =>
 		["env-sync", envSync],
 		["auto-reload", autoReload],
 		["skill-commands", skillCommands],
+		["cache-warm-identity", cacheWarmIdentity],
 	]);
