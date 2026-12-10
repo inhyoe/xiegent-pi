@@ -181,7 +181,7 @@ test("task_send checks the role's current model order, not just the model's glob
 		fs.writeFileSync(tablePath, JSON.stringify(revoked));
 		await send(id, brief("다시 고친다."));
 		await settled(id, "error");
-		assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy 이어 가기 실패/);
+		assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy resume failed/);
 		assert.equal(fake.readLog().length, 1);
 		assert.deepEqual(refs(), before);
 	} finally { fs.writeFileSync(tablePath, JSON.stringify(table)); }
@@ -219,7 +219,7 @@ test("a follow-up whose scope now resolves elsewhere (its folder became a juncti
 	fs.symlinkSync(path.join(source, "e"), path.join(source, "d"), "junction");
 	await send(id, brief("d/a.txt를 다시 고친다."));
 	await settled(id, "error");
-	assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy 이어 가기 실패: 쓰기 범위가 결속 때와 다름/);
+	assert.match(text(await tools.task_output.execute("o", { task_id: id }, undefined, undefined, ctx)), /agy resume failed: write scope differs from bound round/);
 	assert.equal(fake.readLog().length, 1, "no agy spawn for the changed scope");
 	assert.deepEqual(refs(), before);
 });
@@ -311,15 +311,15 @@ test("a binding fits only its role, agy model and source; the follow-up keeps th
 	const b = makeAgyBinding({ conversation: "c1", cloneTaskId: "t1-0011aabb", headOid: "a".repeat(40), source: "/r", files: ["a"], target: "agent:backend", model: spec.model, spec });
 	assert.ok(b);
 	assert.equal(agyBindingMismatch(b, spec, "/r", ["a"]), undefined);
-	assert.match(agyBindingMismatch(b, { ...spec, target: "agent:frontend" }, "/r", ["a"]), /역할이 다름/);
-	assert.match(agyBindingMismatch(b, { ...spec, model: "agy/claude-opus-5-5-high" }, "/r", ["a"]), /결속된 agy 모델이 아님/);
-	assert.match(agyBindingMismatch(b, spec, "/other", ["a"]), /다른 저장소/);
-	for (const files of [["b"], ["a", "b"], []]) assert.match(agyBindingMismatch(b, spec, "/r", files), /쓰기 범위가 결속 때와 다름/, JSON.stringify(files));
+	assert.match(agyBindingMismatch(b, { ...spec, target: "agent:frontend" }, "/r", ["a"]), /role differs/);
+	assert.match(agyBindingMismatch(b, { ...spec, model: "agy/claude-opus-5-5-high" }, "/r", ["a"]), /not the bound agy model/);
+	assert.match(agyBindingMismatch(b, spec, "/other", ["a"]), /different repository/);
+	for (const files of [["b"], ["a", "b"], []]) assert.match(agyBindingMismatch(b, spec, "/r", files), /write scope differs from bound round/, JSON.stringify(files));
 	const multi = makeAgyBinding({ ...b, files: ["a", "src/"] });
 	assert.ok(multi);
 	assert.equal(agyBindingMismatch(multi, spec, "/r", ["src/", "a"]), undefined);
-	for (const files of [["a", "src"], ["A", "src/"], ["a", "a"]]) assert.match(agyBindingMismatch(multi, spec, "/r", files), /쓰기 범위가 결속 때와 다름/);
-	assert.match(agyBindingMismatch(b, spec, "/r", ["a", "a"]), /쓰기 범위가 결속 때와 다름/);
+	for (const files of [["a", "src"], ["A", "src/"], ["a", "a"]]) assert.match(agyBindingMismatch(multi, spec, "/r", files), /write scope differs from bound round/);
+	assert.match(agyBindingMismatch(b, spec, "/r", ["a", "a"]), /write scope differs from bound round/);
 	const f = agyFollowUpSpec(b, "next");
 	assert.equal(f.prompt, "next");
 	assert.equal(f.model, "agy/gemini-4-neon-medium");

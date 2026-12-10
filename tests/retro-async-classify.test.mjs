@@ -197,7 +197,7 @@ test("R3: a replace of an older retro note during the judgment is not a release,
 	assert.equal(await call, undefined);
 	await applyBatch(s.home, [{ scope: "project", target, action: "replace", old: "미검증", text: "검증됨", cwd: s.cwd }]);
 	const out = await s.handlers.tool_result({ toolName: "memory", toolCallId: "stale", isError: false, content: [{ type: "text", text: "Replaced" }] }, s.ctx);
-	assert.match(out?.content?.at(-1)?.text ?? "", /replace로 인정되지 않는다/);
+	assert.match(out?.content?.at(-1)?.text ?? "", /does not count/);
 	assert.equal((await s.tool("edit", { path: "a.ts" }))?.block, true);
 	assert.equal(s.sent.length, 0);
 });

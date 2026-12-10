@@ -279,7 +279,7 @@ for (const [obstacle, arrange, reason] of [
 		assert.equal(await c.start({ checks: ["node --test check.test.mjs"] }), "t1");
 		const note = await c.finished();
 		assert.match(note, /auto-review: ABORTED/, note);
-		assert.match(note, /검토용 worktree를 만들지 못해 리뷰하지 않음/, note);
+		assert.match(note, /not reviewed because review worktree could not be created/, note);
 		assert.match(note, reason, note);
 		assert.equal(c.adopted().length, 1, "the agy change itself was adopted");
 		assert.equal(git(c.source, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1, "only the source remains registered");

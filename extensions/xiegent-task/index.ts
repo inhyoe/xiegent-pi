@@ -819,7 +819,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return state;
 		};
 		const refuseResume = (why: string) => refuse(`${AGY_RESUME_FAILED}: ${why}`, why);
-		if (expected === "stale") return refuseResume("닫혔거나 결속이 바뀐 작업");
+		if (expected === "stale") return refuseResume("task is closed or its binding changed");
 		if (!expected && spec.target === "agent:reviewer" && isAgyModel(spec.model)) {
 			const readOnly = async (reason: string) => {
 				if (state.id && findLoopByRevId(state.id)?.recheckFix) return refuse(`Writable reviewer unavailable: ${reason}`, reason);
@@ -838,7 +838,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return runAgyReviewerFix(spec, state, maxConcurrent, signal, onChange, opts, { ...plan.target, ...testDeps?.agyReviewFix, logRoute }, readOnly);
 		}
 		if (!isAgyModel(spec.model) || !isAgyWriteAttempt(spec)) {
-			if (expected) return refuseResume("역할 또는 쓰기 모델이 다름");
+			if (expected) return refuseResume("different role or write model");
 			return runTaskChild(spec, state, maxConcurrent, signal, onChange, opts);
 		}
 		bindingStore.beginWrite(state);
@@ -850,7 +850,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const plan = await planAgyWrite({ spec, taskId: state.id, models: t.ok ? t.table.models : undefined, allow: decision.allow, ...(testDeps?.agyCloneRoot ? { root: testDeps.agyCloneRoot } : {}) });
 		if (!plan.ok) {
 			const why = plan.reason === "agy-write-not-enabled" && decision.reason ? `${plan.reason} (${decision.reason})` : plan.reason;
-			return bound ? refuseResume(why) : refuse(`agy 쓰기 시작 안 함: ${why}`, why);
+			return bound ? refuseResume(why) : refuse(`agy write not started: ${why}`, why);
 		}
 		// The write function checks the tuple again against the binary it really starts (agy-write-task.ts).
 		const writePolicy = policy ? { deps: policy.deps, ...("list" in policy ? { list: policy.list } : {}) } : undefined;
@@ -867,18 +867,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (!bindingStore.isCurrent(state.id, bound) || !t.ok || !role || !agent || spec.target !== `agent:${agent.name}` ||
 				!(agent.tools.includes("edit") || agent.tools.includes("write")) || (agent.editLimit === "small" && !readOnlyIsOff()) ||
 				!routesByTable() || !hasRegistryAuthApi() || current.error || !shipped || overlayDecidesRole(current.config.agents, shipped, role)) {
-				return refuseResume("현재 역할에는 이 쓰기 권한이 없음");
+				return refuseResume("current role lacks this write permission");
 			}
-			if ((rests.get(bound.model) ?? 0) > nowFn()) return refuseResume("결속된 agy 모델이 한도 휴식 중");
+			if ((rests.get(bound.model) ?? 0) > nowFn()) return refuseResume("bound agy model is resting after a limit");
 			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow });
-			if (!allowed.ok || (!allowed.candidates.some(c => c.model === bound.model) && !roleConfig(current.config, role)?.fallback?.includes(bound.model))) return refuseResume("현재 역할에 허가된 agy 모델이 아님");
+			if (!allowed.ok || (!allowed.candidates.some(c => c.model === bound.model) && !roleConfig(current.config, role)?.fallback?.includes(bound.model))) return refuseResume("not an allowed agy model for the current role");
 			target = { ...plan.target, taskId: bound.cloneTaskId, continueFrom: { headOid: bound.headOid } };
 			runOpts = { ...runOpts, conversation: bound.conversation };
 		}
 		target = { ...target, onResult: ({ headOid }) => bindingStore.recordResult({ state, spec, target, headOid, retired, signal }) };
 		logRoute(`agy-write: ${maskModel(spec.model)} ${bound ? "continues its conversation" : "runs"} in clone ${target.taskId}`);
 		const result = await runAgyWriteTask(spec, state, maxConcurrent, signal, onChange, runOpts, target);
-		if (bound && result.status === "error" && !result.error?.startsWith(AGY_RESUME_FAILED)) result.error = `${AGY_RESUME_FAILED}: ${result.error ?? "쓰기 실패"}`;
+		if (bound && result.status === "error" && !result.error?.startsWith(AGY_RESUME_FAILED)) result.error = `${AGY_RESUME_FAILED}: ${result.error ?? "write failed"}`;
 		return result;
 	};
 	const makeRetrier = () =>
@@ -1565,7 +1565,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						await fastForwardReviewWorktree(freshState.worktree, adopted.headOid);
 						if (!t.controller.signal.aborted) freshState.status = "completed";
 					} catch (e) {
-						if (!t.controller.signal.aborted) Object.assign(freshState, { status: "error", error: `검토용 worktree fast-forward 실패: ${redactText(String(e))}` });
+						if (!t.controller.signal.aborted) Object.assign(freshState, { status: "error", error: `review worktree fast-forward failed: ${redactText(String(e))}` });
 					}
 				}
 				recordSession(t.id, freshState.resumeKey);
@@ -1586,7 +1586,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const continueAgyTask = async (t: BgTask, bound: AgyBinding, prompt: string): Promise<string | undefined> => {
 		const wt = t.state.worktree;
 		const inReview = wt && t.state.cwd === wt.cwd && sameCwd(wt.repoRoot, bound.source);
-		if (t.state.target !== bound.target || (t.state.cwd !== bound.spec.cwd && !inReview)) return `${AGY_RESUME_FAILED}: 작업의 역할 또는 저장소가 다름`;
+		if (t.state.target !== bound.target || (t.state.cwd !== bound.spec.cwd && !inReview)) return `${AGY_RESUME_FAILED}: task role or repository mismatch`;
 		const lease = await leaseBarrier(t.state, t.id);
 		if (!lease.ok) return lease.error;
 		if (!bindingStore.isCurrent(t.id, bound) || !isDone(t.state) || !tasks.reopen(t.id)) return closedText(t.id);
@@ -1767,7 +1767,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					chain = fresh ? withoutFixer(fresh) : [];
 					if (fresh && chain.length > 0) spec = fresh;
 				}
-				if (chain.length === 0) logRoute(`auto-review: re-check on ${fixer} in a fresh read-only session; 독립성 낮음: no other reviewer model can run`);
+				if (chain.length === 0) logRoute(`auto-review: re-check on ${fixer} in a fresh read-only session; low independence: no other reviewer model can run`);
 				else spec = { ...spec, model: chain[0], fallback: chain.slice(1) };
 			}
 
@@ -2044,11 +2044,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const adopted = implTask.state.agyAdopted;
 		if (!adopted) return undefined;
 		if (!adopted.changed) return { status: "skipped-no-changes", round: loop.round };
-		const failed = (reason: string): AutoReviewOutcome => ({ status: "aborted-error", round: loop.round, error: `검토용 worktree를 만들지 못해 리뷰하지 않음: ${reason}` });
+		const failed = (reason: string): AutoReviewOutcome => ({ status: "aborted-error", round: loop.round, error: `not reviewed because review worktree could not be created: ${reason}` });
 		try {
 			const tree = await worktreeGit(adopted.source, ["rev-parse", "--verify", `${adopted.baseOid}^{tree}`]);
 			const startFingerprint = tree.stdout.trim();
-			if (tree.code !== 0 || !startFingerprint) return failed("인수 기준 커밋의 tree를 읽지 못함");
+			if (tree.code !== 0 || !startFingerprint) return failed("could not read tree of adoption base commit");
 			const made = await createWorktree({ cwd: realNative(loop.cwd), taskId: implTask.id, startOid: adopted.headOid, ...(testDeps?.gitLifecycle ?? {}) });
 			if (!made.ok) return failed(made.error);
 			// The branch starts at the adopted head, but the completion report counts changes since the adoption base.
@@ -2100,7 +2100,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const assertFollowupScope = (message: string, files: readonly string[] | undefined, cwd: string | undefined): void => {
 		if (!briefGuardOn() || !cwd) return;
 		const outside = followupScopeViolations(message, files, cwd);
-		if (outside.length) throw new Error(`Brief guard: [범위] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. 새 task로 보내라: send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
+		if (outside.length) throw new Error(`Brief guard: [범위] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. Send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
 	};
 	const assertFollowupBrief = (message: string, files?: readonly string[], cwd?: string): void => {
 		if (!briefGuardOn()) return;
@@ -2771,7 +2771,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const notify = (): void => {
 				if (skipped !== undefined && state.status === "queued") {
 					const cand = routed.limitRoute?.candidates.find((c) => maskModel(c.model) === state.model);
-					const text = `${skipped}; running ${state.model}${cand?.company ? ` (${cand.company})` : ""}${cand?.low ? " (독립성 낮음)" : ""}`;
+					const text = `${skipped}; running ${state.model}${cand?.company ? ` (${cand.company})` : ""}${cand?.low ? " (low independence)" : ""}`;
 					skipped = undefined;
 					record(text);
 				}
@@ -3110,7 +3110,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// A reviewer or verifier moves along its pair candidates only (independent companies first, then the 독립성 낮음 ones).
 			const reviewFallback = review ? review.route.candidates.slice(1).map((c) => c.model) : undefined;
 			// Only a decision that left the usual order is shown: a skipped candidate, 독립성 낮음, or 구현 모델 모름.
-			const modelRoute = routed && (routed.skipped.length > 0 || /독립성 낮음|구현 모델 모름/.test(routed.line)) ? redactText(routed.line) : undefined;
+			const modelRoute = routed && (routed.skipped.length > 0 || /low independence|implementation model unknown/.test(routed.line)) ? redactText(routed.line) : undefined;
 			const chosen = routed
 				? {
 						...(modelRoute ? { modelRoute } : {}),
@@ -3402,11 +3402,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 			}
 			// A reviewer resumed without impl_model cannot tell its independence: the line says so.
-			const low = role === "reviewer" && !(typeof item.impl_model === "string" && item.impl_model.trim()) ? " (독립성 낮음: 구현 모델 모름)" : "";
+			const low = role === "reviewer" && !(typeof item.impl_model === "string" && item.impl_model.trim()) ? " (low independence: implementation model unknown)" : "";
 			if (base.model && !kept) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} is not usable now; starting on ${model ? maskModel(model) : "the routed model"}${low}`);
 			else if (base.model && kept && low) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} kept${low}`);
 		} else if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
-			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (독립성 낮음)`);
+			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (low independence)`);
 		}
 		return { dir: sessionStore.dir, resume: file, item, model, base, key, worktree: wt };
 	};

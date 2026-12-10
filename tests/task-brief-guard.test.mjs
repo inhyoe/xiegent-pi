@@ -690,7 +690,7 @@ test("follow-up scope: task_send names the outside path and says to send a new t
 		const before = spawns().length;
 		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), (e) => {
 			assert.match(e.message, /extensions\/b\.ts/);
-			assert.match(e.message, /새 task로 보내라/);
+			assert.match(e.message, /Send it as a new task/);
 			return true;
 		});
 		assert.equal(spawns().length, before);
@@ -728,7 +728,7 @@ test("follow-up scope: a finished idle-open task still refuses a path outside it
 		delete process.env.XG_FAKE_IDLE;
 	}
 	try {
-		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /새 task로 보내라/);
+		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /Send it as a new task/);
 		const ok = await t.send({ task_id: state.id, message: scopeBrief("extensions/a.ts") });
 		assert.doesNotMatch(ok.content[0].text, /Brief guard|closed/);
 	} finally {
@@ -751,7 +751,7 @@ test("follow-up scope: with XIEGENT_TASK_RESUME=off a running task still refuses
 			delete process.env.XG_FAKE_HANG;
 		}
 		try {
-			await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /새 task로 보내라/);
+			await assert.rejects(t.send({ task_id: state.id, message: scopeBrief("extensions/b.ts") }), /Send it as a new task/);
 		} finally {
 			await t.cancel(state.id);
 		}
@@ -782,7 +782,7 @@ test("follow-up scope: a worktree task takes the shared-tree path of its own fil
 	try {
 		const ok = await t.send({ task_id: state.id, message: scopeBrief(`${root}/extensions/a.ts`) });
 		assert.doesNotMatch(ok.content[0].text, /Brief guard/);
-		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief(`${root}/extensions/b.ts`) }), /새 task로 보내라/);
+		await assert.rejects(t.send({ task_id: state.id, message: scopeBrief(`${root}/extensions/b.ts`) }), /Send it as a new task/);
 	} finally {
 		await t.cancel(state.id);
 	}
@@ -801,7 +801,7 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 	const state = res.details.children[0];
 	await waitFor(state, "completed");
 	const again = (scope) => t.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, subagent_type: "devops", single_reason: reason });
-	await assert.rejects(again(`${root}/extensions/b.ts`), /새 task로 보내라/);
+	await assert.rejects(again(`${root}/extensions/b.ts`), /Send it as a new task/);
 	await t.close(state.id);
 	const checkResume = async (inst, resume) => {
 		let resumed;
@@ -827,6 +827,6 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 	// A new extension instance has no task list: the worktree must come from the stored record.
 	const t2 = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
 	const cross = (scope) => t2.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, cwd: state.cwd, subagent_type: "devops", single_reason: reason });
-	await assert.rejects(cross(`${root}/extensions/b.ts`), /새 task로 보내라/);
+	await assert.rejects(cross(`${root}/extensions/b.ts`), /Send it as a new task/);
 	await checkResume(t2, cross);
 });

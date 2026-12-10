@@ -29,9 +29,9 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 | 리뷰어 | Sonnet 구현 → Opus, Opus가 한도면 Fable. Opus 구현 → Fable. Astra·Neon 구현 → Opus, Opus가 한도면 Fable(`REVIEWER_INDEPENDENT`의 `openai`·`google`에 Opus 바로 뒤로 Fable을 넣음) |
 | 둘 다 못 쓸 때 | `No usable reviewer`(NO_REVIEWER) 오류입니다. DeepSeek도 설정의 Sonnet도 대신하지 않습니다 |
 | verifier | 구현 모델과 리뷰어 모델을 후보에서 뺍니다(같은 모델의 다른 계정·agy 경로 포함, `canonicalModel` 기준). Sonnet 구현 + Opus 리뷰어 → Fable, Sonnet 구현 + Fable 리뷰어 → Opus. Opus 구현 + Fable 리뷰어 → 후보 없음 |
-| verifier 후보 없음 | `pickReviewModel`이 `noCandidate`를 달아 실패하고 `routeReview`가 `null`을 돌려줍니다. 리드가 `reviewer_model`로 부르면 `No usable reviewer`로 거절하고, 자동 재확인은 기록되는 경로(리뷰어의 새 읽기 전용 세션, `독립성 낮음`)로 가며, `resume`은 같은 거절을 크래시 없이 냅니다. 이전에는 표 실패가 조용한 대체였습니다(`agents.reviewer` 매핑의 Opus·Sonnet). 그 밖의 verifier 실패(표에 없는 구현 모델 등)는 지금처럼 매핑으로 돌아갑니다 |
-| 독립성 낮음 | Opus·Fable은 둘 다 Anthropic이라 Anthropic 구현의 리뷰어는 같은 회사로 `독립성 낮음`이 로그에 남습니다. 이 지시의 결과입니다 |
-| 줄어드는 것 | #93의 다른 회사 리뷰어 둘 동시 판정에서 두 번째 리뷰어를 `독립성 낮음`으로 고르지 않게 되어 리뷰가 1회로 줄 수 있습니다 |
+| verifier 후보 없음 | `pickReviewModel`이 `noCandidate`를 달아 실패하고 `routeReview`가 `null`을 돌려줍니다. 리드가 `reviewer_model`로 부르면 `No usable reviewer`로 거절하고, 자동 재확인은 기록되는 경로(리뷰어의 새 읽기 전용 세션, `low independence`)로 가며, `resume`은 같은 거절을 크래시 없이 냅니다. 이전에는 표 실패가 조용한 대체였습니다(`agents.reviewer` 매핑의 Opus·Sonnet). 그 밖의 verifier 실패(표에 없는 구현 모델 등)는 지금처럼 매핑으로 돌아갑니다 |
+| 독립성 낮음 | Opus·Fable은 둘 다 Anthropic이라 Anthropic 구현의 리뷰어는 같은 회사로 `low independence`이 로그에 남습니다. 이 지시의 결과입니다 |
+| 줄어드는 것 | #93의 다른 회사 리뷰어 둘 동시 판정에서 두 번째 리뷰어를 `low independence`으로 고르지 않게 되어 리뷰가 1회로 줄 수 있습니다 |
 | 시험 | 결정 전 표를 `tests/fixtures/role-model-table.before-opus-fable.json`에 고정했습니다. 회사 짝 동작 자체가 주제인 시험은 그 표를 읽고, 저장소 표는 `tests/reviewer-opus-fable*.test.mjs`와 `tests/role-model-table.test.mjs`가 새 값으로 시험합니다 |
 
 ## 들어 있는 것
@@ -90,18 +90,18 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 **한도 때 다음 후보 (사양서 1-3절, `handoff`)**
 - 한도로 보는 것은 `retry.ts`의 `limitKind`가 읽는 오류입니다(429, rate limit, `rate_limit_exceeded`, quota, `usage_limit_reached`/`usageLimitReached`, `RESOURCE_EXHAUSTED`, too many requests 등, 대소문자 무관). 키 거부·접근 거부도 같은 길을 탑니다. `agy` 자식의 한도 실패도 `runAgyChild`가 `limitKind`로 판정해 `rests`에 등록하고 `nextOnLimit`을 탑니다.
 - 자식이 한도로 끝나면 그 역할 순서에서 **현재 모델 다음의 사용 가능한 후보**로 다시 띄웁니다. 이미 한도로 쉬는 모델(`rests`)은 같은 세션의 다음 작업(`routeRole`·`routeReview`·`runWithRetry`)에서도 건너뛰고, 이미 쓴 모델로 되돌아가지 않아 무한 반복이 없습니다. 넘긴 이유는 상태 항목과 경로 로그 한 줄로 남깁니다.
-- **커밋 전 표 소진 시 설정 `fallback`:** 커밋 전에 역할 표에 남은 후보가 없으면(단일 후보 역할 `planner`·`explore` 등 포함) `config/xiegent-task.json`의 설정 `fallback` 체인으로 넘기고 넘긴 이유(회사가 바뀌면 그 사실, 리뷰어·검증자에서 구현·리뷰어 회사와 같아지면 `독립성 낮음`)를 한 줄 남깁니다. 설정 `fallback`도 없거나 모두 한도이면 멈춥니다.
-- **커밋이 생긴 뒤에는 회사를 바꾸지 않습니다.** 자식 작업 폴더의 git HEAD를 비동기로 시도 전후에 조회(`gitHeadOf`)하고, HEAD가 달라지면 `git rev-list <전>..<후>`(`gitHasNewCommits`)로 실제 새 커밋이 생겼는지 판정합니다(브랜치만 조상 커밋으로 바꾼 경우는 커밋으로 치지 않음). 시도 뒤 HEAD·rev-list 조회가 실패하면 한 번 더 보고, 그래도 실패하면 커밋으로 단정하지 않고 `커밋 여부 확인 불가`로 멈추고 알립니다. 한도와 커밋이 같은 시도에서 일어나도 커밋으로 치며 한 번 커밋이 있으면 이후 시도에서도 유지합니다. 이때 **역할 표 안의 같은 회사 다음 후보가 있으면 그것**으로 넘기고(설정 `fallback`은 커밋 뒤에는 쓰지 않음), **없으면 멈추고** 오류 끝에 "사람이 정하라"는 줄을 붙입니다. 같은 회사의 다른 *계정*으로 바꾸기는 계정 훅(`account-hooks.ts`, 선택)이 하며, 넘길 후보·fallback에도 같은 훅을 적용합니다.
+- **커밋 전 표 소진 시 설정 `fallback`:** 커밋 전에 역할 표에 남은 후보가 없으면(단일 후보 역할 `planner`·`explore` 등 포함) `config/xiegent-task.json`의 설정 `fallback` 체인으로 넘기고 넘긴 이유(회사가 바뀌면 그 사실, 리뷰어·검증자에서 구현·리뷰어 회사와 같아지면 `low independence`)를 한 줄 남깁니다. 설정 `fallback`도 없거나 모두 한도이면 멈춥니다.
+- **커밋이 생긴 뒤에는 회사를 바꾸지 않습니다.** 자식 작업 폴더의 git HEAD를 비동기로 시도 전후에 조회(`gitHeadOf`)하고, HEAD가 달라지면 `git rev-list <전>..<후>`(`gitHasNewCommits`)로 실제 새 커밋이 생겼는지 판정합니다(브랜치만 조상 커밋으로 바꾼 경우는 커밋으로 치지 않음). 시도 뒤 HEAD·rev-list 조회가 실패하면 한 번 더 보고, 그래도 실패하면 커밋으로 단정하지 않고 `unable to verify commit status`로 멈추고 알립니다. 한도와 커밋이 같은 시도에서 일어나도 커밋으로 치며 한 번 커밋이 있으면 이후 시도에서도 유지합니다. 이때 **역할 표 안의 같은 회사 다음 후보가 있으면 그것**으로 넘기고(설정 `fallback`은 커밋 뒤에는 쓰지 않음), **없으면 멈추고** 오류 끝에 "사람이 정하라"는 줄을 붙입니다. 같은 회사의 다른 *계정*으로 바꾸기는 계정 훅(`account-hooks.ts`, 선택)이 하며, 넘길 후보·fallback에도 같은 훅을 적용합니다.
 - **계정 번갈아 쓰기 (선택, 계정 훅).** 계정 훅이 등록돼 있으면 표가 고른 모델과 `limitRoute` 후보를 같은 회사의 구독 계정들로 펼칠 수 있습니다(`spreadChain`). 한도가 걸리면 같은 모델의 다음 계정이 먼저이고, 같은 회사라서 커밋 뒤에도 넘어갑니다. 후보의 계정 하나가 쉬어도 다른 계정이 쉬지 않으면 그 후보는 `limit-rest`로 건너뛰지 않습니다. 훅이 없으면 계정 하나로 동작합니다.
 - 커밋을 알 수 없는 비-git 폴더는 커밋 없음으로 봅니다. 같은 폴더에서 리드가 새 커밋을 만들어도 `rev-list`가 비지 않으므로 그 경우는 커밋으로 쳐서 회사를 바꾸지 않는 쪽(안전한 쪽)으로 틀립니다.
-- 한도가 아닌 일반 오류는 모델을 쉬게 하지 않습니다. 시간 초과나 수정 뒤 오류면 멈춥니다. 수정 전에는 같은 모델의 다른 계정이 먼저이며 재시도 횟수를 쓰지 않습니다. 그 뒤에는 남은 재시도 횟수 안에서 표 순서와 커밋 뒤 회사 제한을 따릅니다. 설정 대체나 `독립성 낮음` 후보로 넘기면 그 사실을 기록합니다. agy의 일반 오류는 기존 재시도 경로를 유지합니다.
+- 한도가 아닌 일반 오류는 모델을 쉬게 하지 않습니다. 시간 초과나 수정 뒤 오류면 멈춥니다. 수정 전에는 같은 모델의 다른 계정이 먼저이며 재시도 횟수를 쓰지 않습니다. 그 뒤에는 남은 재시도 횟수 안에서 표 순서와 커밋 뒤 회사 제한을 따릅니다. 설정 대체나 `low independence` 후보로 넘기면 그 사실을 기록합니다. agy의 일반 오류는 기존 재시도 경로를 유지합니다.
 
 **회사 짝 (사양서 2-1절, Requirement 2-A)**
 - `task`의 선택 인자 `impl_model`(PR 본문 "구현 모델:" 줄의 모델, 표 id나 pi 이름, agy는 effort 접미사 허용)을 `subagent_type: reviewer`와 함께 주면 리뷰어를 구현 회사와 다른 회사에서 고릅니다. `reviewer_model`도 함께 주면 같은 자식이 검증자가 되어 구현·리뷰어와 또 다른 세 번째 회사에서 고릅니다. 자동 리뷰 루프의 리뷰어는 구현 자식의 모델을 `impl_model`로 넘깁니다.
 - 짝: Google 구현 → 리뷰어 Opus, 검증자 OpenAI(어려운 일 Astra, 그 밖 Sol). OpenAI 구현 → Opus, Neon. Anthropic 구현 → Astra, Neon. Claude가 한도라 쉬는 중이면 리뷰어와 검증자 회사를 맞바꿔 세 회사가 서로 다름을 지킵니다. 후보 모델은 표의 `reviewer`·`verifier` 목록에서 회사로 거릅니다. 짝 표 자체는 `role-routing.ts`의 `REVIEW_PAIRS`에 사양서 2-1절 그대로 있습니다. 2026-12-09 이후에는 표의 후보 목록이 Opus·Fable뿐이라 이 짝은 그 둘 안에서만 갈립니다(위 "2026-12-09 소유자 결정"). 검증자는 구현 모델과 리뷰어 모델을 후보에서 뺍니다.
 - `cross-review` 범주는 역할 표의 `reviewer`와 별개입니다. 네이티브 Neon이 저장소에서 diff와 파일을 직접 읽고, 실패하면 agy를 거치지 않고 설정의 DeepSeek 대체 모델로 넘어갑니다.
-- **독립성 낮음.** 구현 모델이 표에 없거나, 독립 회사 후보가 로그인이 없거나 한도로 쉬거나, 리뷰어 회사가 구현과 같거나 알 수 없으면 이미 쓴 회사로 내려가고 로그에 `독립성 낮음: <이유>`를 남깁니다. 고를 모델이 하나도 없거나 구현 모델을 알 수 없으면 지금 매핑으로 돌아가고 같은 말을 남깁니다.
-- 리뷰어·검증자 자식이 한도를 만나면(`agy` 포함) 독립 회사 후보를 먼저, `독립성 낮음` 후보(및 설정 `fallback`)를 마지막에 넘기며(`low`로 표시, 넘길 때 `독립성 낮음`을 로그에 남김), `reviewer` 세션을 `resume`할 때는 처음 고른 회사 짝 모델을 유지하고 권한 상실 등으로 모델이 바뀌면 `독립성 낮음`을 남깁니다.
+- **독립성 낮음.** 구현 모델이 표에 없거나, 독립 회사 후보가 로그인이 없거나 한도로 쉬거나, 리뷰어 회사가 구현과 같거나 알 수 없으면 이미 쓴 회사로 내려가고 로그에 `low independence: <이유>`를 남깁니다. 고를 모델이 하나도 없거나 구현 모델을 알 수 없으면 지금 매핑으로 돌아가고 같은 말을 남깁니다.
+- 리뷰어·검증자 자식이 한도를 만나면(`agy` 포함) 독립 회사 후보를 먼저, `low independence` 후보(및 설정 `fallback`)를 마지막에 넘기며(`low`로 표시, 넘길 때 `low independence`을 로그에 남김), `reviewer` 세션을 `resume`할 때는 처음 고른 회사 짝 모델을 유지하고 권한 상실 등으로 모델이 바뀌면 `low independence`을 남깁니다.
 - 소유자가 `~/.pi/agent/xiegent-task.json`에 reviewer를 정했으면 그것이 이깁니다(overlay).
 
 

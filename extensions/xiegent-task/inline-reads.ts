@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { redactText } from "../shared/redact.ts";
 
 /** Error prefix when a requested input file does not exist. */
-export const AGY_MISSING_INPUT = "agy 입력 파일을 찾지 못함";
+export const AGY_MISSING_INPUT = "agy input file not found";
 /** Upper bound of the characters of the required-read file bodies put into the prompt; over it the run fails, nothing is cut. */
 const AGY_INLINE_READ_MAX_CHARS = 256 * 1024;
 /** Upper bound of one required-read file read into the prompt (16x the char cap; leaves headroom for redaction shrinking text). */

@@ -200,8 +200,8 @@ for (const scenario of ["pass", "nit", "merged", "twice", "solo"]) {
 		await drive;
 		assert.equal(loop.outcome.status, scenario === "twice" ? "escalated" : "pass");
 		const note = renderAutoReviewNotification({ loop, outcome: loop.outcome, implId: "t1", label: "panel", implOutput: "impl" });
-		if (scenario === "nit") { assert.ok(note.includes("Nit(비차단)")); assert.ok(note.includes(nit)); }
-		if (scenario === "solo") assert.ok(note.includes("A 단독"));
+		if (scenario === "nit") { assert.ok(note.includes("Nit (non-blocking)")); assert.ok(note.includes(nit)); }
+		if (scenario === "solo") assert.ok(note.includes("by A alone"));
 		if (scenario === "twice") assert.match(note, /recheck-max.*2\/2/);
 		assert.equal(w.calls.impl.length, 0);
 		assert.equal(stages.length, blocking ? (scenario === "twice" ? 6 : 4) : 2);
@@ -349,7 +349,7 @@ test("D5: adopting during peer selection completes with A alone", async () => {
 	await flush(); ++loop.gen;
 	await w.driver.resumeAdopted(loop); waiting.resolve(false); await old;
 	assert.equal(loop.outcome?.status, "pass");
-	assert.match(loop.soloNote, /A 단독/);
+	assert.match(loop.soloNote, /by A alone/);
 });
 
 for (const scenario of ["usage", "context", "second output"]) test("D7: panel retry " + scenario, async () => {

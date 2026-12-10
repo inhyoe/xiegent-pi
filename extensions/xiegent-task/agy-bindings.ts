@@ -81,11 +81,11 @@ const validFiles = (files: unknown): files is readonly string[] =>
  * different scope and is refused before anything spawns.
  */
 export function agyBindingMismatch(binding: AgyBinding, spec: ChildSpec, source: string, files: readonly string[]): string | undefined {
-	if (spec.target !== binding.target) return `역할이 다름 (${spec.target}, 결속 ${binding.target})`;
-	if (spec.model !== binding.model) return "결속된 agy 모델이 아님";
-	if (source !== binding.source) return "다른 저장소";
+	if (spec.target !== binding.target) return `role differs (${spec.target}, bound ${binding.target})`;
+	if (spec.model !== binding.model) return "not the bound agy model";
+	if (source !== binding.source) return "different repository";
 	const previous = new Set(binding.files), current = new Set(files);
-	if (files.length !== binding.files.length || current.size !== previous.size || [...current].some((f) => !previous.has(f))) return "쓰기 범위가 결속 때와 다름";
+	if (files.length !== binding.files.length || current.size !== previous.size || [...current].some((f) => !previous.has(f))) return "write scope differs from bound round";
 	return undefined;
 }
 

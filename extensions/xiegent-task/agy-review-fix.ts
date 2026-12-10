@@ -61,9 +61,9 @@ export async function makeReviewBase({ top, taskId, runGit = runControlledGit, f
 }
 
 export function agyReviewFixReport(r: ReviewApplyResult, cleanup: string): string {
-	const lines = [r.ok ? (r.paths.length ? `agy 리뷰 수정 반영: 리뷰 worktree에 커밋 없이 ${r.paths.length}개 파일을 반영했다.` : "agy 리뷰 수정 없음: 반영할 변경이 없다.") : (r.reason === "rollback incomplete" ? `agy 리뷰 수정 복구 실패: ${r.reason}` : `agy 리뷰 수정 반영 0건: ${r.reason}`)];
-	if (r.paths?.length) lines.push(`${r.ok ? "변경 파일" : "관련 경로"}: ${reportPaths(r.paths.map(p => redactText(p)))}`);
-	lines.push(`격리 사본 정리: ${cleanup}`);
+	const lines = [r.ok ? (r.paths.length ? `agy review fix applied: applied ${r.paths.length} ${r.paths.length === 1 ? "file" : "files"} to review worktree without committing.` : "no agy review fix: no changes to apply.") : (r.reason === "rollback incomplete" ? `agy review fix rollback failed: ${r.reason}` : `agy review fix applied 0 changes: ${r.reason}`)];
+	if (r.paths?.length) lines.push(`${r.ok ? "Changed files" : "Related paths"}: ${reportPaths(r.paths.map(p => redactText(p)))}`);
+	lines.push(`Clone cleanup: ${cleanup}`);
 	return redactText(lines.join("\n"));
 }
 

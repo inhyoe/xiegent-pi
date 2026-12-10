@@ -107,7 +107,7 @@ export const BASE_DRIFT_MEASURED = Object.freeze({
 });
 
 /** How the guard words agy's limit, the same in the short spec, the block reason and config/three-tier.md. */
-export const AGY_OVERWRITE_KO = "agy 1.5.20은 4,096 UTF-16 단위를 넘는 붙여넣기의 앞부분을 덮어쓴다";
+export const AGY_OVERWRITE_KO = "agy 1.5.20 overwrites paste front >4,096 UTF-16 units";
 
 /** The Orca agent id of the agy worker. */
 const AGY_AGENT = "antigravity";
@@ -566,9 +566,9 @@ interface PathEnv {
 
 /** The file a `--spec-file` value names, or why it cannot be named with certainty. */
 function resolveSpecPath(w: ShellWord, cdBefore: boolean, p: PathEnv): { path: string } | { why: string } {
-	if (w.dynamic) return { why: `\`--spec-file\` 경로에 여기서 알 수 없는 변수나 명령 치환이 있다 (${w.text || "빈 값"}).` };
+	if (w.dynamic) return { why: `\`--spec-file\` path contains a variable or command substitution that cannot be resolved here (${w.text || "empty"}).` };
 	let v = w.text;
-	if (v === "" || v === "-") return { why: "`--spec-file -`(표준 입력)은 길이를 잴 수 없다." };
+	if (v === "" || v === "-") return { why: "`--spec-file -` (stdin) length cannot be measured." };
 	if (w.tilde && (v === "~" || v.startsWith("~/"))) v = path.join(p.home, v.slice(1));
 	// Git Bash writes C: as /c/.
 	if (p.platform === "win32") {
@@ -576,7 +576,7 @@ function resolveSpecPath(w: ShellWord, cdBefore: boolean, p: PathEnv): { path: s
 		if (m) v = `${m[1].toUpperCase()}:${m[2] ?? "/"}`;
 	}
 	const absolute = path.isAbsolute(v) || /^[A-Za-z]:[\\/]/.test(v);
-	if (!absolute && cdBefore) return { why: `같은 명령에서 \`cd\` 등으로 작업 폴더를 바꾼 뒤 상대 경로 \`${v}\`를 넘겨, 어느 파일인지 확실하지 않다.` };
+	if (!absolute && cdBefore) return { why: `Relative path \`${v}\` follows \`cd\` or another folder change in the same command, so which file it refers to is uncertain.` };
 	return { path: path.resolve(p.cwd, v) };
 }
 
@@ -623,10 +623,10 @@ export function shortSpec(original: string, fullPath: string, limit = SHORT_SPEC
 	const build = (title: string, g: string[]): string =>
 		[
 			title,
-			`전문(원문 그대로): ${slashed(fullPath)}`,
-			"이 파일을 먼저 끝까지 읽고 따른다. 아래 요약과 다르면 파일이 우선이다.",
-			...(g.length > 0 ? ["목표 요약:", ...g.map((l) => (l.startsWith("-") ? l : `- ${l}`))] : []),
-			`(${AGY_OVERWRITE_KO}. 그래서 xiegent 가드가 지시서를 줄였다.)`,
+			`Full spec: ${slashed(fullPath)}`,
+			"Read & follow this file in full first; overrides summary.",
+			...(g.length > 0 ? ["Goals:", ...g.map((l) => (l.startsWith("-") ? l : `- ${l}`))] : []),
+			`(${AGY_OVERWRITE_KO}; xiegent shortened)`,
 			"",
 		].join("\n");
 	const room = limit - utf16Length(build("", []));
@@ -683,13 +683,13 @@ export type AgySpecVerdict =
 	| ({ action: "rewrote"; rewrites: Rewrite[] } & Rewrite)
 	| { action: "block"; reason: string };
 
-const WHY_TRUNCATES = `${AGY_OVERWRITE_KO}. 그러면 Orca 머리말이 사라지고 워커 모드가 꺼진다.`;
+const WHY_TRUNCATES = `${AGY_OVERWRITE_KO}, which strips the Orca preamble and turns off worker mode.`;
 const METHOD =
-	`방법: 전체 지시서를 \`write\` 도구로 OS 임시 폴더(temp)의 새 파일에 쓰고, 첫 줄이 \`${SPEC_MARKER} ...\`이고 ${AGY_SPEC_LIMIT}단위 이하(가드가 만드는 것처럼 ${SHORT_SPEC_LIMIT}단위 안팎 권장)인 짧은 지시서 파일(핵심 목표 몇 줄, 전체 지시서 파일의 절대 경로, "먼저 그 파일을 끝까지 읽어라")을 따로 써서 \`--spec-file "<짧은 지시서의 절대 경로>"\`로 넘긴다.`;
+	`Method: write the full spec to a new file in the OS temp folder (temp) using the \`write\` tool, then write a separate short spec file starting with \`${SPEC_MARKER} ...\` on line 1 and <= ${AGY_SPEC_LIMIT} units (around ${SHORT_SPEC_LIMIT} units recommended, like the guard creates) containing a few key goal lines, the full spec file's absolute path, and "read that file in full first", and pass \`--spec-file "<absolute path to short spec>"\`.`;
 
 /** The block reason: what went wrong, the limit, why it matters and the method. */
 function blockReason(why: string): string {
-	return `[xiegent-agy-spec] antigravity(agy) 워커 지시서 한도 ${AGY_SPEC_LIMIT} UTF-16 단위 (${AGY_SPEC_LIMIT} = 머리말 포함 붙여넣기 목표 ${AGY_PASTE_LIMIT} - Orca 머리말 몫 ${ORCA_PREAMBLE_RESERVE}). ${why} ${WHY_TRUNCATES} ${METHOD}`;
+	return `[xiegent-agy-spec] antigravity (agy) worker spec limit ${AGY_SPEC_LIMIT} UTF-16 units (${AGY_SPEC_LIMIT} = paste target with preamble ${AGY_PASTE_LIMIT} - Orca preamble reserve ${ORCA_PREAMBLE_RESERVE}). ${why} ${WHY_TRUNCATES} ${METHOD}`;
 }
 
 const samePath = (a: string, b: string, platform: NodeJS.Platform): boolean =>
@@ -758,45 +758,45 @@ type Plan = { kind: "ok" } | { kind: "block"; why: string } | { kind: "rewrite";
 function planSpecFile(call: WorkerStartCall, w: ShellWord, opts: CheckOptions, readFile: (p: string) => Buffer): Plan {
 	// `--spec-file -` with a heredoc or here-string on stdin: the text is in the command (issue #106).
 	if (!w.dynamic && w.text === "-" && call.stdin !== undefined) {
-		if (call.stdin.text === undefined) return { kind: "block", why: "`--spec-file -`로 넘기는 heredoc에 여기서 알 수 없는 변수나 명령 치환이 있어 길이를 잴 수 없다. 따옴표 친 구분자(<<'EOF')를 쓰거나 파일로 넘긴다." };
+		if (call.stdin.text === undefined) return { kind: "block", why: "The heredoc passed via `--spec-file -` contains a variable or command substitution that cannot be resolved here, so its length cannot be measured. Use a quoted delimiter (<<'EOF') or pass a file." };
 		const units = utf16Length(call.stdin.text.replace(/^\uFEFF/, ""));
 		if (units <= AGY_SPEC_LIMIT) return { kind: "ok" };
-		return { kind: "block", why: `\`--spec-file -\`로 넘기는 heredoc 지시서가 ${units} UTF-16 단위다. 이 글은 명령줄에 있어 가드가 파일로 바꿀 수 없다.` };
+		return { kind: "block", why: `The heredoc spec passed via \`--spec-file -\` is ${units} UTF-16 units. Because this text is inline on the command line, the guard cannot rewrite it into a file.` };
 	}
 	const resolved = resolveSpecPath(w, call.cdBefore, opts);
-	if ("why" in resolved) return { kind: "block", why: `${resolved.why} 절대 경로로 다시 넘긴다.` };
+	if ("why" in resolved) return { kind: "block", why: `${resolved.why} Pass an absolute path instead.` };
 	const specPath = resolved.path;
 	// A heredoc earlier in the same call writes this file when the command runs: measure that body (issue #106).
 	for (let k = call.heredocWrites.length - 1; k >= 0; k--) {
 		const hw = call.heredocWrites[k];
 		const target = resolveSpecPath(hw.target, hw.cdBefore, opts);
 		if (!("path" in target) || !samePath(target.path, specPath, opts.platform)) continue;
-		const where = `같은 명령에서 heredoc으로 쓰는 지시서 \`${slashed(specPath)}\``;
-		if (hw.text === undefined) return { kind: "block", why: `${where}의 길이를 여기서 알 수 없다(본문에 변수나 명령 치환이 있거나 \`>>\`로 덧붙인다). 파일을 먼저 쓴 뒤 따로 띄운다.` };
+		const where = `The spec \`${slashed(specPath)}\` written by a heredoc in the same command`;
+		if (hw.text === undefined) return { kind: "block", why: `${where} has unknown length here (the body uses variables/command substitution or appends with \`>>\`). Write the file first, then start separately.` };
 		const units = utf16Length(hw.text.replace(/^\uFEFF/, ""));
 		if (units <= AGY_SPEC_LIMIT) return { kind: "ok" };
-		return { kind: "block", why: `${where}가 ${units} UTF-16 단위다. 이 파일은 명령이 돌 때 생겨 가드가 미리 줄일 수 없다. 파일을 먼저 쓴 뒤 따로 띄운다.` };
+		return { kind: "block", why: `${where} is ${units} UTF-16 units. Because this file is created when the command runs, the guard cannot shorten it beforehand. Write the file first, then start separately.` };
 	}
 	let raw: Buffer;
 	try {
 		raw = readFile(specPath);
 	} catch (e) {
-		return { kind: "block", why: `\`--spec-file\` 파일 \`${slashed(specPath)}\`을 읽지 못했다 (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}). 절대 경로가 맞는지 확인하고 다시 넘긴다.` };
+		return { kind: "block", why: `Could not read \`--spec-file\` file \`${slashed(specPath)}\` (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}). Verify the absolute path and try again.` };
 	}
 	const text = raw.toString("utf8").replace(/^\uFEFF/, "");
 	const units = utf16Length(text);
 	if (units <= AGY_SPEC_LIMIT) return { kind: "ok" };
 	const tmpDir = opts.tmpDir ?? os.tmpdir();
-	const where = `\`${slashed(specPath)}\` (${units} UTF-16 단위)`;
+	const where = `\`${slashed(specPath)}\` (${units} UTF-16 units)`;
 	if (hasLink(specPath, tmpDir, opts.platform)) {
-		return { kind: "block", why: `긴 지시서 ${where}의 경로에 링크나 정션이 있어, 가드가 그 파일을 짧은 지시서로 바꾸지 않는다.` };
+		return { kind: "block", why: `The path to long spec ${where} contains a symlink or junction, so the guard will not rewrite it to a short spec.` };
 	}
 	const inTemp = isInside(realOrSelf(specPath), realOrSelf(tmpDir), opts.platform) || isInside(specPath, path.resolve(tmpDir), opts.platform);
 	const marked = text.startsWith(SPEC_MARKER);
 	if (!inTemp && !marked) {
 		return {
 			kind: "block",
-			why: `긴 지시서 ${where}이 OS 임시 폴더 밖에 있고 첫 줄에 \`${SPEC_MARKER}\` 표지도 없어, 지시서가 아닐 수 있는 파일을 가드가 바꾸지 않는다.`,
+			why: `Long spec ${where} is outside the OS temp folder and lacks the \`${SPEC_MARKER}\` marker on line 1, so the guard will not rewrite a file that may not be a spec.`,
 		};
 	}
 	return { kind: "rewrite", specPath, raw, text, units };
@@ -816,7 +816,7 @@ function planStarts(command: string, opts: CheckOptions): { reason: string } | {
 	for (const call of findWorkerStarts(command, opts.env)) {
 		if (call.agent === undefined) continue;
 		if (call.agent.dynamic) {
-			if (call.specFile || call.spec) blocks.push("`--agent` 값을 여기서 읽을 수 없어 antigravity인지 확인하지 못했다. 에이전트 이름을 글자 그대로 쓴다.");
+			if (call.specFile || call.spec) blocks.push("Cannot read `--agent` value here to verify whether it is antigravity. Write the agent name literally.");
 			continue;
 		}
 		if (call.agent.text.toLowerCase() !== AGY_AGENT) continue;
@@ -827,9 +827,9 @@ function planStarts(command: string, opts: CheckOptions): { reason: string } | {
 			continue;
 		}
 		if (call.spec !== undefined) {
-			if (call.spec.dynamic) blocks.push("`--spec` 글에 여기서 알 수 없는 변수나 명령 치환이 있어 길이를 잴 수 없다.");
+			if (call.spec.dynamic) blocks.push("`--spec` text contains a variable or command substitution that cannot be resolved here, so its length cannot be measured.");
 			else if (utf16Length(call.spec.text) > AGY_SPEC_LIMIT) {
-				blocks.push(`\`--spec\` 글이 ${utf16Length(call.spec.text)} UTF-16 단위다. 이 글은 명령줄에 있어 가드가 파일로 바꿀 수 없다.`);
+				blocks.push(`\`--spec\` text is ${utf16Length(call.spec.text)} UTF-16 units. Because this text is inline on the command line, the guard cannot rewrite it into a file.`);
 			}
 		}
 	}
@@ -880,7 +880,7 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 	const done: Rewrite[] = [];
 	// A path too long for the 300-unit form falls back to the pass limit, which still fits without BASE DRIFT.
 	const shortFor = (r: (typeof rewrites)[number], fullPath: string): string | undefined => shortSpec(r.text, fullPath) ?? shortSpec(r.text, fullPath, AGY_SPEC_LIMIT);
-	const tooLong = (r: (typeof rewrites)[number]) => ({ action: "block" as const, reason: blockReason(`자동으로 줄인 지시서도 한도를 넘었다(경로가 너무 길다): \`${slashed(r.specPath)}\`.`) });
+	const tooLong = (r: (typeof rewrites)[number]) => ({ action: "block" as const, reason: blockReason(`Even the auto-shortened spec exceeds the limit (path too long): \`${slashed(r.specPath)}\`.`) });
 	// Issue #123: every start is checked before the first file is written, so a later start whose short spec cannot fit
 	// leaves the earlier specs as they were (the block says "nothing is written"). The write below still checks the name
 	// it really got, which can differ when another writer took the predicted one.
@@ -908,8 +908,8 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 		}
 		if (fullPath === undefined) {
 			dropStaged(0);
-			const why = lastError === undefined ? `빈 이름을 찾지 못했다(\`.full\`~\`.full-${MAX_FULL_NAMES}\`)` : (lastError as Error).message;
-			return { action: "block", reason: blockReason(`전체 지시서를 \`${slashed(fullName(r.specPath, 1))}\` 옆에 옮기지 못했다: ${why}.`) };
+			const why = lastError === undefined ? `could not find a free name (\`.full\`~\`.full-${MAX_FULL_NAMES}\`)` : (lastError as Error).message;
+			return { action: "block", reason: blockReason(`Could not move full spec beside \`${slashed(fullName(r.specPath, 1))}\`: ${why}.`) };
 		}
 		const short = shortFor(r, fullPath);
 		if (short === undefined) {
@@ -929,7 +929,7 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 		} catch (e) {
 			tryRemove(tmpPath);
 			dropStaged(i);
-			return { action: "block", reason: blockReason(`짧은 지시서를 \`${slashed(r.specPath)}\`에 쓰지 못했다: ${(e as Error).message}.`) };
+			return { action: "block", reason: blockReason(`Could not write short spec to \`${slashed(r.specPath)}\`: ${(e as Error).message}.`) };
 		}
 		done.push({ specPath: r.specPath, fullPath, units: r.units });
 	}

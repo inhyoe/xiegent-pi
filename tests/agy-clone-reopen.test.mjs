@@ -113,7 +113,7 @@ for (const [name, arrange, reason] of [
 		fs.rmSync(path.join(path.dirname(cloneDir), `.${f.taskId}.git-verified`), { force: true });
 		return { headOid: h1 };
 	}, /clone git metadata changed since the last verified round/],
-	["a bad head", async () => ({ headOid: "HEAD" }), /이어 갈 기준 커밋이 잘못됨/],
+	["a bad head", async () => ({ headOid: "HEAD" }), /invalid continuation base commit/],
 ]) {
 	test(`reopen refused without a spawn: ${name}`, async () => {
 		const f = fixture();
@@ -124,7 +124,7 @@ for (const [name, arrange, reason] of [
 		const { headOid, taskId = f.taskId } = await arrange(f, cloneDir, h1);
 		const state = await f.run({ taskId, continueFrom: { headOid } });
 		assert.equal(state.status, "error");
-		assert.match(state.error, /^agy 쓰기 준비 실패: /);
+		assert.match(state.error, /^agy write setup failed: /);
 		assert.match(state.error, reason);
 		assert.deepEqual(f.results, [{ taskId: f.taskId, headOid: h1 }], "no result for a refused round");
 		assert.equal(f.fake.readLog().length, 1, "no second spawn");
@@ -153,7 +153,7 @@ test("reopen refused without a spawn: a symlinked verification record", async (t
 	}
 	const state = await f.run({ continueFrom: { headOid: h1 } });
 	assert.equal(state.status, "error");
-	assert.match(state.error, /^agy 쓰기 준비 실패: /);
+	assert.match(state.error, /^agy write setup failed: /);
 	assert.match(state.error, /verification record is not a private file/);
 	assert.deepEqual(f.results, [{ taskId: f.taskId, headOid: h1 }], "no result for a refused round");
 	assert.equal(f.fake.readLog().length, 1, "no second spawn");
@@ -244,7 +244,7 @@ test("a reopen while the same clone is in use is refused as busy", async () => {
 	for (let i = 0; i < 200 && fake.readLog().length < 2; i++) await sleep(50);
 	const busy = await run({ continueFrom: { headOid: h1 } });
 	assert.equal(busy.status, "error");
-	assert.match(busy.error, /사용 중/);
+	assert.match(busy.error, /in use/);
 	assert.equal(fake.readLog().length, 2, "the busy call spawned nothing");
 	assert.equal((await longRound).status, "completed");
 });

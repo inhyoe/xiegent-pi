@@ -1175,7 +1175,7 @@ test("issue #141: retrier는 체인 중간 agy/를 읽기 전용으로 취급해
 		await runWithRetry(s, st, 4, 0, undefined, () => {});
 		assert.equal(st.status, "completed", st.error);
 		assert.deepEqual(tried, ["agy/gemini-4-neon-xhigh", "anthropic/claude-opus-5-5"]);
-		assert.ok(notes.some((n) => n.includes("독립성 낮음")), JSON.stringify(notes));
+		assert.ok(notes.some((n) => n.includes("low independence")), JSON.stringify(notes));
 	}
 });
 

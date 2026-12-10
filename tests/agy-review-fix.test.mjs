@@ -200,8 +200,8 @@ test('RW5-1: 거절된 쓰기 턴은 반영 0이고 다음 리뷰어로 간다',
 });
 test('RW5-2: 사후 검사 실패의 PASS는 review-fix-discarded로 올린다',async t=>{
  await t.test('discard',async t=>{const c=await run(t,{plan:{actions:[write('a.txt','fixed'),write('.pi/x','excluded')],response:'PASS\nFixes applied: a.txt'}});assert.match(c.note,/auto-review: ESCALATED \(review-fix-discarded\)/);assert.equal(c.checkCalls.length,1);assert.equal(c.pi().length,2);assert.equal(read(c.top,'a.txt'),'new');assert.ok(!exists(c.top,'.pi/x'));
- const reviewer=(await c.states()).find(s=>s.reviewFixDiscarded);assert.ok(reviewer);const out={content:[{text:reviewer.output}]};assert.match(out.content[0].text,/PASS\nFixes applied: a.txt\n\nagy 리뷰 수정 반영 0건: changes in excluded paths/);assert.equal(reviewer.status,'completed');assert.ok(reviewer.reviewFixDiscarded);});
- await t.test('model text is not a host verdict',async t=>{const c=await run(t,{plan:{response:'PASS\nagy 리뷰 수정 반영 0건: changes in excluded paths'}});assert.match(c.note,/auto-review: PASS/);});
+ const reviewer=(await c.states()).find(s=>s.reviewFixDiscarded);assert.ok(reviewer);const out={content:[{text:reviewer.output}]};assert.match(out.content[0].text,/PASS\nFixes applied: a.txt\n\nagy review fix applied 0 changes: changes in excluded paths/);assert.equal(reviewer.status,'completed');assert.ok(reviewer.reviewFixDiscarded);});
+ await t.test('model text is not a host verdict',async t=>{const c=await run(t,{plan:{response:'PASS\nagy review fix applied 0 changes: changes in excluded paths'}});assert.match(c.note,/auto-review: PASS/);});
 });
 test('RW5-3: 한도 확인 실패는 그 agy 후보를 건너뛴다',async t=>{
  for(const early of [true,false])await t.test(early?'before selection':'before spawn',async t=>{
@@ -226,7 +226,7 @@ test('RW6-5: 자르기 경계의 비밀 조각이 남지 않는다',async t=>{
  const c=repo(t),fake=makeFakeAgyWrite(path.join(c.dir,'fake')),token=['github','pat','A'.repeat(40)].join('_');
  const answer='PASS\n'+'x'.repeat(OUTPUT_CAP-31)+' '+token+' '+'y'.repeat(20000);fake.setPlan({response:answer});const spec={label:'review',model:'agy/gemini-4-neon-xhigh',target:'agent:reviewer',cwd:c.top,timeoutMs:20000,prompt:'fix',systemPrompt:'review',tools:['write']};
  const st=await runAgyChild(spec,createChildState(spec),1,undefined,()=>{},{write:{cloneDir:c.top},codegraphOpts:{baseEnv:{...process.env,XIEGENT_AGY_BIN:fake.bin}}});assert.equal(st.status,'completed',st.error);assert.match(st.output,/\[truncated:/);assert.ok(!st.output.includes(token.slice(0,14)));
- const r=agyReviewFixReport({ok:false,reason:'excluded',paths:['x'.repeat(180)+' '+token]},'cleanup');assert.ok(!r.includes(token.slice(0,14)));assert.match(r,/관련 경로:/);
+ const r=agyReviewFixReport({ok:false,reason:'excluded',paths:['x'.repeat(180)+' '+token]},'cleanup');assert.ok(!r.includes(token.slice(0,14)));assert.match(r,/Related paths:/);
 });
 test('RW7-1: 리뷰어는 agyAdopted·binding·refs/xiegent/agy를 만들지 않는다',async t=>{
  const c=await run(t,{plan:fixes});assert.equal(c.pi().at(-1).model,'anthropic/claude-opus-5-5');assert.doesNotMatch(arg(c.pi().at(-1),'--tools'),/\b(write|edit)\b/);assert.equal(git(c.top,'for-each-ref','refs/xiegent/agy'),'');

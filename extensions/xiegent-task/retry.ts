@@ -363,7 +363,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			if (!spec.limitRoute || !to || to === from) return undefined;
 			const target = [...spec.limitRoute.candidates, ...(spec.limitRoute.fallback ?? [])].find((c) => c.model === to);
 			if (!target?.low) return undefined;
-			const line = `non-limit failure on ${from}; switching to ${to}${target.company ? ` (${target.company})` : ""} (독립성 낮음)`;
+			const line = `non-limit failure on ${from}; switching to ${to}${target.company ? ` (${target.company})` : ""} (low independence)`;
 			deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${line}`);
 			return ` (${line})`;
 		};
@@ -406,7 +406,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				}
 				const wording = limit === "quota" ? quotaWording(state.error) : "usage limit";
 				if (commitCheckFailed) {
-					const unknownLine = `${wording} on ${model}: 커밋 여부 확인 불가 (git HEAD/rev-list check failed twice); stopping so a human can decide instead of switching company`;
+					const unknownLine = `${wording} on ${model}: unable to verify commit status (git HEAD/rev-list check failed twice); stopping so a human can decide instead of switching company`;
 					deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${unknownLine}`);
 					state.error = `${state.error ?? "usage limit"}\n[xiegent] ${unknownLine}`;
 					state.items.push({ type: "text", text: unknownLine });
@@ -463,7 +463,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 							return state;
 						}
 						const fallback = !route.candidates.some((c) => c.model === h.model);
-						const line = `${prefix}; switching to ${h.model}${h.company ? ` (${h.company})` : ""}${fallback ? " (configured fallback)" : ""}${h.low ? " (독립성 낮음)" : ""}`;
+						const line = `${prefix}; switching to ${h.model}${h.company ? ` (${h.company})` : ""}${fallback ? " (configured fallback)" : ""}${h.low ? " (low independence)" : ""}`;
 						deps.note?.(line);
 						why = ` (${line})`;
 						chain = [h.model, ...chain.slice(idx + 1).filter((m) => m !== h.model)];

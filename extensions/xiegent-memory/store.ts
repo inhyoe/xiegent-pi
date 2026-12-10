@@ -3502,7 +3502,7 @@ export function cleanWorklogText(text: string): string {
 		.map((l) => (l.startsWith("#") ? ` ${l}` : l))
 		.join("\n");
 	const cps = [...defused];
-	return cps.length > 1500 ? `${cps.slice(0, 1500).join("")}…(잘림)` : defused;
+	return cps.length > 1500 ? `${cps.slice(0, 1500).join("")}…(truncated)` : defused;
 }
 
 /** Replacement text for a worklog correction: strip control chars; a `#` line not already in `old` is defused, so a correction can rewrite an entry (heading included) but cannot add a new heading. */
@@ -3774,7 +3774,7 @@ export async function applyBatch(
 					throw new Error(`xiegent-memory: raw/${target.name} is empty`);
 				}
 				if (Buffer.byteLength(text, "utf8") > RAW_MAX_BYTES) {
-					throw new Error(`xiegent-memory: raw/${target.name} 32 KB 초과: ${target.stem}-1.md, ${target.stem}-2.md로 나눠 넣으세요`);
+					throw new Error(`xiegent-memory: raw/${target.name} exceeds 32 KB: split into ${target.stem}-1.md, ${target.stem}-2.md`);
 				}
 				const normalizedRaw = text.replace(/\r\n/g, "\n");
 				next = normalizedRaw.endsWith("\n") ? normalizedRaw : `${normalizedRaw}\n`;
@@ -4047,13 +4047,13 @@ export async function appendWorklog(home: string, cwd: string, text: string, now
 	return { commit: res.commit, rel: res.file };
 }
 
-/** Whole month file for a worklog read; `(기록 없음)` when that month has none yet (R1.2). */
+/** Whole month file for a worklog read; `(no entries)` when that month has none yet (R1.2). */
 export function readWorklog(home: string, cwd: string, month: string): string {
 	if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error(WORKLOG_TARGET_ERROR);
 	try {
 		return fs.readFileSync(path.join(home, worklogRelPath(cwd, month)), "utf8");
 	} catch {
-		return "(기록 없음)";
+		return "(no entries)";
 	}
 }
 

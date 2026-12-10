@@ -2,7 +2,7 @@ import { findUserAnchor } from "../continue/continue.ts";
 import { branchMessages, isTelegramPrompt, lastUserText } from "../replycheck/replycheck.ts";
 
 export const LEAD429_STATE_KEY = Symbol.for("xiegent.lead429.v1");
-export const RESUME_BODY = "직전 요청이 공급자 한도(429)로 멈췄습니다. 이미 끝낸 일은 다시 하지 말고 중단된 지점부터 이어서 진행하세요.";
+export const RESUME_BODY = "The previous request stopped due to a provider rate limit (429). Do not repeat already completed work; continue from where it stopped.";
 export const RESUME_MESSAGE = "<xiegent-lead429>" + RESUME_BODY + "</xiegent-lead429>";
 export const WAIT_MAX_MS = 600_000, WAIT_MARGIN_MS = 5_000, STREAK_MAX = 2, TOTAL_MAX = 20;
 

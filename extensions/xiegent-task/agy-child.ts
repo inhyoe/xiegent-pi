@@ -60,15 +60,15 @@ const AGY_MODEL_PREFIX = "agy/";
 /** Environment variable naming the agy executable (a test puts a fake node script here). */
 const AGY_BIN_ENV = "XIEGENT_AGY_BIN";
 /** The one line a missing agy leaves (Requirement 3, scenario 3-4). */
-export const AGY_NOT_FOUND = "agy를 찾지 못함";
+export const AGY_NOT_FOUND = "agy not found";
 /** Start of a resume error: agy refused the conversation or did not report it (never shown as a fresh success). */
-export const AGY_RESUME_FAILED = "agy 이어 가기 실패";
+export const AGY_RESUME_FAILED = "agy resume failed";
 /** The line a child that created or changed a file in its folder leaves (E4 reinforcement). */
-export const AGY_WROTE_FILES = "자식이 파일을 만들거나 바꿈";
+export const AGY_WROTE_FILES = "child created or modified files";
 /** Heading of the soft-denied actions appended to the report (scenario 3-2). */
-export const AGY_DENIED_HEADING = "읽기 전용이라 거절된 동작";
+export const AGY_DENIED_HEADING = "Actions denied in read-only mode";
 /** Error of a reviewer turn whose last answer has no PASS/FAIL first line: no review, so the next reviewer takes it. */
-export const AGY_NO_VERDICT = "agy 리뷰 판정 없음: 마지막 답의 첫 줄이 PASS/FAIL이 아님";
+export const AGY_NO_VERDICT = "no agy review verdict: first line of the last answer is not PASS/FAIL";
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
 /**
@@ -116,7 +116,7 @@ export function hasVerdictLine(text: string): boolean {
 	return VERDICT_LINES.has(text.slice(i, end).replace(/^[ \t]+|[ \t]+$/g, ""));
 }
 /** Error prefix when a secret or credential file is blocked from copying into an agy child's folder. */
-export const AGY_SECRET_INPUT_BLOCKED = "agy 자식에 비밀이나 자격 증명 파일을 넘길 수 없음";
+export const AGY_SECRET_INPUT_BLOCKED = "cannot pass secret or credential file to agy child";
 /** Kill the process tree this long after the task timeout when agy has not ended by itself. */
 const AGY_KILL_GRACE_MS = 30_000;
 /** Longest soft-deny excerpt appended to a report. */
@@ -641,15 +641,15 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const repoRead = spec.target === "agent:reviewer";
 		// A resume names one valid conversation id, checked before the /usage probe so a bad id never spends one.
 		const conversation = opts?.conversation;
-		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy 이어 가기 거절: 잘못된 대화 id");
+		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy resume rejected: invalid conversation id");
 		// A write turn runs only in a real clone root (no link, no file); checked before the /usage probe so a bad root never spends one.
 		const write = opts?.write;
 		let writeDir: string | undefined;
 		if (write) {
 			try {
 				writeDir = fs.realpathSync(write.cloneDir);
-				if (writeDir !== write.cloneDir || !fs.lstatSync(writeDir).isDirectory()) return fail("agy 쓰기 거절: 유효한 클론 루트가 아님");
-			} catch { return fail("agy 쓰기 거절: 클론 루트를 확인할 수 없음"); }
+				if (writeDir !== write.cloneDir || !fs.lstatSync(writeDir).isDirectory()) return fail("agy write rejected: not a valid clone root");
+			} catch { return fail("agy write rejected: cannot verify clone root"); }
 		}
 		// Requirement 5: every agy candidate checks its /usage group first; a skip never calls the model.
 		// The probe starts the resolved binary itself: `spawnFn` is the seam of the model process only.
@@ -692,7 +692,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			);
 		}
 		// Checked again right before argv is built (R3): only a valid id ever reaches it, as one `--conversation` pair.
-		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy 이어 가기 거절: 잘못된 대화 id");
+		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy resume rejected: invalid conversation id");
 		const args = [...inv.prefix, ...(write ? agyWriteArgs : agyArgs)(name, spec.timeoutMs), ...(conversation !== undefined ? ["--conversation", conversation] : [])];
 		const startedAt = nowFn();
 		runStarted = true;
@@ -888,10 +888,10 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		else if (changeLine) error = changeLine;
 		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
 		else if (missingConversation)
-			error = `${AGY_RESUME_FAILED}: CLI가 대화 ${conversation}를 거절함 (${String(result.error)})`;
+			error = `${AGY_RESUME_FAILED}: CLI rejected conversation ${conversation} (${String(result.error)})`;
 		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
-		else if (writeDenied) error = "성공 또는 권한 승인을 확인할 수 없음";
-		else if (conversationMismatch) error = `${AGY_RESUME_FAILED}: 같은 대화(${conversation})로 이어졌는지 확인할 수 없음`;
+		else if (writeDenied) error = "cannot confirm success or permission approval";
+		else if (conversationMismatch) error = `${AGY_RESUME_FAILED}: cannot confirm continuation of the same conversation (${conversation})`;
 		else if (noVerdict) {
 			error = AGY_NO_VERDICT;
 			state.output = output;
@@ -902,7 +902,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			}
 		}
 		else error = "agy finished without a text answer";
-		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy 쓰기 거절: ${error}`;
+		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy write rejected: ${error}`;
 		const excerpt = stderrExcerpt(stderr);
 		if (error !== AGY_NOT_FOUND && excerpt) error += `\nstderr: ${excerpt.slice(-1000)}`;
 		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });

@@ -373,7 +373,7 @@ test("R5: patternless file names and a first line past 256KB", async () => {
 	const huge = path.join(dir, "2026-11-24T01-00-00-000Z_huge.jsonl");
 	fs.writeFileSync(huge, `${"x".repeat(300 * 1024)}\n${JSON.stringify(msg("user", "unreachable first"))}\n`);
 	const out = await searchSessions({ root, query: "", scope: "all", date: day });
-	assert.match(out, /_huge\.jsonl · \(찾지 못함\)/);
+	assert.match(out, /_huge\.jsonl · \(not found\)/);
 	assert.doesNotMatch(out, /unreachable first/);
 });
 

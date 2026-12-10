@@ -503,7 +503,7 @@ function flutterDartWriteOption(cmd: string): string | undefined {
 	if (isFormat) {
 		// dart format without --output=none writes files in place; a repeated output option would
 		// override the first, so exactly one none-valued output option is required.
-		if (noneOutputs !== 1 || duplicateNone) return duplicateNone ? "--output=none (중복)" : "--output=none 없음";
+		if (noneOutputs !== 1 || duplicateNone) return duplicateNone ? "--output=none (duplicate)" : "missing --output=none";
 	}
 	return undefined;
 }
@@ -1392,7 +1392,7 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 		}
 		const writeOpt = allow.length > 0 ? (flutterDartWriteOption(cmd) ?? gitReadOnlyWriteOption(cmd)) : undefined;
 		if (writeOpt) {
-			return { block: true, reason: `읽기 전용 역할은 파일을 쓰는 옵션을 쓸 수 없다(${writeOpt})` };
+			return { block: true, reason: `read-only role cannot use file-writing options (${writeOpt})` };
 		}
 		// After the write-option check (so a quoted `--output` keeps its specific reason), a read-only
 		// git command must not contain a word bash would rewrite first: the checks judge decoded words,

@@ -523,7 +523,7 @@ test("S1-4: deleting 원인 위치 via replace leaves gate blocked and names onl
 	);
 	assert.ok(out1);
 	const msg1 = out1.content.at(-1).text;
-	assert.ok(msg1.includes("빠진 항목(원인 위치)"), msg1);
+	assert.ok(msg1.includes("missing items (원인 위치)"), msg1);
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	// Even if rec.text carries all four needles, the disk body without 원인 위치 must win (no fallback to rec.text).
@@ -534,7 +534,7 @@ test("S1-4: deleting 원인 위치 via replace leaves gate blocked and names onl
 		{ cwd },
 	);
 	assert.ok(out2);
-	assert.ok(out2.content.at(-1).text.includes("빠진 항목(원인 위치)"), out2.content.at(-1).text);
+	assert.ok(out2.content.at(-1).text.includes("missing items (원인 위치)"), out2.content.at(-1).text);
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e2", input: { path: "a.ts" } }, { cwd }))?.block, true);
 });
 
@@ -554,7 +554,7 @@ test("S1-5: replace with missing disk file fails closed when old or scope is pre
 			{ cwd },
 		);
 		assert.ok(out, id);
-		assert.ok(out.content.at(-1).text.includes("[retro-gate] 회고로 인정되지 않았다"), id);
+		assert.ok(out.content.at(-1).text.includes("[retro-gate] Not accepted as a retro"), id);
 		assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: `e-${id}`, input: { path: "a.ts" } }, { cwd }))?.block, true, id);
 	}
 });
@@ -640,7 +640,7 @@ test("S3-5 (pure): noteKeyFor folds case only when ignoreCase is true, and noteK
 });
 
 const STALE_WARNING =
-	"[retro-gate] 이번 지적 전에 있던 회고 노트는 replace로 인정되지 않는다. 이번 지적의 회고를 notes/retro-*.md에 add로 새로 저장하라 (문제 / 왜 놓쳤나 / 다음엔 / 원인 위치 / 처방·반증).";
+	"[retro-gate] Replacing a retro note that existed before this criticism does not count. Save a new retro for this criticism with action add to notes/retro-*.md (problem / why / next / owner / prescription & falsification).";
 
 test("S3-1: replacing a pre-existing complete retro note keeps gate locked and emits R3-3 warning", async () => {
 	const { home, cwd } = setupMemoryStore();
@@ -680,7 +680,7 @@ test("S3-2: two-step delete then re-add of 원인 위치 on a pre-existing note 
 		{ toolName: "memory", toolCallId: "s3-2a", isError: false, content: [{ type: "text", text: "Replaced" }] },
 		{ cwd },
 	);
-	assert.ok(out1.content.at(-1).text.includes("빠진 항목(원인 위치)"));
+	assert.ok(out1.content.at(-1).text.includes("missing items (원인 위치)"));
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	await applyBatch(home, [{ scope: "project", target, action: "replace", old: "다음엔: n.", text: "다음엔: n.\n원인 위치: a.ts", cwd }]);
@@ -735,7 +735,7 @@ test("S3-4: 3-item add during current pending followed by replace adding 원인 
 		{ toolName: "memory", toolCallId: "s3-4-add", isError: false, content: [{ type: "text", text: "Saved" }] },
 		{ cwd },
 	);
-	assert.ok(addOut.content.at(-1).text.includes("빠진 항목(원인 위치)"));
+	assert.ok(addOut.content.at(-1).text.includes("missing items (원인 위치)"));
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	await applyBatch(home, [{ scope: "project", target, action: "replace", old: "다음엔: 확인.", text: "다음엔: 확인.\n원인 위치: a.ts", cwd }]);

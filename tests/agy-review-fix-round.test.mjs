@@ -139,7 +139,7 @@ test("the fix fast-forwards the review branch before its second checks and revie
 
 test("after a dirty checkout aborts a fix, resending projects both adopted rounds for checks and review", async (t) => {
 	const c = await setup(t, { afterFirstCheck(cwd) { fs.writeFileSync(path.join(cwd, "local.txt"), "keep me"); } });
-	assert.match(c.note, /auto-review: ABORTED[^\n]*미커밋/, c.note);
+	assert.match(c.note, /auto-review: ABORTED[^\n]*uncommitted changes/, c.note);
 	assert.equal(git(c.wt, "rev-parse", "HEAD"), c.calls[0].head);
 	assert.equal(git(c.source, "rev-parse", `${c.adopted()}^`), c.calls[0].head, "the fix was adopted, not projected");
 	assert.equal(fs.readFileSync(path.join(c.wt, "a.txt"), "utf8"), "first");
@@ -169,7 +169,7 @@ test("review projection neither rewinds nor switches branches, and leaves an alr
 	fs.writeFileSync(path.join(c.wt, "a.txt"), "local");
 	await fastForwardReviewWorktree(info, head);
 	git(c.wt, "switch", "-q", "-c", "other");
-	await assert.rejects(fastForwardReviewWorktree(info, head), /검토 브랜치/);
+	await assert.rejects(fastForwardReviewWorktree(info, head), /review branch mismatch/);
 	assert.equal(git(c.wt, "symbolic-ref", "--short", "HEAD"), "other");
 	assert.equal(fs.readFileSync(path.join(c.wt, "a.txt"), "utf8"), "local");
 });
@@ -250,7 +250,7 @@ test("reload loses the binding: failed checks escalate without another spawn", a
 
 test("a failed agy fix leaves the review head untouched and never switches conversation or model", async (t) => {
 	const c = await setup(t, { nextPlan: { status: "ERROR", stderr: "429 Too Many Requests" } });
-	assert.match(c.note, /auto-review: ABORTED[^\n]*agy 이어 가기 실패/, c.note);
+	assert.match(c.note, /auto-review: ABORTED[^\n]*agy resume failed/, c.note);
 	assert.equal(c.fake.readLog().length, 2);
 	assert.equal(c.fake.readState().i1, 2);
 	assert.equal(c.adopted(), c.calls[0].head);

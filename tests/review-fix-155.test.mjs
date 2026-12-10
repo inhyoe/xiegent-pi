@@ -328,7 +328,7 @@ test("RF4b: resuming a mode A paired reviewer keeps its OpenAI model and logs �
 			single_reason: "single reviewer resume without auth for RF4b",
 		}, undefined, undefined, ext.ctx);
 		assert.deepEqual(readSpawns().slice(b2).map((s) => ({ model: s.model, session: s.session })), [{ model: OPUS, session: "resumed" }]);
-		assert.match(ext.logs.join("\n"), /독립성 낮음/);
+		assert.match(ext.logs.join("\n"), /low independence/);
 	} finally {
 		await ext.cleanup();
 	}
@@ -382,7 +382,7 @@ test("RF7a: nextOnLimit uses configured fallback before commit with reason/compa
 	});
 	assert.equal(lowFb.ok, true);
 	assert.equal(lowFb.low, true);
-	assert.match(lowFb.line, /독립성 낮음/);
+	assert.match(lowFb.line, /low independence/);
 });
 
 test("RF7b: single-candidate roles (planner hard without openai, explore without anthropic) fall back before commit (-> Sonnet), stop after commit, and stop if no fallback (frontend)", async () => {
@@ -488,7 +488,7 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 			assert.deepEqual(readAgySpawns().slice(a0).map((s) => s.model), [NEON]);
 			// Unit B3 (2026-12-09): the verifier never hands over to the reviewer's own model (Opus): it goes to the next candidate, Sol.
 			assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [SOL]);
-			assert.match(ext.logs.join("\n"), /독립성 낮음/, "handover from Neon to the next candidate must log 독립성 낮음");
+			assert.match(ext.logs.join("\n"), /low independence/, "handover from Neon to the next candidate must log low independence");
 
 			const p1 = readSpawns().length;
 			const a1 = readAgySpawns().length;
@@ -525,7 +525,7 @@ test("RF2b: agy 429 as head or handover target rests Neon, runs nextOnLimit, and
 			}, undefined, undefined, ext.ctx);
 			assert.deepEqual(readAgySpawns().slice(a0).map((s) => s.model), [NEON]);
 			assert.deepEqual(readSpawns().slice(p0).map((s) => s.model), [ASTRA, "anthropic/claude-fable-5-2"]);
-			assert.match(ext.logs.join("\n"), /server rejected \(429\), not a confirmed quota on agy\/gemini-4-neon-xhigh.*독립성 낮음/);
+			assert.match(ext.logs.join("\n"), /server rejected \(429\), not a confirmed quota on agy\/gemini-4-neon-xhigh.*low independence/);
 		} finally {
 			await ext.cleanup();
 		}
@@ -582,7 +582,7 @@ test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra c
 			assert.ok(!agy[0].argv.includes("--mode"), "no accept-edits for a reviewer");
 			assert.equal(fs.readFileSync(path.join(ext.cwd, "app.ts"), "utf8") === before, false, "the implementer edited app.ts");
 			assert.doesNotMatch(ext.logs.join("\n"), /agy-no-repo-access/);
-			assert.doesNotMatch(ext.logs.join("\n"), /독립성 낮음/, "Neon is an independent company for a Sonnet implementation");
+			assert.doesNotMatch(ext.logs.join("\n"), /low independence/, "Neon is an independent company for a Sonnet implementation");
 		} finally {
 			await ext.cleanup();
 		}
@@ -619,7 +619,7 @@ test("RF3: auto-review loop runs agy Neon in the repo cwd read-only when Astra c
 			assert.equal(fs.realpathSync(peer[0].cwd), fs.realpathSync(ext.cwd));
 			assert.ok(!peer[0].argv.includes("--mode") && !peer[0].argv.includes("--dangerously-skip-permissions"));
 			assert.equal(path.resolve(spawned[1].cwd), path.resolve(ext.cwd));
-			assert.doesNotMatch(ext.logs.join("\n"), /독립성 낮음/);
+			assert.doesNotMatch(ext.logs.join("\n"), /low independence/);
 		} finally {
 			await ext.cleanup();
 		}
@@ -733,9 +733,9 @@ test("RF6a: transient HEAD read failure retries once; if still unreadable stops 
 		await runWithRetry(baseSpec, state, 1, 0, undefined, () => {});
 		assert.deepEqual(calls, [ASTRA], "unknown commit state must stop instead of switching company");
 		assert.equal(state.status, "error");
-		assert.match(state.error, /커밋 여부 확인 불가/);
+		assert.match(state.error, /unable to verify commit status/);
 		assert.doesNotMatch(state.error, /already made a commit/);
-		assert.match(notes.join("\n"), /커밋 여부 확인 불가/);
+		assert.match(notes.join("\n"), /unable to verify commit status/);
 	}
 });
 
