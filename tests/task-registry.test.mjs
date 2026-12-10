@@ -460,3 +460,53 @@ test("hidden settled task is never queued for notification on /reload adopt or d
 	delete globalThis[HANDOFF];
 });
 
+// ---- loop adapter (RegistryHooks.loop) ----
+
+test("loop adapter absent: settle takes the normal path and notifies", async () => {
+	const h = harness();
+	const t = start(h);
+	await complete(h, t);
+	assert.equal(h.sent.length, 1);
+});
+
+test("loop adapter intercepting settle diverts to onLoopSettle without notifying", async () => {
+	const seen = [];
+	const h = harness({ loop: { interceptSettle: () => true, onLoopSettle: (x) => seen.push(x.id) } });
+	const t = start(h);
+	await complete(h, t);
+	assert.deepEqual(seen, ["t1"]);
+	assert.equal(h.sent.length, 0);
+});
+
+test("loop adapter with only some fields: missing ones keep the default behaviour", async () => {
+	const gone = [];
+	const h = harness({ loop: { onTaskGone: (x) => gone.push(x.id) } });
+	const t = start(h);
+	await complete(h, t);
+	assert.equal(h.sent.length, 1, "no interceptSettle means the normal path");
+	const u = start(h);
+	h.reg.cancel(u.id);
+	assert.deepEqual(gone, ["t2"]);
+});
+
+test("interceptSettle true without onLoopSettle: nothing runs and nothing is sent", async () => {
+	const h = harness({ loop: { interceptSettle: () => true } });
+	const t = start(h);
+	await complete(h, t);
+	assert.equal(h.sent.length, 0);
+});
+
+test("interceptSettle that throws propagates out of settle", () => {
+	const h = harness({ loop: { interceptSettle: () => { throw new Error("boom"); } } });
+	const t = start(h);
+	Object.assign(t.state, { status: "completed", output: "Done: x", endedAt: Date.now() });
+	assert.throws(() => h.reg.settle(t), /boom/);
+	assert.equal(h.sent.length, 0);
+});
+
+test("loop.phaseLabel is shown in statusBlock", () => {
+	const h = harness({ loop: { phaseLabel: (id) => (id === "t1" ? "auto-review r1/3 reviewing" : undefined) } });
+	start(h);
+	assert.match(h.reg.statusBlock(Date.now()) ?? "", /auto-review r1\/3 reviewing/);
+});
+
