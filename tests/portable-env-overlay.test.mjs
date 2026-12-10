@@ -138,6 +138,58 @@ function mkCtx(overrides = {}) {
 	};
 }
 
+const pinTokens = { homedir: "/home/alice", repoDir: "/home/alice/repo", privateDir: "/home/alice/priv" };
+
+test("mergeSettings: unpinned overlay package keeps the local pin (scoped npm, git ref, object options)", () => {
+	const res = overlay.mergeSettings({
+		local: {
+			packages: [
+				"npm:@llblab/pi-telegram@0.59.2",
+				"git:github.com/inhyoe/pi-stereo-view@2aae6fe",
+				"npm:context-mode@2.2.1",
+				"npm:foo@1.0.0",
+			],
+		},
+		overlay: {
+			packages: [
+				"npm:@llblab/pi-telegram",
+				"git:github.com/inhyoe/pi-stereo-view",
+				{ source: "npm:context-mode", extensions: [], skills: ["skills/context-mode"] },
+				"npm:foo@2.0.0",
+			],
+		},
+		ctx: mkCtx(),
+		tokens: pinTokens,
+	});
+	assert.deepEqual(res.settings.packages, [
+		"npm:@llblab/pi-telegram@0.59.2",
+		"git:github.com/inhyoe/pi-stereo-view@2aae6fe",
+		{ source: "npm:context-mode@2.2.1", extensions: [], skills: ["skills/context-mode"] },
+		"npm:foo@2.0.0",
+	]);
+});
+
+test("mergeSettings: same-list duplicates remain last-wins without a local pin to inherit", () => {
+	const res = overlay.mergeSettings({
+		local: { packages: ["npm:foo@1.0.0", "npm:foo"] },
+		overlay: { packages: ["npm:bar@2.0.0", "npm:bar"] },
+		ctx: mkCtx(),
+		tokens: pinTokens,
+	});
+	assert.deepEqual(res.settings.packages, ["npm:foo", "npm:bar"]);
+});
+
+test("mergeSettings: overlay -npm:x removes a pinned local entry; piBolt.packages merge unchanged", () => {
+	const res = overlay.mergeSettings({
+		local: { packages: ["npm:foo@1.0.0"], piBolt: { packages: ["npm:bar@1.0.0"] } },
+		overlay: { packages: ["-npm:foo"], piBolt: { packages: ["npm:bar"] } },
+		ctx: mkCtx({ runtime: "pi-bolt" }),
+		tokens: pinTokens,
+	});
+	assert.deepEqual(res.settings.packages, []);
+	assert.deepEqual(res.settings.piBolt.packages, ["npm:bar"]);
+});
+
 test("mergeSettings: preserves unmanaged keys, merges rules 1-6, preserves piBolt - directive, removes top-level -npm:x, strips when", () => {
 	const local = {
 		lastChangelogVersion: "1.5.2",

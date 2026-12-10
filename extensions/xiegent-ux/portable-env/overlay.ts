@@ -160,6 +160,11 @@ function isValidPackageEntry(v: unknown): v is PackageEntry {
 	return isRecord(v) && typeof v.source === "string" && v.source.length > 0;
 }
 
+function keepLocalPin(next: PackageEntry, localPin: string | undefined): PackageEntry {
+	if (localPin === undefined) return next;
+	return typeof next === "string" ? localPin : { ...next, source: localPin };
+}
+
 function mergePackageLists(
 	lists: unknown[],
 	preserveMinusDirective: boolean,
@@ -170,8 +175,16 @@ function mergePackageLists(
 	const merged: PackageEntry[] = [];
 	const ids: string[] = [];
 
-	for (const list of lists) {
+	const localPins = new Map<string, string>();
+	for (const [listIndex, list] of lists.entries()) {
 		if (!Array.isArray(list)) continue;
+		if (!preserveMinusDirective && listIndex === 1) {
+			// Snapshot the effective local pins before overlay entries can replace them.
+			for (const [i, id] of ids.entries()) {
+				const spec = packageEntrySpec(merged[i]);
+				if (spec !== id) localPins.set(id, spec);
+			}
+		}
 		for (const raw of list) {
 			if (!isValidPackageEntry(raw)) continue;
 			const hasWhen = isRecord(raw) && "when" in raw && raw.when !== undefined;
@@ -187,6 +200,7 @@ function mergePackageLists(
 			const spec = packageEntrySpec(clean);
 			const id = packageId(spec);
 			if (!preserveMinusDirective && spec.startsWith("-")) {
+				localPins.delete(id);
 				for (let i = ids.length - 1; i >= 0; i--) {
 					if (ids[i] === id) {
 						merged.splice(i, 1);
@@ -197,7 +211,7 @@ function mergePackageLists(
 			}
 			const idx = ids.indexOf(id);
 			if (idx !== -1) {
-				merged[idx] = clean;
+				merged[idx] = keepLocalPin(clean, spec === id ? localPins.get(id) : undefined);
 			} else {
 				ids.push(id);
 				merged.push(clean);
