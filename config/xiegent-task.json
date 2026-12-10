@@ -68,8 +68,9 @@
       "tools": ["read", "grep", "find", "ls"]
     },
     "cross-review": {
-      "description": "Read-only review of a risky change written by Claude, by a model from another company. The headless agy child cannot see the repository: put the diff and the file contents to review in the prompt itself.",
-      "model": "agy/gemini-4-neon-xhigh",
+      "description": "Read-only review of a risky change written by Claude, by a model from another company. The native pi child can inspect the diff and files in the repository.",
+      "model": "google-ai-ultra/gemini-4-neon",
+      "thinking": "xhigh",
       "fallback": ["commandcode/deepseek/deepseek-v4.1-flash-fast"],
       "tools": ["read", "grep", "find", "ls", "bash"]
     }

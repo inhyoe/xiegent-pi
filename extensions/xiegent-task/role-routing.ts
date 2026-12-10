@@ -491,7 +491,7 @@ const REVIEW_PAIRS: Record<string, readonly [string, string]> = {
 	anthropic: ["openai", "google"],
 };
 const REVIEW_COMPANIES = ["anthropic", "openai", "google"] as const;
-/** agy refs in the shipped config carry the effort in the name (`agy/gemini-4-neon-xhigh`); the table ref is the part before it. */
+/** Default suffixes for agy refs, including older tables that route Neon through agy. Native pi refs have no suffix. */
 const AGY_EFFORT: Record<string, string> = { "agy/gemini-4-neon": "xhigh", "agy/gemini-4-hydrogen": "medium" };
 /** Spec 2-1 verifier for a Google implementation: Astra for hard work, Sol otherwise. */
 const VERIFIER_OTHER_FIRST = "gpt-6.2-sol";

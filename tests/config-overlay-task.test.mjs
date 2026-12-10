@@ -70,7 +70,7 @@ const OPENAI_NAMES_ONLY = JSON.stringify({
 const MODE_C = { ORCA_DISPATCH_ID: "ctx_1" };
 
 const registryFor = (providers) => ({
-	find: (provider, id) => (["anthropic", "openai", "commandcode"].includes(provider) && id ? { provider, id } : undefined),
+	find: (provider, id) => (["anthropic", "openai", "commandcode", "google-ai-ultra"].includes(provider) && id ? { provider, id } : undefined),
 	hasConfiguredAuth: (model) => providers.includes(model.provider),
 	isUsingOAuth: (model) => providers.includes(model.provider),
 });

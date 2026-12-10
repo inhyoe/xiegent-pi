@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { pickReviewModel } from "../extensions/xiegent-task/role-routing.ts";
+import { companyOfRef, pickReviewModel } from "../extensions/xiegent-task/role-routing.ts";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** The owner's table adds the OpenAI pi names (a partial table merged over the shipped one); the reviewer lists are the shipped ones. */
@@ -24,7 +24,7 @@ const SONNET = "anthropic/claude-sonnet-5-5";
 const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.2-astra";
 const SOL = "openai/gpt-6.2-sol";
-const NEON = "agy/gemini-4-neon-xhigh";
+const NEON = "google-ai-ultra/gemini-4-neon";
 const AGY_OPUS = "agy/claude-opus-5-5-high";
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
@@ -73,6 +73,7 @@ test("B2: an Opus implementation is reviewed by Fable, on every path and account
 });
 
 test("B3: an Astra or Neon implementation is reviewed by Opus, then Fable; with Opus at its limit by Fable", () => {
+	assert.equal(companyOfRef(TABLE, NEON), "google");
 	for (const impl of [ASTRA, SOL, NEON]) {
 		const r = review(impl);
 		assert.equal(r.ok, true, impl);
