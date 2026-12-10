@@ -22,7 +22,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import { acquireCloneLock } from "./agy-clone.ts";
+import { acquireCloneLock } from "./agy-clone-lock.ts";
 import { computeTreeFingerprint } from "./auto-review.ts";
 
 const exec = promisify(execFile);

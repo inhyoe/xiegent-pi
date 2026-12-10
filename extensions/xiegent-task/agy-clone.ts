@@ -5,13 +5,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { type AgySnapshot, type RunGit, runControlledGit, snapshotForAgy, walkTree } from "./agy-acceptance.ts";
+import { acquireCloneLock, checkDirectory, checkTaskId, defaultRoot, failure, type Failure, type Lock } from "./agy-clone-lock.ts";
+export { acquireCloneLock } from "./agy-clone-lock.ts";
 
 const exec = promisify(execFile);
-const defaultRoot = () => path.join(os.homedir(), ".xiegent", "agy-clones");
-type Failure = { ok: false; reason: string };
-type Lock = { ok: true; release(): void };
 type Verified = { recordVerified(): void };
-const failure = (err: unknown): Failure => ({ ok: false, reason: err instanceof Error ? err.message : String(err) });
 
 /**
  * The clone's .git as the host file API sees it, no git run. The host records it after every round it verified and
@@ -56,12 +54,6 @@ const verifier = (dir: string): Verified => ({
 	},
 });
 
-function checkTaskId(id: string) {
-	if (typeof id !== "string" || !/^[a-z\d][a-z\d._-]*$/i.test(id) || id.includes("..") || id.endsWith(".") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(id)) {
-		throw new Error("invalid taskId");
-	}
-}
-
 // The same overrides as runControlledGit: a reopened clone's .git/config is agy's to write, and git runs core.fsmonitor
 // on any index read (rev-parse --shared-index-path included) before the snapshot checks that config.
 const CLONE_GIT_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"];
@@ -73,43 +65,6 @@ async function git(cwd: string, ...args: string[]) {
 		env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "file", GIT_NO_REPLACE_OBJECTS: "1" },
 	});
 	return stdout.replace(/\r?\n$/, "");
-}
-
-function checkDirectory(dir: string) {
-	const st = fs.lstatSync(dir);
-	if (!st.isDirectory() || path.relative(dir, fs.realpathSync.native(dir))) throw new Error(`not a real directory: ${dir}`);
-	if (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o022))) throw new Error(`not a host-controlled directory: ${dir}`);
-}
-
-/** The exclusive file is outside the clone. Never infer permission to steal it from PID or age. */
-export async function acquireCloneLock({ root = defaultRoot(), repoId, taskId }: {
-	root?: string; repoId: string; taskId: string;
-}): Promise<Lock | Failure> {
-	try {
-		checkTaskId(taskId);
-		if (typeof repoId !== "string" || !/^[a-f0-9]{16}$/.test(repoId)) throw new Error("invalid repoId");
-		root = path.resolve(root);
-		let ancestor = root;
-		while (path.dirname(ancestor) !== ancestor && !fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
-		if (path.relative(ancestor, fs.realpathSync.native(ancestor))) throw new Error("linked clone management path");
-		const parent = path.join(root, repoId);
-		await fs.promises.mkdir(root, { mode: 0o700, recursive: true });
-		checkDirectory(root);
-		await fs.promises.mkdir(parent, { mode: 0o700, recursive: true });
-		checkDirectory(parent);
-		const file = path.join(parent, `.${taskId}.lock`);
-		try {
-			await fs.promises.writeFile(file, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
-		} catch (err) {
-			if (err instanceof Error && "code" in err && err.code === "EEXIST") return { ok: false, reason: "busy" };
-			throw err;
-		}
-		let held = true;
-		return { ok: true, release() {
-			if (held) fs.unlinkSync(file);
-			held = false;
-		} };
-	} catch (err) { return failure(err); }
 }
 
 function rejectAlternates(gitDir: string) {

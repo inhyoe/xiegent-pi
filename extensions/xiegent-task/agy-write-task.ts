@@ -14,10 +14,10 @@
  */
 import { isEndReviewEnabled, markPending, resolveRepo } from "../shared/end-review-state.ts";
 import { redactText } from "../shared/redact.ts";
-import { type RunGit, adoptAgyChanges, agyAdoptionReport, checkAfterAgy, normalizeFilesEntry, runControlledGit, snapshotForAgy, validAgyTaskId } from "./agy-acceptance.ts";
+import { type RunGit, adoptAgyChanges, agyAdoptionReport, normalizeFilesEntry, runControlledGit, validAgyTaskId } from "./agy-acceptance.ts";
 import { type AgyRunOpts, resolveAgyBin, runAgyChild } from "./agy-child.ts";
 import { type AgyWriteDeps, agyWriteDecision } from "./agy-write-policy.ts";
-import { prepareAgyClone, reopenAgyClone } from "./agy-clone.ts";
+import { runAgyCloneRound } from "./agy-clone-round.ts";
 import type { ChildSpec, ChildState } from "./child-run.ts";
 
 export interface AgyWriteTarget {
@@ -91,64 +91,34 @@ export async function runAgyWriteTask(
 		}
 		if (!OID.test(baseOid)) return fail("agy 쓰기 준비 실패: 시작 HEAD를 읽지 못함");
 	}
-	const where = { source: target.source, taskId: target.taskId, ...(target.root ? { root: target.root } : {}) };
-	const reopened = target.continueFrom ? await reopenAgyClone({ ...where, headOid: baseOid, runGit }) : undefined;
-	const clone = reopened ?? await prepareAgyClone({ ...where, baseOid });
-	if (!clone.ok) {
-		return fail(clone.reason === "busy" ? `agy 쓰기 거절: 같은 task의 클론이 사용 중 (${target.taskId})` : `agy 쓰기 준비 실패: ${clone.reason}`);
-	}
-	const cleanup = `격리 사본 정리: ${clone.cleanupCommand}`;
-	try {
-		let snap: Awaited<ReturnType<typeof snapshotForAgy>>;
-		try {
-			snap = reopened?.ok ? reopened.snapshot : await snapshotForAgy({ cloneDir: clone.dir, sourceRepo: target.source, runGit });
-		} catch (e) {
-			return fail(`agy 쓰기 준비 실패: 스냅샷 (${firstLine(e)})`, cleanup);
-		}
-		if (snap.baseOid !== baseOid) return fail("agy 쓰기 준비 실패: 클론 HEAD가 고정한 OID와 다름", cleanup);
-		// A successful child response is provisional until the host publishes the ref. Keep it out of live progress too.
-		const turn: ChildState = { ...state, items: [...state.items] };
-		await runAgy(spec, turn, maxConcurrent, signal, () => {
-			if (turn.status === "completed") return;
-			Object.assign(state, turn, { items: [...turn.items] });
-			notify();
-		}, { ...childOpts, write: { cloneDir: clone.dir } });
-		state.runStartedAt = turn.runStartedAt;
-		state.runDeadlineAt = turn.runDeadlineAt;
-		if (turn.status !== "completed") {
-			Object.assign(state, turn);
-			// The turn's own error and limit stay as they are: the retrier acts on them.
-			state.items.push({ type: "text", text: redactText(`agy 변경 인수 0건: 쓰기 턴이 성공하지 않음\n${cleanup}`) });
+	return runAgyCloneRound({
+		kind: "write", source: target.source, taskId: target.taskId, root: target.root || undefined, baseOid, runGit,
+		reopen: !!target.continueFrom, files, platform: target.platform || undefined, state, notify, fail,
+		spec, maxConcurrent, signal, childOpts, runAgy,
+		async adopt(snap, check, clone, turn) {
+			const adopt = await adoptAgyChanges(snap, check, { taskId: target.taskId, runGit });
+			const report = agyAdoptionReport(adopt, clone.cleanupCommand);
+			if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
+			// Only a verified, adopted round vouches for the clone's .git; the next reopen compares it before any git runs.
+			try { clone.recordVerified(); } catch { /* no record: the next reopen refuses, which fails closed */ }
+			Object.assign(state, turn, { endedAt: nowFn() });
+			state.agyAdopted = adopt.changed
+				? { source: target.source, baseOid, headOid: adopt.oid, changed: true, ref: adopt.ref }
+				: { source: target.source, baseOid, headOid: baseOid, changed: false };
+			state.output = redactText(`${turn.output}\n\n${report}`);
+			state.items.push({ type: "text", text: redactText(report) });
+			// The change lives only in refs/xiegent/agy/<id>, which no work-tree fingerprint sees: mark the source repository pending here (end-review design §4.2).
+			if (adopt.changed && isEndReviewEnabled()) {
+				try {
+					const repo = resolveRepo(target.source);
+					if (repo) markPending(repo, { at: nowFn(), taskId: target.taskId, agyRef: adopt.ref });
+				} catch { /* a bookkeeping failure cannot undo a published ref */ }
+			}
+			try {
+				await target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
+			} catch { /* a recording callback cannot undo a published ref */ }
 			notify();
 			return state;
-		}
-		const check = await checkAfterAgy(snap, { files, runGit, ...(target.platform ? { platform: target.platform } : {}) });
-		const adopt = await adoptAgyChanges(snap, check, { taskId: target.taskId, runGit });
-		const report = agyAdoptionReport(adopt, clone.cleanupCommand);
-		if (!adopt.ok) return fail(`agy 쓰기 인수 실패: ${adopt.reason}`, report);
-		// Only a verified, adopted round vouches for the clone's .git; the next reopen compares it before any git runs.
-		try { clone.recordVerified(); } catch { /* no record: the next reopen refuses, which fails closed */ }
-		Object.assign(state, turn, { endedAt: nowFn() });
-		state.agyAdopted = adopt.changed
-			? { source: target.source, baseOid, headOid: adopt.oid, changed: true, ref: adopt.ref }
-			: { source: target.source, baseOid, headOid: baseOid, changed: false };
-		state.output = redactText(`${turn.output}\n\n${report}`);
-		state.items.push({ type: "text", text: redactText(report) });
-		// The change lives only in refs/xiegent/agy/<id>, which no work-tree fingerprint sees: mark the source repository pending here (end-review design §4.2).
-		if (adopt.changed && isEndReviewEnabled()) {
-			try {
-				const repo = resolveRepo(target.source);
-				if (repo) markPending(repo, { at: nowFn(), taskId: target.taskId, agyRef: adopt.ref });
-			} catch { /* a bookkeeping failure cannot undo a published ref */ }
-		}
-		try {
-			await target.onResult?.({ taskId: target.taskId, headOid: adopt.changed ? adopt.oid : baseOid });
-		} catch { /* a recording callback cannot undo a published ref */ }
-		notify();
-		return state;
-	} catch (e) {
-		return fail(`agy 쓰기 인수 실패: ${firstLine(e)}`, cleanup);
-	} finally {
-		clone.release();
-	}
+		},
+	});
 }
