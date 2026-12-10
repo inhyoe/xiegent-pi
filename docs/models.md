@@ -18,6 +18,9 @@ README의 '역할별 모델' 절에서 옮긴 설명입니다(2026-11-17). 쓰�
 | Terra 6.1 | 49.49% | $2.16 | 16.82M |
 | DeepSeek V4.1 Flash 1017 | 31.82% | $0.54 | 39.65M |
 
+- **측정 thinking:** 각 모델의 최고 설정입니다. Vals 모델 페이지 기준으로 Opus·Sonnet은 `Compute Effort: max`, Astra·Sol·Terra·DeepSeek은 `Reasoning Effort: max`, Neon은 `xhigh`입니다(2026-12-11 확인). 다만 페이지에 "Some benchmarks may use different provider and parameters"라고 적혀 있고, Terminal-Bench 4.0 한 벤치마크만의 설정은 확인하지 못했습니다.
+- **xiegent 자식은 이보다 낮게 돕니다.** thinking 상한이 xhigh이고(DeepSeek만 max), Gemini는 high로 깎이며, Jev는 대부분 low·medium·high를 고릅니다(route-log 12-06~12-10: ordinary→medium 107, mechanical→low 77, hard→max 66, ordinary→high 43). 그래서 실제 점수는 표보다 낮고 비용은 적을 것이며, 낮은 thinking에서도 순위가 같은지는 확인하지 않았습니다(추정).
+
 - **Terra 대신 Sol:** Terra는 Sol보다 점수가 낮고(49.49% vs 60.61%) 과제당 토큰이 약 5배(16.82M vs 3.24M)여서, 토큰당 단가가 Sol의 1/2인 Codex 크레딧 기준에서도 과제당 비용이 더 듭니다. 그래서 explore·librarian·qa의 어려운 일(hard)과 보통 일(other) 대체에 Terra 대신 Sol을 넣었습니다(devops는 기존 Terra → Sonnet → DeepSeek 유지).
 - **리뷰어 가중 순번(2:2:1)과 thinking 범위:** Codex 공식 문서(`developers.openai.com/codex/pricing`) 기준 Standard Business 5시간 추정 사용량이 Astra 6~50, Sol 17~180 메시지로 Astra 한도가 가장 빨리 닳습니다. 그래서 `reviewer`는 Opus 2 : Neon 2 : Astra 1 가중 순번(`rotation`)으로 구현과 다른 회사의 독립 후보를 번갈아 쓰고, `reviewer`·`verifier` 모두 `effort`를 `range` `high..xhigh`로 둡니다(Jev 수준을 `[high, xhigh]`로 자름; Jev 꺼짐·실패 시 `xhigh`).
 - **역할별 배치 요약:**
