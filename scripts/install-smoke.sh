@@ -132,4 +132,14 @@ fi
 if XIEGENT_DIR="$tmp/nopi" PI=no-such-pi-for-smoke bash "$REPO/scripts/get.sh" > /dev/null 2> "$tmp/nopi.err"; then echo "get.sh should have failed without pi" >&2; exit 1; fi
 grep -Fq 'no-such-pi-for-smoke' "$tmp/nopi.err"
 [ ! -e "$tmp/nopi" ]
+# Pi-Bolt alone is not picked without PI=pi-bolt: get.sh stops before cloning and names the official pi install.
+mkdir -p "$tmp/boltonly"
+for tool in git node; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$tool")" > "$tmp/boltonly/$tool"; done
+printf '#!/bin/sh\necho 1.7.0\n' > "$tmp/boltonly/pi-bolt"
+chmod +x "$tmp/boltonly/git" "$tmp/boltonly/node" "$tmp/boltonly/pi-bolt"
+# PATH holds only this folder, so no pi installed on the machine (e.g. /usr/bin/pi) is found; get.sh uses only shell builtins before it stops.
+if env -u PI PATH="$tmp/boltonly" XIEGENT_DIR="$tmp/boltonly-dir" "$BASH" "$REPO/scripts/get.sh" > /dev/null 2> "$tmp/boltonly.err"; then echo "get.sh should not pick pi-bolt without PI=pi-bolt" >&2; exit 1; fi
+grep -Fq '@earendil-works/pi-coding-agent' "$tmp/boltonly.err"
+grep -Fq 'PI=pi-bolt' "$tmp/boltonly.err"
+[ ! -e "$tmp/boltonly-dir" ]
 echo "install smoke passed"

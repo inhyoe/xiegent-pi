@@ -4,7 +4,7 @@ pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획,
 
 ## 준비물
 
-- pi 또는 Pi-Bolt
+- 공식 pi(기본). Pi-Bolt는 설치할 때 `PI=pi-bolt`를 붙일 때만 씁니다.
 - Node.js 22.18 이상, git
 - Windows: Git for Windows(Git Bash 포함). 설정 파일을 심볼릭 링크로 걸기 때문에 개발자 모드(설정 > 시스템 > 개발자용)를 켜거나 PowerShell을 관리자 권한으로 엽니다.
 - 모델 구독 하나 이상. 아래 표의 공급자를 다 갖추지 않아도 됩니다('구독이 적을 때' 참고).
@@ -35,10 +35,10 @@ Install xiegent-pi by following https://raw.githubusercontent.com/inhyoe/xiegent
 
 같은 줄을 다시 실행합니다. 설치 폴더에 커밋하지 않은 변경이 있거나 fast-forward가 되지 않으면 아무것도 지우지 않고 이유를 알려 준 뒤 멈춥니다.
 
-위 명령은 `~/xiegent-pi`에 저장소를 받고(`pi`가 없고 Pi-Bolt만 있으면 `pi-bolt`를 자동으로 씁니다) `install.sh`를 실행합니다. 환경변수로 바꿀 수 있습니다(모두 선택).
+위 명령은 `~/xiegent-pi`에 저장소를 받고 `install.sh`를 실행합니다. `pi`가 없으면 Pi-Bolt가 있어도 설치하지 않고 공식 pi 설치를 안내한 뒤 멈춥니다. 환경변수로 바꿀 수 있습니다(모두 선택).
 - `XIEGENT_DIR`: 설치 폴더(기본 `~/xiegent-pi`)
 - `XIEGENT_REF`: 받을 브랜치나 태그(기본 `main`)
-- `PI`: 쓸 실행 파일(기본은 `pi`, 없으면 `pi-bolt`)
+- `PI`: 쓸 실행 파일(기본 `pi`. Pi-Bolt를 쓰려면 `PI=pi-bolt`)
 - `XIEGENT_PRIVATE_REPO`: 개인 저장소(비공개, `계정/저장소` 또는 URL). `~/.xiegent/memory`가 없을 때만 거기에 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다.
 
 macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/xiegent-private bash`처럼 `bash` 앞에, Windows는 `$env:XIEGENT_PRIVATE_REPO = '<계정>/xiegent-private'`를 먼저 실행해 넘깁니다.
@@ -65,6 +65,10 @@ CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합
 - `config/packages.json`에 적힌 pi 패키지(`npm:pi-ask-user` 등)를 설치합니다.
 - 이 저장소를 pi 패키지로 등록합니다.
 - `~/.xiegent/memory/overlay`가 있으면 개인 설정을 공개 설정 위에 덮습니다. node가 없으면 다음 세션 시작 때 덮습니다.
+
+### Google AI Ultra (Gemini 4)
+
+Google AI Ultra 개인 구독으로 Gemini 4(Hydrogen·Neon·Carbon)를 쓰려면 공식 pi 1.9.0 이상에서 `/login google-ai-ultra`를 씁니다. Google이 허용한 앱 목록에 Pi는 있고 Pi-Bolt는 없습니다([목록](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), 2027-01-09까지 시범). Pi-Bolt는 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380)이 병합되고 Pi-Bolt 전용 OAuth 클라이언트가 생기기 전까지 이 로그인을 못 씁니다([이슈 #381](https://github.com/opensec-git/Pi-Bolt/issues/381)). 그때까지는 공식 pi를 권장합니다. pi의 로그인 정보를 Pi-Bolt에서 쓰면 Google 정책상 이 기능의 접근이 영구히 막힐 수 있습니다.
 
 ## 첫 요청
 
