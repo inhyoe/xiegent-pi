@@ -16,6 +16,7 @@
  * while reusing returns pi's own projection, and an error from pi's method propagates unchanged.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { taskDepth } from "../../shared/task-env.ts";
 
 type SourceEntry = { id: string; type: string; targetId?: string };
 type Projection = { entries: { sourceEntry: SourceEntry; messages: object[] }[]; messages: object[] };
@@ -56,6 +57,7 @@ function wrap(manager: Manager | undefined) {
 }
 
 export default function cacheWarmIdentity(pi: ExtensionAPI) {
+	if (taskDepth(process.env) !== 0) return;
 	pi.on("session_start", (_event, ctx) => wrap(ctx.sessionManager));
 	pi.on("turn_start", (_event, ctx) => wrap(ctx.sessionManager));
 }

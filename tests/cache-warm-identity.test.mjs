@@ -24,10 +24,18 @@ test("unwrapped projections lose message identity", () => {
 		{ code: "ERR_ASSERTION" });
 });
 
-async function handlers(copy = "") {
+async function handlers(copy = "", depth = "0") {
 	const { default: factory } = await import(`../extensions/xiegent-ux/cache-warm-identity/index.ts${copy}`);
 	const events = new Map();
-	factory({ on: (name, fn) => events.set(name, fn) });
+	const prev = process.env.PI_TASK_DEPTH;
+	try {
+		if (depth === null) delete process.env.PI_TASK_DEPTH;
+		else process.env.PI_TASK_DEPTH = depth;
+		factory({ on: (name, fn) => events.set(name, fn) });
+	} finally {
+		if (prev === undefined) delete process.env.PI_TASK_DEPTH;
+		else process.env.PI_TASK_DEPTH = prev;
+	}
 	return events;
 }
 
@@ -149,4 +157,10 @@ test("a real pi SessionManager keeps the request prefix identical across project
 	const sm = build();
 	(await handlers()).get("session_start")({}, { sessionManager: sm });
 	assert.equal(samePrefix(sm), true);
+});
+
+test("lead-only: skips handler registration when PI_TASK_DEPTH is non-zero", async () => {
+	assert.equal((await handlers("", "1")).size, 0);
+	assert.equal((await handlers("", null)).size, 2);
+	assert.equal((await handlers("", "0")).size, 2);
 });
