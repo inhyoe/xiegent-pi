@@ -1,6 +1,6 @@
 // Safe Reaper + drift core (extensions/shared/git-lifecycle.ts) against real temp git
 // repositories: squash-merged worktree reaping with a node_modules link, same-name/different-SHA
-// preservation, real node_modules pre-check, lease/lock ownership, CAS branch deletion races,
+// preservation, real node_modules cleanup, lease/lock ownership, CAS branch deletion races,
 // option injection, and drift badge/block sanitization. Isolation uses exec/fs options only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -214,25 +214,201 @@ test("R1-3: same-name different-SHA branch (fix/stage1-quick-wins) is preserved 
 	assert.equal(report.reapedBranches.includes("fix/stage1-quick-wins"), false);
 });
 
-test("R1-4: real node_modules directory (gitignored) and dirty worktree are preserved", async () => {
+function installPackage(wt) {
+	const pkg = path.join(wt, "node_modules", "foo", "index.js");
+	fs.mkdirSync(path.dirname(pkg), { recursive: true });
+	fs.writeFileSync(pkg, "real install\n");
+	return pkg;
+}
+
+test("R1-4a: merged clean idle worktree with real node_modules is reaped without following nested links", async () => {
 	resetShared();
 	const repo = makeRepo();
 	const wtReal = addWt(repo, "realnm", "feat/realnm");
-	fs.mkdirSync(path.join(wtReal, "node_modules", "foo"), { recursive: true });
-	fs.writeFileSync(path.join(wtReal, "node_modules", "foo", "index.js"), "real install\n");
-	const wtDirty = addWt(repo, "dirty", "feat/dirty");
-	fs.writeFileSync(path.join(wtDirty, "notes.txt"), "uncommitted\n");
-	// git status is clean for wtReal because node_modules/ is ignored — the lstat pre-check must catch it.
+	installPackage(wtReal);
+	const outside = installPackage(repo.root);
+	fs.symlinkSync(path.dirname(outside), path.join(wtReal, "node_modules", "linked"), win ? "junction" : "dir");
 	assert.equal(git(wtReal, "-c", "status.showUntrackedFiles=all", "status", "--porcelain"), "");
 	ageWorktrees(repo.root); // #95: past both idle limits, so only the rule under test decides
 	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }) });
-	assert.equal(fs.existsSync(path.join(wtReal, "node_modules", "foo", "index.js")), true, JSON.stringify(report));
+	assert.ok(hasPath(report.reapedWorktrees, wtReal), JSON.stringify(report));
+	assert.equal(fs.existsSync(wtReal), false);
+	assert.equal(branchSha(repo, "feat/realnm"), undefined);
+	assert.equal(fs.readFileSync(outside, "utf8"), "real install\n");
+});
+
+test("R1-4b: dirty worktree keeps its real node_modules", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const wtDirty = addWt(repo, "dirty", "feat/dirty");
+	const pkg = installPackage(wtDirty);
+	fs.writeFileSync(path.join(wtDirty, "notes.txt"), "uncommitted\n");
+	ageWorktrees(repo.root);
+	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }) });
+	assert.equal(fs.readFileSync(pkg, "utf8"), "real install\n");
 	assert.equal(fs.existsSync(path.join(wtDirty, "notes.txt")), true);
-	assert.equal(reasonFor(report, wtReal), "real-node-modules", JSON.stringify(report.skipped));
 	assert.equal(reasonFor(report, wtDirty), "dirty", JSON.stringify(report.skipped));
-	assert.ok(branchSha(repo, "feat/realnm"));
 	assert.ok(branchSha(repo, "feat/dirty"));
 });
+
+for (const reason of ["unmerged", "recent-activity"]) {
+	test(`R1-4c: ${reason} worktree keeps its real node_modules`, async () => {
+		resetShared();
+		const repo = makeRepo();
+		const wt = addWt(repo, reason, `feat/${reason}`);
+		git(wt, "commit", "--allow-empty", "-qm", "feature");
+		const tip = git(wt, "rev-parse", "HEAD");
+		const pkg = installPackage(wt);
+		if (reason === "unmerged") ageWorktrees(repo.root);
+		const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [reason === "unmerged" ? repo.baseSha : tip] }) });
+		assert.equal(reasonFor(report, wt), reason, JSON.stringify(report));
+		assert.equal(fs.readFileSync(pkg, "utf8"), "real install\n");
+		assert.equal(branchSha(repo, `feat/${reason}`), tip);
+	});
+}
+
+test("R1-4d: node_modules removal failure preserves the worktree and the pass continues", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const [busy, next] = [addWt(repo, "busy", "feat/one"), addWt(repo, "next", "feat/two")].sort();
+	const busyPkg = installPackage(busy);
+	installPackage(next);
+	ageWorktrees(repo.root);
+	const report = await runSafeReaper({
+		cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }),
+		fsOps: { rmSync(p, opts) {
+			if (norm(p) === norm(path.join(busy, "node_modules"))) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+			fs.rmSync(p, opts);
+		} },
+	});
+	assert.equal(reasonFor(report, busy), "node-modules-remove-failed", JSON.stringify(report));
+	assert.equal(fs.readFileSync(busyPkg, "utf8"), "real install\n");
+	assert.equal(fs.existsSync(next), false);
+	assert.ok(hasPath(report.reapedWorktrees, next));
+});
+
+for (const hasFile of [false, true]) {
+	test(`R1-4e: ${hasFile ? "preserve mixed leftover shell" : "remove link-only leftover shell"}`, async () => {
+		resetShared();
+		const repo = makeRepo();
+		const wt = addWt(repo, "shell", "feat/shell");
+		const sentinel = installPackage(repo.root);
+		const links = [path.join(wt, "bench"), path.join(wt, "docs", "specs")];
+		const file = path.join(wt, "docs", "work.txt");
+		const exec = fakeExec({ merged: [repo.baseSha], onGit: async (args, opts) => {
+			if (args[0] !== "worktree" || args[1] !== "remove") return;
+			const r = await defaultExecRunner("git", args, opts);
+			if (r.code === 0) {
+				fs.mkdirSync(path.join(wt, "empty"), { recursive: true });
+				fs.mkdirSync(path.join(wt, "docs"));
+				for (const link of links) fs.symlinkSync(path.dirname(sentinel), link, win ? "junction" : "dir");
+				if (hasFile) fs.writeFileSync(file, "keep");
+			}
+			return r;
+		} });
+		ageWorktrees(repo.root);
+		const report = await runSafeReaper({ cwd: repo.root, exec });
+		assert.ok(hasPath(report.reapedWorktrees, wt), JSON.stringify(report));
+		assert.equal(reasonFor(report, wt), hasFile ? "leftover-shell" : undefined);
+		assert.equal(fs.existsSync(wt), hasFile);
+		if (hasFile) {
+			assert.equal(fs.readFileSync(file, "utf8"), "keep");
+			assert.ok(fs.existsSync(path.join(wt, "empty")));
+			for (const link of links) assert.ok(fs.lstatSync(link).isSymbolicLink());
+		}
+		assert.equal(fs.readFileSync(sentinel, "utf8"), "real install\n");
+	});
+}
+
+for (const fault of ["dangling-link", "realpath-error", "lstat-error"]) {
+	test(`R1-4f: ${fault} prevents real node_modules removal`, async () => {
+		resetShared();
+		const repo = makeRepo();
+		const wt = addWt(repo, "fault", "feat/fault");
+		installPackage(wt);
+		const nm = path.join(wt, "node_modules");
+		let checks = 0;
+		let removes = 0;
+		ageWorktrees(repo.root);
+		const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }), fsOps: {
+			lstatSync(p, ...args) {
+				if (norm(p) === norm(nm)) {
+					if (fault === "lstat-error") throw Object.assign(new Error("unreadable"), { code: "EACCES" });
+					if (++checks === 3 && fault === "dangling-link") {
+						fs.renameSync(nm, path.join(wt, "original"));
+						fs.symlinkSync(path.join(wt, "missing"), nm, win ? "junction" : "dir");
+					}
+				}
+				return fs.lstatSync(p, ...args);
+			},
+			realpathSync(p) {
+				if (norm(p) === norm(nm) && fault === "realpath-error") throw Object.assign(new Error("unreadable"), { code: "ELOOP" });
+				return fs.realpathSync.native(p);
+			},
+			rmSync(p, opts) {
+				if (norm(p) === norm(nm)) removes++;
+				return fs.rmSync(p, opts);
+			},
+		} });
+		assert.equal(reasonFor(report, wt), fault === "lstat-error" ? "node-modules-unreadable" : "node-modules-remove-failed", JSON.stringify(report));
+		assert.equal(removes, 0);
+		assert.ok(fs.existsSync(wt));
+		if (fault === "dangling-link") assert.ok(fs.lstatSync(nm).isSymbolicLink());
+	});
+}
+
+test("R1-4g: real node_modules shared by an active worktree is preserved", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const source = addWt(repo, "source", "feat/source");
+	const active = addWt(repo, "active", "feat/active");
+	linkNodeModules(active, source);
+	ageWorktrees(repo.root);
+	const report = await runSafeReaper({ cwd: repo.root, processCwd: active, exec: fakeExec({ merged: [repo.baseSha] }) });
+	assert.equal(reasonFor(report, source), "node-modules-shared", JSON.stringify(report));
+	assert.equal(reasonFor(report, active), "active");
+	assert.equal(fs.readFileSync(path.join(active, "node_modules", "pkg", "index.js"), "utf8"), "parent dependency\n");
+});
+
+const GUARD_REASONS = {
+	active: "active",
+	"lease-after-scan": "active-changed",
+	"worktree-list-failed": "worktree-list-failed",
+	"dirty-under-lock": "dirty",
+	"tip-changed": "tip-changed",
+};
+for (const [guard, expected] of Object.entries(GUARD_REASONS)) {
+	test(`R1-4h: ${guard} keeps the worktree and its real node_modules`, async () => {
+		resetShared();
+		const repo = makeRepo();
+		const wt = addWt(repo, "guard", "feat/guard");
+		const pkg = installPackage(wt);
+		if (guard === "active") getGitLifecycleState().taskProvider = { snapshot: () => ({ paths: [wt], branches: [] }) };
+		let lists = 0;
+		let leased = false;
+		const exec = fakeExec({ merged: [repo.baseSha], onGit: (args) => {
+			if (guard === "lease-after-scan" && !leased && args[0] === "rev-parse" && args.some((a) => a.includes("refs/heads/feat/guard"))) {
+				leased = true; // another session's lease file lands after the initial scan (as in R1-9a)
+				const leasesDir = path.join(repo.root, ".git", "xiegent-leases");
+				fs.mkdirSync(leasesDir, { recursive: true });
+				fs.writeFileSync(path.join(leasesDir, `${process.pid}-othersess.json`), JSON.stringify({ v: 1, pid: process.pid, sessionToken: "othersess", cwd: wt, paths: [wt], branches: ["feat/guard"], updatedAt: Date.now() }));
+			}
+			// The second `worktree list` is the one taken under the lifecycle lock, before the final checks.
+			if (args[0] !== "worktree" || args[1] !== "list" || ++lists !== 2) return undefined;
+			if (guard === "worktree-list-failed") return { code: 1, stdout: "", stderr: "boom" };
+			if (guard === "dirty-under-lock") fs.writeFileSync(path.join(wt, "late.txt"), "late\n");
+			if (guard === "tip-changed") git(repo.root, "update-ref", "refs/heads/feat/guard", strayCommit(repo, repo.baseSha, "moved"));
+			return undefined;
+		} });
+		ageWorktrees(repo.root);
+		const report = await runSafeReaper({ cwd: repo.root, exec });
+		assert.equal(reasonFor(report, wt), expected, JSON.stringify(report));
+		assert.equal(fs.readFileSync(pkg, "utf8"), "real install\n");
+		assert.ok(fs.existsSync(wt));
+		assert.ok(branchSha(repo, "feat/guard"));
+		resetShared();
+	});
+}
 
 test("R1-5: cwd / taskProvider / HANDOFF / live lease protect; dead lease is cleaned and worktree reaped", SLOW, async () => {
 	resetShared();
