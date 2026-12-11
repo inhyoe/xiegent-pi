@@ -1,5 +1,5 @@
 {
-  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is a capability, not a write grant: an agy model with canEdit true is a write candidate only when the host write pass-list admits it (balanced spec 2026-12-06, Requirement 2; empty until then), else it is skipped (agy-write-not-enabled). Neon uses the native google-ai-ultra provider without an effort suffix or an agy write grant. Only agy refs carry effort in the name (for example, multimodal Hydrogen). canonicalModel names the maker's model when the key differs (agy Claude), so a review never pairs a model with itself on another path. Balanced spec 2026-12-06, Requirement 1: backend/debugger, frontend/designer and the reviewer pairs. Owner decision 2026-12-11: coding roles take Neon, Sonnet and Sol only (no Opus or Astra; Terra scored below Sol on Vals Terminal-Bench 4.0 at about 5x the tokens per task); a reviewer or verifier is Opus, Neon or Astra; the reviewer takes turns by `rotation` weights among the candidates of another company than the implementation, and reviewer and verifier thinking is Jev's level clamped to high..xhigh (`effort.rule: range`).",
+  "_comment": "Role-to-model table: orca-xiegent spec 2026-12-04, section 1 (owner-approved 2026-12-04). One table that pi alone (mode A) and an Orca worker (mode B) both read. In pi alone (mode A) and in an Orca pane lead (mode B) the task router picks a role child's model from this table (extensions/xiegent-task/role-routing.ts; docs/role-model-table.md, 읽는 쪽); in modes C and D, and for a role the table cannot route, it still reads config/xiegent-task.json. Role orders: quality-first spec 2026-12-05, Requirement 1. Read docs/role-model-table.md before editing. Rules for a reader: reject an unknown role and an empty or unknown Jev stage (never default); a usable rotation slot goes first when configured, otherwise order[0] is the first candidate except for selection=company-pair roles (spec section 2 picks by company); a taskTypes row's `first` wins over the role order when the spec names a task type; move to the next model on a company limit, account problem, or retryable error before edits (handoff); never switch company once the PR has a commit. models.<id>.pi.canEdit is a capability, not a write grant: an agy model with canEdit true is a write candidate only when the host write pass-list admits it (balanced spec 2026-12-06, Requirement 2; empty until then), else it is skipped (agy-write-not-enabled). Neon uses the native google-ai-ultra provider without an effort suffix or an agy write grant. Only agy refs carry effort in the name (for example, multimodal Hydrogen). canonicalModel names the maker's model when the key differs (agy Claude), so a review never pairs a model with itself on another path. Balanced spec 2026-12-06, Requirement 1: backend/debugger, frontend/designer and the reviewer pairs. Owner decision 2026-12-11: backend, debugger, planner and devops alternate Sol and Neon per new child, falling back to Sonnet (no Opus or Astra; Terra scored below Sol on Vals Terminal-Bench 4.0 at about 5x the tokens per task); frontend and designer take Sonnet (Neon only as the limit fallback); explore, librarian and qa take DeepSeek, Terra for a hard task, both at max thinking; a reviewer or verifier is Opus, Astra or Neon, and the reviewer takes equal turns in that order (`rotation`) among the candidates of another company than the implementation. `effort.byModel` gives the picked model its own thinking (`{ value }` fixed, `{ min, max }` the range Jev's level is clamped into; an invalid entry falls back to the role's effort): Sol high..max, Neon high..xhigh, Sonnet max; reviewer and verifier Opus high, Astra and Neon xhigh. Opus and Astra never run at max thinking (a max from the table becomes xhigh).",
   "version": 1,
   "spec": "orca-xiegent spec 2026-12-04, sections 1-1, 1-2, 1-3 and 4",
   "models": {
@@ -72,41 +72,44 @@
   },
   "roles": {
     "planner": {
-      "cli": ["claude", "pi"],
-      "hard": ["claude-sonnet-5-5", "gemini-4-neon"],
-      "other": ["claude-sonnet-5-5", "gemini-4-neon"],
+      "cli": ["claude", "pi", "codex"],
+      "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
       "effort": { "rule": "fixed", "value": "xhigh" },
       "note": "effort xhigh is fixed by the owner"
     },
     "backend": {
       "cli": ["pi", "claude", "codex"],
-      "hard": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
+      "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
       "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
-      "effort": { "rule": "jev" }
+      "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-5": { "value": "max" } } }
     },
     "debugger": {
       "cli": ["pi", "claude", "codex"],
-      "hard": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
-      "other": ["gemini-4-neon", "gpt-6.2-sol", "claude-sonnet-5-5"],
-      "effort": { "rule": "jev" },
+      "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-5": { "value": "max" } } },
       "note": "no independent debugging benchmark exists, so confidence in this order is low; require evidence lines and a reproduction in the result (spec 1-2)"
     },
     "reviewer": {
       "cli": "by-model",
       "selection": "company-pair",
-      "hard": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
-      "other": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
-      "rotation": { "claude-opus-5-5": 2, "gemini-4-neon": 2, "gpt-6.2-astra": 1 },
-      "effort": { "rule": "range", "min": "high", "max": "xhigh" },
-      "rule": "Opus, Neon or Astra (owner decision 2026-12-11): the implementation's own model and company are skipped first, then the reviewer takes turns by `rotation` weights among the usable candidates (Astra lowest: its Codex allowance runs out fastest); candidates, not an order"
+      "hard": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
+      "other": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
+      "rotation": { "claude-opus-5-5": 1, "gpt-6.2-astra": 1, "gemini-4-neon": 1 },
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.2-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "rule": "Opus, Astra or Neon (owner decision 2026-12-11): the implementation's own model and company are skipped first, then the reviewer takes equal turns in the order Opus, Astra, Neon (`rotation`) among the usable candidates (watch Astra's Codex allowance: it runs out fastest); candidates, not an order"
     },
     "verifier": {
       "cli": "by-model",
       "selection": "company-pair",
-      "hard": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
-      "other": ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
-      "effort": { "rule": "range", "min": "high", "max": "xhigh" },
-      "rule": "Opus, Neon or Astra (owner decision 2026-12-11): neither the implementation model nor the reviewer model, on any path or account; with no model left there is no verifier (pickReviewModel); candidates, not an order"
+      "hard": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
+      "other": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.2-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "rule": "Opus, Astra or Neon (owner decision 2026-12-11): neither the implementation model nor the reviewer model, on any path or account; with no model left there is no verifier (pickReviewModel); candidates, not an order"
     },
     "security-reviewer": {
       "cli": ["claude"],
@@ -119,37 +122,38 @@
       "cli": ["claude", "pi"],
       "hard": ["claude-sonnet-5-5", "gemini-4-neon"],
       "other": ["claude-sonnet-5-5", "gemini-4-neon"],
-      "effort": { "rule": "jev" }
+      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-5": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
     },
     "designer": {
       "cli": ["claude", "pi"],
       "hard": ["claude-sonnet-5-5", "gemini-4-neon"],
       "other": ["claude-sonnet-5-5", "gemini-4-neon"],
-      "effort": { "rule": "jev" }
+      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-5": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
     },
     "explore": {
       "cli": ["pi", "codex", "claude"],
-      "hard": ["gpt-6.2-sol", "claude-sonnet-5-5"],
-      "other": ["deepseek-v4.1-flash-fast", "gpt-6.2-sol"],
-      "effort": { "rule": "jev" }
+      "hard": ["gpt-6.1-terra", "deepseek-v4.1-flash-fast"],
+      "other": ["deepseek-v4.1-flash-fast", "gpt-6.1-terra"],
+      "effort": { "rule": "fixed", "value": "max" }
     },
     "librarian": {
       "cli": ["pi", "codex", "claude"],
-      "hard": ["gpt-6.2-sol", "claude-sonnet-5-5"],
-      "other": ["deepseek-v4.1-flash-fast", "gpt-6.2-sol"],
-      "effort": { "rule": "jev" }
+      "hard": ["gpt-6.1-terra", "deepseek-v4.1-flash-fast"],
+      "other": ["deepseek-v4.1-flash-fast", "gpt-6.1-terra"],
+      "effort": { "rule": "fixed", "value": "max" }
     },
     "devops": {
       "cli": ["codex", "claude", "pi"],
-      "hard": ["gpt-6.1-terra", "claude-sonnet-5-5", "deepseek-v4.1-flash-fast"],
-      "other": ["gpt-6.1-terra", "claude-sonnet-5-5", "deepseek-v4.1-flash-fast"],
-      "effort": { "rule": "jev" }
+      "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
+      "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-5": { "value": "max" } } }
     },
     "qa": {
       "cli": ["pi", "codex", "claude"],
-      "hard": ["gpt-6.2-sol", "claude-sonnet-5-5"],
-      "other": ["deepseek-v4.1-flash-fast", "gpt-6.2-sol"],
-      "effort": { "rule": "jev" }
+      "hard": ["gpt-6.1-terra", "deepseek-v4.1-flash-fast"],
+      "other": ["deepseek-v4.1-flash-fast", "gpt-6.1-terra"],
+      "effort": { "rule": "fixed", "value": "max" }
     }
   },
   "taskTypes": [

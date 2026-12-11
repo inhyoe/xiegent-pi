@@ -298,10 +298,56 @@ test("BM1-2: ordinary backend with the pass-list open: Neon (write effort medium
 	assert.equal(h.ok && h.model, "agy/claude-sonnet-5-5-high");
 });
 
-test("BM1-3: only planner takes the hard Opus:Astra turn", () => {
-	assert.deepEqual([...roleRoutingMod.HARD_TURN_ROLES], ["planner"]);
-	assert.equal(model(pickRoleModel({ table: TABLE, role: "planner", hard: true, check: WITH_OPENAI, first: "gpt-6.2-astra" })), "openai/gpt-6.2-astra");
-	assert.equal(model(pick("planner", true, WITH_OPENAI)), "anthropic/claude-opus-5-5");
+const codingTable = () => withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "config", "role-model-table.json"), "utf8")));
+const ROLE_TURN = Symbol.for("xiegent.roleTurn.v1");
+const SOL = "gpt-6.2-sol", NEON = "gemini-4-neon", SONNET = "claude-sonnet-5-5";
+
+test("coding turns: each role alternates across stages and module copies, with the picked model's effort and handoff order", async () => {
+	const table = codingTable();
+	const copy = await import("../extensions/xiegent-task/role-routing.ts?role-turn-copy");
+	const roles = ["backend", "debugger", "planner", "devops"];
+	globalThis[ROLE_TURN] = Object.fromEntries(roles.map(role => [role, 0]));
+	for (const role of roles) {
+		const args = { table, role, check: () => undefined };
+		const sol = pickRoleModel(args);
+		const neon = copy.pickRoleModel({ ...args, hard: true });
+		const fallback = pickRoleModel({ ...args, check: ref => ref.endsWith(SONNET) ? undefined : "limit-rest" });
+		assert.deepEqual(sol.candidates.map(c => c.modelId), [SOL, NEON, SONNET]);
+		assert.deepEqual(neon.candidates.map(c => c.modelId), [NEON, SOL, SONNET]);
+		assert.deepEqual([sol.modelId, neon.modelId, fallback.modelId], [SOL, NEON, SONNET]);
+		assert.match(sol.line, /; turn 1\/2\b/);
+		assert.match(neon.line, /; turn 2\/2\b/);
+		assert.doesNotMatch(fallback.line, /; turn /);
+		assert.deepEqual([sol, neon, fallback].map(r => r.thinking), role === "planner" ? ["xhigh", "xhigh", "xhigh"] : ["max", "xhigh", "max"]);
+		assert.deepEqual([sol, neon, fallback].map(r => r.thinkingRange), role === "planner" ? [undefined, undefined, undefined] : [{ min: "high", max: "max" }, { min: "high", max: "xhigh" }, undefined]);
+		assert.equal(globalThis[ROLE_TURN][role], 2);
+	}
+});
+
+test("coding turns: one usable slot consumes one turn; a dry pick only previews the next slot", () => {
+	globalThis[ROLE_TURN] = { backend: 0 };
+	const args = { table: codingTable(), role: "backend", check: () => undefined };
+	const single = pickRoleModel({ ...args, check: ref => ref.endsWith(SOL) ? "limit-rest" : undefined });
+	assert.equal(single.modelId, NEON);
+	assert.match(single.line, /; turn 1\/1\b/);
+	assert.equal(globalThis[ROLE_TURN].backend, 1);
+	assert.equal(pickRoleModel({ ...args, advanceTurn: false }).modelId, NEON);
+	assert.equal(globalThis[ROLE_TURN].backend, 1);
+});
+
+test("coding turns: missing, empty or invalid rotation keeps table order without a turn", () => {
+	globalThis[ROLE_TURN] = { backend: 1 };
+	const table = codingTable();
+	table.roles.backend.other = [SONNET, SOL, NEON];
+	for (const rotation of [undefined, {}, { [SOL]: 1, [NEON]: 0 }, { [NEON]: -1 }, { [NEON]: 1.5 }, { [SOL]: 1, absent: 1 }]) {
+		if (rotation === undefined) delete table.roles.backend.rotation;
+		else table.roles.backend.rotation = rotation;
+		const r = pickRoleModel({ table, role: "backend", check: () => undefined });
+		assert.equal(r.modelId, SONNET);
+		assert.deepEqual(r.candidates.map(c => c.modelId), [SONNET, SOL, NEON]);
+		assert.doesNotMatch(r.line, /; turn /);
+		assert.equal(globalThis[ROLE_TURN].backend, 1);
+	}
 });
 
 test("BM1-4: frontend and designer take agy Sonnet when Max Sonnet cannot run and the pass-list admits it; planner, devops, qa keep their first models", () => {

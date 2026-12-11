@@ -108,7 +108,7 @@ function fail(role: string, stage: string, reason: string, skipped: Skipped[]): 
 }
 
 /**
- * The first usable model for `role`, walking its `hard` order when `hard === true` and its `other` order otherwise.
+ * The usable rotation slot or first usable model for `role`, walking its `hard` order when `hard === true` and its `other` order otherwise.
  * Skips, in this order for each candidate: an id the table does not define (own properties only), an agy model
  * (`pi.canEdit: false`: a headless agy child has no bash and no repository, agy-child.ts), then whatever `check(ref)`
  * reports (a provider pi does not know, or one with no login or key). `check` returns undefined when the ref is
@@ -118,15 +118,15 @@ function fail(role: string, stage: string, reason: string, skipped: Skipped[]): 
  * order and a `selection: "company-pair"` role (reviewer, verifier: spec section 2 picks them by the implementation
  * model's company, which is not implemented here) come back `ok: false` so the caller keeps the current mapping.
  * `effort: { rule: "fixed", value }` sets `thinking`; `jev` leaves it to the caller (the role's configured default,
- * which difficulty routing may still replace).
+ * which difficulty routing may still replace); `effort.byModel[id]` of the picked model wins over the role's rule.
  */
 export function pickRoleModel(input: {
 	table: Record<string, unknown>;
 	role: string;
 	hard?: unknown;
 	check: (ref: string) => string | undefined;
-	/** A model id of the order to try first (takeHardTurn); the rest keep their order. */
-	first?: string;
+	/** A resume or validation-only pick previews the role's next turn. */
+	advanceTurn?: boolean;
 	/**
 	 * The host write pass-list (balanced spec 2026-12-06, Requirement 2): agy model ids that may run as a write child.
 	 * Empty or missing: every agy write candidate is skipped as `agy-write-not-enabled`.
@@ -148,7 +148,7 @@ export function pickRoleModel(input: {
 	const listed = entry[stage];
 	if (!Array.isArray(listed)) return fail(role, stage, "role entry has no order list", skipped);
 	if (listed.length === 0) return fail(role, stage, "empty order", skipped);
-	const order = withAgyTwins(models, input.first !== undefined && listed.includes(input.first) ? [input.first, ...listed.filter((id) => id !== input.first)] : listed);
+	const order = withAgyTwins(models, listed);
 	let lastLimited: string | undefined;
 	for (const id of order) {
 		// The agy path of a Max Claude model is tried only right after that model is resting after a limit (429 handoff).
@@ -180,16 +180,27 @@ export function pickRoleModel(input: {
 			skipped.push({ id, reason: why });
 			continue;
 		}
-		const resolved = resolveEffort(entry.effort);
+		const candidates = usableCandidates(models, order, check, id);
+		const slots = expandRotation(entry.rotation, listed, true).filter(slot => candidates.some(c => c.modelId === slot));
+		let model = ref, modelId = id, turnText = "";
+		if (slots.length) {
+			const pos = roleTurn(role, input.advanceTurn !== false) % slots.length;
+			const index = candidates.findIndex(c => c.modelId === slots[pos]);
+			const [chosen] = candidates.splice(index, 1);
+			candidates.unshift(chosen);
+			({ model, modelId } = chosen);
+			turnText = `; turn ${pos + 1}/${slots.length}`;
+		}
+		const resolved = resolveEffort(entry.effort, modelId, canonicalOf(models, modelId));
 		return {
 			ok: true,
-			model: ref,
-			modelId: id,
+			model,
+			modelId,
 			...(resolved.thinking ? { thinking: resolved.thinking } : {}),
 			...(resolved.thinkingRange ? { thinkingRange: resolved.thinkingRange } : {}),
 			skipped,
-			line: `role-model ${role} (${stage}): ${ref}${resolved.note ? ` ${resolved.note}` : ""}${skipText(skipped)}`,
-			candidates: usableCandidates(models, order, check, id),
+			line: `role-model ${role} (${stage}): ${model}${resolved.note ? ` ${resolved.note}` : ""}${turnText}${skipText(skipped)}`,
+			candidates,
 		};
 	}
 	return fail(role, stage, "no usable candidate", skipped);
@@ -262,43 +273,44 @@ function canonicalOf(models: Record<string, unknown>, id: string): string {
 	return isRecord(m) && typeof m.canonicalModel === "string" && m.canonicalModel ? m.canonicalModel : id;
 }
 
-/**
- * Balanced spec 2026-12-06, Requirement 1: only a new hard planner child takes the Opus:Astra 4:1 turn; hard backend
- * and debugger start on Astra by the table order.
- */
-export const HARD_TURN_ROLES: ReadonlySet<string> = new Set(["planner"]);
-export const HARD_TURN_KEY = Symbol.for("xiegent.hardTurn.v1");
+const ROLE_TURN_KEY = Symbol.for("xiegent.roleTurn.v1");
 
-/** The turn state shared by every copy of this module (`next`: the value the next new hard child takes; tests preset it). */
-export function hardTurnState(): { next?: number } {
-	const g = globalThis as unknown as Record<symbol, { next?: number } | undefined>;
-	const cur = g[HARD_TURN_KEY];
-	if (cur && typeof cur === "object") return cur;
-	const fresh: { next?: number } = {};
-	g[HARD_TURN_KEY] = fresh;
-	return fresh;
-}
-
-/**
- * Takes the turn of one new hard child: the value starts at a random 0..1023 (like the account rotation) and goes up by
- * one per call. Value % 5 of 0-3 keeps the table order (Opus first); 4 puts Astra first. Returns the id to try first.
- */
-export function takeHardTurn(random: () => number = Math.random): string | undefined {
-	const s = hardTurnState();
-	const v = typeof s.next === "number" && Number.isInteger(s.next) && s.next >= 0 ? s.next : Math.floor(random() * 1024);
-	s.next = v + 1;
-	return v % 5 === 4 ? "gpt-6.2-astra" : undefined;
+/** Separate per-role turns, shared across module reloads. A dry pick never initializes or advances a counter. */
+function roleTurn(role: string, advance: boolean): number {
+	const g = globalThis as unknown as Record<symbol, Record<string, number> | undefined>;
+	const current = g[ROLE_TURN_KEY]?.[role];
+	const turn = typeof current === "number" && Number.isInteger(current) && current >= 0 ? current : advance ? Math.floor(Math.random() * 1024) : 0;
+	if (advance) (g[ROLE_TURN_KEY] ??= Object.create(null))[role] = turn + 1;
+	return turn;
 }
 
 const THINKING_ORDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/** Models that never run at max thinking (owner decision 2026-12-11): a max from the table becomes xhigh. */
+const NO_MAX_MODELS: ReadonlySet<string> = new Set(["claude-opus-5-5", "gpt-6.2-astra"]);
+
+function rangeOf(min: unknown, max: unknown): ThinkingRange | undefined {
+	if (typeof min !== "string" || typeof max !== "string") return undefined;
+	const lo = THINKING_ORDER.indexOf(min);
+	const hi = THINKING_ORDER.indexOf(max);
+	if (lo < 0 || hi < 0 || lo > hi) return undefined;
+	return { min, max };
+}
+
 function parseEffortRange(effort: unknown): ThinkingRange | undefined {
 	if (!isRecord(effort) || effort.rule !== "range") return undefined;
-	if (typeof effort.min !== "string" || typeof effort.max !== "string") return undefined;
-	const lo = THINKING_ORDER.indexOf(effort.min);
-	const hi = THINKING_ORDER.indexOf(effort.max);
-	if (lo < 0 || hi < 0 || lo > hi) return undefined;
-	return { min: effort.min, max: effort.max };
+	return rangeOf(effort.min, effort.max);
+}
+
+/**
+ * The picked model's `effort.byModel[id]` as a role effort: `{ value }` is fixed, `{ min, max }` a range. An entry with an
+ * unknown word or min above max is ignored (the role's own effort applies), like an invalid role range.
+ */
+function byModelEffort(effort: Record<string, unknown>, modelId: string | undefined): Record<string, unknown> | undefined {
+	const by = modelId !== undefined && isRecord(effort.byModel) && own(effort.byModel, modelId) ? effort.byModel[modelId] : undefined;
+	if (!isRecord(by)) return undefined;
+	if (typeof by.value === "string") return THINKING_ORDER.includes(by.value) ? { rule: "fixed", value: by.value } : undefined;
+	return rangeOf(by.min, by.max) ? { rule: "range", min: by.min, max: by.max } : undefined;
 }
 
 /** Clamps a thinking level into [range.min, range.max] along THINKING_ORDER; unknown values pass through unchanged. */
@@ -310,14 +322,19 @@ export function clampThinking(level: string, range: ThinkingRange): string {
 	return THINKING_ORDER[Math.min(Math.max(i, lo), hi)];
 }
 
-function resolveEffort(effort: unknown): { thinking?: string; thinkingRange?: ThinkingRange; note?: string } {
+/** The role's effort for the picked model (`modelId`; `canon`: its maker's model, for the Opus/Astra max ban). */
+function resolveEffort(effort: unknown, modelId?: string, canon?: string): { thinking?: string; thinkingRange?: ThinkingRange; note?: string } {
 	if (!isRecord(effort)) return {};
-	if (effort.rule === "fixed" && typeof effort.value === "string" && effort.value !== "") {
-		return { thinking: effort.value, note: `thinking ${effort.value}` };
+	const spec = byModelEffort(effort, modelId) ?? effort;
+	const cap = (level: string): string => (level === "max" && canon !== undefined && NO_MAX_MODELS.has(canon) ? "xhigh" : level);
+	if (spec.rule === "fixed" && typeof spec.value === "string" && spec.value !== "") {
+		const value = cap(spec.value);
+		return { thinking: value, note: `thinking ${value}` };
 	}
-	const range = parseEffortRange(effort);
-	if (range) return { thinking: range.max, thinkingRange: range, note: `thinking ${range.min}..${range.max}` };
-	return {};
+	const parsed = parseEffortRange(spec);
+	if (!parsed) return {};
+	const range = { min: cap(parsed.min), max: cap(parsed.max) };
+	return { thinking: range.max, thinkingRange: range, note: `thinking ${range.min}..${range.max}` };
 }
 
 export const REVIEWER_TURN_KEY = Symbol.for("xiegent.reviewerTurn.v1");
@@ -341,12 +358,15 @@ export function takeReviewerTurn(random: () => number = Math.random): number {
 }
 
 /** Expands positive integer weights in `rotation` (for ids present in `order`) into an interleaved slot cycle. */
-function expandRotation(rotation: unknown, order: unknown[]): string[] {
+function expandRotation(rotation: unknown, order: unknown[], rejectInvalid = false): string[] {
 	if (!isRecord(rotation)) return [];
 	const entries: { id: string; weight: number; idx: number }[] = [];
 	let idx = 0;
 	for (const [id, w] of Object.entries(rotation)) {
-		if (!order.includes(id) || typeof w !== "number" || !Number.isInteger(w) || w <= 0) continue;
+		if (!order.includes(id) || typeof w !== "number" || !Number.isInteger(w) || w <= 0) {
+			if (rejectInvalid) return [];
+			continue;
+		}
 		entries.push({ id, weight: w, idx: idx++ });
 	}
 	if (entries.length === 0) return [];
@@ -759,9 +779,10 @@ export function pickReviewModel(input: {
 	const entry = roles[role];
 	const order = isRecord(entry) ? entry[stage] : undefined;
 	if (!Array.isArray(order) || order.length === 0) return fail(role, stage, "role entry has no order list", skipped);
-	const resolved = resolveEffort(isRecord(entry) ? entry.effort : undefined);
-	const withEffort = (route: RoleRoute): RoleRoute =>
-		route.ok && resolved.note
+	const withEffort = (route: RoleRoute): RoleRoute => {
+		if (!route.ok) return route;
+		const resolved = resolveEffort(isRecord(entry) ? entry.effort : undefined, route.modelId, route.modelId === undefined ? undefined : canonicalOf(models, route.modelId));
+		return resolved.note
 			? {
 					...route,
 					...(resolved.thinking ? { thinking: resolved.thinking } : {}),
@@ -769,6 +790,7 @@ export function pickReviewModel(input: {
 					line: `${route.line}; ${resolved.note}`,
 				}
 			: route;
+	};
 	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order, isRecord(entry) ? entry.rotation : undefined));
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
 	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (low independence)`, skipped);

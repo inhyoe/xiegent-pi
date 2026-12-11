@@ -102,7 +102,6 @@ const OWNER_TABLE = JSON.stringify({
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
-const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.2-astra";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";
@@ -144,7 +143,6 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId, turn = 0, owne
 	const logs = [];
 	const errors = [];
 	try {
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 };
 		globalThis[Symbol.for("xiegent.reviewerTurn.v1")] = { next: turn };
 		const { default: factory } = await import(pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href);
 		const handlers = {};
@@ -200,20 +198,20 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId, turn = 0, owne
 
 // ---------------------------------------------------------------- criteria 1-3: the reviewer
 
-test("BT1: a Sonnet implementation starts on Neon (turn 0); Neon at its limit hands over to Astra, then low-independence Opus", async () => {
+test("BT1: a Sonnet implementation starts on Astra (turn 0); Astra at its limit hands over to Neon, then low-independence Opus", async () => {
 	const plain = await run({ jobs: [{ impl_model: SONNET }] });
-	assert.deepEqual(plain.spawned, [NEON]);
-	const limited = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [NEON]: { error: LIMIT } } });
-	assert.deepEqual(limited.spawned, [NEON, ASTRA]);
+	assert.deepEqual(plain.spawned, [ASTRA]);
+	const limited = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [ASTRA]: { error: LIMIT } } });
+	assert.deepEqual(limited.spawned, [ASTRA, NEON]);
 	const bothIndepLimited = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
-	assert.deepEqual(bothIndepLimited.spawned, [NEON, ASTRA, OPUS]);
+	assert.deepEqual(bothIndepLimited.spawned, [ASTRA, NEON, OPUS]);
 });
 
-test("BT2: an Opus implementation is reviewed by Neon then Astra, and both at their limit leave no other reviewer", async () => {
+test("BT2: an Opus implementation is reviewed by Astra then Neon, and both at their limit leave no other reviewer", async () => {
 	const plain = await run({ jobs: [{ impl_model: OPUS }] });
-	assert.deepEqual(plain.spawned, [NEON]);
+	assert.deepEqual(plain.spawned, [ASTRA]);
 	const limited = await run({ jobs: [{ impl_model: OPUS, expect: 2 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
-	assert.deepEqual(limited.spawned, [NEON, ASTRA], "no Opus itself, Sonnet, Fable or DeepSeek takes over");
+	assert.deepEqual(limited.spawned, [ASTRA, NEON], "no Opus itself, Sonnet, Fable or DeepSeek takes over");
 	assert.deepEqual(limited.agySpawned, []);
 });
 
@@ -241,7 +239,7 @@ test("BT4: Opus, Neon and Astra all unusable is a NO_REVIEWER error, with no Son
 
 test("BT4b: all three reviewer models ending on a usage limit stop the review there: three children, none of another model", async () => {
 	const r = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT }, [OPUS]: { error: LIMIT } } });
-	assert.deepEqual(r.spawned, [NEON, ASTRA, OPUS]);
+	assert.deepEqual(r.spawned, [ASTRA, NEON, OPUS]);
 	assert.deepEqual(r.agySpawned, []);
 });
 

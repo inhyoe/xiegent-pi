@@ -47,7 +47,7 @@ import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { clampThinking, companyOfRef, HARD_TURN_ROLES, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
+import { clampThinking, companyOfRef, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -870,7 +870,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				return refuseResume("current role lacks this write permission");
 			}
 			if ((rests.get(bound.model) ?? 0) > nowFn()) return refuseResume("bound agy model is resting after a limit");
-			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow });
+			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow, advanceTurn: false });
 			if (!allowed.ok || (!allowed.candidates.some(c => c.model === bound.model) && !roleConfig(current.config, role)?.fallback?.includes(bound.model))) return refuseResume("not an allowed agy model for the current role");
 			target = { ...plan.target, taskId: bound.cloneTaskId, continueFrom: { headOid: bound.headOid } };
 			runOpts = { ...runOpts, conversation: bound.conversation };
@@ -2914,8 +2914,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		return undefined;
 	};
-	/** `newChild`: a new child (not a resume) takes a planner/backend/debugger hard turn (Requirement 2). */
-	/** Above 0 while a call is only validated (scheduled-call registration): routeRole takes no Opus:Astra turn then. */
+	/** Above 0 while a scheduled call is only validated: the firing, not registration, takes a turn. */
 	let hardTurnHold = 0;
 	const routeRole = (role: string, hard: boolean, newChild = true, files?: readonly string[], scopeCwd?: string): Extract<RoleRoute, { ok: true }> | undefined => {
 		if (!routesByTable()) return undefined;
@@ -2941,8 +2940,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if ((rests.get(spawned) ?? 0) > nowFn() && !openOnAnotherAccount(ref)) return "limit-rest";
 			return login(ref);
 		};
-		// A validation-only build (a scheduled call checked when it is registered) takes no turn: the firing takes it.
-		const first = hard && newChild && hardTurnHold === 0 && HARD_TURN_ROLES.has(role) ? takeHardTurn() : undefined;
 		const scoped = Array.isArray(files) && files.length > 0 && files.every(f => {
 			if (typeof f !== "string" || !f.trim() || f.includes("\0")) return false;
 			const segments = f.split(path.sep === "\\" ? /[\\/]/ : "/");
@@ -2958,7 +2955,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const write = newChild && scoped
 			? agyWriteDecision(t.table.models, policy?.deps ?? { resolveBin: () => resolveAgyBin({ env: baseEnv }) }, policy?.list)
 			: { allow: [], reason: "no write scope" };
-		const r = pickRoleModel({ table: t.table, role, hard, check, agyWriteAllow: write.allow, ...(first ? { first } : {}) });
+		const r = pickRoleModel({ table: t.table, role, hard, check, agyWriteAllow: write.allow, advanceTurn: newChild && hardTurnHold === 0 });
 		// The route line comes first; the one-time reason line explains its agy-write-not-enabled skips after it.
 		logRoute(r.line);
 		if (write.reason && (scoped || r.skipped.some(s => s.reason === "agy-write-not-enabled"))) logAgyWriteDisabled(write.reason, logRoute);

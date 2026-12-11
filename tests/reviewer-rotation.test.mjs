@@ -43,7 +43,7 @@ function makeTable(overrides = {}) {
 				hard: ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
 				other: ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-5"],
 				effort: { rule: "jev" },
-				...(overrides.backend ?? {}),
+				...overrides.backend,
 			},
 			reviewer: {
 				selection: "company-pair",
@@ -51,14 +51,14 @@ function makeTable(overrides = {}) {
 				other: ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
 				rotation: { "claude-opus-5-5": 2, "gemini-4-neon": 2, "gpt-6.2-astra": 1 },
 				effort: { rule: "range", min: "high", max: "xhigh" },
-				...(overrides.reviewer ?? {}),
+				...overrides.reviewer,
 			},
 			verifier: {
 				selection: "company-pair",
 				hard: ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
 				other: ["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-astra"],
 				effort: { rule: "range", min: "high", max: "xhigh" },
-				...(overrides.verifier ?? {}),
+				...overrides.verifier,
 			},
 		},
 	};
@@ -222,6 +222,78 @@ test("R2-9: two module copies (/reload) share one globalThis Symbol.for('xiegent
 	const r3 = copyA.pickReviewModel({ table, role: "reviewer", implModel: SONNET, check: ALL_OK });
 	assert.deepEqual([r1.model, r2.model, r3.model], [NEON, NEON, ASTRA]);
 	assert.equal(getTurn(), 3);
+});
+
+test("R3-byModel: the picked model's byModel entry sets its thinking; an invalid entry or an id outside models falls back to the role's effort", () => {
+	const byModel = {
+		"gpt-6.2-sol": { min: "high", max: "max" },
+		"gemini-4-neon": { min: "high", max: "xhigh" },
+		"claude-sonnet-5-5": { value: "max" },
+		"gpt-9-unknown": { value: "low" },
+	};
+	const table = makeTable({ backend: { effort: { rule: "range", min: "medium", max: "xhigh", byModel } } });
+	const pick = (resting) => pickRoleModel({ table, role: "backend", hard: false, check: rest(resting) });
+	const sol = pick([]);
+	assert.equal(sol.model, SOL);
+	assert.equal(sol.thinking, "max");
+	assert.deepEqual(sol.thinkingRange, { min: "high", max: "max" });
+	assert.match(sol.line, /thinking high\.\.max/);
+	const neon = pick([SOL]);
+	assert.equal(neon.model, NEON);
+	assert.equal(neon.thinking, "xhigh");
+	assert.deepEqual(neon.thinkingRange, { min: "high", max: "xhigh" });
+	const sonnet = pick([SOL, NEON]);
+	assert.equal(sonnet.model, SONNET);
+	assert.equal(sonnet.thinking, "max");
+	assert.equal(sonnet.thinkingRange, undefined, "a { value } entry is fixed");
+	assert.match(sonnet.line, /thinking max/);
+
+	for (const bad of [{ min: "max", max: "high" }, { min: "bogus", max: "xhigh" }, { value: "turbo" }, { max: "xhigh" }, "max"]) {
+		const t = makeTable({ backend: { effort: { rule: "range", min: "medium", max: "xhigh", byModel: { "gpt-6.2-sol": bad } } } });
+		const r = pickRoleModel({ table: t, role: "backend", hard: false, check: ALL_OK });
+		assert.equal(r.model, SOL);
+		assert.equal(r.thinking, "xhigh", `byModel ${JSON.stringify(bad)} falls back to the role range`);
+		assert.deepEqual(r.thinkingRange, { min: "medium", max: "xhigh" }, `byModel ${JSON.stringify(bad)}`);
+	}
+
+	// A jev role: a model with no entry keeps the caller's level (no thinking from the table).
+	const jev = makeTable({ backend: { effort: { rule: "jev", byModel: { "claude-sonnet-5-5": { value: "max" } } } } });
+	const noEntry = pickRoleModel({ table: jev, role: "backend", hard: false, check: ALL_OK });
+	assert.equal(noEntry.model, SOL);
+	assert.equal(noEntry.thinking, undefined);
+	assert.equal(noEntry.thinkingRange, undefined);
+	const withEntry = pickRoleModel({ table: jev, role: "backend", hard: false, check: rest([SOL, NEON]) });
+	assert.equal(withEntry.model, SONNET);
+	assert.equal(withEntry.thinking, "max");
+});
+
+test("R3-noMax: Opus and Astra never resolve to max, from byModel or from the role's effort; Neon under the same spec keeps max (control)", () => {
+	const rotation = { "claude-opus-5-5": 1, "gpt-6.2-astra": 1, "gemini-4-neon": 1 };
+	const table = makeTable({
+		reviewer: { rotation, effort: { rule: "range", min: "high", max: "max", byModel: { "claude-opus-5-5": { value: "max" } } } },
+		verifier: { effort: { rule: "range", min: "high", max: "max", byModel: { "gpt-6.2-astra": { min: "max", max: "max" } } } },
+	});
+	setTurn(0);
+	const picks = [0, 1, 2].map(() => pickReviewModel({ table, role: "reviewer", implModel: undefined, check: ALL_OK }));
+	assert.deepEqual(picks.map((r) => r.model), [OPUS, ASTRA, NEON], "equal turns in the rotation's key order");
+	assert.equal(picks[0].thinking, "xhigh", "Opus byModel max becomes xhigh");
+	assert.equal(picks[0].thinkingRange, undefined);
+	assert.match(picks[0].line, /thinking xhigh$/);
+	assert.equal(picks[1].thinking, "xhigh", "Astra under the role range high..max stops at xhigh");
+	assert.deepEqual(picks[1].thinkingRange, { min: "high", max: "xhigh" });
+	assert.equal(picks[2].thinking, "max", "Neon keeps max (control)");
+	assert.deepEqual(picks[2].thinkingRange, { min: "high", max: "max" });
+
+	const astraVerifier = pickReviewModel({ table, role: "verifier", implModel: SONNET, reviewerModel: NEON, check: ALL_OK });
+	assert.equal(astraVerifier.model, ASTRA);
+	assert.equal(astraVerifier.thinking, "xhigh");
+	assert.deepEqual(astraVerifier.thinkingRange, { min: "xhigh", max: "xhigh" });
+	assert.equal(roleRouting.clampThinking("max", astraVerifier.thinkingRange), "xhigh");
+
+	// An Anthropic implementation: Opus is skipped and only Astra and Neon take turns.
+	setTurn(0);
+	const anthropic = [0, 1, 2, 3].map(() => pickReviewModel({ table, role: "reviewer", implModel: SONNET, check: ALL_OK }).model);
+	assert.deepEqual(anthropic, [ASTRA, NEON, ASTRA, NEON]);
 });
 
 test("R3-unit: range effort attaches thinkingRange + max default on reviewer and non-reviewer roles; invalid range is ignored", () => {

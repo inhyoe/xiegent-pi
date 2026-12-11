@@ -154,7 +154,6 @@ async function makeExt({ providers = ["anthropic", "openai", "commandcode"], ses
 	delete globalThis[Symbol.for("xiegent.auto-review.v1")];
 	process.argv[1] = fakePi;
 
-	globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 }; // Opus:Astra turn fixed: hard children start on Opus
 	let activeProviders = [...providers];
 	const registry = {
 		find: (provider, id) => (["anthropic", "openai", "commandcode"].includes(provider) && id ? { provider, id } : undefined),
@@ -256,7 +255,7 @@ test("RF1a: runWithRetry picks the next role-table candidate (not config fallbac
 	assert.equal(state.status, "completed");
 });
 
-// Balanced spec 2026-12-06 R1: a hard backend starts on Astra (no Opus:Astra turn for backend), then Max Opus, then agy Opus.
+// This pre-2026-12-11 fixture hands hard backend work from Astra to Max Opus, then agy Opus.
 test("RF1b: 2nd mode A backend hard task after Astra 429 picks table next candidate Opus, not config fallback Sonnet", async () => {
 	const ext = await makeExt();
 	try {

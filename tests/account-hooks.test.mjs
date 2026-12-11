@@ -91,7 +91,6 @@ async function spawnedModel({ userTable, role, failModel } = {}) {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.argv[1] = fakeChild;
 	try {
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 };
 		const { default: factory } = await import(pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href);
 		const handlers = {};
 		const tools = {};

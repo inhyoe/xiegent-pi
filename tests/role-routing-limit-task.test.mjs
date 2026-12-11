@@ -160,7 +160,6 @@ async function run(args) {
 	const logs = [];
 	try {
 		const href = pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href;
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 }; // Opus:Astra turn fixed per run: hard children start on Opus
 		const { default: factory } = await import(href);
 		const handlers = {};
 		const tools = {};

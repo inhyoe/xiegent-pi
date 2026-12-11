@@ -19,12 +19,10 @@ delete process.env.PI_TASK_DEPTH;
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
 const SOL = "openai/gpt-6.2-sol";
-const TERRA = "openai/gpt-6.1-terra";
 const ASTRA = "openai/gpt-6.2-astra";
 const FABLE = "anthropic/claude-fable-5-2";
-const TURN = Symbol.for("xiegent.hardTurn.v1");
-/** Presets the Opus:Astra turn value the next new hard child takes (Requirement 2). */
-const presetTurn = (next) => (globalThis[TURN] = { next });
+const TURN = Symbol.for("xiegent.roleTurn.v1");
+const NATIVE_NEON = "google-ai-ultra/gemini-4-neon";
 
 tmpHome("xg-quality-home-");
 const tmp = tmpDir("xg-quality-");
@@ -47,8 +45,7 @@ const withOpenaiRefs = (t) => {
 };
 const TABLE_PATH = path.join(tmp, "role-model-table.json");
 fs.writeFileSync(TABLE_PATH, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "role-model-table.json"), "utf8")))));
-// The table before the 2026-12-11 role-mapping change: the tests of Opus:Astra 4:1 hard turns and hard-session resume
-// handoff mechanics read it, because the shipped table no longer puts Opus or Astra on coding/planning roles.
+// Resume and account handoff regressions use a historical table with Opus and Astra in its hard order.
 const BEFORE_2026_12_11_TABLE = path.join(tmp, "role-model-table.before-2026-12-11.json");
 fs.writeFileSync(BEFORE_2026_12_11_TABLE, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "..", "tests", "fixtures", "role-model-table.before-2026-12-11.json"), "utf8")))));
 // The table before the 2026-12-09 owner decision (review = Opus or Fable): the tests of the multi-company reviewer chain (Astra, Neon,
@@ -263,13 +260,13 @@ test("Scenario 1-1: mode A backend without hard starts on Sol; while Sol rests o
 	} finally {
 		fs.rmSync(failFile, { force: true });
 	}
-	assert.match(t.logs[0], /^role-model backend \(other\): openai\/gpt-6\.2-sol$/);
+	assert.match(t.logs[0], /^role-model backend \(other\): openai\/gpt-6\.2-sol thinking high\.\.max; turn 1\/1$/);
 });
 
 test("Scenario 1-2: frontend hard prefers Sonnet and falls back to Neon; without either login it falls back to xiegent-task.json", async () => {
 	const t = await instance();
 	assert.deepEqual(await spawned(t, "frontend", { hard: true }), [SONNET]);
-	assert.deepEqual(t.logs, ["role-model frontend (hard): anthropic/claude-sonnet-5-5"]);
+	assert.deepEqual(t.logs, ["role-model frontend (hard): anthropic/claude-sonnet-5-5 thinking max"]);
 	// Without anthropic, Neon is the second candidate when google-ai-ultra is logged in.
 	const onlyGoogle = await instance({ registry: fakeRegistry(["google-ai-ultra"]) });
 	assert.deepEqual(await spawned(onlyGoogle, "frontend", { hard: true }), ["google-ai-ultra/gemini-4-neon"]);
@@ -279,10 +276,10 @@ test("Scenario 1-2: frontend hard prefers Sonnet and falls back to Neon; without
 	assert.deepEqual(noAnthropic.logs, ["role-model frontend (hard): no usable candidate; skipped claude-sonnet-5-5: no-login, gemini-4-neon: unknown-model; using the xiegent-task.json mapping"]);
 });
 
-test("Scenario 1-3: devops starts on the Codex account's gpt-6.1-terra; without an openai login it is Sonnet", async () => {
+test("Scenario 1-3: devops starts on the Codex account's gpt-6.2-sol; without an openai login it is Sonnet", async () => {
 	const t = await instance();
-	assert.deepEqual(await spawned(t, "devops"), [TERRA]);
-	assert.match(t.logs[0], /^role-model devops \(other\): openai\/gpt-6\.1-terra$/);
+	assert.deepEqual(await spawned(t, "devops"), [SOL]);
+	assert.match(t.logs[0], /^role-model devops \(other\): openai\/gpt-6\.2-sol thinking high\.\.max; turn 1\/1$/);
 	const noOpenai = await instance({ registry: fakeRegistry(["anthropic", "commandcode"]) });
 	assert.deepEqual(await spawned(noOpenai, "devops", { hard: true }), [SONNET]);
 });
@@ -292,7 +289,7 @@ test("Scenario 1-3: devops starts on the Codex account's gpt-6.1-terra; without 
 test("Scenario 3-1: mode B (ORCA_PANE_KEY only, no overlay) starts backend without hard on Sol and logs one route line", async () => {
 	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" } });
 	assert.deepEqual(await spawned(t, "backend"), [SOL]);
-	assert.deepEqual(t.logs, ["role-model backend (other): openai/gpt-6.2-sol"]);
+	assert.deepEqual(t.logs, ["role-model backend (other): openai/gpt-6.2-sol thinking high..max; turn 1/1"]);
 });
 
 test("Scenario 3-2: a worker signal in the pane (mode C) or a bot token (mode D) keeps the xiegent-task.json mapping", async () => {
@@ -310,45 +307,34 @@ test("Scenario 3-3: mode B with the user's overlay setting backend's model uses 
 	assert.match(t.logs.join("\n"), /role-model backend: your xiegent-task\.json sets this role's model; using it/);
 });
 
-// ---------------------------------------------------------------- Requirement 2: Opus:Astra 4:1 turn
-
-test("Scenario 2-1: from turn 0, five mixed planner/backend/debugger hard children: backend and debugger start on Astra, only planners take the Opus x4 : Astra turn", async () => {
-	presetTurn(0);
-	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
-	const firsts = [];
-	for (const role of ["planner", "backend", "debugger", "backend", "planner"]) firsts.push((await spawned(t, role, { hard: true }))[0]);
-	assert.deepEqual(firsts, [OPUS, ASTRA, ASTRA, ASTRA, OPUS]);
-	assert.equal(globalThis[TURN].next, 2, "one turn per new hard planner, none for backend/debugger");
-	assert.deepEqual(await spawned(t, "backend"), [SONNET], "a child without hard takes no turn");
-	assert.equal(globalThis[TURN].next, 2);
-	presetTurn(0);
-	const planners = [];
-	for (let i = 0; i < 5; i++) planners.push((await spawned(t, "planner", { hard: true }))[0]);
-	assert.deepEqual(planners, [OPUS, OPUS, OPUS, OPUS, ASTRA]);
+test("Scenario 2-1: planner and backend each alternate Sol and native Neon across hard and ordinary children", async () => {
+	globalThis[TURN] = { planner: 0, backend: 1 };
+	const t = await instance({ registry: fakeRegistry(["openai", "google-ai-ultra", "anthropic"]) });
+	for (const [role, hard, expected] of [["planner", true, SOL], ["backend", false, NATIVE_NEON], ["planner", false, NATIVE_NEON], ["backend", true, SOL]]) {
+		assert.deepEqual(await spawned(t, role, { hard }), [expected]);
+	}
 });
 
-test("Scenario 2-2: on Astra's turn while Astra rests on every Codex account, the child starts on Opus and the turn moves one step", async () => {
-	presetTurn(4);
-	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
-	fs.writeFileSync(failFile, `${ASTRA}\n`);
+test("Scenario 2-2: planner hands Sol's 429 to Neon, then spends a single-slot turn while Sol rests", async () => {
+	globalThis[TURN] = { planner: 0 };
+	const t = await instance({ registry: fakeRegistry(["openai", "google-ai-ultra", "anthropic"]) });
+	fs.writeFileSync(failFile, SOL + "\n");
 	try {
-		assert.deepEqual(await spawned(t, "planner", { hard: true }), [ASTRA, OPUS], "the 429 that puts Astra to rest");
+		assert.deepEqual(await spawned(t, "planner", { hard: true }), [SOL, NATIVE_NEON]);
 	} finally {
 		fs.rmSync(failFile, { force: true });
 	}
-	presetTurn(9);
-	assert.deepEqual(await spawned(t, "planner", { hard: true }), [OPUS]);
-	assert.equal(globalThis[TURN].next, 10);
-	assert.match(t.logs.join("\n"), /gpt-6\.2-astra: limit-rest/);
+	assert.deepEqual(await spawned(t, "planner", { hard: true }), [NATIVE_NEON]);
+	assert.equal(globalThis[TURN].planner, 2);
+	assert.match(t.logs.at(-1), /; turn 1\/1; skipped gpt-6\.2-sol: limit-rest/);
 });
 
 // ---------------------------------------------------------------- Requirement 4: the reviewer is an upper model of another company
 
-// A hard backend now starts on Astra (balanced spec R1), so an Opus implementation comes from the user's overlay.
+// The review fixture starts hard backend on Astra, so the user's overlay supplies the Opus implementation.
 const OPUS_BACKEND = { ...SHIPPED.agents, backend: { model: OPUS, thinking: "low" } };
 
 test("Scenario 4-1: mode B, Opus implementation, the auto reviewer is Astra on the Codex account (never Sonnet)", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n`);
 	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
 	try {
@@ -360,7 +346,6 @@ test("Scenario 4-1: mode B, Opus implementation, the auto reviewer is Astra on t
 });
 
 test("Scenario 4-3: Astra implementation, the auto reviewer is read-only Neon (agy, /usage checked) and independent Opus verifies", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${ASTRA}\n`);
 	const t = await instance({ tablePath: REVIEW_TABLE, autoReview: true, cwd: makeRepo() });
 	try {
@@ -383,7 +368,6 @@ test("Scenario 4-3: Astra implementation, the auto reviewer is read-only Neon (a
 });
 
 test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper model (not Sonnet); with Astra resting a Sonnet implementation gets Opus, 독립성 낮음", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n${SONNET}\n`);
 	fs.writeFileSync(failFile, `${ASTRA}\n`);
 	const t = await instance({ tablePath: REVIEW_TABLE, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo() });
@@ -411,7 +395,6 @@ test("Scenario 4-4 and 4-2: a 429 on the auto reviewer moves to the next upper m
 });
 
 for (const impl of [ASTRA, OPUS]) test(`solo reviewer of ${impl}: non-final Neon 429 hands over once to the next upper model`, async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, impl + "\n");
 	if (impl === OPUS) fs.writeFileSync(failFile, ASTRA + "\n");
 	const t = await instance({ agents: impl === OPUS ? OPUS_BACKEND : SHIPPED.agents, autoReview: true, cwd: makeRepo(), tablePath: SOLO_TABLE });
@@ -431,7 +414,6 @@ for (const impl of [ASTRA, OPUS]) test(`solo reviewer of ${impl}: non-final Neon
 const ANTHROPIC_ACCTS = ["anthropic", "anthropic-2", "openai", "openai-2", "commandcode"];
 
 test("Finding 1: mode B, a hard planner session resumed without hard hands a 429 over to Opus on the other Anthropic account", async () => {
-	presetTurn(0);
 	const accts = twoAccounts("anthropic");
 	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, env: { ORCA_PANE_KEY: "pane-1" }, registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
@@ -447,7 +429,6 @@ test("Finding 1: mode B, a hard planner session resumed without hard hands a 429
 });
 
 test("Finding 2: mode B, Opus implementation, Astra 429 on both Codex accounts: the auto review never retries on Opus", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\nanthropic-2/claude-opus-5-5\n`);
 	fs.writeFileSync(failFile, `${ASTRA}\nopenai-2/gpt-6.2-astra\n${SOL}\nopenai-2/gpt-6.2-sol\n`);
 	const accts = twoAccounts("anthropic", "openai");
@@ -468,7 +449,6 @@ test("Finding 2: mode B, Opus implementation, Astra 429 on both Codex accounts: 
 });
 
 test("Finding 5: no usable upper model for the auto review: DeepSeek as the last resort (독립성 낮음), never Sonnet", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n`);
 	// Only anthropic is logged in and Fable is unknown: Astra and DeepSeek have no login, Neon cannot read the repository.
 	const t = await instance({ tablePath: REVIEW_TABLE, agents: OPUS_BACKEND, autoReview: true, cwd: makeRepo(), registry: fakeRegistry(["anthropic"], ["claude-fable-5-2"]) });
@@ -488,7 +468,6 @@ test("Finding 5: no usable upper model for the auto review: DeepSeek as the last
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
 test("Branch finding 1: a hard session that moved off Astra on an error resumes on the model it last ran on (Astra is not resting)", async () => {
-	presetTurn(4);
 	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	fs.writeFileSync(errorFile, `${ASTRA}\n`);
 	let first;
@@ -503,7 +482,6 @@ test("Branch finding 1: a hard session that moved off Astra on an error resumes 
 });
 
 test("Branch finding 2: a hard planner session on Opus resumed without hard hands a 429 over to Astra (one account each)", async () => {
-	presetTurn(0);
 	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
 	const first = await started(t, "planner", { hard: true });
 	assert.deepEqual(first.calls, [OPUS]);
@@ -517,7 +495,6 @@ test("Branch finding 2: a hard planner session on Opus resumed without hard hand
 });
 
 test("Branch finding 3: a recorded Opus without a login now is not forced on resume: the hard session resumes on Astra and says why", async () => {
-	presetTurn(0);
 	const logins = ["anthropic", "openai", "commandcode"];
 	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, registry: fakeRegistry(logins) });
 	const first = await started(t, "planner", { hard: true });
@@ -528,20 +505,20 @@ test("Branch finding 3: a recorded Opus without a login now is not forced on res
 	assert.match(t.logs.join("\n"), /role-model planner \(resume\): recorded model anthropic\/claude-opus-5-5 is not usable now/);
 });
 
-test("Branch finding 4: registering a scheduled hard child takes no Opus:Astra turn (only the firing does)", async () => {
-	presetTurn(4);
-	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
+test("Branch finding 4: registering a scheduled planner previews its coding turn without consuming it", async () => {
+	globalThis[TURN] = { planner: 1 };
+	const t = await instance({ registry: fakeRegistry(["openai", "google-ai-ultra", "anthropic"]) });
 	Object.assign(t.ctx, { hasUI: true, mode: "tui" }); // a schedule needs an interactive session
 	try {
 		await t.tools.task.execute("call", { description: "later", prompt: brief("planner"), subagent_type: "planner", hard: true, single_reason: "one small change that cannot be split further", schedule: "+10m" }, undefined, undefined, t.ctx);
-		assert.equal(globalThis[TURN].next, 4);
+		assert.match(t.logs.at(-1), /; turn 2\/2/);
+		assert.equal(globalThis[TURN].planner, 1);
 	} finally {
 		await t.shutdown();
 	}
 });
 
 test("Route shown: the auto reviewer of a Sonnet implementation that falls to Opus says why on its route (Astra skipped, 독립성 낮음)", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${SONNET}\n`);
 	// Mode B as in the Orca pane; Astra has no login and the auto review leaves agy out, so the same company's Opus reviews
 	// (Requirement 4, step 2). Before the fix the reason reached stderr only (2026-12-05: the real auto reviewer ran on Opus).
@@ -564,7 +541,6 @@ test("Route shown: the auto reviewer of a Sonnet implementation that falls to Op
 });
 
 test("Route shown only on a detour: a Sonnet implementation reviewed by Astra as usual adds no route line", async () => {
-	presetTurn(0);
 	const t = await instance({ tablePath: REVIEW_TABLE, env: { ORCA_PANE_KEY: "pane-1" } });
 	try {
 		const got = await started(t, "reviewer", { impl_model: SONNET });
@@ -576,7 +552,6 @@ test("Route shown only on a detour: a Sonnet implementation reviewed by Astra as
 });
 
 test("Branch finding 5: a reviewer session recorded on the implementation's own model resumes on another company's upper model", async () => {
-	presetTurn(0);
 	const t = await instance({ tablePath: REVIEW_TABLE });
 	// Astra's reviewer is Neon first (R1); the Gemini group is low here, so Max Opus runs.
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
@@ -586,7 +561,6 @@ test("Branch finding 5: a reviewer session recorded on the implementation's own 
 });
 
 test("#164-1: a reviewer session on Opus resumed for a Sonnet implementation moves to Astra (another company) while Astra can run", async () => {
-	presetTurn(0);
 	const t = await instance({ tablePath: REVIEW_TABLE });
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
 	assert.deepEqual(first.calls, [OPUS]);
@@ -596,7 +570,6 @@ test("#164-1: a reviewer session on Opus resumed for a Sonnet implementation mov
 });
 
 test("#164-1 review: a resumed reviewer never moves to agy (no session there): the recorded Opus stays, or the first model that can continue starts", async () => {
-	presetTurn(0);
 	// A fake agy that only records that it ran and fails: a resumed reviewer must not reach it (agy gets no session).
 	const fakeAgy = path.join(tmp, "fake-agy.mjs");
 	fs.writeFileSync(fakeAgy, `import { appendFileSync } from "node:fs";\n${usageStart(path.join(tmp, "usage.json"))}\nappendFileSync(${JSON.stringify(callsFile)}, "agy\\n");\nprocess.exit(1);\n${USAGE_END}\n`);
@@ -609,8 +582,7 @@ test("#164-1 review: a resumed reviewer never moves to agy (no session there): t
 		const opusSession = await started(t, "reviewer", { impl_model: ASTRA });
 		fs.rmSync(usageFile, { force: true });
 		assert.deepEqual(opusSession.calls, [OPUS]);
-		// Astra rests after a 429 (as in Scenario 2-2): Neon (agy) is the only other company's upper model left.
-		presetTurn(4);
+		// Astra rests after a 429: Neon (agy) is the only other company's upper model left.
 		fs.writeFileSync(failFile, `${ASTRA}\n`);
 		try {
 			assert.deepEqual(await spawned(t, "backend", { hard: true }), [ASTRA, OPUS]);
@@ -674,22 +646,21 @@ async function withFakeAgy(fn, result) {
 	}
 }
 
-test("#164 medium 1: a hard planner session that started on Astra (its turn) resumed without hard hands Astra's 429 over to Opus", async () => {
-	presetTurn(4);
-	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE });
+test("#164 medium 1: a hard planner session started on Neon resumes without hard and hands Neon's 429 to Sol", async () => {
+	globalThis[TURN] = { planner: 1 };
+	const t = await instance({ registry: fakeRegistry(["openai", "google-ai-ultra", "anthropic"]) });
 	const first = await started(t, "planner", { hard: true });
-	assert.deepEqual(first.calls, [ASTRA]);
-	fs.writeFileSync(failFile, `${ASTRA}\n`);
+	assert.deepEqual(first.calls, [NATIVE_NEON]);
+	fs.writeFileSync(failFile, NATIVE_NEON + "\n");
 	try {
 		const again = await started(t, "planner", { resume: first.state.resumeKey });
-		assert.deepEqual(again.calls, [ASTRA, OPUS]);
+		assert.deepEqual(again.calls, [NATIVE_NEON, SOL]);
 	} finally {
 		fs.rmSync(failFile, { force: true });
 	}
 });
 
 test("#164 medium 2: no lead model and only the second Anthropic account logged in: a hard backend Opus session resumed without hard stays on Opus", async () => {
-	presetTurn(0);
 	const accts = twoAccounts("anthropic");
 	const t = await instance({ tablePath: BEFORE_2026_12_11_TABLE, registry: fakeRegistry(ANTHROPIC_ACCTS) });
 	try {
@@ -704,7 +675,6 @@ test("#164 medium 2: no lead model and only the second Anthropic account logged 
 });
 
 test("#164 low 1: a reviewer resumed without impl_model keeps its recorded model and its route says 독립성 낮음", async () => {
-	presetTurn(0);
 	const t = await instance();
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
 	assert.deepEqual(first.calls, [OPUS]);
@@ -714,7 +684,6 @@ test("#164 low 1: a reviewer resumed without impl_model keeps its recorded model
 });
 
 test("#164 low 2: a resumed reviewer's 429 is never handed over to agy (it keeps no session)", async () => {
-	presetTurn(0);
 	await withFakeAgy(async () => {
 		const t = await instance({ tablePath: REVIEW_TABLE });
 		// Opus implementation: Astra reviews; its limit candidates are Astra, Neon (agy), then Fable and DeepSeek (독립성 낮음).
@@ -731,7 +700,6 @@ test("#164 low 2: a resumed reviewer's 429 is never handed over to agy (it keeps
 });
 
 test("Branch finding 6: an auto review of a DeepSeek implementation with no usable upper model starts no reviewer (never Sonnet)", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${DEEPSEEK}\n`);
 	// The user's overlay puts backend on DeepSeek; Opus and Fable are unknown, Astra has no login, Neon cannot read the repository.
 	const agents = { ...SHIPPED.agents, backend: { model: DEEPSEEK, thinking: "low" } };
@@ -763,7 +731,6 @@ test("Branch finding 6: an auto review of a DeepSeek implementation with no usab
 // round, a reviewer FAIL goes to the lead) removed; Regression 4b (one round) below pins that no fix round starts.
 
 test("Regression 7: mode D still resumes on the planned model, not the last one (only the table modes changed)", async () => {
-	presetTurn(0);
 	const t = await instance({ env: { ORCA_BOT_TOOLS_TOKEN: "bot-token" } });
 	fs.writeFileSync(errorFile, `${OPUS}\n`);
 	let first;
@@ -780,7 +747,6 @@ test("Regression 7: mode D still resumes on the planned model, not the last one 
 // 2026-12-07 user decision (review in one round, a reviewer FAIL goes to the lead): there is no implementer fix round any more,
 // so this test, which pinned the named account on that round, now pins that the FAIL escalates without running the implementer again.
 test("Regression 4b (one round): mode D, a reviewer FAIL on the user's named implementer account escalates without a fix round", async () => {
-	presetTurn(0);
 	const A2 = "anthropic-work/claude-opus-5-5";
 	fs.writeFileSync(editFile, `${A2}\n`);
 	// Mode D keeps the configured reviewer (only the table modes pick another company's upper model): it answers FAIL once.
@@ -807,7 +773,6 @@ test("Regression 4b (one round): mode D, a reviewer FAIL on the user's named imp
 });
 
 test("Regression 7b: mode B with the user's overlay, a session that ended on the named fallback account resumes there", async () => {
-	presetTurn(0);
 	const A2 = "anthropic-work/claude-opus-5-5";
 	const agents = { ...SHIPPED.agents, backend: { model: ASTRA, fallback: [A2] } };
 	const t = await instance({ env: { ORCA_PANE_KEY: "pane-1" }, agents, registry: fakeRegistry(["anthropic", "anthropic-work", "openai", "commandcode"]) });
@@ -826,7 +791,6 @@ test("Regression 7b: mode B with the user's overlay, a session that ended on the
 // 2026-12-07 user decision (review in one round, the reviewer fixes what it finds, another reviewer re-checks once): the
 // implementer fix round is gone, so Branch finding 7 and #164-2 (a model never reviews its own fix) apply to the re-check.
 test("Branch finding 7 (one round): the re-check after the reviewer's own fixes never runs on the first reviewer's model", async () => {
-	presetTurn(0);
 	fs.writeFileSync(editFile, `${OPUS}\n`);
 	fs.writeFileSync(reviewFixFile, `${ASTRA}\n`);
 	// The overlay puts backend on Opus (a hard backend itself starts on Astra now); the reviewer stays table-routed. Sol is
