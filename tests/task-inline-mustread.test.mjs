@@ -279,6 +279,8 @@ test("the pi fallback selected by the role-table retrier also receives the requi
 			registry: { find: (provider, id) => ({ provider, id }), hasConfiguredAuth: () => true, isUsingOAuth: () => true },
 		});
 		const before = spawns().length;
+		// The reviewer turn starts on the Opus slot (Opus first in the rotation), so the agy path is the first try.
+		globalThis[Symbol.for("xiegent.reviewerTurn.v1")] = { next: 0 };
 		const res = await t.run({ ...agyItem([f]), subagent_type: "reviewer" });
 		assert.equal(res.details.children[0].status, "completed", JSON.stringify([routes, res.content]));
 		assert.ok(agy.files(), JSON.stringify(routes));

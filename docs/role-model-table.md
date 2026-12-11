@@ -4,14 +4,33 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 
 **pi 단독 모드(모드 A)와 Orca 창 리드(모드 B)에서 이 표로 역할 자식의 모델을 고릅니다**(`extensions/xiegent-task/role-routing.ts`, 아래 "읽는 쪽이 지킬 것"; 모드 B는 `docs/specs/2026-12-05-quality-first-model-mapping-design.md` Requirement 3). 모드 C(Orca 워커)·D(봇)와 표가 라우팅하지 못하는 역할은 지금처럼 `config/xiegent-task.json`의 `agents`를 읽습니다. 사용자 덮어쓰기(`overlayDecidesRole`)가 역할을 정하면 모드 A·B 모두 그것이 이깁니다. 역할별 순서는 같은 사양서 Requirement 1의 표입니다(성능 우선, `taskTypes` 행은 고치지 않음). 모드 A 연결 PR은 모드 B·C·D의 자식 시작 인자(command, argv, cwd, env)를 바꾸지 않았고 main과 같음을 보였습니다.
 
-## 2026-12-06 균형형 배치가 바꾼 것 (이 문서의 아래 설명보다 우선)
+## 2026-12-11 소유자 결정: 코딩 네 역할은 Sol ↔ Neon 교대, 대체 Sonnet; 리뷰어는 Opus → Astra → Neon 같은 비율 순번 (이 문서의 아래 설명보다 우선)
 
-설계: `docs/specs/2026-12-06-balanced-model-mapping-agy-write-design.md`(사용자 승인). 아래 절들의 옛 순서·짝은 기록으로 두고, 지금 동작은 이 절이 정합니다.
+소유자 지시("코딩 에이전트에 astra나 opus같은 고급 모델을 넣고싶지 않아", "리뷰어는 Opus Astra Neon 고정하고, thinking은 xhigh~high로", 순서 "Opus-> Astra -> Neon", "frontend, designer 는 sonnet 고정", 어려운 explore·librarian·qa는 "Terra max", "opus 나 astra 는 max thinking 안쓸거야"). 아래 2026-12-06·2026-12-09 절과 그 아래 옛 순서·짝은 기록으로 두고, 지금 동작은 이 절이 정합니다.
 
 | 항목 | 지금 |
 |---|---|
-| backend·debugger 어려운 일 | Astra → Max Opus → agy Opus. Opus:Astra 4:1 순번은 planner에만 남습니다 |
-| backend·debugger 그 밖의 일 | 네이티브 Neon(쓰기) → Max Sonnet → Sol. pi에 Neon이 없으면 Max Sonnet으로 넘어갑니다. Max Sonnet이 한도에 걸릴 때만 agy Sonnet을 그 뒤에 시도합니다 |
+| 코딩 역할 원칙 | 코딩 에이전트(planner·backend·debugger·devops·frontend·designer·explore·librarian·qa)에는 Opus·Astra와 agy 모델(`agy-claude-*`)을 넣지 않습니다(2026-12-10부터 agy는 `multimodal` 전용). Neon·Sonnet·Sol·Terra·DeepSeek만 씁니다 |
+| 모델별 thinking(`effort.byModel`) | 고른 모델의 `byModel[id]`가 역할의 `effort`를 대신합니다. `{ "value": "max" }`는 고정, `{ "min", "max" }`는 Jev 수준을 그 범위로 자릅니다. 알 수 없는 단어나 min > max인 항목, 표에 없는 모델 키는 무시하고 역할의 `effort`를 씁니다. Opus·Astra는 어디서도 max가 되지 않습니다(표에 max가 있어도 xhigh로 바뀜, `role-routing.ts`의 `NO_MAX_MODELS`) |
+| backend·debugger·planner·devops | hard·other 구분 없이 역할마다 새 하위 작업은 Sol ↔ Neon을 1:1로 교대합니다. 한쪽만 가능하면 그 모델이 순번 하나를 쓰고, 둘 다 불가하면 순번을 쓰지 않고 Sonnet으로 넘어갑니다. 재개·검증만 하는 호출도 순번을 쓰지 않습니다. 로그의 `turn k/n`은 사용 가능한 슬롯 중 이번 위치입니다 |
+| 네 역할의 thinking | Sol high..max, Neon high..xhigh, Sonnet max. 단, planner는 세 모델 모두 소유자 고정 xhigh |
+| frontend·designer | hard·other 모두 Sonnet → Neon(한도 대체), thinking Sonnet max, Neon high..xhigh |
+| explore·librarian·qa | hard: Terra → DeepSeek / other: DeepSeek → Terra, `effort`는 `fixed` max |
+| security-reviewer | 그대로입니다(Fable → Opus, `fixed` xhigh) |
+| reviewer·verifier 후보 | 표의 `reviewer`·`verifier`는 `hard`·`other` 모두 `claude-opus-5-5`, `gpt-6.2-astra`, `gemini-4-neon` 3사 고정이고, thinking은 Opus high, Astra xhigh, Neon xhigh(`byModel`, 역할 기본 `range` high..xhigh)입니다. agy 모델·Fable·DeepSeek·Sonnet·Sol·Terra는 리뷰어도 검증자도 되지 않습니다 |
+| reviewer 순번(`rotation`) | 표의 `reviewer.rotation`은 `{ claude-opus-5-5: 1, gpt-6.2-astra: 1, gemini-4-neon: 1 }`이며, 같은 가중치는 키 순서로 정렬되어 3칸 주기 `[opus, astra, neon]`가 됩니다(Astra는 Codex 한도가 가장 빨리 닳으니 지켜봄). 구현과 다른 회사이면서 사용 가능한 독립 후보만 남긴 슬롯 목록에서 `turn % 길이` 칸을 고릅니다(구현 Sonnet·Opus → Astra, Neon 차례, 구현 Neon → Opus, Astra, 구현 Sol → Opus, Neon, 구현 모름 → 3칸 주기 그대로). 순번 상태는 `globalThis[Symbol.for("xiegent.reviewerTurn.v1")]`이며 새 리뷰어 자식을 띄울 때만 전진합니다(`resume`·`dry`·`verifier`·같은 호출 내 재시도는 전진하지 않음). route 로그에 `turn <n>/<길이>`가 남고, `rotation`이 없는 사용자 표는 기존 `REVIEWER_INDEPENDENT` 순서를 씁니다 |
+| 리뷰어 한도·없음 | 독립 후보가 모두 쉬면 같은 회사의 상위 모델(`low independence`, 단 구현 모델 본인은 제외)로 내려가고, 그래도 없으면 `No usable reviewer`(NO_REVIEWER) 오류입니다. DeepSeek도 설정의 Sonnet도 대신하지 않습니다 |
+| verifier | 구현 모델과 리뷰어 모델을 후보에서 뺍니다(`canonicalModel` 기준, 모든 경로·계정 포함). Opus·Astra·Neon 3사가 후보이므로 서로 다른 회사의 구현+리뷰어 뒤에는 제3의 독립 회사를 우선으로 고릅니다(배포 표만 쓰면 OpenAI `pi.ref`가 없어 Astra가 `not-in-table`로 빠짐). 남은 후보가 없으면 `noCandidate`를 달아 NO_REVIEWER로 거절합니다 |
+| effort `range` | reviewer·verifier의 역할 기본 `effort`는 `{ "rule": "range", "min": "high", "max": "xhigh" }`이고 모델별 `byModel`이 그 위에 덮습니다. 범위는 Jev 수준을 `[min, max]`로 자르고(예: `[high, xhigh]`에서 `low`·`medium` → `high`, `max` → `xhigh`), Jev가 꺼졌거나 실패하면 `max` 쪽 값을 씁니다. 명시 `thinking` 인자가 있으면 그 값이 이기고, 모델별 상한(`capThinking`)은 그대로 적용됩니다. 다른 역할도 같은 `range` 규칙을 쓸 수 있습니다 |
+| 시험 | 2026-12-11 개편 전 표는 `tests/fixtures/role-model-table.before-2026-12-11.json`(12-09 결정 전 표는 `before-opus-fable.json`)에 고정했습니다. 새 순번·범위·표 계약은 `tests/role-routing{,-task}.test.mjs`, `tests/reviewer-rotation.test.mjs`, `tests/reviewer-opus-fable*.test.mjs`, `tests/role-model-table.test.mjs`가 고정합니다 |
+
+## 2026-12-06 균형형 배치가 바꾼 것 (기록, 2026-12-11 결정으로 대체됨)
+
+설계: `docs/specs/2026-12-06-balanced-model-mapping-agy-write-design.md`(사용자 승인). 아래 표는 2026-12-06 시점의 기록이며, 지금 동작은 위 "2026-12-11 소유자 결정" 절이 정합니다.
+
+| 항목 | 지금 |
+|---|---|
+| backend·debugger·planner | 당시에는 난이도별로 첫 후보를 다르게 정했습니다. 이 방식은 2026-12-11 소유자 결정으로 폐지되었고, 지금은 devops와 같이 Sol ↔ Neon 교대, 대체 Sonnet입니다 |
 | frontend·designer | Max Sonnet → agy Sonnet(R2 전에는 건너뜀) |
 | 리뷰 회사 짝 | Anthropic 구현 → Astra → Neon / OpenAI 구현 → Neon → Max Opus → agy Opus / Google 구현 → Astra → Max Opus → agy Opus. 다음 라운드도 실제 구현 모델의 회사로 다시 고릅니다. 구현과 같은 모델은 Max·agy 두 경로 모두 빠집니다(`canonicalModel`) |
 | agy 리뷰어 | 빈 폴더가 아니라 리뷰할 저장소를 cwd로 읽기 전용 deny 설정으로 띄웁니다. 자동 리뷰의 `agy-no-repo-access` 제외는 없어졌습니다 |
@@ -19,9 +38,9 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 | 모델 표 | `agy-claude-opus-5-5`·`agy-claude-sonnet-5-5` 항목 추가, 각 항목에 `canonicalModel`·`pi.effortByUse`. Neon은 `pi.canEdit: true`인 네이티브 pi 자식이므로 agy 쓰기 통과 목록과 격리 클론을 쓰지 않습니다 |
 | 개인 `writing` category | 파일을 쓰는 category의 agy 대체 모델도 R2 전에는 `agy-write-not-enabled`로 건너뜁니다 |
 
-## 2026-12-09 소유자 결정: 리뷰는 Opus 또는 Fable (이 문서의 아래 설명보다 우선)
+## 2026-12-09 소유자 결정: 리뷰는 Opus 또는 Fable (기록, 2026-12-11 결정으로 대체됨)
 
-소유자 지시("리뷰는 opus 혹은 fable"). 근거와 단위 B의 변경은 `plans/2026-12-09-adversarial-fixes.md`입니다. 리뷰어의 회사 짝 규칙이 품질을 높였다는 증거를 찾지 못했고(그 계획 문서의 측정), 아래 "회사 짝" 절의 Astra·Neon·DeepSeek 리뷰어와 OpenAI·Google 검증자는 이 결정으로 고르지 않게 됩니다. 아래 절들의 옛 짝은 기록으로 두고, 지금 동작은 이 절이 정합니다.
+소유자 지시("리뷰는 opus 혹은 fable"). 근거와 단위 B의 변경은 `plans/2026-12-09-adversarial-fixes.md`입니다. 아래 표는 2026-12-09 시점의 기록이며, 2026-12-11 결정으로 리뷰어·검증자는 다시 Opus·Astra·Neon 3사로 바뀌었습니다(위 "2026-12-11 소유자 결정" 절 참조).
 
 | 항목 | 지금 |
 |---|---|
@@ -41,17 +60,17 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 | `roles` | 1-1, 1-2 | 역할 12개(planner, backend, debugger, reviewer, verifier, security-reviewer, frontend, designer, explore, librarian, devops, qa). 역할마다 `cli`, 어려운 일 순서 `hard`, 그 밖의 일 순서 `other`, `effort` 규칙 |
 | `taskTypes` | 1-3 | 작업 유형 10개와 유형별 첫 후보 `first`, 피할 것 `avoid`(사양서 문구 그대로). 근거(강점) 칸은 사양서 1-3절에 두고 옮기지 않았습니다 |
 | `handoff` | 1-3 | 다음 순서로 넘기는 때, 같은 회사 안의 계정 순서, 커밋 뒤 회사 고정, PR 본문의 `구현 모델:` 줄 |
-| `models` | 1-1, 1-2, 4 | 모델 id 9개. 모델마다 회사, 워커 CLI, pi가 부르는 이름과 pi 자식이 파일을 고칠 수 있는지(`pi.canEdit`) |
+| `models` | 1-1, 1-2, 4 | 모델 항목 11개(기본 모델 id 9개 + agy 경로 2개). 모델마다 회사, 워커 CLI, pi가 부르는 이름과 pi 자식이 파일을 고칠 수 있는지(`pi.canEdit`) |
 
-모델 id는 실제 id입니다: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `gemini-4-neon`, `gemini-4-hydrogen`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `deepseek-v4.1-flash-fast`. `tests/role-model-table.test.mjs`가 이 목록과 대조하므로 오타는 시험에서 걸립니다. Anthropic과 DeepSeek의 pi 이름은 `config/xiegent-task.json`이 이미 쓰는 id와도 대조합니다.
+모델 id는 실제 id입니다: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `gemini-4-neon`, `gemini-4-hydrogen`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `deepseek-v4.1-flash-fast`, `agy-claude-opus-5-5`, `agy-claude-sonnet-5-5`. `tests/role-model-table.test.mjs`가 이 목록과 대조하므로 오타는 시험에서 걸립니다. Anthropic과 DeepSeek의 pi 이름은 `config/xiegent-task.json`이 이미 쓰는 id와도 대조합니다.
 
 ## 형식과 이유
 
 - **JSON입니다.** 읽는 쪽이 `JSON.parse` 하나로 읽습니다. orca-xiegent의 `pick`은 xiegent-pi의 고정 커밋에서 이 파일을 `git show <커밋>:config/role-model-table.json`으로 가져올 수 있고, 파서나 TypeScript 실행이 필요 없습니다. `config/xiegent-task.json`과 같은 형식이라 pi의 다른 설정 파일과 어긋나지 않습니다. 사람이 읽을 설명은 파일 맨 위 `_comment`와 이 문서에 있습니다.
 - **이름이 `role-models.json`이 아닌 이유.** xiegent-agy에 이미 `config/role-models.json`(역할→등급 pro/flash)이 있고 `parity/manifest.json`의 `config-role-models` 항목이 그 파일을 가리킵니다. 내용이 다른 같은 이름을 두면 두 저장소를 대조할 때와 이식할 때 헷갈립니다.
 - **`version`** 은 형식이 바뀔 때만 올립니다(지금 1). `pick`은 모르는 버전을 거부해야 합니다.
-- **순서 있는 역할과 회사 짝 역할.** `selection`이 없으면 `hard`/`other`는 순서이고 첫 항목이 첫 후보입니다. `reviewer`와 `verifier`는 `selection: "company-pair"`: 목록은 후보 모음이고 순서가 아닙니다. 구현 모델의 회사를 보고 사양서 2절이 정합니다. 2절의 회사 짝은 아래 "실행 중 한도(429)와 회사 짝"에서 `role-routing.ts`가 읽습니다.
-- **`effort`.** `{ "rule": "fixed", "value": "xhigh" }`는 고정(planner·reviewer·verifier·security-reviewer), `{ "rule": "jev" }`는 Jev가 작업마다 정합니다. max는 쓰지 않습니다(팀 규칙 3절).
+- **순서 있는 역할과 회사 짝 역할.** `selection`이 없으면 `hard`/`other`는 기본 순서입니다. 유효한 `rotation`이 있으면 사용 가능한 슬롯 중 이번 모델만 맨 앞으로 옮기고 나머지는 표 순서를 따릅니다. 429 인계 목록도 같은 순서입니다. `reviewer`와 `verifier`는 `selection: "company-pair"`: 목록은 후보 모음이고 순서가 아닙니다. 구현 모델의 회사를 보고 사양서 2절이 정합니다. 2절의 회사 짝은 아래 "실행 중 한도(429)와 회사 짝"에서 `role-routing.ts`가 읽습니다.
+- **`effort`.** `{ "rule": "fixed", "value": "xhigh" }`는 고정(planner·security-reviewer), `{ "rule": "range", "min": "high", "max": "xhigh" }`는 Jev 값을 `[min, max]` 범위로 자름(reviewer·verifier), `{ "rule": "jev" }`는 Jev가 작업마다 정합니다. `byModel`은 고른 모델의 thinking을 따로 정합니다(위 "2026-12-11 소유자 결정"). max는 Sol·Sonnet·Terra·DeepSeek·Neon 같은 낮은 모델에만 쓰고 Opus·Astra에는 쓰지 않습니다(2026-12-11 소유자 결정).
 - **`pi.ref`와 `pi.canEdit`.** pi가 직접 부르는 이름입니다. Neon은 접미사 없이 `google-ai-ultra/gemini-4-neon`으로 부릅니다. Hydrogen은 읽기 전용(`canEdit: false`)인 agy 모델입니다. `multimodal`에서는 `agy/gemini-4-hydrogen-medium`으로 부르며, 표의 agy `ref`는 effort 앞부분까지입니다.
 
 ## 읽는 쪽이 지킬 것
@@ -69,19 +88,19 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 
 - **어려운 일(hard)** 은 `task`의 선택 인자 `hard: true`로 정합니다. 없거나 `true`가 아닌 값이면 `other` 순서입니다. 도구 설명에 사양서 1-3절 기준을 적었습니다(여러 파일 정합·큰 코드 읽기, 알고리즘·성능, 가드·보안·재시도, 긴 세션, 가끔 나는·동시성 버그). 표의 `taskTypes`는 쓰지 않았습니다. 유형을 가리는 인자가 하나 더 필요하고, `first`가 역할 순서보다 앞서는 규칙까지 옮겨야 해서 불리언 하나보다 복잡합니다.
 - **순서와 건너뛰기.** 그 역할의 순서를 앞에서부터 보고 첫 사용 가능 모델을 씁니다. 건너뛰는 것: (a) 표에 없는 모델 id, (b) `pi.canEdit: false`인 agy 모델(headless 자식은 bash와 저장소가 없어 역할 자식에 맞지 않음; 배포 범주 중 `multimodal`만 agy 사용), (c) pi 카탈로그에 없는 모델(`unknown-model`), 로그인·키가 없는 공급자(`no-login`), 또는 구독 OAuth 없이 API 키만 있는 `openai` 후보와 계정 훅이 구독 전용으로 정한 provider의 후보(`no-subscription`). 후보가 없거나 순서가 비면 매핑으로 돌아갑니다.
-- **로그인 확인과 카탈로그 전제.** pi 확장 API의 `ctx.modelRegistry`를 씁니다(네트워크 호출 없음). 계정 훅(`extensions/xiegent-task/account-hooks.ts`, 선택)이 등록돼 있으면 spawn 직전과 같은 규칙으로 후보를 리드의 계정으로 옮긴 뒤 `find(provider, id)`(메모리의 카탈로그)와 `hasConfiguredAuth(model)`(저장된 로그인·키·환경변수)을 확인하고, 같은 회사의 다른 계정 중 하나가 구독(OAuth)으로 로그인돼 있으면 기본 계정에 로그인이 없어도 후보로 씁니다(`XIEGENT_TASK_FOLLOW_SUBS=off`면 기본 계정만 봅니다). 훅이 없으면 표의 pi 이름 그대로 확인합니다. `openai` 후보(와 훅이 구독 전용으로 정한 provider)는 `isUsingOAuth(model)`이 참(`/login openai` 등 ChatGPT 구독)일 때만 쓰고, 환경변수 `OPENAI_API_KEY`나 저장된 API 키만 있거나 `isUsingOAuth`가 없는 구버전·stub이면 `no-subscription`으로 건너뜁니다(Anthropic 등 다른 공급자의 인증 판단은 그대로). 패키지 표(`config/role-model-table.json`)에는 OpenAI 모델(`gpt-6.2-astra`·`gpt-6.2-sol`·`gpt-6.1-terra`)의 pi 이름이 없어 pi는 이들을 `not-in-table`로 건너뜁니다. `~/.pi/agent/role-model-table.json`(같은 형식)은 패키지 표 위에 얹는 차이로 읽으므로 OpenAI 모델의 pi 이름만 적은 파일로도 라우팅됩니다(아래 "사용자 표·설정 합치기"). 또한 pi 1.5.0 내장 카탈로그에는 `gpt-6.2-astra`·`gpt-6.2-sol`이 없으므로 원격 카탈로그 갱신(`pi update --models`)이나 `models.json`으로 카탈로그가 그 id를 알고 있어야 합니다. 모르면 로그인했더라도 `unknown-model`로 건너뛰어 Opus·Sonnet으로 남습니다. `find`나 `hasConfiguredAuth`가 없는 pi(구버전, 시험 stub)면 라우팅하지 않습니다.
-- **effort.** `fixed`는 그 값(planner·reviewer·verifier·security-reviewer xhigh)으로 고정되어 난이도 라우팅(Jev)이 덮어쓰지 않습니다(`jev`는 표가 정하지 않으므로 역할의 설정 값 `agents.<role>.thinking`을 두고 난이도 라우팅이 덮음). 명시 `thinking` 인자와 상한(`capThinking`)은 그대로 적용됩니다.
+- **로그인 확인과 카탈로그 전제.** pi 확장 API의 `ctx.modelRegistry`를 씁니다(네트워크 호출 없음). 계정 훅(`extensions/xiegent-task/account-hooks.ts`, 선택)이 등록돼 있으면 spawn 직전과 같은 규칙으로 후보를 리드의 계정으로 옮긴 뒤 `find(provider, id)`(메모리의 카탈로그)와 `hasConfiguredAuth(model)`(저장된 로그인·키·환경변수)을 확인하고, 같은 회사의 다른 계정 중 하나가 구독(OAuth)으로 로그인돼 있으면 기본 계정에 로그인이 없어도 후보로 씁니다(`XIEGENT_TASK_FOLLOW_SUBS=off`면 기본 계정만 봅니다). 훅이 없으면 표의 pi 이름 그대로 확인합니다. `openai` 후보(와 훅이 구독 전용으로 정한 provider)는 `isUsingOAuth(model)`이 참(`/login openai` 등 ChatGPT 구독)일 때만 쓰고, 환경변수 `OPENAI_API_KEY`나 저장된 API 키만 있거나 `isUsingOAuth`가 없는 구버전·stub이면 `no-subscription`으로 건너뜁니다(Anthropic 등 다른 공급자의 인증 판단은 그대로). 패키지 표(`config/role-model-table.json`)에는 OpenAI 모델(`gpt-6.2-astra`·`gpt-6.2-sol`·`gpt-6.1-terra`)의 pi 이름이 없어 pi는 이들을 `not-in-table`로 건너뜁니다. `~/.pi/agent/role-model-table.json`(같은 형식)은 패키지 표 위에 얹는 차이로 읽으므로 OpenAI 모델의 pi 이름만 적은 파일로도 라우팅됩니다(아래 "사용자 표·설정 합치기"). 또한 pi 1.5.0 내장 카탈로그에는 `gpt-6.2-astra`·`gpt-6.2-sol`이 없으므로 원격 카탈로그 갱신(`pi update --models`)이나 `models.json`으로 카탈로그가 그 id를 알고 있어야 합니다. 모르면 로그인했더라도 `unknown-model`로 건너뛰어 Neon·Sonnet 등으로 남습니다. `find`나 `hasConfiguredAuth`가 없는 pi(구버전, 시험 stub)면 라우팅하지 않습니다.
+- **effort.** `fixed`는 그 값(planner·security-reviewer xhigh)으로 고정되어 난이도 라우팅(Jev)이 덮어쓰지 않습니다. `range`는 reviewer·verifier의 `high..xhigh`처럼 Jev 수준을 `[min, max]`로 자르고(고른 모델의 `byModel` 항목이 있으면 그 값·범위가 먼저) Jev가 꺼졌거나 실패하면 `max`(xhigh)를 씁니다. `jev`는 표가 정하지 않으므로 역할의 설정 값 `agents.<role>.thinking`을 두고 난이도 라우팅이 덮습니다. 명시 `thinking` 인자와 상한(`capThinking`)은 그대로 적용됩니다.
 - **대체(fallback).** 표로 고른 자식은 재시도 가능한 일반 오류(종료 1 등)에도 표의 다음 후보를 먼저 씁니다. 커밋 전에 표 후보가 소진됐을 때만 설정의 `agents.<role>.fallback`을 씁니다.
-- **reviewer·verifier**는 `selection: "company-pair"`라 순서로 고르지 않습니다. `task`에 `impl_model`(구현 모델)을 주면 아래 "회사 짝"으로 고르고, 주지 않으면 지금처럼 매핑을 씁니다.
+- **reviewer·verifier**는 `selection: "company-pair"`라 순서로 고르지 않습니다. `task`에 `impl_model`(구현 모델)을 주면 아래 "회사 짝"과 `rotation` 순번으로 고르고, `reviewer`에 `impl_model`이 없어도 `rotation`이 있는 표에서는 표 목록 안에서 순번으로 고릅니다.
 - **overlay.** 사용자의 `~/.pi/agent/xiegent-task.json`이 그 역할의 model·thinking·fallback·panel·route를 배포 파일(`config/xiegent-task.json`)과 다르게 정했으면 사용자 설정이 이깁니다. 사용자 파일에 그 역할이 없거나 배포 파일과 같게 적혀 있으면 사용자 지정이 아닙니다(아래 "사용자 표·설정 합치기").
 - **사용자 표·설정 합치기 (2026-12-09).** 설치본 `~/.pi/agent/role-model-table.json`과 `xiegent-task.json`은 배포 파일의 통째 복사본이 아니라 배포 파일 위에 얹는 차이입니다(`extensions/shared/config-overlay.ts`). 둘 다 같은 규칙입니다.
-  - 합치기: 객체는 키별로 재귀로 합치고, 스칼라·`null`은 사용자 값이 이기며, 배열은 이어 붙이지 않고 사용자 배열로 바꿉니다. 사용자 파일이 정한 키는 그대로 이기고 적지 않은 키는 배포 값을 따라갑니다(예: 표의 reviewer `effort`는 `fixed xhigh`). `__proto__`·`constructor` 같은 키는 값으로만 읽고 프로토타입을 건드리지 않습니다.
+  - 합치기: 객체는 키별로 재귀로 합치고, 스칼라·`null`은 사용자 값이 이기며, 배열은 이어 붙이지 않고 사용자 배열로 바꿉니다. 사용자 파일이 정한 키는 그대로 이기고 적지 않은 키는 배포 값을 따라갑니다(예: 표의 reviewer `effort`는 `range high..xhigh`). `__proto__`·`constructor` 같은 키는 값으로만 읽고 프로토타입을 건드리지 않습니다.
   - 표(`loadMergedRoleModelTable`, `role-routing.ts`): 사용자 표가 없거나 읽을 수 없거나 JSON이 깨졌으면 배포 표만 씁니다(경고 없음, 예전과 같음). 합친 결과가 모양 규칙(`version` 1, `models`·`roles` 객체)을 어겨도(배열, 버전 불일치 등) 배포 표만 씁니다. 배포 표를 읽을 수 없을 때는 온전한 사용자 표는 그대로 쓰고, 부분 표는 배포 표의 경고를 돌려줍니다.
   - 설정(`index.ts`의 `loadConfig`): 사용자 파일이 있을 때만 배포 `config/xiegent-task.json` 위에 합칩니다. 없으면 예전처럼 기본값만이고, 깨졌으면 예전처럼 오류와 기본값입니다. `agents.<역할>` 항목만 합치지 않고 사용자 항목이 그 역할을 통째로 바꿉니다. 그래서 `overlayDecidesRole`(고치지 않음)은 합친 `agents`를 받아도 답이 같고, 호출부도 그대로입니다. 사용자 파일에 `providerPackages`만 있으면 모든 역할이 배포 매핑을 쓰고 표 라우팅이 됩니다. 배포 파일이 없으면(`extensions/`만 복사한 경우) 사용자 파일만 읽고, 있는데 읽을 수 없으면 경고 한 줄과 함께 사용자 파일만 읽습니다.
   - 경고: 사용자 파일이 배포 값을 덮은 경로(배포에 있던 값과 다른 값, 12개까지)를 `xiegent-task.json overrides shipped values: agents.backend, maxConcurrent` 같은 한 줄로 세션 시작 때 알립니다. 더한 키와 같은 값, `_comment`는 넣지 않습니다.
   - 로그인 누락 알림(`login-notice.ts`)도 같은 합친 `agents`에서 공급자를 읽습니다.
 - **표 파일이 없거나 깨진 경우**(JSON 오류, 버전 불일치) 매핑으로 띄우고 경고를 세션당 한 번 남깁니다. 역할이 표에 없거나 항목 모양이 틀린 역할만 매핑으로 돌아가고 나머지는 라우팅합니다.
-- **로그 한 줄** (`XIEGENT_ROUTE_LOG=0`이면 끔): `role-model backend (other): anthropic/claude-sonnet-5-5; skipped gemini-4-neon: unknown-model`.
+- **로그 한 줄** (`XIEGENT_ROUTE_LOG=0`이면 끔): `role-model backend (other): google-ai-ultra/gemini-4-neon thinking high..xhigh; turn 2/2`.
 
 ## 실행 중 한도(429)와 회사 짝 (`role-routing.ts` `nextOnLimit`·`pickReviewModel`, `retry.ts`)
 
@@ -98,9 +117,9 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 
 **회사 짝 (사양서 2-1절, Requirement 2-A)**
 - `task`의 선택 인자 `impl_model`(PR 본문 "구현 모델:" 줄의 모델, 표 id나 pi 이름, agy는 effort 접미사 허용)을 `subagent_type: reviewer`와 함께 주면 리뷰어를 구현 회사와 다른 회사에서 고릅니다. `reviewer_model`도 함께 주면 같은 자식이 검증자가 되어 구현·리뷰어와 또 다른 세 번째 회사에서 고릅니다. 자동 리뷰 루프의 리뷰어는 구현 자식의 모델을 `impl_model`로 넘깁니다.
-- 짝: Google 구현 → 리뷰어 Opus, 검증자 OpenAI(어려운 일 Astra, 그 밖 Sol). OpenAI 구현 → Opus, Neon. Anthropic 구현 → Astra, Neon. Claude가 한도라 쉬는 중이면 리뷰어와 검증자 회사를 맞바꿔 세 회사가 서로 다름을 지킵니다. 후보 모델은 표의 `reviewer`·`verifier` 목록에서 회사로 거릅니다. 짝 표 자체는 `role-routing.ts`의 `REVIEW_PAIRS`에 사양서 2-1절 그대로 있습니다. 2026-12-09 이후에는 표의 후보 목록이 Opus·Fable뿐이라 이 짝은 그 둘 안에서만 갈립니다(위 "2026-12-09 소유자 결정"). 검증자는 구현 모델과 리뷰어 모델을 후보에서 뺍니다.
+- 짝: Google 구현 → 리뷰어 Opus, 검증자 OpenAI(어려운 일 Astra, 그 밖 Sol). OpenAI 구현 → Opus, Neon. Anthropic 구현 → Astra, Neon. Claude가 한도라 쉬는 중이면 리뷰어와 검증자 회사를 맞바꿔 세 회사가 서로 다름을 지킵니다. 후보 모델은 표의 `reviewer`·`verifier` 목록에서 회사로 거릅니다. 짝 표 자체는 `role-routing.ts`의 `REVIEW_PAIRS`에 사양서 2-1절 그대로 있습니다. 2026-12-09에는 후보 목록이 Opus·Fable뿐이었으나, 2026-12-11 이후에는 Opus·Astra·Neon 3사로 돌아왔고 `reviewer`는 구현과 다른 회사 후보 중 `rotation`(Opus → Astra → Neon 같은 비율) 순번으로, `verifier`는 구현·리뷰어와 다른 제3의 회사를 우선으로 고릅니다(위 "2026-12-11 소유자 결정"). 검증자는 구현 모델과 리뷰어 모델을 후보에서 뺍니다.
 - `cross-review` 범주는 역할 표의 `reviewer`와 별개입니다. 네이티브 Neon이 저장소에서 diff와 파일을 직접 읽고, 실패하면 agy를 거치지 않고 설정의 DeepSeek 대체 모델로 넘어갑니다.
-- **독립성 낮음.** 구현 모델이 표에 없거나, 독립 회사 후보가 로그인이 없거나 한도로 쉬거나, 리뷰어 회사가 구현과 같거나 알 수 없으면 이미 쓴 회사로 내려가고 로그에 `low independence: <이유>`를 남깁니다. 고를 모델이 하나도 없거나 구현 모델을 알 수 없으면 지금 매핑으로 돌아가고 같은 말을 남깁니다.
+- **독립성 낮음.** 구현 모델이 표에 없거나, 독립 회사 후보가 로그인이 없거나 한도로 쉬거나, 리뷰어 회사가 구현과 같거나 알 수 없으면 이미 쓴 회사로 내려가고 로그에 `low independence: <이유>`를 남깁니다. 리뷰어는 구현 모델을 몰라도 표 목록 안에서 순번으로 고르고, 고를 모델이 하나도 없으면 `NO_REVIEWER` 오류로 멈춥니다. 검증자는 구현 모델을 모르면 지금 매핑(`config/xiegent-task.json`)으로 돌아가고, 구현·리뷰어 모델을 빼고 남는 후보가 없으면 `NO_REVIEWER`로 거절됩니다.
 - 리뷰어·검증자 자식이 한도를 만나면(`agy` 포함) 독립 회사 후보를 먼저, `low independence` 후보(및 설정 `fallback`)를 마지막에 넘기며(`low`로 표시, 넘길 때 `low independence`을 로그에 남김), `reviewer` 세션을 `resume`할 때는 처음 고른 회사 짝 모델을 유지하고 권한 상실 등으로 모델이 바뀌면 `low independence`을 남깁니다.
 - 소유자가 `~/.pi/agent/xiegent-task.json`에 reviewer를 정했으면 그것이 이깁니다(overlay).
 
@@ -114,21 +133,21 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 - 나머지 역할(planner, backend, frontend·designer, security-reviewer, explore 등)은 사양서 1절과 팀 규칙 0절이 같았습니다.
 - 팀 규칙 4절의 옛 문장(구현은 Claude와 agy에 나눔)은 0절이 앞서므로 반영하지 않았습니다.
 
-## 지금 pi 설정과의 차이
+## 지금 `config/xiegent-task.json`과의 차이
 
-표는 목표이고 `config/xiegent-task.json`이 지금의 실제 라우팅입니다. 이 PR은 후자를 바꾸지 않습니다.
+모드 A·B에서는 `config/role-model-table.json`이 우선이고, `config/xiegent-task.json`은 모드 C·D와 표가 라우팅하지 못한 역할의 기본 매핑입니다.
 
-| 역할 | 표(사양서 1절) | 지금 `config/xiegent-task.json` |
+| 역할 | 표(`config/role-model-table.json`, 2026-12-11) | 기본 매핑(`config/xiegent-task.json`) |
 |---|---|---|
-| planner | 어려운 일 Opus → Astra, 그 밖 Sonnet → Opus, xhigh 고정 | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| backend | 어려운 일 Opus → Astra, 그 밖 Sonnet → Sol | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| debugger | 어려운 일 Opus → Astra, 그 밖 Sonnet → Sol | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| reviewer | 2026-12-09 이후 Opus 또는 Fable만(회사 짝 순서는 그 안에서). 그 전에는 회사 짝(사양서 2절) | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| verifier | 2026-12-09 이후 Opus 또는 Fable 중 구현·리뷰어 모델이 아닌 것, 없으면 거절 | 없음(표로만 고름) |
-| security-reviewer | Fable 5.2, 대체 Opus, xhigh | 같음 |
-| frontend, designer | Sonnet 5.5, effort는 Jev | Sonnet 5.5 xhigh 고정 |
-| explore, librarian, qa | DeepSeek → Sonnet, effort는 Jev | DeepSeek, thinking이 역할마다 고정 |
-| devops | Terra → Sonnet → DeepSeek, effort는 Jev | DeepSeek xhigh, 대체 Sonnet 5.5 |
+| planner | Sol ↔ Neon 교대, 대체 Sonnet, xhigh 고정 | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
+| backend | Sol ↔ Neon 교대, 대체 Sonnet, thinking Sol high..max, Neon high..xhigh, Sonnet max | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
+| debugger | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
+| reviewer | Opus·Astra·Neon 3사, 구현과 다른 회사 후보 중 `rotation` Opus → Astra → Neon 같은 비율 순번, thinking Opus high, Astra·Neon xhigh | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
+| verifier | Opus·Astra·Neon 중 구현·리뷰어 모델 제외(제3의 회사 우선), 없으면 거절, thinking은 reviewer와 같음 | 없음(표로만 고름) |
+| security-reviewer | Fable 5.2, 대체 Opus, xhigh 고정 | 같음 |
+| frontend, designer | Sonnet → Neon, thinking Sonnet max, Neon high..xhigh | Sonnet 5.5 xhigh 고정 |
+| explore, librarian, qa | hard: Terra → DeepSeek / other: DeepSeek → Terra, max 고정 | DeepSeek, thinking이 역할마다 고정 |
+| devops | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | DeepSeek xhigh, 대체 Sonnet 5.5 |
 
 ## OpenAI(Codex 구독) 확인 (사양서 4절, 8절 "미확인"의 답)
 

@@ -50,7 +50,8 @@ fs.writeFileSync(
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const REPO = new URL("..", import.meta.url);
 const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO), "utf8");
-const SHIPPED_TABLE = fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8");
+// Fixed pre-2026-12-11 role table fixture: these tests pin overlay merging mechanics (package table + user table), not shipped role orders.
+const SHIPPED_TABLE = fs.readFileSync(new URL("tests/fixtures/role-model-table.before-2026-12-11.json", REPO), "utf8");
 const MAPPING = JSON.parse(SHIPPED_CONFIG).agents;
 
 const OPUS = "anthropic/claude-opus-5-5";
@@ -102,7 +103,6 @@ async function run({ jobs, userConfig, userTable, shippedConfig = SHIPPED_CONFIG
 	const logs = [];
 	const notes = [];
 	try {
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 }; // Opus:Astra turn fixed per run: hard children start on Opus
 		const { default: factory } = await import(pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href);
 		const handlers = {};
 		const tools = {};

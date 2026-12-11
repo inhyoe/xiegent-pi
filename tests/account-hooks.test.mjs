@@ -53,7 +53,8 @@ fs.writeFileSync(
 );
 
 const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO), "utf8");
-const SHIPPED_TABLE = fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8");
+// Fixed pre-2026-12-11 role table fixture: these tests pin account-hook and user-table override mechanics, not shipped role orders.
+const SHIPPED_TABLE = fs.readFileSync(new URL("tests/fixtures/role-model-table.before-2026-12-11.json", REPO), "utf8");
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
 const MOVED = "anthropic-work/claude-opus-5-5";
@@ -90,7 +91,6 @@ async function spawnedModel({ userTable, role, failModel } = {}) {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.argv[1] = fakeChild;
 	try {
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 };
 		const { default: factory } = await import(pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href);
 		const handlers = {};
 		const tools = {};

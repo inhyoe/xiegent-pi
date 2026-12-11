@@ -1,4 +1,5 @@
-// 2026-12-09 owner decision (plans/2026-12-09-adversarial-fixes.md, unit B): a reviewer or verifier is Opus or Fable, nothing else.
+// 2026-12-11 owner decision (2026-12-11-role-mapping-design.md): a reviewer or verifier is Opus, Neon or Astra, nothing else;
+// the reviewer rotates 2:2:1 across independent candidates and thinking is Jev clamped to high..xhigh.
 // Drives the real extension factory with the REAL repository table (config/role-model-table.json, a copy in the test's package
 // root) and the owner's partial table (the OpenAI pi names only, merged over it: unit A). Fake children log `--model`; one ends
 // with a 429 when a plan file says so. The mode, the shipped config path and the log sink are arguments, not environment variables.
@@ -101,25 +102,25 @@ const OWNER_TABLE = JSON.stringify({
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
-const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.2-astra";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";
 
 const registryFor = (providers) => ({
-	find: (provider, id) => (["anthropic", "openai", "commandcode"].includes(provider) && id ? { provider, id } : undefined),
+	find: (provider, id) => (["anthropic", "google-ai-ultra", "openai", "commandcode"].includes(provider) && id ? { provider, id } : undefined),
 	hasConfiguredAuth: (model) => providers.includes(model.provider),
 	isUsingOAuth: (model) => providers.includes(model.provider),
 });
-const ALL = ["anthropic", "openai", "commandcode"];
-const NO_ANTHROPIC = ["openai", "commandcode"];
+const ALL = ["anthropic", "google-ai-ultra", "openai", "commandcode"];
+const NO_REVIEWER_PROVIDERS = ["commandcode"];
+const NO_OPENAI = ["anthropic", "google-ai-ultra", "commandcode"];
 
 let seq = 0;
 /**
  * Runs the jobs `{ impl_model, reviewer_model?, resume?, expect?, beforeJob? }` as reviewer tasks in a fresh extension copy.
  * `plan` maps a model to `{ error }`: that child ends with the error. A job the call refuses puts its message in `errors`.
  */
-async function run({ jobs, plan = {}, providers = ALL, sessionId }) {
+async function run({ jobs, plan = {}, providers = ALL, sessionId, turn = 0, ownerTable = OWNER_TABLE }) {
 	fs.writeFileSync(planFile, JSON.stringify(plan));
 	process.env.XG_PLAN = planFile;
 	const cwd = makeRepo();
@@ -132,7 +133,7 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId }) {
 	const agentDir = path.join(tmp, `agent-${seq}`);
 	fs.mkdirSync(agentDir, { recursive: true });
 	fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), SHIPPED_CONFIG);
-	fs.writeFileSync(path.join(agentDir, "role-model-table.json"), OWNER_TABLE);
+	if (ownerTable !== null) fs.writeFileSync(path.join(agentDir, "role-model-table.json"), ownerTable);
 
 	const prev = { agentDir: process.env.PI_CODING_AGENT_DIR, argv1: process.argv[1], agy: process.env.XIEGENT_AGY_BIN, resume: process.env.XIEGENT_TASK_RESUME };
 	process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -142,7 +143,7 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId }) {
 	const logs = [];
 	const errors = [];
 	try {
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 };
+		globalThis[Symbol.for("xiegent.reviewerTurn.v1")] = { next: turn };
 		const { default: factory } = await import(pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href);
 		const handlers = {};
 		const tools = {};
@@ -197,36 +198,38 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId }) {
 
 // ---------------------------------------------------------------- criteria 1-3: the reviewer
 
-test("BT1: a Sonnet implementation is reviewed by Opus; Opus ending on a usage limit hands over to Fable", async () => {
+test("BT1: a Sonnet implementation starts on Astra (turn 0); Astra at its limit hands over to Neon, then low-independence Opus", async () => {
 	const plain = await run({ jobs: [{ impl_model: SONNET }] });
-	assert.deepEqual(plain.spawned, [OPUS]);
-	const limited = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [OPUS]: { error: LIMIT } } });
-	assert.deepEqual(limited.spawned, [OPUS, FABLE]);
+	assert.deepEqual(plain.spawned, [ASTRA]);
+	const limited = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [ASTRA]: { error: LIMIT } } });
+	assert.deepEqual(limited.spawned, [ASTRA, NEON]);
+	const bothIndepLimited = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
+	assert.deepEqual(bothIndepLimited.spawned, [ASTRA, NEON, OPUS]);
 });
 
-test("BT2: an Opus implementation is reviewed by Fable, and Fable at its limit leaves no other reviewer", async () => {
+test("BT2: an Opus implementation is reviewed by Astra then Neon, and both at their limit leave no other reviewer", async () => {
 	const plain = await run({ jobs: [{ impl_model: OPUS }] });
-	assert.deepEqual(plain.spawned, [FABLE]);
-	const limited = await run({ jobs: [{ impl_model: OPUS }], plan: { [FABLE]: { error: LIMIT } } });
-	assert.deepEqual(limited.spawned, [FABLE], "no Sonnet, Astra, Neon or DeepSeek takes over");
+	assert.deepEqual(plain.spawned, [ASTRA]);
+	const limited = await run({ jobs: [{ impl_model: OPUS, expect: 2 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
+	assert.deepEqual(limited.spawned, [ASTRA, NEON], "no Opus itself, Sonnet, Fable or DeepSeek takes over");
 	assert.deepEqual(limited.agySpawned, []);
 });
 
-test("BT3: an Astra or Neon implementation is reviewed by Opus, then Fable (the owner's partial table names Astra's pi name)", async () => {
-	for (const impl of [ASTRA, NEON]) {
+test("BT3: an Astra or Neon implementation is reviewed by Opus (turn 0), then the other independent company on a usage limit", async () => {
+	for (const [impl, second] of [[ASTRA, NEON], [NEON, ASTRA]]) {
 		const plain = await run({ jobs: [{ impl_model: impl }] });
 		assert.deepEqual(plain.spawned, [OPUS], impl);
 		assert.deepEqual(plain.agySpawned, [], impl);
 		const limited = await run({ jobs: [{ impl_model: impl, expect: 2 }], plan: { [OPUS]: { error: LIMIT } } });
-		assert.deepEqual(limited.spawned, [OPUS, FABLE], impl);
+		assert.deepEqual(limited.spawned, [OPUS, second], impl);
 	}
 });
 
 // ---------------------------------------------------------------- criterion 4: no other reviewer, an error instead
 
-test("BT4: Opus and Fable both unusable is a NO_REVIEWER error, with no Sonnet, agy, OpenAI or DeepSeek child started", async () => {
+test("BT4: Opus, Neon and Astra all unusable is a NO_REVIEWER error, with no Sonnet, agy, Fable or DeepSeek child started", async () => {
 	for (const impl of [SONNET, OPUS, ASTRA, NEON]) {
-		const r = await run({ jobs: [{ impl_model: impl }], providers: NO_ANTHROPIC });
+		const r = await run({ jobs: [{ impl_model: impl }], providers: NO_REVIEWER_PROVIDERS });
 		assert.equal(r.errors.length, 1, impl);
 		assert.match(r.errors[0], /^No usable reviewer for implementation model/, impl);
 		assert.deepEqual(r.spawned, [], impl);
@@ -234,22 +237,23 @@ test("BT4: Opus and Fable both unusable is a NO_REVIEWER error, with no Sonnet, 
 	}
 });
 
-test("BT4b: both models ending on a usage limit stop the review there: two children, none of another model", async () => {
-	const r = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [OPUS]: { error: LIMIT }, [FABLE]: { error: LIMIT } } });
-	assert.deepEqual(r.spawned, [OPUS, FABLE]);
+test("BT4b: all three reviewer models ending on a usage limit stop the review there: three children, none of another model", async () => {
+	const r = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT }, [OPUS]: { error: LIMIT } } });
+	assert.deepEqual(r.spawned, [ASTRA, NEON, OPUS]);
 	assert.deepEqual(r.agySpawned, []);
 });
 
 // ---------------------------------------------------------------- criterion 5: the verifier through the lead's call
 
-test("BT5: a lead's reviewer_model call picks the other of Opus and Fable, never the reviewer or the implementation", async () => {
-	assert.deepEqual((await run({ jobs: [{ impl_model: SONNET, reviewer_model: OPUS }] })).spawned, [FABLE]);
-	assert.deepEqual((await run({ jobs: [{ impl_model: SONNET, reviewer_model: FABLE }] })).spawned, [OPUS]);
-	assert.deepEqual((await run({ jobs: [{ impl_model: ASTRA, reviewer_model: OPUS }] })).spawned, [FABLE]);
+test("BT5: a lead's reviewer_model call picks the third company from Opus, Neon and Astra, never the reviewer or the implementation", async () => {
+	assert.deepEqual((await run({ jobs: [{ impl_model: SONNET, reviewer_model: NEON }] })).spawned, [ASTRA]);
+	assert.deepEqual((await run({ jobs: [{ impl_model: SONNET, reviewer_model: ASTRA }] })).spawned, [NEON]);
+	assert.deepEqual((await run({ jobs: [{ impl_model: ASTRA, reviewer_model: OPUS }] })).spawned, [NEON]);
+	assert.deepEqual((await run({ jobs: [{ impl_model: NEON, reviewer_model: OPUS }] })).spawned, [ASTRA]);
 });
 
-test("BT5b: an Opus implementation with a Fable reviewer has no verifier: the call is refused with NO_REVIEWER, not run on Sonnet", async () => {
-	const r = await run({ jobs: [{ impl_model: OPUS, reviewer_model: FABLE }] });
+test("BT5b: an Opus implementation with a Neon reviewer and no Astra (shipped table alone) has no verifier: refused with NO_REVIEWER, not run on Sonnet", async () => {
+	const r = await run({ jobs: [{ impl_model: OPUS, reviewer_model: NEON }], ownerTable: null });
 	assert.equal(r.errors.length, 1);
 	assert.match(r.errors[0], /^No usable reviewer for implementation model/);
 	assert.deepEqual(r.spawned, [], "the silent configured-mapping stand-in (Opus, Sonnet fallback) does not start");
@@ -273,16 +277,17 @@ test("BT6: resuming a reviewer as a verifier that has no candidate ends in the c
 	const waitIndex = () => until(() => fs.existsSync(indexFile) && Boolean(JSON.parse(fs.readFileSync(indexFile, "utf8"))[key]), 10000, `index ${key}`);
 	const r = await run({
 		sessionId: sid,
+		providers: NO_OPENAI,
 		jobs: [
 			{ impl_model: SONNET, settleMs: 350 },
-			{ impl_model: OPUS, reviewer_model: FABLE, resume: "t1", beforeJob: waitIndex },
-			{ impl_model: SONNET, reviewer_model: OPUS, resume: "t1", beforeJob: waitIndex, settleMs: 300 },
+			{ impl_model: OPUS, reviewer_model: NEON, resume: "t1", beforeJob: waitIndex },
+			{ impl_model: SONNET, reviewer_model: NEON, resume: "t1", beforeJob: waitIndex, settleMs: 300 },
 		],
 	});
 	assert.equal(r.errors.length, 1, JSON.stringify(r.errors));
 	assert.match(r.errors[0], /^No usable reviewer for implementation model/);
 	assert.doesNotMatch(r.errors[0], /TypeError|Cannot read/);
-	// the first job ran on Opus; the refused resume started nothing; the resume that has a verifier candidate went on
-	assert.equal(r.spawned[0], OPUS);
+	// the first job ran on Neon; the refused resume started nothing; the resume that has a verifier candidate (Opus) went on
+	assert.equal(r.spawned[0], NEON);
 	assert.equal(r.spawned.length, 2, JSON.stringify(r.spawned));
 });

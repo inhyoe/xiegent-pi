@@ -201,19 +201,26 @@ const throwing = (code) => () => {
 };
 const pi = (ref) => ({ pi: { ref, canEdit: true } });
 
-test("loadMergedRoleModelTable: a user table with only models.*.pi keeps every shipped role, and the reviewer effort stays fixed xhigh", () => {
+test("loadMergedRoleModelTable: a user table with only models.*.pi keeps every shipped role, and the reviewer effort stays range high..xhigh", () => {
 	const user = { models: { "gpt-6.2-astra": pi("openai/gpt-6.2-astra"), "gpt-6.2-sol": pi("openai/gpt-6.2-sol"), "gpt-6.1-terra": pi("openai/gpt-6.1-terra") } };
 	const t = loadMergedRoleModelTable(text(SHIPPED_TABLE), text(user));
 	assert.equal(t.ok, true);
 	assert.deepEqual(t.table.roles, SHIPPED_TABLE.roles);
-	assert.deepEqual(t.table.roles.reviewer.effort, { rule: "fixed", value: "xhigh" });
+	assert.deepEqual(t.table.roles.reviewer.effort, {
+		rule: "range",
+		min: "high",
+		max: "xhigh",
+		byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.2-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+	});
 	assert.equal(t.table.models["gpt-6.2-astra"].pi.ref, "openai/gpt-6.2-astra");
 	assert.equal(t.table.models["gpt-6.2-astra"].company, "openai", "the shipped fields of the model stay");
 	assert.deepEqual(t.table.models["claude-opus-5-5"], SHIPPED_TABLE.models["claude-opus-5-5"]);
 	// the routing function reads the merged reviewer effort
-	const route = pickReviewModel({ table: t.table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-5", check: () => undefined });
+	const route = pickReviewModel({ table: t.table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-5", advanceTurn: false, check: () => undefined });
 	assert.equal(route.ok, true);
+	// A Sonnet implementation is reviewed by Astra or Neon, both at xhigh (byModel).
 	assert.equal(route.thinking, "xhigh");
+	assert.deepEqual(route.thinkingRange, { min: "xhigh", max: "xhigh" });
 });
 
 test("loadMergedRoleModelTable: a key the user sets wins, an array is replaced, the shipped table text is not changed", () => {

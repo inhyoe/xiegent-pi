@@ -141,7 +141,6 @@ async function run(args) {
 	const logs = [];
 	try {
 		const href = pathToFileURL(path.join(root, "extensions", "xiegent-task", "index.ts")).href;
-		globalThis[Symbol.for("xiegent.hardTurn.v1")] = { next: 0 }; // Opus:Astra turn fixed per run: hard children start on Opus
 		const { default: factory } = await import(href);
 		const handlers = {};
 		const tools = {};
@@ -226,7 +225,31 @@ const SOL = "openai/gpt-6.2-sol";
 const TERRA = "openai/gpt-6.1-terra";
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
-// ---------------------------------------------------------------- mode A scenarios
+test("coding task turns: a resumed backend stays on its model without taking the next backend's turn", async () => {
+	const tablePath = path.join(tmp, "coding-table.json");
+	fs.writeFileSync(tablePath, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8")))));
+	const key = Symbol.for("xiegent.roleTurn.v1");
+	globalThis[key] = { backend: 0 };
+	const indexFile = path.join(process.env.HOME, ".xiegent", "task-sessions", "index.json");
+	const sid = "coding-turn-parent";
+	const resumeKey = `t1@${sid.slice(0, 8)}`;
+	// Like T13: the first child must have finished and be in the index, or resume is refused as still running (CI is slower).
+	const waitIndex = () => until(() => fs.existsSync(indexFile) && Boolean(JSON.parse(fs.readFileSync(indexFile, "utf8"))[resumeKey]), 10000, `index ${resumeKey}`);
+	const { spawned } = await run({
+		tablePath,
+		sessionId: sid,
+		registry: registryFor([...WITH_OPENAI, "google-ai-ultra"], { extraKnown: ["google-ai-ultra"] }),
+		jobs: [
+			{ role: "backend", hard: true, waitSettleMs: 350 },
+			{ role: "backend", resume: "t1", beforeJob: waitIndex, waitSettleMs: 300 },
+			{ role: "backend" },
+		],
+	});
+	assert.deepEqual(spawned.map(s => s.model), [SOL, SOL, "google-ai-ultra/gemini-4-neon"]);
+	assert.equal(globalThis[key].backend, 2);
+});
+
+// ---------------------------------------------------------------- mode A scenarios (pre-2026-12-09 fixture)
 
 test("T1: mode A, backend hard without an anthropic login starts the child on Astra (the first hard candidate, nothing skipped); the config's xhigh thinking stays", async () => {
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }], providers: NO_ANTHROPIC });

@@ -47,7 +47,7 @@ import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { companyOfRef, HARD_TURN_ROLES, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, takeHardTurn, type RoleRoute, type TableLoad } from "./role-routing.ts";
+import { clampThinking, companyOfRef, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -870,7 +870,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				return refuseResume("current role lacks this write permission");
 			}
 			if ((rests.get(bound.model) ?? 0) > nowFn()) return refuseResume("bound agy model is resting after a limit");
-			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow });
+			const allowed = pickRoleModel({ table: t.table, role, hard: spec.limitRoute && "hard" in spec.limitRoute && spec.limitRoute.hard === true, check: () => undefined, agyWriteAllow: decision.allow, advanceTurn: false });
 			if (!allowed.ok || (!allowed.candidates.some(c => c.model === bound.model) && !roleConfig(current.config, role)?.fallback?.includes(bound.model))) return refuseResume("not an allowed agy model for the current role");
 			target = { ...plan.target, taskId: bound.cloneTaskId, continueFrom: { headOid: bound.headOid } };
 			runOpts = { ...runOpts, conversation: bound.conversation };
@@ -2586,10 +2586,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const ROUTE_STATE_CHARS = 8000;
 	/** Items whose role-model table entry sets `effort: { rule: "fixed", value }`; Jev difficulty routing must not overwrite their thinking. */
 	const fixedEffortItems = new WeakSet<Item>();
+	/** Items whose role-model table entry sets `effort: { rule: "range", min, max }`; Jev's level is clamped into [min, max]. */
+	const rangeEffortItems = new WeakMap<Item, ThinkingRange>();
 	const routeThinking = async (item: Item, list: ChildSpec[]): Promise<ChildSpec[]> => {
 		if (list.length === 0) return list;
 		const off = isOff("XIEGENT_DIFFICULTY");
 		const fixedEffort = fixedEffortItems.has(item);
+		const rangeEffort = rangeEffortItems.get(item);
 		const needsThinking = item.thinking === undefined && !fixedEffort && !off;
 		const needsModel = list.some((s) => s.routeSimple?.length);
 		if (!needsThinking && !needsModel) return list; // no router call
@@ -2609,7 +2612,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		if (needsThinking) writeRouteLog(decision.log);
 		return list.map((spec) => {
-			if (needsThinking) spec = applyThinkingOverride(spec, capThinking(spec.model, decision.thinking));
+			if (needsThinking) {
+				const level = rangeEffort ? clampThinking(decision.thinking, rangeEffort) : decision.thinking;
+				spec = applyThinkingOverride(spec, capThinking(isAgyModel(spec.model) ? undefined : spec.model, level));
+			}
 			if (spec.routeSimple?.length) {
 				if (decision.tierProbs == null) {
 					// No tier probabilities: keep the default model and mark the route unavailable
@@ -2908,8 +2914,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		return undefined;
 	};
-	/** `newChild`: a new child (not a resume) takes a planner/backend/debugger hard turn (Requirement 2). */
-	/** Above 0 while a call is only validated (scheduled-call registration): routeRole takes no Opus:Astra turn then. */
+	/** Above 0 while a scheduled call is only validated: the firing, not registration, takes a turn. */
 	let hardTurnHold = 0;
 	const routeRole = (role: string, hard: boolean, newChild = true, files?: readonly string[], scopeCwd?: string): Extract<RoleRoute, { ok: true }> | undefined => {
 		if (!routesByTable()) return undefined;
@@ -2935,8 +2940,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if ((rests.get(spawned) ?? 0) > nowFn() && !openOnAnotherAccount(ref)) return "limit-rest";
 			return login(ref);
 		};
-		// A validation-only build (a scheduled call checked when it is registered) takes no turn: the firing takes it.
-		const first = hard && newChild && hardTurnHold === 0 && HARD_TURN_ROLES.has(role) ? takeHardTurn() : undefined;
 		const scoped = Array.isArray(files) && files.length > 0 && files.every(f => {
 			if (typeof f !== "string" || !f.trim() || f.includes("\0")) return false;
 			const segments = f.split(path.sep === "\\" ? /[\\/]/ : "/");
@@ -2952,7 +2955,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const write = newChild && scoped
 			? agyWriteDecision(t.table.models, policy?.deps ?? { resolveBin: () => resolveAgyBin({ env: baseEnv }) }, policy?.list)
 			: { allow: [], reason: "no write scope" };
-		const r = pickRoleModel({ table: t.table, role, hard, check, agyWriteAllow: write.allow, ...(first ? { first } : {}) });
+		const r = pickRoleModel({ table: t.table, role, hard, check, agyWriteAllow: write.allow, advanceTurn: newChild && hardTurnHold === 0 });
 		// The route line comes first; the one-time reason line explains its agy-write-not-enabled skips after it.
 		logRoute(r.line);
 		if (write.reason && (scoped || r.skipped.some(s => s.reason === "agy-write-not-enabled"))) logAgyWriteDisabled(write.reason, logRoute);
@@ -2989,7 +2992,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if ((rests.get(spawned) ?? 0) > nowFn() && (isAgyModel(ref) || !openOnAnotherAccount(ref))) return "limit-rest";
 			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
 		};
-		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		const advanceTurn = !opts?.dry && hardTurnHold === 0 && !item.resume;
+		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, advanceTurn, ...(opts?.lastResort ? { lastResort: true } : {}) });
 		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
 		// A verifier with no candidate left (the implementation's and the reviewer's models are excluded) is refused like a reviewer with
@@ -3084,9 +3088,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
-			// A reviewer or verifier never takes Jev's level, also when the table cannot route it (mode C or D, a verifier
-			// without impl_model, an overlay) and the config mapping runs instead (user decision 2026-12-08).
-			if (routed?.thinking !== undefined || a.name === "reviewer") fixedEffortItems.add(item);
+			// A reviewer or verifier with a table range clamps Jev into [min, max]; fixed effort or an unrouted reviewer
+			// (mode C or D, a verifier without impl_model, an overlay) never takes Jev's level (user decision 2026-12-08).
+			if (routed?.thinkingRange) rangeEffortItems.set(item, routed.thinkingRange);
+			else if (routed?.thinking !== undefined || a.name === "reviewer") fixedEffortItems.add(item);
 			const limitRoute = (() => {
 				if (!routed) return undefined;
 				const candidates = routed.candidates.map((c) => ({ model: c.model, company: c.company, ...(c.low ? { low: true } : {}) }));
@@ -3383,7 +3388,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// Otherwise nothing is forced: the child starts on the routed model and the log says why.
 			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 			const norm = (r: string): string => accountGroupOf(r, accounts) ?? r;
-			const review = role === "reviewer" ? routeReview(item) : undefined;
+			const review = role === "reviewer" ? routeReview(item, { dry: true }) : undefined;
 			// Only a model that can continue the conversation counts: a headless agy child gets no session (agy-child.ts agyArgs).
 			// A same-company stand-in (`low`) is kept only while no other company's upper model of those can run (#164): a
 			// reviewer recorded on it moves to the independent one a fresh review would pick.
@@ -3524,6 +3529,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const mustRead = remapPaths(item.mustRead, info);
 		const next = { ...item, cwd: info.cwd, ...(files ? { files } : {}), ...(mustRead ? { mustRead } : {}) };
 		if (fixedEffortItems.has(item)) fixedEffortItems.add(next);
+		const range = rangeEffortItems.get(item);
+		if (range) rangeEffortItems.set(next, range);
 		return next;
 	};
 
