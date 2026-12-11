@@ -13,7 +13,7 @@ import { SLOW } from "./slow.mjs";
 import { pathToFileURL } from "node:url";
 import { tmpDir } from "./tmp.mjs";
 
-import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
+import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, cutHead, cutTail, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
 import { RPC_GROUPS_KEY, emptyUsage, killRpcTree, taskkillArgs } from "../extensions/xiegent-task/child-run.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { markVerify } from "../extensions/xiegent-task/verify.ts";
@@ -5139,6 +5139,153 @@ test("Research-align Scenario 1-5: auto-review reviewer spawn skips the implemen
 		await inst.fire("session_shutdown", { reason: "exit" });
 	} finally {
 		process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+	}
+});
+
+test("cutHead/cutTail equivalence with reference implementation across edge cases, 1 MiB inputs, and seeded fuzz", () => {
+	const SNAP = 200;
+	const bLen = (s) => Buffer.byteLength(s, "utf8");
+	const refCutHead = (text, max) => {
+		const chars = Array.from(text);
+		const sizes = chars.map((c) => bLen(c));
+		let used = 0; let end = 0;
+		while (end < chars.length && used + sizes[end] <= max) used += sizes[end++];
+		let cut = end;
+		let back = 0;
+		for (let at = end; at > 0 && back + sizes[at - 1] <= SNAP;) {
+			const c = chars[at - 1]; back += sizes[at - 1]; at--;
+			if (c === "\n") { cut = at; break; }
+		}
+		const head = chars.slice(0, cut).join("");
+		const open = head.lastIndexOf("[");
+		if (open > head.lastIndexOf("]") && head.slice(open).length <= 40 && !head.slice(open).includes("\n")) return head.slice(0, open);
+		return head;
+	};
+	const refCutTail = (text, max) => {
+		const chars = Array.from(text);
+		const sizes = chars.map((c) => bLen(c));
+		let used = 0; let start = chars.length;
+		while (start > 0 && used + sizes[start - 1] <= max) used += sizes[--start];
+		let cut = start;
+		let fwd = 0;
+		for (let at = start; at < chars.length && fwd + sizes[at] <= SNAP;) {
+			const c = chars[at]; fwd += sizes[at]; at++;
+			if (c === "\n") { cut = at; break; }
+		}
+		const tail = chars.slice(cut).join("");
+		const close = tail.indexOf("]");
+		const open = tail.indexOf("[");
+		if (close >= 0 && (open < 0 || close < open) && close <= 40 && !tail.slice(0, close).includes("\n")) return tail.slice(close + 1);
+		return tail;
+	};
+
+	const placeholder = "[" + "RED" + "ACTED:" + "api-" + "key]";
+
+	// 1. Empty & shorter-than-max inputs (returned unchanged when no snap/bracket trim applies, and via sanitizeRelay)
+	assert.equal(cutHead("", 8_192), "");
+	assert.equal(cutTail("", 16_384), "");
+	assert.equal(cutHead("", 0), "");
+	assert.equal(cutTail("", 0), "");
+	const shortPlain = "hello 한글 😀 plain text";
+	assert.equal(cutHead(shortPlain, 8_192), shortPlain);
+	assert.equal(cutTail(shortPlain, 16_384), shortPlain);
+	assert.equal(sanitizeRelay("", "implementer-report").body, "");
+	assert.equal(sanitizeRelay("short\nwith [bracket", "implementer-report").body, "short\nwith [bracket");
+
+	// 2. Targeted edge cases: emoji/lone-surrogate boundaries, placeholder boundaries, SNAP_BYTES newline boundaries
+	const edgeCases = [
+		{ name: "short-newline", text: "alpha\nbeta", max: 8_192 },
+		{ name: "short-open-bracket", text: "alpha [open", max: 8_192 },
+		{ name: "emoji-straddle-head-8191", text: "a".repeat(8_191) + "😀" + "b".repeat(500), max: 8_192 },
+		{ name: "emoji-straddle-head-8190", text: "a".repeat(8_190) + "😀" + "b".repeat(500), max: 8_192 },
+		{ name: "emoji-fit-head-8188", text: "a".repeat(8_188) + "😀" + "b".repeat(500), max: 8_192 },
+		{ name: "emoji-straddle-tail-16383", text: "a".repeat(500) + "😀" + "b".repeat(16_383), max: 16_384 },
+		{ name: "emoji-fit-tail-16380", text: "a".repeat(500) + "😀" + "b".repeat(16_380), max: 16_384 },
+		{ name: "lone-high-surrogate-boundary", text: "a".repeat(98) + "\uD800" + "b".repeat(98), max: 100 },
+		{ name: "lone-low-surrogate-boundary", text: "a".repeat(98) + "\uDC00" + "b".repeat(98), max: 100 },
+		{ name: "high-high-low-combo", text: "a".repeat(95) + "\uD800\uD800\uDC00" + "b".repeat(95), max: 100 },
+		{ name: "high-low-low-combo", text: "a".repeat(95) + "\uD800\uDC00\uDC00" + "b".repeat(95), max: 100 },
+		{ name: "low-high-combo", text: "a".repeat(95) + "\uDC00\uD800" + "b".repeat(95), max: 100 },
+		{ name: "placeholder-split-head", text: "a".repeat(300) + placeholder + "b".repeat(300), max: 308 },
+		{ name: "placeholder-split-tail", text: "a".repeat(300) + placeholder + "b".repeat(300), max: 308 },
+		{ name: "placeholder-long-over-40", text: "a".repeat(260) + "[" + "x".repeat(45) + "]" + "b".repeat(260), max: 304 },
+		{ name: "snap-nl-inside-200", text: "a".repeat(250) + "\n" + "b".repeat(150) + "c".repeat(300), max: 350 },
+		{ name: "snap-nl-exact-200", text: "a".repeat(200) + "\n" + "b".repeat(199) + "c".repeat(200), max: 400 },
+		{ name: "snap-nl-exact-201-miss", text: "a".repeat(199) + "\n" + "b".repeat(200) + "c".repeat(200), max: 400 },
+		{ name: "snap-nl-none", text: "a".repeat(600), max: 350 },
+		{ name: "snap-multibyte-hangul-emoji", text: "가".repeat(100) + "\n" + "😀".repeat(49) + "한".repeat(100), max: 499 },
+		{ name: "max-zero", text: "😀가a\nb", max: 0 },
+		{ name: "max-too-small-for-emoji", text: "😀abc😀", max: 3 },
+	];
+	for (const tc of edgeCases) {
+		const h = cutHead(tc.text, tc.max);
+		const rh = refCutHead(tc.text, tc.max);
+		assert.equal(h, rh, `cutHead mismatch on ${tc.name}`);
+		assert.ok(bLen(h) <= tc.max, `cutHead exceeded max bytes on ${tc.name}`);
+
+		const t = cutTail(tc.text, tc.max);
+		const rt = refCutTail(tc.text, tc.max);
+		assert.equal(t, rt, `cutTail mismatch on ${tc.name}`);
+		assert.ok(bLen(t) <= tc.max, `cutTail exceeded max bytes on ${tc.name}`);
+	}
+
+	// Verify placeholder is never left half-open at cut boundary and emoji never splits into U+FFFD
+	const phHead = cutHead("a".repeat(300) + placeholder + "b".repeat(300), 308);
+	assert.equal(phHead, "a".repeat(300));
+	const phTail = cutTail("a".repeat(300) + placeholder + "b".repeat(300), 308);
+	assert.equal(phTail, "b".repeat(300));
+	const emHead = cutHead("a".repeat(8_191) + "😀" + "b".repeat(500), 8_192);
+	assert.equal(emHead.includes("\uFFFD"), false);
+	assert.equal(emHead, "a".repeat(8_191));
+
+	// 3. 1 MiB repeated BEGIN & 1 MiB all-multibyte (Hangul)
+	const repeatedBegin = "-----BEGIN PRIVATE KEY-----\n".repeat(37_449);
+	assert.equal(bLen(repeatedBegin), 1_048_572);
+	assert.equal(cutHead(repeatedBegin, 8_192), refCutHead(repeatedBegin, 8_192));
+	assert.equal(cutTail(repeatedBegin, 16_384), refCutTail(repeatedBegin, 16_384));
+	assert.ok(bLen(cutHead(repeatedBegin, 8_192)) <= 8_192);
+	assert.ok(bLen(cutTail(repeatedBegin, 16_384)) <= 16_384);
+
+	const hangul1M = "가".repeat(349_525); // 1,048,575 B (<= 1 MiB)
+	assert.equal(bLen(hangul1M), 1_048_575);
+	const h1mHead = cutHead(hangul1M, 8_192);
+	const h1mTail = cutTail(hangul1M, 16_384);
+	assert.equal(h1mHead, refCutHead(hangul1M, 8_192));
+	assert.equal(h1mTail, refCutTail(hangul1M, 16_384));
+	assert.equal(h1mHead.includes("\uFFFD"), false);
+	assert.equal(h1mTail.includes("\uFFFD"), false);
+	assert.equal(bLen(h1mHead), 8_190);
+	assert.equal(bLen(h1mTail), 16_383);
+	const outHangul1M = sanitizeRelay(hangul1M, "implementer-report");
+	assert.equal(outHangul1M.body.includes("\uFFFD"), false);
+	assert.ok(outHangul1M.body.includes("omitted in middle"));
+	assert.equal(outHangul1M.body.startsWith(h1mHead), true);
+	assert.equal(outHangul1M.body.endsWith(h1mTail), true);
+
+	// 4. Seeded random fuzz equivalence (300 cases mixing ASCII, 2B, Hangul, emoji, lone surrogates, \n, [, ])
+	let seed = 0x5eed1234;
+	const nextU32 = () => {
+		seed = (seed + 0x6d2b79f5) >>> 0;
+		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return (t ^ (t >>> 14)) >>> 0;
+	};
+	const pool = ["a", "b", " ", "é", "가", "한", "😀", "🚀", "\n", "[", "]", "\uD800", "\uDC00", placeholder];
+	const maxes = [0, 1, 2, 3, 4, 15, 50, 199, 200, 201, 250, 512, 1024];
+	for (let i = 0; i < 300; i++) {
+		const count = nextU32() % 450;
+		let s = "";
+		for (let j = 0; j < count; j++) s += pool[nextU32() % pool.length];
+		const max = maxes[nextU32() % maxes.length];
+		const h = cutHead(s, max);
+		const rh = refCutHead(s, max);
+		assert.equal(h, rh, `fuzz cutHead mismatch at case ${i} (max=${max})`);
+		assert.ok(bLen(h) <= max, `fuzz cutHead exceeded max at case ${i} (max=${max})`);
+
+		const t = cutTail(s, max);
+		const rt = refCutTail(s, max);
+		assert.equal(t, rt, `fuzz cutTail mismatch at case ${i} (max=${max})`);
+		assert.ok(bLen(t) <= max, `fuzz cutTail exceeded max at case ${i} (max=${max})`);
 	}
 });
 
