@@ -396,36 +396,71 @@ export function normalizeRelayText(raw: string): string {
 
 function byteLen(s: string): number { return Buffer.byteLength(s, "utf8"); }
 
-function cutHead(text: string, max: number): string {
-	const chars = Array.from(text);
-	const sizes = chars.map((c) => byteLen(c));
+function cpBytesAt(text: string, i: number): number {
+	const c = text.charCodeAt(i);
+	if (c <= 0x7f) return 1;
+	if (c <= 0x7ff) return 2;
+	if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+		const next = text.charCodeAt(i + 1);
+		if (next >= 0xdc00 && next <= 0xdfff) return 4;
+	}
+	return 3;
+}
+
+function cpBytesBefore(text: string, i: number): number {
+	const c = text.charCodeAt(i - 1);
+	if (c <= 0x7f) return 1;
+	if (c <= 0x7ff) return 2;
+	if (c >= 0xdc00 && c <= 0xdfff && i >= 2) {
+		const prev = text.charCodeAt(i - 2);
+		if (prev >= 0xd800 && prev <= 0xdbff) return 4;
+	}
+	return 3;
+}
+
+export function cutHead(text: string, max: number): string {
 	let used = 0; let end = 0;
-	while (end < chars.length && used + sizes[end] <= max) used += sizes[end++];
+	while (end < text.length) {
+		const sz = cpBytesAt(text, end);
+		if (used + sz > max) break;
+		used += sz;
+		end += sz === 4 ? 2 : 1;
+	}
 	let cut = end;
 	let back = 0;
-	for (let at = end; at > 0 && back + sizes[at - 1] <= SNAP_BYTES;) {
-		const c = chars[at - 1]; back += sizes[at - 1]; at--;
-		if (c === "\n") { cut = at; break; }
+	for (let at = end; at > 0;) {
+		const sz = cpBytesBefore(text, at);
+		if (back + sz > SNAP_BYTES) break;
+		back += sz;
+		at -= sz === 4 ? 2 : 1;
+		if (text.charCodeAt(at) === 0x0a) { cut = at; break; }
 	}
 	// Never split a masking placeholder token.
-	const head = chars.slice(0, cut).join("");
+	const head = text.slice(0, cut);
 	const open = head.lastIndexOf("[");
 	if (open > head.lastIndexOf("]") && head.slice(open).length <= 40 && !head.slice(open).includes("\n")) return head.slice(0, open);
 	return head;
 }
 
-function cutTail(text: string, max: number): string {
-	const chars = Array.from(text);
-	const sizes = chars.map((c) => byteLen(c));
-	let used = 0; let start = chars.length;
-	while (start > 0 && used + sizes[start - 1] <= max) used += sizes[--start];
+export function cutTail(text: string, max: number): string {
+	let used = 0; let start = text.length;
+	while (start > 0) {
+		const sz = cpBytesBefore(text, start);
+		if (used + sz > max) break;
+		used += sz;
+		start -= sz === 4 ? 2 : 1;
+	}
 	let cut = start;
 	let fwd = 0;
-	for (let at = start; at < chars.length && fwd + sizes[at] <= SNAP_BYTES;) {
-		const c = chars[at]; fwd += sizes[at]; at++;
-		if (c === "\n") { cut = at; break; }
+	for (let at = start; at < text.length;) {
+		const sz = cpBytesAt(text, at);
+		if (fwd + sz > SNAP_BYTES) break;
+		const isNl = text.charCodeAt(at) === 0x0a;
+		fwd += sz;
+		at += sz === 4 ? 2 : 1;
+		if (isNl) { cut = at; break; }
 	}
-	const tail = chars.slice(cut).join("");
+	const tail = text.slice(cut);
 	const close = tail.indexOf("]");
 	const open = tail.indexOf("[");
 	if (close >= 0 && (open < 0 || close < open) && close <= 40 && !tail.slice(0, close).includes("\n")) return tail.slice(close + 1);
