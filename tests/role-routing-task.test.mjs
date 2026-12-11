@@ -230,11 +230,20 @@ test("coding task turns: a resumed backend stays on its model without taking the
 	fs.writeFileSync(tablePath, JSON.stringify(withOpenaiRefs(JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8")))));
 	const key = Symbol.for("xiegent.roleTurn.v1");
 	globalThis[key] = { backend: 0 };
+	const indexFile = path.join(process.env.HOME, ".xiegent", "task-sessions", "index.json");
+	const sid = "coding-turn-parent";
+	const resumeKey = `t1@${sid.slice(0, 8)}`;
+	// Like T13: the first child must have finished and be in the index, or resume is refused as still running (CI is slower).
+	const waitIndex = () => until(() => fs.existsSync(indexFile) && Boolean(JSON.parse(fs.readFileSync(indexFile, "utf8"))[resumeKey]), 10000, `index ${resumeKey}`);
 	const { spawned } = await run({
 		tablePath,
-		sessionId: "coding-turn-parent",
+		sessionId: sid,
 		registry: registryFor([...WITH_OPENAI, "google-ai-ultra"], { extraKnown: ["google-ai-ultra"] }),
-		jobs: [{ role: "backend", hard: true }, { role: "backend", resume: "t1" }, { role: "backend" }],
+		jobs: [
+			{ role: "backend", hard: true, waitSettleMs: 350 },
+			{ role: "backend", resume: "t1", beforeJob: waitIndex, waitSettleMs: 300 },
+			{ role: "backend" },
+		],
 	});
 	assert.deepEqual(spawned.map(s => s.model), [SOL, SOL, "google-ai-ultra/gemini-4-neon"]);
 	assert.equal(globalThis[key].backend, 2);
