@@ -675,7 +675,7 @@ test("#164 medium 2: no lead model and only the second Anthropic account logged 
 });
 
 test("#164 low 1: a reviewer resumed without impl_model keeps its recorded model and its route says 독립성 낮음", async () => {
-	const t = await instance();
+	const t = await instance({ tablePath: REVIEW_TABLE });
 	const first = await withGeminiUsage([0.1, 0.9], () => started(t, "reviewer", { impl_model: ASTRA }));
 	assert.deepEqual(first.calls, [OPUS]);
 	const again = await started(t, "reviewer", { resume: first.state.resumeKey });

@@ -1251,11 +1251,11 @@ for (const scenario of ["D4 single-company", "D4 outside table", "D6 no verifier
 	const dir = fs.mkdtempSync(path.join(tmpRoot, "solo-route-"));
 	const table = JSON.parse(fs.readFileSync(new URL('../config/role-model-table.json', import.meta.url)));
 	const tablePath = path.join(dir, 'table.json');
-	table.models['gpt-6.2-astra'].pi = { ref:'openai/gpt-6.2-astra',canEdit:true };
+	table.models['gpt-6.3-astra'].pi = { ref:'openai/gpt-6.3-astra',canEdit:true };
 	fs.writeFileSync(tablePath,JSON.stringify(table));
 	const a = scenario.includes("outside") ? "local/custom-a" : "anthropic/claude-opus-5-5";
 	const impl = scenario.startsWith("D6") ? "commandcode/deepseek/deepseek-v4.1-flash-fast" : scenario.includes("outside") ? "local/custom-i" : "anthropic/claude-fable-5-2";
-	fs.writeFileSync(path.join(dir,"xiegent-task.json"), JSON.stringify({ agents: {backend:{model:impl},reviewer:{model:a, fallback:scenario.startsWith("D6") ? ["openai/gpt-6.2-astra"] : []}}, parallelGuard:false, splitGuard:false }));
+	fs.writeFileSync(path.join(dir,"xiegent-task.json"), JSON.stringify({ agents: {backend:{model:impl},reviewer:{model:a, fallback:scenario.startsWith("D6") ? ["openai/gpt-6.3-astra"] : []}}, parallelGuard:false, splitGuard:false }));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const clock = createFakeClock(), runs = [];
 	const {spawnFn} = createFakeSpawn(({rec,message}) => {

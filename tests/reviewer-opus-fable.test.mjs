@@ -23,7 +23,7 @@ const TABLE = withOpenaiRefs(structuredClone(REAL));
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
 const FABLE = "anthropic/claude-fable-5-2";
-const ASTRA = "openai/gpt-6.2-astra";
+const ASTRA = "openai/gpt-6.3-astra";
 const SOL = "openai/gpt-6.2-sol";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const AGY_OPUS = "agy/claude-opus-5-5-high";
@@ -44,18 +44,18 @@ const models = (route) => (route.ok ? route.candidates.map((c) => c.model) : [])
 
 test("the shipped reviewer and verifier lists are Opus, Astra and Neon, for hard and other work alike", () => {
 	for (const role of ["reviewer", "verifier"]) {
-		assert.deepEqual(REAL.roles[role].hard, ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"], `${role}.hard`);
-		assert.deepEqual(REAL.roles[role].other, ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"], `${role}.other`);
+		assert.deepEqual(REAL.roles[role].hard, ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"], `${role}.hard`);
+		assert.deepEqual(REAL.roles[role].other, ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"], `${role}.other`);
 		assert.equal(REAL.roles[role].selection, "company-pair", `${role} is still picked by the pair rules`);
 		assert.deepEqual(REAL.roles[role].effort, {
 			rule: "range",
 			min: "high",
 			max: "xhigh",
-			byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.2-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+			byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
 		});
 	}
-	assert.deepEqual(REAL.roles.reviewer.rotation, { "claude-opus-5-5": 1, "gpt-6.2-astra": 1, "gemini-4-neon": 1 });
-	assert.deepEqual(Object.keys(REAL.roles.reviewer.rotation), ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"]);
+	assert.deepEqual(REAL.roles.reviewer.rotation, { "claude-opus-5-5": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 });
+	assert.deepEqual(Object.keys(REAL.roles.reviewer.rotation), ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"]);
 	assert.equal(REAL.roles.verifier.rotation, undefined);
 	assert.match(REAL._comment, /2026-12-11/);
 	assert.match(REAL._comment, /reviewer or verifier is Opus, Astra or Neon/);

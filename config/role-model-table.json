@@ -48,7 +48,7 @@
       "cli": "agy",
       "pi": { "ref": "agy/gemini-4-hydrogen", "canEdit": false }
     },
-    "gpt-6.2-astra": {
+    "gpt-6.3-astra": {
       "label": "Astra",
       "company": "openai",
       "cli": "codex"
@@ -97,18 +97,18 @@
     "reviewer": {
       "cli": "by-model",
       "selection": "company-pair",
-      "hard": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
-      "other": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
-      "rotation": { "claude-opus-5-5": 1, "gpt-6.2-astra": 1, "gemini-4-neon": 1 },
-      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.2-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "hard": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+      "other": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+      "rotation": { "claude-opus-5-5": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 },
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
       "rule": "Opus, Astra or Neon (owner decision 2026-12-11): the implementation's own model and company are skipped first, then the reviewer takes equal turns in the order Opus, Astra, Neon (`rotation`) among the usable candidates (watch Astra's Codex allowance: it runs out fastest); candidates, not an order"
     },
     "verifier": {
       "cli": "by-model",
       "selection": "company-pair",
-      "hard": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
-      "other": ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon"],
-      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.2-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "hard": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+      "other": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
       "rule": "Opus, Astra or Neon (owner decision 2026-12-11): neither the implementation model nor the reviewer model, on any path or account; with no model left there is no verifier (pickReviewModel); candidates, not an order"
     },
     "security-reviewer": {
@@ -170,7 +170,7 @@
       "role": "backend",
       "stage": "hard",
       "label": "CLI·터미널·운영 중 실패 방식(시간 제한, 경쟁, 재시작)",
-      "first": "gpt-6.2-astra",
+      "first": "gpt-6.3-astra",
       "avoid": "지름길, 막힘을 알리지 않음 → 지시서에 \"막히면 멈추고 보고\""
     },
     {
@@ -210,8 +210,8 @@
       "role": "debugger",
       "stage": "hard",
       "label": "가끔만 나는(들쭉날쭉한) 버그",
-      "first": "gpt-6.2-astra",
-      "avoid": "6.2는 미측정"
+      "first": "gpt-6.3-astra",
+      "avoid": "6.3은 미측정"
     },
     {
       "key": "symptom-only-bug",

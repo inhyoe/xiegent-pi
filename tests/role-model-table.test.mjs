@@ -25,7 +25,7 @@ const SONNET = "claude-sonnet-5-5";
 const FABLE = "claude-fable-5-2";
 const NEON = "gemini-4-neon";
 const HYDROGEN = "gemini-4-hydrogen";
-const ASTRA = "gpt-6.2-astra";
+const ASTRA = "gpt-6.3-astra";
 const SOL = "gpt-6.2-sol";
 const TERRA = "gpt-6.1-terra";
 const DEEPSEEK = "deepseek-v4.1-flash-fast";
@@ -325,10 +325,10 @@ test("R3.1 the table's models are exactly the known real ids (a typo fails here)
 	// The taskTypes rows stay as spec 1-3 wrote them (advisory rows not used by routing): exactly these five now name a model
 	// the 2026-12-11 coding orders leave out (Astra, Opus, Hydrogen); nothing else is wrong.
 	assert.deepEqual(validateTable(table), [
-		"task type cli-ops-failure-modes: first gpt-6.2-astra is not in backend hard",
+		"task type cli-ops-failure-modes: first gpt-6.3-astra is not in backend hard",
 		"task type guard-security-long-session: first claude-opus-5-5 is not in backend hard",
 		"task type strict-short-format: first gemini-4-hydrogen is not in backend other",
-		"task type intermittent-bug: first gpt-6.2-astra is not in debugger hard",
+		"task type intermittent-bug: first gpt-6.3-astra is not in debugger hard",
 		"task type failure-network-concurrency-cause: first claude-opus-5-5 is not in debugger hard",
 	]);
 });
@@ -416,7 +416,7 @@ test("B3 a table whose stage is empty, missing or not a list fails validation an
 });
 
 test("B4 a typo in a model id fails validation, in a stage order and in the models map", () => {
-	const typos = ["claude-opus-5-4", "gemini-4-neon-xhigh", "gpt-6.2-Sol", "gpt-6.1-sol", "deepseek-v4.1-flash", "claude-fable-5-2 "];
+	const typos = ["claude-opus-5-4", "gemini-4-neon-xhigh", "gpt-6.2-Sol", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.3-Astra", "deepseek-v4.1-flash", "claude-fable-5-2 "];
 	for (const typo of typos) {
 		const inOrder = readTable();
 		inOrder.roles.backend.hard[0] = typo;
@@ -499,5 +499,5 @@ test("R4.2 the new explanation document names the table file, the spec section a
 	assert.match(text, /사양서 1절/);
 	assert.match(text, /\/login openai/);
 	assert.match(text, /gpt-6\.2-sol/);
-	assert.match(text, /gpt-6\.2-astra/);
+	assert.match(text, /gpt-6\.3-astra/);
 });

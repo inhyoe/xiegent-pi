@@ -18,6 +18,7 @@ README의 '역할별 모델' 절에서 옮긴 설명입니다(2026-11-17). 쓰�
 | Terra 6.1 | 49.49% | $2.16 | 16.82M |
 | DeepSeek V4.1 Flash 1017 | 31.82% | $0.54 | 39.65M |
 
+- **6.3 전환 메모 (2026-12-11):** 역할 표의 Astra는 새로 출시된 `gpt-6.3-astra`(pi 1.10.0 번들 `openai`·`openai-codex` 등록)로 전환했습니다. 위 표는 2026-12-08 기준 Astra 6.2 실측 기록이며, `gpt-6.2-sol`은 6.3 미출시로 그대로 유지합니다.
 - **측정 thinking:** 각 모델의 최고 설정입니다. Vals 모델 페이지 기준으로 Opus·Sonnet은 `Compute Effort: max`, Astra·Sol·Terra·DeepSeek은 `Reasoning Effort: max`, Neon은 `xhigh`입니다(2026-12-11 확인). 다만 페이지에 "Some benchmarks may use different provider and parameters"라고 적혀 있고, Terminal-Bench 4.0 한 벤치마크만의 설정은 확인하지 못했습니다.
 - **xiegent 자식은 이보다 낮게 돕니다.** Opus·Astra는 xhigh 이하이고(2026-12-11부터 Sol·Sonnet·Terra·DeepSeek은 역할에 따라 max), Gemini는 high로 깎이며, Jev는 대부분 low·medium·high를 고릅니다(route-log 12-06~12-10: ordinary→medium 107, mechanical→low 77, hard→max 66, ordinary→high 43). 그래서 실제 점수는 표보다 낮고 비용은 적을 것이며, 낮은 thinking에서도 순위가 같은지는 확인하지 않았습니다(추정).
 
