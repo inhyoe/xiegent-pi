@@ -296,6 +296,60 @@ test("R3-noMax: Opus and Astra never resolve to max, from byModel or from the ro
 	assert.deepEqual(anthropic, [ASTRA, NEON, ASTRA, NEON]);
 });
 
+test("R3-noMax-63: gpt-6.3-astra is capped at xhigh from both role effort and byModel, and precedes gpt-6.2-astra as an independent reviewer", () => {
+	const ASTRA_63 = "openai/gpt-6.3-astra";
+	const base = makeTable();
+	base.models["gpt-6.3-astra"] = { company: "openai", pi: { ref: ASTRA_63, canEdit: true } };
+	const table = {
+		...base,
+		roles: {
+			...base.roles,
+			reviewer: {
+				selection: "company-pair",
+				hard: ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+				other: ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+				rotation: { "claude-opus-5-5": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 },
+				effort: { rule: "range", min: "high", max: "max", byModel: { "claude-opus-5-5": { value: "max" } } },
+			},
+			verifier: {
+				selection: "company-pair",
+				hard: ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+				other: ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"],
+				effort: { rule: "range", min: "high", max: "max", byModel: { "gpt-6.3-astra": { value: "max" } } },
+			},
+		},
+	};
+	setTurn(0);
+	const picks = [0, 1, 2].map(() => pickReviewModel({ table, role: "reviewer", implModel: undefined, check: ALL_OK }));
+	assert.deepEqual(picks.map((r) => r.model), [OPUS, ASTRA_63, NEON]);
+	assert.equal(picks[1].thinking, "xhigh", "gpt-6.3-astra under role range high..max stops at xhigh");
+	assert.deepEqual(picks[1].thinkingRange, { min: "high", max: "xhigh" });
+	assert.equal(picks[2].thinking, "max", "Neon keeps max (control)");
+
+	// Fixed max in byModel also caps to xhigh for gpt-6.3-astra
+	const verFixed = pickReviewModel({ table, role: "verifier", implModel: SONNET, reviewerModel: NEON, check: ALL_OK });
+	assert.equal(verFixed.model, ASTRA_63);
+	assert.equal(verFixed.thinking, "xhigh");
+	assert.equal(verFixed.thinkingRange, undefined);
+
+	// Range max..max in byModel also caps to xhigh..xhigh
+	const rangeTable = structuredClone(table);
+	rangeTable.roles.verifier.effort = { rule: "range", min: "high", max: "max", byModel: { "gpt-6.3-astra": { min: "max", max: "max" } } };
+	const verRange = pickReviewModel({ table: rangeTable, role: "verifier", implModel: SONNET, reviewerModel: NEON, check: ALL_OK });
+	assert.equal(verRange.model, ASTRA_63);
+	assert.equal(verRange.thinking, "xhigh");
+	assert.deepEqual(verRange.thinkingRange, { min: "xhigh", max: "xhigh" });
+
+	// Without rotation, REVIEWER_INDEPENDENT prefers gpt-6.3-astra ahead of gpt-6.2-astra when both exist in the table
+	const noRotTable = structuredClone(table);
+	delete noRotTable.roles.reviewer.rotation;
+	noRotTable.roles.reviewer.hard = ["claude-opus-5-5", "gpt-6.2-astra", "gpt-6.3-astra", "gemini-4-neon"];
+	noRotTable.roles.reviewer.other = ["claude-opus-5-5", "gpt-6.2-astra", "gpt-6.3-astra", "gemini-4-neon"];
+	const noRot = pickReviewModel({ table: noRotTable, role: "reviewer", implModel: SONNET, check: ALL_OK });
+	assert.equal(noRot.ok, true);
+	assert.equal(noRot.model, ASTRA_63);
+});
+
 test("R3-unit: range effort attaches thinkingRange + max default on reviewer and non-reviewer roles; invalid range is ignored", () => {
 	const table = makeTable({
 		backend: { effort: { rule: "range", min: "medium", max: "xhigh" } },

@@ -202,7 +202,7 @@ const throwing = (code) => () => {
 const pi = (ref) => ({ pi: { ref, canEdit: true } });
 
 test("loadMergedRoleModelTable: a user table with only models.*.pi keeps every shipped role, and the reviewer effort stays range high..xhigh", () => {
-	const user = { models: { "gpt-6.2-astra": pi("openai/gpt-6.2-astra"), "gpt-6.2-sol": pi("openai/gpt-6.2-sol"), "gpt-6.1-terra": pi("openai/gpt-6.1-terra") } };
+	const user = { models: { "gpt-6.3-astra": pi("openai/gpt-6.3-astra"), "gpt-6.2-sol": pi("openai/gpt-6.2-sol"), "gpt-6.1-terra": pi("openai/gpt-6.1-terra") } };
 	const t = loadMergedRoleModelTable(text(SHIPPED_TABLE), text(user));
 	assert.equal(t.ok, true);
 	assert.deepEqual(t.table.roles, SHIPPED_TABLE.roles);
@@ -210,10 +210,10 @@ test("loadMergedRoleModelTable: a user table with only models.*.pi keeps every s
 		rule: "range",
 		min: "high",
 		max: "xhigh",
-		byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.2-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+		byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
 	});
-	assert.equal(t.table.models["gpt-6.2-astra"].pi.ref, "openai/gpt-6.2-astra");
-	assert.equal(t.table.models["gpt-6.2-astra"].company, "openai", "the shipped fields of the model stay");
+	assert.equal(t.table.models["gpt-6.3-astra"].pi.ref, "openai/gpt-6.3-astra");
+	assert.equal(t.table.models["gpt-6.3-astra"].company, "openai", "the shipped fields of the model stay");
 	assert.deepEqual(t.table.models["claude-opus-5-5"], SHIPPED_TABLE.models["claude-opus-5-5"]);
 	// the routing function reads the merged reviewer effort
 	const route = pickReviewModel({ table: t.table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-5", advanceTurn: false, check: () => undefined });
@@ -260,12 +260,12 @@ test("loadMergedRoleModelTable: with a shipped table that is missing or broken a
 });
 
 test("loadMergedRoleModelTable: a __proto__ key in the user table pollutes nothing", () => {
-	const user = '{"models": {"__proto__": {"polluted": 1}, "gpt-6.2-astra": {"pi": {"ref": "openai/gpt-6.2-astra", "canEdit": true}}}}';
+	const user = '{"models": {"__proto__": {"polluted": 1}, "gpt-6.3-astra": {"pi": {"ref": "openai/gpt-6.3-astra", "canEdit": true}}}}';
 	const t = loadMergedRoleModelTable(text(SHIPPED_TABLE), () => user);
 	assert.equal(t.ok, true);
 	assert.equal({}.polluted, undefined);
 	assert.equal(t.table.models.polluted, undefined);
-	assert.equal(t.table.models["gpt-6.2-astra"].pi.ref, "openai/gpt-6.2-astra");
+	assert.equal(t.table.models["gpt-6.3-astra"].pi.ref, "openai/gpt-6.3-astra");
 });
 
 // ---------------------------------------------------------------- the login notice

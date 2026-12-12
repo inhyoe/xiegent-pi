@@ -94,7 +94,7 @@ const SHIPPED_TABLE = fs.readFileSync(new URL("config/role-model-table.json", RE
 /** What the owner's overlay keeps of the table: the OpenAI pi names. Merged over the shipped table (unit A). */
 const OWNER_TABLE = JSON.stringify({
 	models: {
-		"gpt-6.2-astra": { pi: { ref: "openai/gpt-6.2-astra", canEdit: true } },
+		"gpt-6.3-astra": { pi: { ref: "openai/gpt-6.3-astra", canEdit: true } },
 		"gpt-6.2-sol": { pi: { ref: "openai/gpt-6.2-sol", canEdit: true } },
 		"gpt-6.1-terra": { pi: { ref: "openai/gpt-6.1-terra", canEdit: true } },
 	},
@@ -102,7 +102,7 @@ const OWNER_TABLE = JSON.stringify({
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
-const ASTRA = "openai/gpt-6.2-astra";
+const ASTRA = "openai/gpt-6.3-astra";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";
 

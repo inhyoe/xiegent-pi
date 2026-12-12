@@ -287,7 +287,7 @@ function roleTurn(role: string, advance: boolean): number {
 const THINKING_ORDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Models that never run at max thinking (owner decision 2026-12-11): a max from the table becomes xhigh. */
-const NO_MAX_MODELS: ReadonlySet<string> = new Set(["claude-opus-5-5", "gpt-6.2-astra"]);
+const NO_MAX_MODELS: ReadonlySet<string> = new Set(["claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra"]);
 
 function rangeOf(min: unknown, max: unknown): ThinkingRange | undefined {
 	if (typeof min !== "string" || typeof max !== "string") return undefined;
@@ -595,17 +595,17 @@ const VERIFIER_OTHER_FIRST = "gpt-6.2-sol";
 // Owner decision 2026-12-09: the shipped table lists Opus and Fable only, so for an OpenAI or Google implementation Fable follows Opus
 // (an id the role's list does not hold is skipped below); a table that still lists the others (an owner's own) keeps its order.
 const REVIEWER_INDEPENDENT: Record<string, readonly string[]> = {
-	anthropic: ["gpt-6.2-astra", "gemini-4-neon"],
+	anthropic: ["gpt-6.3-astra", "gpt-6.2-astra", "gemini-4-neon"],
 	openai: ["gemini-4-neon", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
-	google: ["gpt-6.2-astra", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
+	google: ["gpt-6.3-astra", "gpt-6.2-astra", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
 };
-const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
+const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
 /** Step 2, another upper model of the implementation's company (독립성 낮음). */
-const REVIEWER_SAME_COMPANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-astra", "gemini-4-neon"];
+const REVIEWER_SAME_COMPANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.3-astra", "gpt-6.2-astra", "gemini-4-neon"];
 /** Step 3, the last resort (독립성 낮음). */
 const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
 /** A reviewer whose implementation model is unknown (구현 모델 모름). */
-const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.2-astra", "claude-fable-5-2"];
+const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2"];
 
 /**
  * Requirement 4 reviewer: steps 1-3 in that order, each step in its own order; a model of the table's reviewer list only.
