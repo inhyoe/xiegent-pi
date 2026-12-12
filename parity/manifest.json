@@ -760,6 +760,13 @@
       "reason": "D21 adapted skill: pi has the click/confirm-dialog flow, agy calls its colab_gpu_* MCP tools (F13); the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
     },
     {
+      "id": "skill-promote",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/promote",
+      "reason": "The opt-in product promotion skill was added to pi after the agy archive."
+    },
+    {
       "id": "skill-memory",
       "kind": "platform-only",
       "platform": "agy",
