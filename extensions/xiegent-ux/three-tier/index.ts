@@ -4,7 +4,8 @@
  * config/three-tier.md tells the pi lead when to stay on T1 (its own `task` children) and when to start
  * an Orca worker: T2 `claude` following `~/.claude/agents/<role>.md`, or T3 `antigravity`. On every
  * before_agent_start the lead gets that text in the `<three_tier>` system-prompt section, followed by one
- * line naming which T2 role files exist, so a role whose file is missing falls back to T1.
+ * line naming which T2 role files exist, so a role whose file is missing falls back to T1. The Xiegent-Agy
+ * plugin writes those files; Xiegent-Pi only reads them and never ships or writes them.
  *
  * Lead in Orca pane only (mode B):
  * - task children never load it (extensions/child-entry.ts does not list it), and the factory returns
@@ -78,7 +79,7 @@ export function presentRoleFiles(agentsDir: string): string[] {
 /** The last line of the section: which roles may run as T2, and that every other role stays on T1. */
 export function roleFileLine(present: readonly string[]): string {
 	if (present.length === 0) {
-		return "T2 role files: none found in ~/.claude/agents/, so run every role as T1 `task` and start no T2 `claude` worker.";
+		return "T2 role files: none found in ~/.claude/agents/ (the Xiegent-Agy plugin writes them; Xiegent-Pi does not), so run every role as T1 `task` and start no T2 `claude` worker.";
 	}
 	return `T2 role files present in ~/.claude/agents/: ${present.join(", ")}. Any other role runs as T1 \`task\`.`;
 }

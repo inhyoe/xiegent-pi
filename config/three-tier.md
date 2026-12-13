@@ -10,7 +10,7 @@ Delegation goes one way only: this pi lead may start Orca workers; a worker neve
 | T3 | Orca `antigravity` worker (agy with the Xiegent-Agy plugin, Gemini) | PDF, image or video input; broad sweeps across many files |
 
 - Stay on T1 unless a T2 or T3 reason above applies; say the reason in one line before you start a worker.
-- Role files: a T2 worker is told to follow `~/.claude/agents/<role>.md`. Use T2 only for a role listed as present in the line at the end of this section; a role whose file is missing runs as T1 `task` instead.
+- Role files: a T2 worker is told to follow `~/.claude/agents/<role>.md`. Use T2 only for a role listed as present in the line at the end of this section; a role whose file is missing runs as T1 `task` instead. The Xiegent-Agy plugin writes these files; Xiegent-Pi only reads them and never ships or writes them, so a Xiegent-Pi-only install has none and every role runs as T1.
 - Cross-family review: the T1 auto review loop (only when `XIEGENT_AUTO_REVIEW=on`) tries a different model first; by default run one end review with a reviewer task and pass `impl_model` for a different family. For guard, security, concurrency, process-control or prompt-boundary changes, run T1 `security-reviewer` too, and add one T1 `cross-review` task (native `google-ai-ultra/gemini-4-neon`) when Claude wrote the change.
 - Design gate: the pi design gate does not reach Orca workers. In a repo with `.pi/design-gate.json`, get the user's design approval in this chat before you send frontend or designer work to a T2 or T3 worker.
 

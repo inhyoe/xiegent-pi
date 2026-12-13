@@ -90,7 +90,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
 | 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
 | 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
-| Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`) | `XIEGENT_THREE_TIER=off` |
+| Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`). T2 `claude` 워커가 따르는 역할 파일(`~/.claude/agents/<역할>.md`)은 Xiegent-Agy 플러그인이 만들고 Xiegent-Pi는 읽기만 합니다. Xiegent-Pi만 설치했으면 이 파일이 없어 모든 역할이 T1(`task`)으로 돕니다 | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
 | 세션 대화·자료 자동 위키(ai-docs) 반영 | `XIEGENT_WIKI=off` |
 
