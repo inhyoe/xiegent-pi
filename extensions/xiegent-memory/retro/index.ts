@@ -1,7 +1,7 @@
 /**
  * Xiegent retro: a user 지적 forces a retro before any fix.
  *
- * - Lead only (`PI_TASK_DEPTH` 0); `XIEGENT_RETRO=off` disables it.
+ * - Lead only (`PI_TASK_DEPTH` 0); `XIEGENT_RETRO=off` or `xiegent-retro.json` `enabled: false` disables it (non-empty `XIEGENT_RETRO` wins).
  * - `before_agent_start` judges each user prompt (Jev, 3 s cap, keyword
  *   fallback) and injects an invisible retro instruction on a 지적 (R1, R2).
  *   With a classifier the judgment runs in the background so the first model call does not wait for it
@@ -29,11 +29,13 @@ import { redactText } from "../../shared/redact.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import {
+	RETRO_ENV,
 	RETRO_LOG,
 	checkRelease,
 	formatLogEntry,
 	hashPrompt,
 	isEligiblePrompt,
+	isRetroEnabled,
 	isSkipReply,
 	jevVerdict,
 	loadRetroConfig,
@@ -120,9 +122,10 @@ function withNote(event: { content?: unknown; structuredContent?: unknown }, tex
 
 export default function xiegentRetro(pi: ExtensionAPI): void {
 	if (taskDepth() !== 0) return;
-	if (isOff("XIEGENT_RETRO")) return;
+	if (isOff(RETRO_ENV)) return;
 
 	const config = loadRetroConfig();
+	if (!isRetroEnabled(config)) return;
 	let pending = false;
 	let pendingMsgId: string | undefined;
 	let linkableMsgId: string | undefined;

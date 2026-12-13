@@ -1,7 +1,7 @@
 // Reading a long bash command must take time that grows with its length, not with its square
 // (xiegent-agy issue #39: 10,000 characters took 3.6 s, 40,000 took about 53 s).
-// The body below the import block is the same in xiegent-agy tests/agy-guard-long-command-time.test.mjs;
-// only the import paths differ (the entry-point test at the end is per repository).
+// The cases below come from xiegent-agy tests/agy-guard-long-command-time.test.mjs;
+// the timing diagnostics and the entry-point test are specific to pi.
 import { findGitDirBashTarget, findLiveBashTarget } from "../extensions/xiegent-guard/guardrails/gate.ts";
 import { isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
 import { bashWriteViolation } from "../extensions/xiegent-guard/reads/bash-guard.ts";
@@ -46,11 +46,29 @@ const JUDGES = {
 	findLiveBashTarget: (c) => findLiveBashTarget(c, CWD, LIVE),
 	findGitDirBashTarget: (c) => findGitDirBashTarget(c, CWD),
 };
-/** One run of `fn` on `command`, in ms. */
-function once(fn, command) {
-	const t0 = performance.now();
-	fn(command);
-	return performance.now() - t0;
+// Emit observations even if a timing assertion fails, without printing between the paired runs.
+function timingSamples(t) {
+	const samples = [];
+	t.after(() => {
+		for (const sample of samples) t.diagnostic(`guard-timing ${JSON.stringify(sample)}`);
+	});
+	return {
+		measure(judge, shape, fn, command, now = () => performance.now()) {
+			const cpuStart = process.cpuUsage();
+			const t0 = now();
+			const result = fn(command);
+			const ms = now() - t0;
+			// CPU time is for this test process; it does not include child processes.
+			const { user, system } = process.cpuUsage(cpuStart);
+			samples.push({ judge, shape, chars: command.length, wallMs: ms, cpuMs: (user + system) / 1000 });
+			return { result, ms };
+		},
+		assertComplete(expected) {
+			assert.equal(samples.length, expected, "every timed invocation must have an observation");
+			assert.ok(samples.every(({ chars, wallMs, cpuMs }) => Number.isInteger(chars) && Number.isFinite(wallMs) && Number.isFinite(cpuMs)),
+				"every observation must include a numeric input size, wall time and CPU time");
+		},
+	};
 }
 
 /**
@@ -59,12 +77,12 @@ function once(fn, command) {
  * see the same load: a load that changes between "all the small runs" and "all the large runs" cannot make a linear step look quadratic
  * (agy issue #88). The ratio limit and the floors are unchanged.
  */
-function timedPair(fn, small, large) {
+function timedPair(measure, small, large) {
 	let tSmall = Infinity;
 	let tLarge = Infinity;
 	for (let i = 0; i < 2; i++) {
-		tSmall = Math.min(tSmall, once(fn, small));
-		tLarge = Math.min(tLarge, once(fn, large));
+		tSmall = Math.min(tSmall, measure(small).ms);
+		tLarge = Math.min(tLarge, measure(large).ms);
 	}
 	return { tSmall, tLarge };
 }
@@ -87,7 +105,8 @@ function assertLinear(label, tSmall, tLarge, floor = RATIO_FLOOR_MS) {
 	assert.ok(ratio < RATIO_LIMIT, `${label}: ${Math.round(tSmall)} ms at the small size, ${Math.round(tLarge)} ms at ${GROWTH_FACTOR}x the length (ratio ${ratio.toFixed(1)}, limit ${RATIO_LIMIT})`);
 }
 
-test("long command: time grows with the length, not with its square (4x the length stays far below 16x the time)", () => {
+test("long command: time grows with the length, not with its square (4x the length stays far below 16x the time)", (t) => {
+	const timing = timingSamples(t);
 	// The judgements every hook runs first; the others share the same parser. The shapes are the six plain ones and the
 	// five that were quadratic in a step of their own (re-interpreted strings, joined lines, sibling substitutions, for loops).
 	const growth = { bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget };
@@ -96,26 +115,27 @@ test("long command: time grows with the length, not with its square (4x the leng
 		const small = make(20000);
 		const large = make(20000 * GROWTH_FACTOR);
 		for (const [name, judge] of Object.entries(growth)) {
-			const { tSmall, tLarge } = timedPair(judge, small, large);
+			const { tSmall, tLarge } = timedPair((command) => timing.measure(name, shape, judge, command), small, large);
 			assert.ok(tLarge < PURE_CEILING_MS, `${name} on ${shape} (${large.length} chars) took ${Math.round(tLarge)} ms`);
 			assertLinear(`${name} on ${shape} (${small.length} and ${large.length} chars)`, tSmall, tLarge);
 		}
 	}
+	timing.assertComplete(Object.keys(growthShapes).length * Object.keys(growth).length * 4);
 });
 
-test("long command: 40,000 and 100,000 characters are judged by every judgement without a hang (generous ceiling)", () => {
+test("long command: 40,000 and 100,000 characters are judged by every judgement without a hang (generous ceiling)", (t) => {
+	const timing = timingSamples(t);
 	for (const [shape, make] of Object.entries(SHAPES)) {
 		for (const size of [40000, 100000]) {
 			const command = make(size);
 			assert.ok(command.length >= size, `${shape}: command is ${command.length} long`);
 			for (const [name, judge] of Object.entries({ bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget })) {
-				const t0 = performance.now();
-				judge(command);
-				const ms = performance.now() - t0;
+				const { ms } = timing.measure(name, shape, judge, command);
 				assert.ok(ms < PURE_CEILING_MS, `${name} on ${shape} (${command.length} chars) took ${Math.round(ms)} ms`);
 			}
 		}
 	}
+	timing.assertComplete(Object.keys(SHAPES).length * 2 * 2);
 });
 
 test("long command: the verdicts are the ones a short command gets (nothing is skipped above a length)", () => {
@@ -208,7 +228,7 @@ test("pi guardrails extension: 4x the command length takes far less than 16x the
 	fs.writeFileSync(path.join(live, "package.json"), JSON.stringify({ name: "xiegent", version: "0.0.0" }));
 	fs.writeFileSync(path.join(live, "README.md"), "live" + String.fromCharCode(10));
 	for (const args of [["init", "-b", "main", "-q"], ["add", "-A"], ["commit", "-qm", "initial"]]) {
-		const git = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: live, encoding: "utf8" });
+		const git = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: live, encoding: "utf8", windowsHide: true });
 		assert.equal(git.status, 0, `git ${args.join(" ")}: ${git.stderr}`);
 	}
 	const handlers = {};
@@ -220,28 +240,29 @@ test("pi guardrails extension: 4x the command length takes far less than 16x the
 		registerCommand: () => {},
 	};
 	indexModule.guardrailsExtension({ liveRoot: live })(pi);
-	const callOnce = (command) => {
-		const start = Date.now();
-		const result = handlers.tool_call[0]({ toolName: "bash", input: { command }, toolCallId: "c1" }, { cwd: out });
-		return { block: result?.block === true, ms: Date.now() - start };
+	const timing = timingSamples(t);
+	const handle = (command) => handlers.tool_call[0]({ toolName: "bash", input: { command }, toolCallId: "c1" }, { cwd: out })?.block === true;
+	const callOnce = (shape, command) => {
+		const { result: block, ms } = timing.measure("tool_call", shape, handle, command, Date.now);
+		return { block, ms };
 	};
 	// The faster of two runs, so a pause of the machine does not decide.
 	const call = (command) => {
 		let best;
 		for (let i = 0; i < 2; i++) {
-			const run = callOnce(command);
+			const run = callOnce("denyLive", command);
 			if (best === undefined || run.ms < best.ms) best = run;
 		}
 		return best;
 	};
 	// The small and the large command interleaved (small, large, small, large), the faster run of each kept: one load window for both.
-	const callPair = (smallCommand, largeCommand) => {
+	const callPair = (shape, smallCommand, largeCommand) => {
 		let small;
 		let large;
 		for (let i = 0; i < 2; i++) {
-			const s = callOnce(smallCommand);
+			const s = callOnce(shape, smallCommand);
 			if (small === undefined || s.ms < small.ms) small = s;
-			const l = callOnce(largeCommand);
+			const l = callOnce(shape, largeCommand);
 			if (large === undefined || l.ms < large.ms) large = l;
 		}
 		return { small, large };
@@ -252,7 +273,7 @@ test("pi guardrails extension: 4x the command length takes far less than 16x the
 		["heredoc", (n) => `cat > ${target}/x <<'EOF'\n${rep("line of text\n", n)}EOF`],
 		["pipes", (n) => SHAPES.pipes(n)],
 	]) {
-		const { small, large } = callPair(make(10000), make(40000));
+		const { small, large } = callPair(shape, make(10000), make(40000));
 		assert.equal(small.block, false, `${shape}: a harmless command must be allowed`);
 		assert.equal(large.block, false, `${shape}: a harmless command must be allowed`);
 		assert.ok(large.ms < HANDLER_CEILING_MS, `${shape}: the extension took ${large.ms} ms`);
@@ -263,4 +284,5 @@ test("pi guardrails extension: 4x the command length takes far less than 16x the
 	const long = call(`${rep("echo a && ", 40000)}Remove-Item ${liveFile}/README.md`);
 	assert.equal(long.block, true);
 	assert.ok(long.ms < HANDLER_CEILING_MS, `the long denial took ${long.ms} ms`);
+	timing.assertComplete(3 * 4 + 2 * 2);
 });

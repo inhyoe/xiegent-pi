@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // A Windows checkout may hold CRLF.
@@ -81,6 +82,46 @@ test("the checks stay checks: the blocking steps block, lint and deadcode stay a
 		assert.doesNotMatch(step, /^\s+if:/m, `${re} must always run`);
 	}
 	for (const re of [/run: npm run lint$/m, /run: npm run deadcode$/m]) assert.match(stepMatching(re), /continue-on-error: true/);
+});
+
+test("the long-command comparison runs after its original shard, even when that shard fails, and must pass", () => {
+	const parallel = stepMatching(/^      - run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m);
+	const comparison = stepMatching(/^      - name: Compare long-command timing in isolation$/m);
+	const shard = workflow.split(/^  test-shard:$/m)[1].split(/^  [\w-]+:$/m)[0]
+		.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
+	assert.ok(shard.includes(`${parallel}\n${comparison}\n`), "the comparison must follow the mandatory parallel command in the same job");
+	const selector = comparison.match(/^          comparison_shard=\$\(node -p '([^'\n]+)'\)$/m)?.[1];
+	assert.ok(selector, "the target shard must be selected at run time");
+	assert.deepEqual(comparison.split("\n"), [
+		"      - name: Compare long-command timing in isolation",
+		"        if: always()",
+		"        shell: bash",
+		"        env:",
+		"          TEST_SHARD: ${{ matrix.shard }}",
+		"        run: |",
+		`          comparison_shard=$(node -p '${selector}')`,
+		'          if [ "$TEST_SHARD" = "$comparison_shard" ]; then',
+		"            node --test --import ./tests/hermetic-env.mjs tests/guard-long-command-time.test.mjs",
+		"          fi",
+	]);
+
+	// Node 24 sorts the Node glob expansion, then assigns test files round-robin.
+	const select = (files) => runInNewContext(selector, {
+		require: (id) => {
+			assert.equal(id, "node:fs");
+			return { globSync: (pattern, { cwd }) => {
+				assert.equal(pattern, "*.test.mjs");
+				assert.equal(cwd, "tests");
+				return [...files];
+			} };
+		},
+	});
+	const target = "guard-long-command-time.test.mjs";
+	assert.equal(select(["z.test.mjs", target]), 1);
+	assert.equal(select(["z.test.mjs", target, "a.test.mjs"]), 2);
+	assert.equal(select(["z.test.mjs", "b.test.mjs", target, "a.test.mjs"]), 3);
+	assert.equal(select(["z.test.mjs", "b.test.mjs", target, "a.test.mjs", "c.test.mjs"]), 1);
+	assert.throws(() => select(["a.test.mjs"]), /Missing long-command timing test/);
 });
 
 test("spec R6: the public check runs right after the parity check", () => {
