@@ -88,6 +88,29 @@ function tableOf(parsed: unknown): TableLoad {
  * version, give the shipped table exactly as before. With a shipped table that is not usable, a complete owner table is used on
  * its own, else the shipped table's own warning comes back.
  */
+/**
+ * `user` merged over `shipped` like every owner overlay (`mergeOverlay`), except that `roles.<role>.rotationOrder` of the owner's table is an
+ * ordered array of [model id, weight] pairs that is the role's whole rotation: an empty array means no rotation (sequential), and a
+ * malformed array also means none, so a removed member or a reordering never returns through the object merge of `rotation`.
+ * Without the key the merge is the old one.
+ */
+export function mergeRoleTableOverlay(shipped: unknown, user: unknown): unknown {
+	const { value } = mergeOverlay(shipped, user);
+	const roles = isRecord(value) ? value.roles : undefined;
+	const mine = isRecord(user) && isRecord(user.roles) ? user.roles : undefined;
+	if (!isRecord(roles) || !mine) return value;
+	for (const [role, entry] of Object.entries(mine)) {
+		const target = roles[role];
+		if (!isRecord(entry) || !own(entry, "rotationOrder") || !isRecord(target)) continue;
+		const pairs = entry.rotationOrder;
+		delete target.rotationOrder;
+		const valid = Array.isArray(pairs) && pairs.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && Number.isInteger(p[1]) && p[1] > 0) && new Set(pairs.map((p) => p[0])).size === pairs.length;
+		if (valid && pairs.length > 0) target.rotation = Object.fromEntries(pairs);
+		else delete target.rotation;
+	}
+	return value;
+}
+
 export function loadMergedRoleModelTable(readShipped: () => string, readUser?: () => string): TableLoad {
 	const shipped = loadRoleModelTable(readShipped);
 	if (!readUser) return shipped;
@@ -97,7 +120,7 @@ export function loadMergedRoleModelTable(readShipped: () => string, readUser?: (
 	} catch {
 		return shipped;
 	}
-	const merged = tableOf(shipped.ok ? mergeOverlay(shipped.table, user).value : user);
+	const merged = tableOf(shipped.ok ? mergeRoleTableOverlay(shipped.table, user) : user);
 	return merged.ok ? merged : shipped;
 }
 

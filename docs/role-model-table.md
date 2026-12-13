@@ -170,6 +170,24 @@ pi가 ChatGPT(Codex) 구독 계정으로 `gpt-6.2-sol`·`gpt-6.2-astra`를 부�
 - 묶인 카탈로그에 `gpt-6.2-*`가 없으므로 새 설치는 카탈로그를 먼저 갱신해야 합니다(`pi update --models`).
 - 쓰려면 사용자가 pi에서 `/login openai` → "Sign in with ChatGPT"로 로그인합니다. 옛 Codex 로그인(legacy)은 묶인 카탈로그에 `gpt-6.1-sol`, `gpt-6-astra`까지만 있습니다. 이 PR은 live `~/.pi` 설정을 쓰지 않았습니다.
 
+## `/mapping` — 역할별 모델 확인·수정 / Show and change the model of each role
+
+한국어: pi 터미널에서 `/mapping`(또는 `/mapping backend`)을 입력하면 12개 역할이 실제로 쓰는 정규 모델·비율·예비 모델·적용 범위(기본·이 PC·이번 세션·별도 작업 설정)와 제한(로그인 필요·한도 대기·등록 안 됨·작업에 따라 결정)을 한 화면에서 봅니다. 터미널 밖에서는 편집하지 않고 안내만 합니다. 보기만 해서는 모델 요청·네트워크·작업 생성·순번 소비·파일 저장이 없습니다.
+
+- 키: 목록 `↑↓` 이동, `Enter` 편집, `Esc` 닫기(수정이 남아 있으면 버릴지 묻습니다). 편집 `Space` 추가/제거, `u`/`d` 순서, `1`-`9` 정규 비율(없으면 예비), `r` 정규/예비 전환, `l` 일반·고난도 연결, `Tab` 단계 전환, `Enter` 저장 단계, `Esc` 이전.
+- 저장 범위: **이번 세션만**은 현재 세션의 다음 새 작업부터 적용되고 메모리에만 있어 종료·세션 전환·재로딩 시 사라집니다. **이 PC에 계속**은 `~/.pi/agent/role-model-table.json`의 해당 역할만 바꾸고 재시작 후에도 유지됩니다. 둘 다 다음 새 작업부터이며 진행 중인 작업과 이어 하기는 바뀌지 않습니다. 저장 전에 변경 전후와 범위를 보여 주고 한 번 더 확인합니다.
+- 원복: **이번 변경 해제**는 세션 변경만 풀고, **기본값 복원**은 그 역할의 `hard`·`other`·`rotation`·`rotationOrder`만 지웁니다(`effort`와 다른 역할은 그대로).
+- 개인 파일의 `roles.<역할>.rotationOrder`는 `[모델 id, 비율]` 쌍의 순서 있는 배열로, 그 역할의 교대 전체를 대체합니다(빈 배열은 교대 없이 순차 선택). 이 항목이 없으면 기존 병합(객체는 키별 병합, 배열은 교체)이 그대로입니다.
+- 안전: 표에 있는 모델 id만 고르고(역할의 CLI 목록 안에서) 로그인·한도·작성 권한·검토 독립성·회사 제한·별도 작업 설정 우선은 그대로 적용됩니다. 저장은 다른 창이 파일을 바꿨으면 충돌로 멈추고, 잘못된 JSON·알 수 없는 링크·알 수 없는 버전은 덮어쓰지 않습니다. 임시 파일에 쓰고 다시 읽어 검증한 뒤 대상 파일만 교체합니다.
+
+English: type `/mapping` (or `/mapping backend`) in the pi terminal to see, for all 12 roles, the regular models and ratio, the backups, the scope in force (default, this PC, this session, separate task config) and the limits (login needed, limit wait, not registered, decided per task). Outside a terminal it only prints a short note. Viewing makes no model request, network call, task, rotation turn or file write.
+
+- Keys: list `↑↓` move, `Enter` edit, `Esc` close (asks before dropping edits). Edit `Space` add/remove, `u`/`d` order, `1`-`9` regular weight (none means backup), `r` regular/backup, `l` link normal and hard, `Tab` switch stage, `Enter` go to save, `Esc` back.
+- Scopes: **this session only** applies from this session's next new task, lives in memory and is gone on exit, session switch or reload. **Keep on this PC** changes only that role in `~/.pi/agent/role-model-table.json` and survives a restart. Both apply from the next new task; running tasks and resumes are unchanged. The before and after and the scope are shown and confirmed once more before anything is applied.
+- Undo: **release session change** drops the session change only; **restore default** removes that role's `hard`, `other`, `rotation` and `rotationOrder` (its `effort` and every other role stay).
+- `roles.<role>.rotationOrder` of the personal file is an ordered array of `[model id, weight]` pairs that replaces the role's whole rotation (an empty array means sequential, no rotation). Without it the old merge applies (objects merge key by key, arrays replace).
+- Safety: only model ids of the table are offered (within the role's CLI list); login, limits, write permission, review independence, company limits and a separate task config still win. A save stops with a conflict when another window changed the file, and bad JSON, an unknown link or an unknown version is never overwritten. The save goes to a temp file, is reparsed and verified, and only then replaces the target file.
+
 ## 바꿀 때
 
 사양서 1절이 바뀌면 표, `tests/role-model-table.test.mjs`의 `SPEC_1_1`·`SPEC_1_3`(사양서 문구에서 옮긴 기준값), 이 문서를 같은 PR에서 함께 고칩니다. 모델 id를 추가하면 시험의 `KNOWN_MODEL_IDS`도 늘립니다.
