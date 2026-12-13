@@ -48,7 +48,9 @@ import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts"
 import { isOff } from "../shared/flags.ts";
 import { OAUTH_REQUIRED_PROVIDERS } from "../setup-flow/recommend.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
-import { clampThinking, companyOfRef, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
+import { SessionPlacements, applySession, createMapping } from "./role-mapping.ts";
+import { registerMapping } from "./role-mapping-ui.ts";
+import { clampThinking, companyOfRef, loadMergedRoleModelTable, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
 import { type TaskConfig as NormalizedTaskConfig, parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "./spec.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -683,7 +685,7 @@ export interface TaskTestDeps {
 	agyCloneRoot?: string;
 	agyReviewFix?: Pick<Parameters<typeof runAgyReviewerFix>[6], "fingerprint" | "beforeApply" | "beforeWrite">;
 	/** Mode A role routing seams (role-routing.ts): where the table and the shipped config are, which env decides the mode, where the log line goes. */
-	roleRouting?: { tablePath?: string; userTablePath?: string; shippedConfigPath?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void };
+	roleRouting?: { tablePath?: string; userTablePath?: string; homeDir?: string; shippedConfigPath?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void };
 }
 
 export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
@@ -2303,6 +2305,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		registry = (ctx as any).modelRegistry ?? registry;
 		noteLeadModel(ctx.model, true);
 		parentSessionId = ctx.sessionManager?.getSessionId?.() ?? parentSessionId;
+		mappingSessions.sync(parentSessionId);
+		roleTable = undefined;
 		try { terminalInputUnsub?.(); } catch { /* ignore */ }
 		terminalInputUnsub = undefined;
 		externalPromptDepth = 0;
@@ -2464,6 +2468,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// shutdown of the retired instance must not cancel or close what the next one adopted.
 		if (retired) return;
 		if (event.reason === "reload") retired = true;
+		mappingSessions.clear();
+		roleTable = undefined;
 		grace.disarmAll();
 		stall.stop();
 		sessionEnded = true;
@@ -2841,14 +2847,22 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const packageRoot = path.resolve(builtinAgentsDir(), "..", "..", "..");
 	let roleTable: TableLoad | undefined;
 	let shippedAgents: unknown | null | undefined;
+	/** /mapping changes for this session only, bound to its id; never written to disk. */
+	const mappingSessions = new SessionPlacements();
+	// A test's own tablePath is not overridden by the real agent dir unless it names userTablePath too.
+	const personalTablePath = (): string | undefined => roleRouting?.userTablePath ?? (roleRouting?.tablePath ? undefined : path.join(getAgentDir(), "role-model-table.json"));
 	/** The package's table with ~/.pi/agent/role-model-table.json merged over it (its differences only); the package's table alone when that file is not usable. */
-	const readRoleTable = (): TableLoad => {
-		// A test's own tablePath is not overridden by the real agent dir unless it names userTablePath too.
-		const userPath = roleRouting?.userTablePath ?? (roleRouting?.tablePath ? undefined : path.join(getAgentDir(), "role-model-table.json"));
+	const readRoleTableBase = (): TableLoad => {
+		const userPath = personalTablePath();
 		return loadMergedRoleModelTable(
 			() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8"),
 			userPath ? () => fs.readFileSync(userPath, "utf8") : undefined,
 		);
+	};
+	/** What the router reads: the base table with this session's /mapping changes laid over it. A resume re-checks its allowed candidates against this table too (resumeTableModels), so a model /mapping took out of a role is not authorized again. */
+	const readRoleTable = (): TableLoad => {
+		const base = readRoleTableBase();
+		return base.ok ? { ok: true, table: applySession(base.table, mappingSessions.active(parentSessionId)) } : base;
 	};
 	const loadTable = (): TableLoad => roleTable ??= readRoleTable();
 	const loadShippedAgents = (): unknown | null => {
@@ -4386,6 +4400,26 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return hit(closed.length ? `Closed: ${closed.join(", ")}` : "Nothing was open.");
 		},
 	});
+
+	registerMapping(pi, createMapping({
+		loadBase: readRoleTableBase,
+		shipped: () => loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8")),
+		invalidate: () => { roleTable = undefined; },
+		personalDir: (() => { const p = personalTablePath(); return p && path.basename(p) === "role-model-table.json" ? path.dirname(p) : undefined; })(),
+		homeDir: roleRouting?.homeDir ?? os.homedir(),
+		sessions: mappingSessions,
+		sessionId: () => parentSessionId,
+		inactive: () => (!routesByTable() || !hasRegistryAuthApi() ? "mode" : loadTable().ok ? undefined : "table"),
+		// A role the separate task config decides is not routed by the table, and neither when the shipped config cannot be read.
+		taskConfigDecides: (role) => { const shipped = loadShippedAgents(); return shipped === null || overlayDecidesRole(config.agents, shipped, role) || (role === "verifier" && overlayDecidesRole(config.agents, shipped, "reviewer")); },
+		// Same checks as a pick (login state in memory, rest after a limit), no network and no rotation turn.
+		probe: (ref) => {
+			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
+			if (isAgyModel(ref)) return (rests.get(ref) ?? 0) > nowFn() ? "limit-rest" : undefined;
+			if ((rests.get(resolveSubsRef(ref, accounts)) ?? 0) > nowFn() && !openOnAnotherAccount(ref)) return "limit-rest";
+			return hasRegistryAuthApi() ? makeLoginCheck(accounts)(ref) : "unknown-model";
+		},
+	}));
 
 	pi.registerCommand("tasks", {
 		description: "List background tasks",

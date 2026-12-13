@@ -73,7 +73,7 @@ export function loadRoleModelTable(read: () => string): TableLoad {
 	return tableOf(parsed);
 }
 
-function tableOf(parsed: unknown): TableLoad {
+export function tableOf(parsed: unknown): TableLoad {
 	if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.models) || !isRecord(parsed.roles)) {
 		return { ok: false, warning: "config/role-model-table.json has an unknown shape or version (need version 1 with models and roles objects); role children keep the xiegent-task.json mapping" };
 	}
@@ -88,6 +88,50 @@ function tableOf(parsed: unknown): TableLoad {
  * version, give the shipped table exactly as before. With a shipped table that is not usable, a complete owner table is used on
  * its own, else the shipped table's own warning comes back.
  */
+/**
+ * `user` merged over `shipped` like every owner overlay (`mergeOverlay`), except that `roles.<role>.rotationOrder` of the owner's table is an
+ * ordered array of [model id, weight] pairs that is the role's whole rotation: an empty array means no rotation (sequential), and a
+ * malformed array also means none, so a removed member or a reordering never returns through the object merge of `rotation`.
+ * Without the key the merge is the old one. The valid pairs stay on the merged entry as `rotationOrder` (the object `rotation` sorts integer-like
+ * ids first), and `rotationPairsOf` reads them; an owner's `rotation` object without the key drops a kept `rotationOrder` again.
+ */
+export function mergeRoleTableOverlay(shipped: unknown, user: unknown): unknown {
+	const { value } = mergeOverlay(shipped, user);
+	const roles = isRecord(value) ? value.roles : undefined;
+	const mine = isRecord(user) && isRecord(user.roles) ? user.roles : undefined;
+	if (!isRecord(roles) || !mine) return value;
+	for (const [role, entry] of Object.entries(mine)) {
+		const target = roles[role];
+		if (!isRecord(entry) || !isRecord(target)) continue;
+		if (!own(entry, "rotationOrder")) {
+			if (own(entry, "rotation")) delete target.rotationOrder;
+			continue;
+		}
+		const pairs = entry.rotationOrder;
+		delete target.rotationOrder;
+		if (validPairs(pairs)) {
+			if (pairs.length > 0) target.rotation = Object.fromEntries(pairs);
+			else delete target.rotation;
+			target.rotationOrder = pairs.map(([id, w]) => [id, w]);
+		} else delete target.rotation;
+	}
+	return value;
+}
+
+/** The largest rotation weight (spec: integers 1 to 9); a bigger one makes no slots, whichever file it was read from. */
+const MAX_WEIGHT = 9;
+const validPairs = (pairs: unknown): pairs is [string, number][] =>
+	Array.isArray(pairs) &&
+	pairs.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && Number.isInteger(p[1]) && p[1] > 0 && p[1] <= MAX_WEIGHT) &&
+	new Set(pairs.map((p) => p[0])).size === pairs.length;
+
+/** A role entry's rotation as ordered [model id, weight] pairs: its kept `rotationOrder` when valid, else the `rotation` object in its own key order. */
+export function rotationPairsOf(entry: unknown): [string, unknown][] {
+	if (!isRecord(entry)) return [];
+	if (own(entry, "rotationOrder") && validPairs(entry.rotationOrder)) return entry.rotationOrder;
+	return isRecord(entry.rotation) ? Object.entries(entry.rotation) : [];
+}
+
 export function loadMergedRoleModelTable(readShipped: () => string, readUser?: () => string): TableLoad {
 	const shipped = loadRoleModelTable(readShipped);
 	if (!readUser) return shipped;
@@ -97,7 +141,7 @@ export function loadMergedRoleModelTable(readShipped: () => string, readUser?: (
 	} catch {
 		return shipped;
 	}
-	const merged = tableOf(shipped.ok ? mergeOverlay(shipped.table, user).value : user);
+	const merged = tableOf(mergeRoleTableOverlay(shipped.ok ? shipped.table : {}, user));
 	return merged.ok ? merged : shipped;
 }
 
@@ -181,7 +225,7 @@ export function pickRoleModel(input: {
 			continue;
 		}
 		const candidates = usableCandidates(models, order, check, id);
-		const slots = expandRotation(entry.rotation, listed, true).filter(slot => candidates.some(c => c.modelId === slot));
+		const slots = expandRotation(rotationPairsOf(entry), listed, true).filter(slot => candidates.some(c => c.modelId === slot));
 		let model = ref, modelId = id, turnText = "";
 		if (slots.length) {
 			const pos = roleTurn(role, input.advanceTurn !== false) % slots.length;
@@ -358,12 +402,11 @@ export function takeReviewerTurn(random: () => number = Math.random): number {
 }
 
 /** Expands positive integer weights in `rotation` (for ids present in `order`) into an interleaved slot cycle. */
-function expandRotation(rotation: unknown, order: unknown[], rejectInvalid = false): string[] {
-	if (!isRecord(rotation)) return [];
+function expandRotation(rotation: readonly (readonly [string, unknown])[], order: unknown[], rejectInvalid = false): string[] {
 	const entries: { id: string; weight: number; idx: number }[] = [];
 	let idx = 0;
-	for (const [id, w] of Object.entries(rotation)) {
-		if (!order.includes(id) || typeof w !== "number" || !Number.isInteger(w) || w <= 0) {
+	for (const [id, w] of rotation) {
+		if (!order.includes(id) || typeof w !== "number" || !Number.isInteger(w) || w <= 0 || w > MAX_WEIGHT) {
 			if (rejectInvalid) return [];
 			continue;
 		}
@@ -599,11 +642,11 @@ const REVIEWER_INDEPENDENT: Record<string, readonly string[]> = {
 	openai: ["gemini-4-neon", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
 	google: ["gpt-6.3-astra", "gpt-6.2-astra", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
 };
-const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
+export const REVIEWER_ANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2", "gemini-4-neon"];
 /** Step 2, another upper model of the implementation's company (독립성 낮음). */
 const REVIEWER_SAME_COMPANY = ["claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.3-astra", "gpt-6.2-astra", "gemini-4-neon"];
 /** Step 3, the last resort (독립성 낮음). */
-const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
+export const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
 /** A reviewer whose implementation model is unknown (구현 모델 모름). */
 const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2"];
 
@@ -616,7 +659,8 @@ function pickReviewer(
 	input: { table: Record<string, unknown>; implModel: string | undefined; accounts?: ReadonlyMap<string, string>; lastResort?: boolean; advanceTurn?: boolean; check: (ref: string) => string | undefined },
 	stage: string,
 	order: unknown[],
-	rotation?: unknown,
+	rotation: readonly (readonly [string, unknown])[] = [],
+	ordered = false,
 ): RoleRoute {
 	const { table, check } = input;
 	const models = table.models as Record<string, unknown>;
@@ -633,6 +677,8 @@ function pickReviewer(
 	const candidates: RouteCandidate[] = [];
 	let turnText = "";
 	const rotationSlots = expandRotation(rotation, order);
+	// Rotation members already checked here are not checked again as outside candidates below.
+	const checkedByRotation = new Set<string>();
 	if (rotationSlots.length > 0) {
 		const usableById = new Map<string, RouteCandidate>();
 		const checkedIds = new Set<string>();
@@ -640,6 +686,8 @@ function pickReviewer(
 		for (const id of rotationSlots) {
 			if (checkedIds.has(id)) continue;
 			checkedIds.add(id);
+			// Only upper models take rotation turns, whatever an edited table lists (a reviewer is always an upper model).
+			if (!REVIEWER_ANY.includes(id)) continue;
 			const m = own(models, id) ? models[id] : undefined;
 			const pi = isRecord(m) && isRecord(m.pi) ? m.pi : undefined;
 			const base = typeof pi?.ref === "string" ? pi.ref : "";
@@ -648,6 +696,7 @@ function pickReviewer(
 			if (implModel && company === implModel.company) continue;
 			const ref = refFor(m, "review");
 			if (implModel?.id === id || (implCanon !== undefined && canonicalOf(models, id) === implCanon) || seenRefs.has(ref)) continue;
+			checkedByRotation.add(id);
 			let why: string | undefined;
 			try {
 				why = check(ref);
@@ -677,23 +726,19 @@ function pickReviewer(
 			}
 		}
 	}
-	const steps: { ids: readonly string[]; low: boolean }[] =
-		rotationSlots.length > 0
-			? implModel
-				? [
-						{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
-						{ ids: [REVIEWER_LAST], low: true },
-					]
-				: []
-			: implModel
-				? [
-						{ ids: (REVIEWER_INDEPENDENT[implModel.company] ?? REVIEWER_ANY).filter((id) => companyOfId(id) !== implModel.company), low: false },
-						{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
-						{ ids: [REVIEWER_LAST], low: true },
-					]
-				: [{ ids: REVIEWER_IMPL_UNKNOWN, low: false }];
+	// After the rotation (if any), the role's other candidates in the same order: independent ones first, then the same company, then the last resort.
+	const steps: { ids: readonly string[]; low: boolean }[] = implModel
+		? [
+				{ ids: (REVIEWER_INDEPENDENT[implModel.company] ?? REVIEWER_ANY).filter((id) => companyOfId(id) !== implModel.company), low: false },
+				{ ids: REVIEWER_SAME_COMPANY.filter((id) => companyOfId(id) === implModel.company), low: true },
+				{ ids: [REVIEWER_LAST], low: true },
+			]
+		: [{ ids: ordered ? REVIEWER_ANY : REVIEWER_IMPL_UNKNOWN, low: false }];
 	for (const step of steps) {
-		for (const id of step.ids) {
+		// /mapping gives an explicit order even for sequential selection. Keep each independence tier intact.
+		const ids = ordered ? step.ids.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b)) : step.ids;
+		for (const id of ids) {
+			if (checkedByRotation.has(id)) continue;
 			const m = own(models, id) ? models[id] : undefined;
 			const pi = isRecord(m) && isRecord(m.pi) ? m.pi : undefined;
 			const base = typeof pi?.ref === "string" ? pi.ref : "";
@@ -791,7 +836,7 @@ export function pickReviewModel(input: {
 				}
 			: route;
 	};
-	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order, isRecord(entry) ? entry.rotation : undefined));
+	if (role === "reviewer") return withEffort(pickReviewer(input, stage, order, rotationPairsOf(entry), isRecord(entry) && validPairs(entry.rotationOrder)));
 	const implCompany = companyOfRef(table, input.implModel, input.accounts);
 	if (!implCompany) return fail(role, stage, `implementation model ${input.implModel ? "is not in the table" : "not given"}, so no company pair can be picked (low independence)`, skipped);
 
