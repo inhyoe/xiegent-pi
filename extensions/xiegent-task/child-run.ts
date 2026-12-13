@@ -35,6 +35,15 @@ export function capThinking(model: string | undefined, thinking: string | undefi
 	return capped === "max" ? "xhigh" : capped;
 }
 import { childEnv, limitKind, startupStderrLimitKind } from "./retry.ts";
+import {
+	DEFAULT_MANAGED_READY_TIMEOUT_MS,
+	type ManagedChildFailureReason,
+	type ManagedTerminalState,
+	createPrepareMessage,
+	isManagedChildModel,
+	issueManagedRunId,
+	parseManagedIpcMessage,
+} from "./managed-child.ts";
 import { docsMcpToolEntries } from "./docs-mcp.ts";
 import type { VerifyMark } from "./verify.ts";
 import type { WorktreeInfo } from "./worktree.ts";
@@ -99,6 +108,8 @@ export interface ChildState {
 	memVersion?: string;
 	/** The failed attempt hit a usage limit, a refused key, or a transient access denial (from the provider's error only). */
 	limit?: "quota" | "refused" | "denied";
+	/** Set when an opt-in managed child stopped with a non-retryable terminal/control failure. */
+	managedTerminal?: ManagedTerminalState;
 	/** Arrival time of the child's latest JSON event; a long gap while running means it is stuck (e.g. a hanging command). */
 	lastEventAt?: number;
 	startedAt?: number;
@@ -668,6 +679,8 @@ export interface RunChildOpts {
 	now?: () => number;
 	setTimer?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (h: unknown) => void;
+	/** Ready-handshake timeout for opt-in managed children (default: min(spec.timeoutMs, DEFAULT_MANAGED_READY_TIMEOUT_MS)). */
+	managedReadyTimeoutMs?: number;
 	spawnFn?: typeof spawn;
 	platform?: string;
 	execFileFn?: typeof execFile;
@@ -741,6 +754,18 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	let restartedFullLoad = false;
 	let pendingFollowUps = 0;
 	const bufferedSteers: string[] = [];
+	const managed = isManagedChildModel(spec.model);
+	let activeRunId: string | undefined;
+	let readyReceived = false;
+	let pendingPromptText: string | undefined;
+	let readyTimer: unknown;
+	let managedTerminal: ManagedTerminalState | undefined;
+	let managedErrorMessage: string | undefined;
+	let ipcDisconnected = false;
+	const clearReadyTimer = (): void => {
+		if (readyTimer !== undefined) clearT(readyTimer);
+		readyTimer = undefined;
+	};
 	const writeCmd = (obj: Record<string, unknown>): boolean => {
 		if (!proc?.stdin || proc.stdin.destroyed || proc.stdin.writableEnded) return false;
 		try {
@@ -779,6 +804,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		closeController.abort();
 		notifyRunEnd();
 		bufferedSteers.length = 0;
+		clearReadyTimer();
+		pendingPromptText = undefined;
 		if (idleTimer !== undefined) clearT(idleTimer);
 		idleTimer = undefined;
 		if (signal) { try { signal.removeEventListener("abort", onAbort); } catch { /* ignore */ } }
@@ -797,6 +824,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	}
 	function killRun(why: "abort" | "timeout"): void {
 		killedBy ??= why;
+		clearReadyTimer();
+		pendingPromptText = undefined;
 		notifyRunEnd();
 		if (!proc) return;
 		// Kill-first tree kill while the leader is (probably) alive: grandchildren must not survive.
@@ -805,9 +834,79 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		const p = proc;
 		setT(() => { if (p.exitCode === null) { try { p.kill("SIGKILL"); } catch { /* ignore */ } } }, 5000);
 	}
+	function failManagedRun(reason: ManagedChildFailureReason, message: string): void {
+		if (!active) return;
+		clearReadyTimer();
+		pendingPromptText = undefined;
+		managedTerminal ??= {
+			version: 1,
+			runId: activeRunId ?? "",
+			retryable: false,
+			reason,
+			confirmed: false,
+		};
+		managedErrorMessage ??= message;
+		if (proc && !exited) {
+			killRpcTree(proc.pid, { platform: opts?.platform, kill: opts?.killFn, execFileFn: opts?.execFileFn, setTimer: setT, osPid: hasOsPid(proc, opts) });
+			if (!proc.pid || opts?.spawnFn) { try { proc.kill("SIGTERM"); } catch { /* ignore */ } }
+			const p = proc;
+			setT(() => { if (p.exitCode === null) { try { p.kill("SIGKILL"); } catch { /* ignore */ } } }, 5000);
+		}
+		finishRun(1);
+	}
+	function onManagedMessage(raw: unknown): void {
+		if (!active || !activeRunId || closed || exited || killedBy !== undefined) return;
+		const msg = parseManagedIpcMessage(raw);
+		if (!msg || msg.runId !== activeRunId) return;
+		state.lastEventAt = nowFn();
+		if ("type" in msg) {
+			if (readyReceived) return;
+			if (ipcDisconnected || proc?.connected === false) {
+				failManagedRun("channel_unavailable", "managed child disconnected before ready");
+				return;
+			}
+			readyReceived = true;
+			clearReadyTimer();
+			const promptText = pendingPromptText;
+			pendingPromptText = undefined;
+			if (promptText === undefined) return;
+			if (!writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: promptText })) {
+				failManagedRun("channel_unavailable", "managed child stdin unavailable after ready");
+				return;
+			}
+			const buffered = bufferedSteers.splice(0);
+			for (const message of buffered) {
+				if (!writeCmd({ type: "steer", message })) {
+					failManagedRun("channel_unavailable", "managed child stdin unavailable during steering");
+					return;
+				}
+			}
+			return;
+		}
+		managedTerminal ??= {
+			version: 1,
+			runId: msg.runId,
+			retryable: false,
+			reason: msg.reason,
+			confirmed: true,
+		};
+		// A confirmed terminal is final even if the child never writes another stdout event.
+		failManagedRun(msg.reason, `managed child stopped (${msg.reason})`);
+	}
+	function onManagedDisconnect(): void {
+		ipcDisconnected = true;
+		if (!active) { closeSession(); return; }
+		if (!activeRunId || killedBy !== undefined) return;
+		if (readyReceived) failManagedRun("lost_terminal", "managed child IPC channel disconnected during prompt");
+		else failManagedRun("channel_unavailable", "managed child IPC channel disconnected before ready");
+	}
 	function finishRun(code: number): void {
 		if (!active) return;
 		active = false;
+		clearReadyTimer();
+		pendingPromptText = undefined;
+		const runId = activeRunId;
+		activeRunId = undefined;
 		// Tool calls still open ended without an event (the hard timeout or abort killed them): count them at the
 		// time they actually ran, so a call cut off at the limit is the slowest call, not an invisible one.
 		for (const [id, started] of toolStarts) {
@@ -820,7 +919,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		runTimer = undefined;
 		notifyRunEnd();
 		if (state.status === "running") {
-			const failed = code !== 0 || killedBy !== undefined || promptFailed || stopReason === "error" || stopReason === "aborted";
+			const failed = code !== 0 || killedBy !== undefined || promptFailed || stopReason === "error" || stopReason === "aborted" || managedTerminal !== undefined;
 			if (failed && unknownBuiltinStartup()) {
 				// A startup failure on a built-in name the pi lacks is not the visible end of the task: no
 				// endedAt, no onChange (a subscriber must never see this attempt as "error") and no model
@@ -833,7 +932,18 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 					state.error = "aborted";
 				} else if (failed) {
 					state.status = "error";
-					state.error = killedBy === "timeout" ? `timed out after ${timeoutText(spec.timeoutMs)}` :redactText(errorMessage || stderrExcerpt(stderr) || `exit code ${code}`);
+					state.error = killedBy === "timeout"
+						? `timed out after ${timeoutText(spec.timeoutMs)}`
+						: redactText(managedErrorMessage || errorMessage || stderrExcerpt(stderr) || (managedTerminal ? `managed child stopped (${managedTerminal.reason})` : `exit code ${code}`));
+					if (managed) {
+						state.managedTerminal = managedTerminal ?? {
+							version: 1,
+							runId: runId ?? "",
+							retryable: false,
+							reason: "lost_terminal",
+							confirmed: false,
+						};
+					}
 					// The provider error on an assistant message is classified as before. Stderr is only
 					// consulted for a startup failure (hadActivity still false: no turn, tool execution or
 					// assistant message this attempt), and only through the anchored startup classifier,
@@ -845,6 +955,15 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 				} else if (!state.output) {
 					state.status = "error";
 					state.error = "finished without a text answer";
+					if (managed) {
+						state.managedTerminal = managedTerminal ?? {
+							version: 1,
+							runId: runId ?? "",
+							retryable: false,
+							reason: "lost_terminal",
+							confirmed: false,
+						};
+					}
 					if (lastThinking) state.output = `(no text answer; last thinking follows)\n\n${thinkingExcerpt(lastThinking)}`;
 				} else {
 					state.status = "completed";
@@ -863,7 +982,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			Object.assign(state, { status: "running", error: undefined, limit: undefined, endedAt: undefined, output: "" });
 		} else {
 			releaseOnce();
-			const canKeep = keepAliveMs > 0 && !closed && !exited && !!proc && proc.exitCode === null && killedBy === undefined && state.status === "completed";
+			const ipcAlive = !managed || (((proc as { connected?: boolean } | undefined)?.connected !== false) && !ipcDisconnected);
+			const canKeep = keepAliveMs > 0 && !closed && !exited && !!proc && proc.exitCode === null && killedBy === undefined && state.status === "completed" && ipcAlive;
 			if (canKeep) scheduleIdle();
 			else closeSession();
 		}
@@ -879,6 +999,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	 */
 	function unknownBuiltinStartup(): boolean {
 		return (
+			!managed &&
 			!restartedFullLoad &&
 			promptSeq === 1 &&
 			!hadActivity &&
@@ -902,6 +1023,13 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		promptFailed = false;
 		askLeadDepth = 0;
 		state.askLeadActive = false;
+		activeRunId = undefined;
+		readyReceived = false;
+		pendingPromptText = undefined;
+		managedTerminal = undefined;
+		managedErrorMessage = undefined;
+		clearReadyTimer();
+		state.managedTerminal = undefined;
 		if (idleTimer !== undefined) clearT(idleTimer);
 		idleTimer = undefined;
 		const startedAt = nowFn();
@@ -910,14 +1038,60 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		runTimer = setT(() => killRun("timeout"), spec.timeoutMs);
 		const settled = new Promise<void>((r) => { settleResolve = r; });
 		try { opts?.onRunStart?.(startedAt, spec.timeoutMs); } catch { /* ignore */ }
-		writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: text });
-		if (signal?.aborted) killRun("abort");
+		if (!managed) {
+			writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: text });
+			if (signal?.aborted) killRun("abort");
+			return settled;
+		}
+		const runId = issueManagedRunId();
+		activeRunId = runId;
+		pendingPromptText = text;
+		if (signal?.aborted) {
+			killRun("abort");
+			return settled;
+		}
+		const ipcProc = proc as { send?: (msg: unknown, cb?: (err: Error | null) => void) => boolean; connected?: boolean } | undefined;
+		if (typeof ipcProc?.send !== "function" || ipcProc.connected === false || ipcDisconnected) {
+			failManagedRun("channel_unavailable", "managed child IPC channel unavailable");
+			return settled;
+		}
+		const readyTimeoutMs = Math.min(spec.timeoutMs, Math.max(1, opts?.managedReadyTimeoutMs ?? DEFAULT_MANAGED_READY_TIMEOUT_MS));
+		readyTimer = setT(() => {
+			if (!active || activeRunId !== runId || readyReceived) return;
+			failManagedRun("ready_timeout", `managed child did not send ready within ${timeoutText(readyTimeoutMs)}`);
+		}, readyTimeoutMs);
+		let sent: boolean | undefined;
+		try {
+			sent = ipcProc.send(createPrepareMessage(runId), (err) => {
+				if (err && active && activeRunId === runId && !readyReceived) {
+					failManagedRun("channel_unavailable", `managed child IPC send failed: ${err.message}`);
+				}
+			});
+		} catch (e) {
+			failManagedRun("channel_unavailable", `managed child IPC send failed: ${e instanceof Error ? e.message : String(e)}`);
+			return settled;
+		}
+		if (sent === false) {
+			failManagedRun("channel_unavailable", "managed child IPC channel rejected prepare");
+			return settled;
+		}
 		return settled;
 	}
 	const session: ChildSession = {
 		steer(text: string): boolean {
 			if (closed || exited || !proc) return false;
-			if (active) return writeCmd({ type: "steer", message: text });
+			if (managed && (killedBy !== undefined || managedTerminal || ipcDisconnected)) return false;
+			if (managed && !active && state.status === "running") {
+				bufferedSteers.push(text);
+				return true;
+			}
+			if (active) {
+				if (managed && !readyReceived) {
+					bufferedSteers.push(text);
+					return true;
+				}
+				return writeCmd({ type: "steer", message: text });
+			}
 			if (pendingFollowUps > 0) {
 				bufferedSteers.push(text);
 				return true;
@@ -954,14 +1128,17 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 				state.status = "running";
 				state.error = undefined;
 				state.limit = undefined;
+				state.managedTerminal = undefined;
 				state.endedAt = undefined;
 				state.output = "";
 				state.lastEventAt = nowFn();
 				onChange();
 				const settled = startRun(text);
 				uncount();
-				const buffered = bufferedSteers.splice(0);
-				for (const message of buffered) writeCmd({ type: "steer", message });
+				if (!managed || readyReceived) {
+					const buffered = bufferedSteers.splice(0);
+					for (const message of buffered) writeCmd({ type: "steer", message });
+				}
 				await settled;
 				return state;
 			} catch (e) {
@@ -1042,7 +1219,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		return spawnFn(inv.command, inv.args, {
 			cwd: spec.cwd,
 			shell: false,
-			stdio: ["pipe", "pipe", "pipe"],
+			stdio: managed ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
+			windowsHide: true,
 			detached: (opts?.platform ?? process.platform) !== "win32",
 			env: {
 				...childEnv({ tmpDir: runDir, spec, depth, env: baseEnv, mailbox }),
@@ -1053,6 +1231,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	/** Runs one attempt to its settle (again, with every extension, after a full-load restart). */
 	function spawnProc(extensionArgs: string[]): Promise<void> {
 		exited = false;
+		ipcDisconnected = false;
 		const thisProc = spawnAttempt(extensionArgs);
 		proc = thisProc;
 		// Only a pid the OS gave us goes on the exit-time kill list: killAllRpcGroupsSync signals every entry.
@@ -1064,8 +1243,24 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		}
 		// A replaced attempt's listeners must not touch the state of the new one.
 		const current = (): boolean => proc === thisProc;
+		if (managed) {
+			thisProc.stdin?.on("error", () => {
+				if (!current()) return;
+				if (active) failManagedRun("channel_unavailable", "managed child stdin closed");
+				else closeSession();
+			});
+			thisProc.on("message", (raw) => {
+				if (!current()) return;
+				onManagedMessage(raw);
+			});
+			thisProc.on("disconnect", () => {
+				if (!current()) return;
+				onManagedDisconnect();
+			});
+		}
 		let buf = "";
 			const onLine = (line: string) => {
+				if (managed && (!active || !readyReceived || killedBy !== undefined)) return;
 				if (!line.trim()) return;
 				let ev: any;
 				try {
@@ -1175,7 +1370,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			if (runTimer !== undefined) clearT(runTimer);
 			runTimer = undefined;
 			if (buf.trim()) onLine(buf);
-			if (active) finishRun(exitCode);
+			// EOF is not agent_settled: an intermediate tool turn may already have produced text.
+			if (active) finishRun(managed ? 1 : exitCode);
 			else closeSession();
 		});
 		opts?.onSession?.(session);

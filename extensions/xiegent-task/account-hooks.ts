@@ -41,6 +41,7 @@ export interface AccountHooks {
 	spreadChain?<S extends ChainSpec>(spec: S, opts: SpreadOpts): S;
 	pinSession?(key: string, model: string): void;
 	subscriptionOnly?(provider: string): boolean;
+	managesRetry?(model: string): boolean;
 }
 
 function call<T>(name: keyof AccountHooks, fallback: T, valid: (v: unknown) => boolean, args: unknown[]): T {
@@ -155,4 +156,9 @@ export function pinSession(key: string, model: string): void {
 
 export function subscriptionOnly(provider: string): boolean {
 	return call("subscriptionOnly", false, (v) => typeof v === "boolean", [provider]);
+}
+
+export function managesRetry(model: string | undefined): boolean {
+	if (!model) return false;
+	return call("managesRetry", false, (v) => typeof v === "boolean", [model]);
 }
