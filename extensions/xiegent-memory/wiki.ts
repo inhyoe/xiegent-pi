@@ -235,6 +235,7 @@ const REQUIRED_KEY_SET = new Set<string>(REQUIRED_KEYS);
 interface RawFrontmatterResult {
 	fields: Record<string, string | string[]>;
 	body: string;
+	titleLineRange?: { start: number; end: number };
 }
 
 /**
@@ -259,6 +260,7 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 	const fmLines = lines.slice(0, closeIdx);
 	const body = lines.slice(closeIdx + 1).join("\n");
 	const fields: Record<string, string | string[]> = {};
+	let titleLineRange: { start: number; end: number } | undefined;
 	let i = 0;
 	while (i < fmLines.length) {
 		const line = fmLines[i];
@@ -333,6 +335,7 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 		}
 		// Indented continuation lines fold into one line with a single space, like a YAML plain scalar
 		// (2026-12-07: a two-line title dropped a whole ingest batch). A quoted value followed by more text still fails below.
+		const startLine = i;
 		let raw = valPart;
 		i++;
 		while (i < fmLines.length && /^[ \t]+\S/.test(fmLines[i])) {
@@ -342,8 +345,9 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 		const parsed = parseYamlScalar(raw);
 		if (!parsed.ok) return { ok: false, error: `${key} ${parsed.error}` };
 		fields[key] = parsed.value;
+		if (key === "title") titleLineRange = { start: startLine, end: i };
 	}
-	return { ok: true, data: { fields, body } };
+	return { ok: true, data: { fields, body, titleLineRange } };
 }
 
 function formatYamlScalar(value: string): string {
@@ -396,15 +400,23 @@ export type WikiPageValidation =
 	| { ok: true; target: ParsedWikiTarget; page: ParsedWikiPage; trust: WikiTrust; finalText: string }
 	| { ok: false; error: string };
 
-/**
- * Validates one wiki page proposal (R1, R2). Never quotes model-written values
- * in error strings — only a validated target path and the violated rule name.
- */
-export function validateWikiPage(
+type WikiPageValidationInternal =
+	| {
+			ok: true;
+			target: ParsedWikiTarget;
+			page: ParsedWikiPage;
+			trust: WikiTrust;
+			finalText: string;
+			titleLineRange?: { start: number; end: number };
+	  }
+	| { ok: false; error: string };
+
+function validateWikiPageImpl(
 	target: string,
 	text: string,
 	opts: { hasRawInRun: boolean; headTrust?: WikiTrust },
-): WikiPageValidation {
+	internal?: { allowLongTitle?: boolean },
+): WikiPageValidationInternal {
 	const parsedTarget = parseWikiTarget(target);
 	if (!parsedTarget) return { ok: false, error: "wiki: invalid target" };
 	if (typeof text !== "string" || text.trim() === "") {
@@ -415,7 +427,7 @@ export function validateWikiPage(
 	}
 	const fmRes = parseStrictFrontmatter(text);
 	if (!fmRes.ok) return { ok: false, error: `${target}: ${fmRes.error}` };
-	const { fields, body } = fmRes.data;
+	const { fields, body, titleLineRange } = fmRes.data;
 	for (const key of REQUIRED_KEYS) {
 		if (!(key in fields)) return { ok: false, error: `${target}: missing frontmatter key ${key}` };
 	}
@@ -424,7 +436,7 @@ export function validateWikiPage(
 	if (typeof title !== "string" || title.trim() === "") {
 		return { ok: false, error: `${target}: title is empty` };
 	}
-	if (title.length > WIKI_TITLE_MAX) {
+	if (!internal?.allowLongTitle && title.length > WIKI_TITLE_MAX) {
 		return { ok: false, error: `${target}: title exceeds ${WIKI_TITLE_MAX} characters` };
 	}
 	if (FORBIDDEN_FM_VALUE_RE.test(title)) {
@@ -485,6 +497,12 @@ export function validateWikiPage(
 	if (!rawScreen.ok) {
 		return { ok: false, error: `${target}: rejected by secret screen (${rawScreen.reason})` };
 	}
+	if (internal?.allowLongTitle) {
+		const titleScreen = screenMemory(title);
+		if (!titleScreen.ok) {
+			return { ok: false, error: `${target}: rejected by secret screen (${titleScreen.reason})` };
+		}
+	}
 
 	const trust = computeWikiTrust({
 		hasRawInRun: opts.hasRawInRun,
@@ -507,7 +525,88 @@ export function validateWikiPage(
 	if (!finalScreen.ok) {
 		return { ok: false, error: `${target}: rejected by secret screen (${finalScreen.reason})` };
 	}
-	return { ok: true, target: parsedTarget, page: { frontmatter, body: trimmedBody }, trust, finalText };
+	return { ok: true, target: parsedTarget, page: { frontmatter, body: trimmedBody }, trust, finalText, titleLineRange };
+}
+
+/**
+ * Validates one wiki page proposal (R1, R2). Never quotes model-written values
+ * in error strings — only a validated target path and the violated rule name.
+ */
+export function validateWikiPage(
+	target: string,
+	text: string,
+	opts: { hasRawInRun: boolean; headTrust?: WikiTrust },
+): WikiPageValidation {
+	const res = validateWikiPageImpl(target, text, opts);
+	if (!res.ok) return res;
+	return { ok: true, target: res.target, page: res.page, trust: res.trust, finalText: res.finalText };
+}
+
+const WIKI_TITLE_ELLIPSIS = "…";
+const TITLE_GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function shortenWikiTitle(title: string): string | null {
+	const maxPrefixLen = WIKI_TITLE_MAX - WIKI_TITLE_ELLIPSIS.length;
+	const kept: string[] = [];
+	let len = 0;
+	for (const { segment } of TITLE_GRAPHEME_SEGMENTER.segment(title)) {
+		if (len + segment.length > maxPrefixLen) break;
+		kept.push(segment);
+		len += segment.length;
+	}
+	while (kept.length > 0 && /^\s+$/.test(kept[kept.length - 1])) {
+		kept.pop();
+	}
+	if (kept.length === 0) return null;
+	return `${kept.join("")}${WIKI_TITLE_ELLIPSIS}`;
+}
+
+function replaceFrontmatterTitleLines(text: string, range: { start: number; end: number }, newTitle: string): string {
+	const parts = text.split(/(\r\n|\n)/);
+	const lineStart = 1 + range.start;
+	const lineEnd = 1 + range.end;
+	const before = parts.slice(0, 2 * lineStart).join("");
+	const after = parts.slice(2 * (lineEnd - 1) + 1).join("");
+	return `${before}title: ${formatYamlScalar(newTitle)}${after}`;
+}
+
+/**
+ * Model-proposal parser boundary repair for oversized titles (>80 UTF-16 chars).
+ * Validates the full raw page, decoded title, and normalized page under both
+ * trust outcomes before shortening, then revalidates the shortened candidate
+ * strictly. Returns the original text unchanged whenever any check fails or
+ * the title is already <= 80 chars.
+ */
+export function repairOversizedWikiTitle(target: string, text: string): string {
+	const sessionCheck = validateWikiPageImpl(
+		target,
+		text,
+		{ hasRawInRun: false, headTrust: "session" },
+		{ allowLongTitle: true },
+	);
+	if (!sessionCheck.ok) return text;
+	const { title } = sessionCheck.page.frontmatter;
+	if (title.length <= WIKI_TITLE_MAX) return text;
+
+	const externalCheck = validateWikiPageImpl(
+		target,
+		text,
+		{ hasRawInRun: true, headTrust: "external" },
+		{ allowLongTitle: true },
+	);
+	if (!externalCheck.ok || !sessionCheck.titleLineRange) return text;
+
+	const shortened = shortenWikiTitle(title);
+	if (!shortened) return text;
+
+	const candidate = replaceFrontmatterTitleLines(text, sessionCheck.titleLineRange, shortened);
+
+	const recheckSession = validateWikiPage(target, candidate, { hasRawInRun: false, headTrust: "session" });
+	if (!recheckSession.ok || recheckSession.page.frontmatter.title !== shortened) return text;
+	const recheckExternal = validateWikiPage(target, candidate, { hasRawInRun: true, headTrust: "external" });
+	if (!recheckExternal.ok || recheckExternal.page.frontmatter.title !== shortened) return text;
+
+	return candidate;
 }
 
 export interface LooseWikiPage {

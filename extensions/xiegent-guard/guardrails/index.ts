@@ -52,8 +52,10 @@ import {
 	resolveCandidatePath,
 	userToggleText,
 	type BucketHelperOpts,
+	type GuardBlock,
 	type GuardrailsState,
 } from "./gate.ts";
+import { buildLinkedDepsErrorReason, findLinkedDepsBlock, type LinkedDepsOptions } from "./linked-deps.ts";
 import {
 	canonicalPathForCompare,
 	findPackageRoot,
@@ -79,6 +81,8 @@ export interface GuardrailsOptions {
 	gitProbe?: GitProbeFn;
 	/** Merge readiness helper override (tests inject a custom helperPath or platform). */
 	bucketHelper?: BucketHelperOpts;
+	/** Linked node_modules guard override (tests inject fs/platform/env seams). */
+	linkedDeps?: LinkedDepsOptions;
 }
 
 const DEFAULT_BUCKET_HELPER_PATH = path
@@ -244,6 +248,22 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 
 			const readOnlyBlock = gateReadOnlyToolCall(toolName, input, state);
 			if (readOnlyBlock) return { block: true, reason: readOnlyBlock.reason };
+
+			// Guard 4: linked node_modules protection (R2 / #140). Runs in both lead and
+			// child sessions on bash and bg_run, independent of /allow-live-edit. Fails
+			// closed so an internal error never falls through to the outer catch.
+			if (toolName === "bash") {
+				const command = stringField(input, "command");
+				if (command !== undefined && command !== "") {
+					let linkedBlock: GuardBlock | undefined;
+					try {
+						linkedBlock = findLinkedDepsBlock(command, cwd, opts.linkedDeps);
+					} catch {
+						linkedBlock = { reason: buildLinkedDepsErrorReason() };
+					}
+					if (linkedBlock !== undefined) return { block: true, reason: linkedBlock.reason };
+				}
+			}
 
 			// Guard 3a: direct writes into a git dir / the verify records
 			// would forge pre-push verification; git itself is exempt (the

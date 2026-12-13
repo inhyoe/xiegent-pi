@@ -700,3 +700,358 @@ test("Probe 1 (Finding 1): overlay/ rename, delete, add and .obsidian/.trash new
 		);
 	}
 });
+
+// ---------------------------------------------------------------- R3 (#141): oversized wiki title repair at ingest parser boundary
+test("R3: public validateWikiPage stays strict at 80/81 chars; parseIngestProposals leaves <=80 unchanged and repairs valid >80 without altering non-title text", async () => {
+	const title80 = "A".repeat(80);
+	const title81 = `${"A".repeat(80)}B`;
+	const page80 = makePage({ title: title80, sources: ["session:s1.jsonl"] }).replace(/\n/g, "\r\n");
+	const page81 = makePage({
+		title: title81,
+		summary: "Keep summary exact",
+		sources: ["session:s1.jsonl", "notes/keep.md"],
+		body: "## 요약\n핵심 요약\n\n## 내용\n본문 그대로 유지 (session:s1.jsonl)\n",
+	});
+
+	// Public validator stays strict on 80 vs 81
+	assert.equal(validateWikiPage("wiki/topics/a.md", page80, { hasRawInRun: false }).ok, true);
+	const strict81 = validateWikiPage("wiki/topics/a.md", page81, { hasRawInRun: false });
+	assert.equal(strict81.ok, false);
+	assert.match(strict81.error, /title exceeds 80 characters/);
+
+	// <=80 title is returned byte-for-byte unchanged (including CRLF)
+	const [parsed80] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "put", text: page80, reason: "keep-flag" }]),
+	);
+	assert.equal(parsed80.text, page80);
+	assert.equal(parsed80.reason, "keep-flag");
+
+	// Valid 81-char title is shortened to 80 UTF-16 code units with ellipsis; non-title content stays intact
+	const [parsed81] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "put", text: page81, reason: "long-title" }]),
+	);
+	assert.equal(parsed81.reason, "long-title");
+	assert.notEqual(parsed81.text, page81);
+	const validated = validateWikiPage("wiki/topics/a.md", parsed81.text, { hasRawInRun: false });
+	assert.equal(validated.ok, true, JSON.stringify(validated));
+	assert.equal(validated.page.frontmatter.title, `${"A".repeat(79)}…`);
+	assert.equal(validated.page.frontmatter.title.length, 80);
+	// Everything outside the title line is unchanged
+	assert.equal(parsed81.text.split("\n").slice(2).join("\n"), page81.split("\n").slice(2).join("\n"));
+
+	// End-to-end atomic commit succeeds through applyWikiBatch
+	const { home, cwd } = freshEnv();
+	const res = await applyWikiBatch(home, { cwd, proposals: [parsed81], expect: {} });
+	assert.equal(res.committed, true);
+	assert.equal(res.applied, 1);
+});
+
+test("R3: title shortening preserves Korean (NFC/NFD), emoji flags, ZWJ sequences, and combining marks within UTF-16 length 80", () => {
+	const cases = [
+		{
+			name: "Korean NFC 81 chars",
+			title: `${"가".repeat(80)}나`,
+			expected: `${"가".repeat(79)}…`,
+		},
+		{
+			name: "Korean NFD Hangul jamo at boundary (no split jamo)",
+			// 78 ASCII + 1 NFD syllable (3 UTF-16 code units: \u1112\u1161\u11AB) + extra -> total 82
+			title: `${"a".repeat(78)}\u1112\u1161\u11ABz`,
+			expected: `${"a".repeat(78)}…`,
+		},
+		{
+			name: "Flag emoji straddling 79 boundary is dropped whole (no half regional indicator)",
+			// 78 ASCII + KR flag (4 UTF-16 units) = 82
+			title: `${"a".repeat(78)}\u{1F1F0}\u{1F1F7}`,
+			expected: `${"a".repeat(78)}…`,
+		},
+		{
+			name: "Flag emoji fitting inside 79 is kept whole (no lost flag)",
+			// 75 ASCII + KR flag (4 UTF-16 units) + US flag (4 UTF-16 units) = 83
+			title: `${"a".repeat(75)}\u{1F1F0}\u{1F1F7}\u{1F1FA}\u{1F1F8}`,
+			expected: `${"a".repeat(75)}\u{1F1F0}\u{1F1F7}…`,
+		},
+		{
+			name: "ZWJ family emoji at boundary is not split",
+			// 74 ASCII + family ZWJ (11 UTF-16 units) = 85
+			title: `${"a".repeat(74)}\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}`,
+			expected: `${"a".repeat(74)}…`,
+		},
+		{
+			name: "Combining mark (e + acute) at boundary is not split",
+			// 78 ASCII + e\u0301 (2 UTF-16 units) + z = 81
+			title: `${"a".repeat(78)}e\u0301z`,
+			expected: `${"a".repeat(78)}…`,
+		},
+		{
+			name: "Trailing space before cut is trimmed cleanly",
+			title: `${"a".repeat(78)} ${"b".repeat(5)}`,
+			expected: `${"a".repeat(78)}…`,
+		},
+	];
+
+	for (const tc of cases) {
+		const raw = makePage({ title: tc.title });
+		const [parsed] = parseIngestProposals(
+			JSON.stringify([{ scope: "project", target: "wiki/topics/grapheme.md", action: "put", text: raw }]),
+		);
+		const check = validateWikiPage("wiki/topics/grapheme.md", parsed.text, { hasRawInRun: false });
+		assert.equal(check.ok, true, `${tc.name}: ${JSON.stringify(check)}`);
+		assert.equal(check.page.frontmatter.title, tc.expected, tc.name);
+		assert.ok(check.page.frontmatter.title.length <= 80, tc.name);
+	}
+});
+
+test("R3: quoted and multiline folded oversized titles are repaired cleanly while preserving quotes and body", async () => {
+	const quotedLong = `"Prefix: \\"quoted\\" ${"x".repeat(70)}"`;
+	const singleQuotedLong = `'Prefix: ''quoted'' ${"y".repeat(70)}'`;
+	const multilineRaw = [
+		"---",
+		`title: ${"First line title segment ".repeat(2).trim()}`,
+		`  ${"Second folded segment ".repeat(3).trim()}`,
+		"type: topic",
+		"updated: 2026-12-06",
+		"summary: One line summary",
+		"sources:",
+		"  - session:s1.jsonl",
+		"trust: session",
+		"---",
+		"## 요약",
+		"핵심 요약",
+		"",
+		"## 내용",
+		"본문 (session:s1.jsonl)",
+		"",
+	].join("\n");
+
+	for (const text of [makePage({ title: quotedLong }), makePage({ title: singleQuotedLong }), multilineRaw]) {
+		const [parsed] = parseIngestProposals(
+			JSON.stringify([{ scope: "project", target: "wiki/topics/quoted.md", action: "put", text }]),
+		);
+		const check = validateWikiPage("wiki/topics/quoted.md", parsed.text, { hasRawInRun: false });
+		assert.equal(check.ok, true, JSON.stringify(check));
+		assert.ok(check.page.frontmatter.title.length <= 80);
+		assert.equal(check.page.frontmatter.title.endsWith("…"), true);
+	}
+});
+
+test("R3: 12000/12001 normalized boundary (session=12000, external=12001) declines repair and rejects batch atomically with HEAD unchanged", async () => {
+	const title80 = "T".repeat(80);
+	const title81 = `${title80}X`;
+	const baseBody = "## 요약\n핵심\n\n## 내용\n";
+	// Use canonical quoted source so serialized form length is deterministic; verify via validateWikiPage on 80-char title (+1 char for 81-char title)
+	const probe80 = makePage({ title: title80, sources: ['"session:s1.jsonl"'], body: `${baseBody}\n` });
+	const probeSession = validateWikiPage("wiki/topics/boundary.md", probe80, { hasRawInRun: false, headTrust: "session" });
+	const probeExternal = validateWikiPage("wiki/topics/boundary.md", probe80, { hasRawInRun: true, headTrust: "external" });
+	assert.equal(probeSession.ok, true);
+	assert.equal(probeExternal.ok, true);
+	assert.equal(probeExternal.finalText.length - probeSession.finalText.length, 1);
+
+	// Pad so 80-char title serializes to 11999 (session) / 12000 (external) -> 81-char title serializes to 12000 (session) / 12001 (external)
+	const padLen = 11_999 - probeSession.finalText.length;
+	assert.ok(padLen > 0);
+	const check80Session = validateWikiPage(
+		"wiki/topics/boundary.md",
+		makePage({ title: title80, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen)}\n` }),
+		{ hasRawInRun: false, headTrust: "session" },
+	);
+	const check80External = validateWikiPage(
+		"wiki/topics/boundary.md",
+		makePage({ title: title80, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen)}\n` }),
+		{ hasRawInRun: true, headTrust: "external" },
+	);
+	assert.equal(check80Session.ok && check80Session.finalText.length, 11_999);
+	assert.equal(check80External.ok && check80External.finalText.length, 12_000);
+
+	// 81-char title: session normalized = 12000, external normalized = 12001 -> must decline repair
+	const boundaryPage = makePage({ title: title81, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen)}\n` });
+	assert.equal(boundaryPage.length, 12_000);
+
+	const [declined] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/boundary.md", action: "put", text: boundaryPage }]),
+	);
+	assert.equal(declined.text, boundaryPage, "must not repair when external serialization is 12001");
+
+	const { home, cwd } = freshEnv();
+	const headBefore = git(home, "rev-parse", "HEAD");
+	const good = { scope: "project", target: "wiki/topics/good.md", action: "put", text: makePage() };
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, proposals: [good, declined], expect: {} }),
+		/title exceeds 80 characters/,
+	);
+	assert.equal(git(home, "rev-parse", "HEAD"), headBefore, "HEAD must remain unchanged on boundary rejection");
+
+	// Paired positive control: 1 char shorter (81-char title: session normalized = 11999, external normalized = 12000) IS repaired and committed
+	const okPage = makePage({ title: title81, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen - 1)}\n` });
+	assert.equal(okPage.length, 11_999);
+	const [repaired] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/boundary-ok.md", action: "put", text: okPage }]),
+	);
+	assert.notEqual(repaired.text, okPage);
+	const res = await applyWikiBatch(home, { cwd, proposals: [repaired], expect: {} });
+	assert.equal(res.committed, true);
+	assert.equal(res.applied, 1);
+});
+
+test("R3: raw run and external HEAD trust promotion are preserved when repairing oversized titles", async () => {
+	const { home, cwd } = freshEnv();
+	const callTool = createMemoryTool(home, cwd);
+	await callTool({ action: "add", scope: "project", target: "raw/ext-src.md", text: "출처: u1\nexternal note" });
+
+	const title81 = `${"R".repeat(80)}Z`;
+	const rawProposalPage = makePage({ title: title81, trust: "session", sources: ["session:s1.jsonl"] });
+	const [parsedForRaw] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/from-raw.md", action: "put", text: rawProposalPage }]),
+	);
+	const rawCommit = await applyWikiBatch(home, {
+		cwd,
+		proposals: [parsedForRaw],
+		expect: {},
+		raw: { scope: "project", stem: "ext-src" },
+	});
+	assert.equal(rawCommit.committed, true);
+
+	// Verify saved file on disk has trust: external
+	const relPath = git(home, "ls-tree", "-r", "--name-only", "HEAD").split("\n").find((p) => p.endsWith("wiki/topics/from-raw.md"));
+	assert.ok(relPath);
+	const savedAfterRaw = fs.readFileSync(path.join(home, relPath), "utf8");
+	assert.match(savedAfterRaw, /^trust: external$/m);
+
+	// Update existing external HEAD page in a non-raw conversation run with model claiming trust: session + 81-char title
+	const { createHash } = await import("node:crypto");
+	const headSha = createHash("sha256").update(fs.readFileSync(path.join(home, relPath))).digest("hex");
+
+	const updatePage = makePage({ title: `${"U".repeat(80)}Z`, trust: "session", sources: ["session:s2.jsonl"] });
+	const [parsedUpdate] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/from-raw.md", action: "put", text: updatePage }]),
+	);
+	const convCommit = await applyWikiBatch(home, {
+		cwd,
+		proposals: [parsedUpdate],
+		expect: { [relPath]: headSha },
+	});
+	assert.equal(convCommit.committed, true);
+	const savedAfterConv = fs.readFileSync(path.join(home, relPath), "utf8");
+	assert.match(savedAfterConv, /^trust: external$/m, "external HEAD trust must not downgrade on title repair");
+	assert.match(savedAfterConv, new RegExp(`^title: ${"U".repeat(79)}…$`, "m"));
+});
+
+test("R3: secrets and control/forbidden chars across or past truncation boundary decline repair and reject whole batch", async () => {
+	const { home, cwd } = freshEnv();
+	const headBefore = git(home, "rev-parse", "HEAD");
+	// Assemble secret patterns at runtime (never literal tokens in source)
+	const fakeSk = ["s", "k", "-", "p", "r", "o", "j", "-", "A1b2C3d4E5f6G7h8I9j0K1l2"].join("");
+	const fakeEscapedSk = ['"', "a".repeat(75), " ", "\\u0073", "k", "-", "p", "r", "o", "j", "-", "A1b2C3d4E5f6G7h8I9j0K1l2", '"'].join("");
+	const fakeAssign = ["pass", "word", "=", "CorrectHorseBattery99"].join("");
+
+	const dangerousTitles = [
+		// Secret straddling the 80-char cut boundary
+		`${"a".repeat(74)} ${fakeSk}`,
+		// Secret fully past the 80-char cut boundary
+		`${"a".repeat(82)} ${fakeSk}`,
+		// Credential assignment past the cut boundary
+		`${"a".repeat(82)} ${fakeAssign}`,
+		// JSON-escaped secret revealed only in decoded title
+		fakeEscapedSk,
+		// Control char (BEL) hidden past 80 chars in quoted title
+		`"${"a".repeat(82)}\\u0007"`,
+		// Escaped newline hidden past 80 chars in quoted title
+		`"${"a".repeat(82)}\\nsecond"`,
+		// Unicode line separator U+2028 past 80 chars
+		`${"a".repeat(82)}\u2028tail`,
+		// Forbidden wiki link / pipe past 80 chars
+		`${"a".repeat(82)}|pipe`,
+		`${"a".repeat(82)}[[link]]`,
+	];
+
+	const good = { scope: "project", target: "wiki/topics/good.md", action: "put", text: makePage() };
+	for (const badTitle of dangerousTitles) {
+		const badPage = makePage({ title: badTitle });
+		const parsed = parseIngestProposals(
+			JSON.stringify([good, { scope: "project", target: "wiki/topics/bad.md", action: "put", text: badPage }]),
+		);
+		assert.equal(parsed[1].text, badPage, `dangerous oversized title must not be repaired: ${badTitle.slice(0, 20)}`);
+		await assert.rejects(applyWikiBatch(home, { cwd, proposals: parsed, expect: {} }));
+		assert.equal(git(home, "rev-parse", "HEAD"), headBefore, "HEAD must stay unchanged");
+	}
+});
+
+test("R3: batch semantics — normal+long commits; normal+dangerous, long+dangerous, duplicate field, bad target, broken JSON, and stale snapshot all reject atomically", async () => {
+	const { home, cwd } = freshEnv();
+	const head0 = git(home, "rev-parse", "HEAD");
+	const title81 = `${"L".repeat(80)}M`;
+
+	// 1. normal + valid long -> commits both
+	const normalAndLong = parseIngestProposals(
+		JSON.stringify([
+			{ scope: "project", target: "wiki/topics/norm.md", action: "put", text: makePage({ title: "Normal Title" }) },
+			{ scope: "project", target: "wiki/topics/long.md", action: "put", text: makePage({ title: title81 }) },
+		]),
+	);
+	const okBatch = await applyWikiBatch(home, { cwd, proposals: normalAndLong, expect: {} });
+	assert.equal(okBatch.committed, true);
+	assert.equal(okBatch.applied, 2);
+	const head1 = git(home, "rev-parse", "HEAD");
+	assert.notEqual(head1, head0);
+
+	// 2. long + duplicate title field -> whole batch rejected, HEAD unchanged (no partial commit)
+	const dupTitlePage = `---\ntitle: ${title81}\ntitle: Second\ntype: topic\nupdated: 2026-12-06\nsummary: One line summary\nsources:\n  - session:s1.jsonl\ntrust: session\n---\n## 요약\n핵심\n`;
+	const longAndDup = parseIngestProposals(
+		JSON.stringify([
+			{ scope: "project", target: "wiki/topics/long2.md", action: "put", text: makePage({ title: title81 }) },
+			{ scope: "project", target: "wiki/topics/dup.md", action: "put", text: dupTitlePage },
+		]),
+	);
+	assert.equal(longAndDup[1].text, dupTitlePage);
+	await assert.rejects(applyWikiBatch(home, { cwd, proposals: longAndDup, expect: {} }), /duplicate frontmatter key title/);
+	assert.equal(git(home, "rev-parse", "HEAD"), head1);
+
+	// 3. long + type mismatch (both 81-char and <=80-char) -> whole batch rejected, HEAD unchanged
+	const badTypeLongPage = makePage({ title: title81, type: "decision" });
+	const longAndBadTypeLong = parseIngestProposals(
+		JSON.stringify([
+			{ scope: "project", target: "wiki/topics/long3.md", action: "put", text: makePage({ title: title81 }) },
+			{ scope: "project", target: "wiki/topics/mismatch.md", action: "put", text: badTypeLongPage },
+		]),
+	);
+	assert.equal(longAndBadTypeLong[1].text, badTypeLongPage);
+	await assert.rejects(applyWikiBatch(home, { cwd, proposals: longAndBadTypeLong, expect: {} }), /title exceeds 80 characters/);
+	assert.equal(git(home, "rev-parse", "HEAD"), head1);
+
+	const badTypeShortPage = makePage({ title: "Short Title", type: "decision" });
+	const longAndBadTypeShort = parseIngestProposals(
+		JSON.stringify([
+			{ scope: "project", target: "wiki/topics/long3b.md", action: "put", text: makePage({ title: title81 }) },
+			{ scope: "project", target: "wiki/topics/mismatch2.md", action: "put", text: badTypeShortPage },
+		]),
+	);
+	await assert.rejects(applyWikiBatch(home, { cwd, proposals: longAndBadTypeShort, expect: {} }), /type does not match folder/);
+	assert.equal(git(home, "rev-parse", "HEAD"), head1);
+
+	// 4. long + invalid target -> parseIngestProposals throws
+	assert.throws(
+		() =>
+			parseIngestProposals(
+				JSON.stringify([
+					{ scope: "project", target: "wiki/topics/long4.md", action: "put", text: makePage({ title: title81 }) },
+					{ scope: "project", target: "wiki/index.md", action: "put", text: makePage({ title: title81 }) },
+				]),
+			),
+		/invalid target/,
+	);
+
+	// 5. broken JSON -> throws
+	assert.throws(() => parseIngestProposals('[{"scope":"project"'), /invalid JSON/);
+
+	// 6. stale snapshot with repaired long title -> rejected, HEAD unchanged
+	const relNorm = git(home, "ls-tree", "-r", "--name-only", "HEAD").split("\n").find((p) => p.endsWith("wiki/topics/norm.md"));
+	assert.ok(relNorm);
+	const staleUpdate = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/norm.md", action: "put", text: makePage({ title: title81 }) }]),
+	);
+	await assert.rejects(
+		applyWikiBatch(home, { cwd, proposals: staleUpdate, expect: { [relNorm]: "0".repeat(64) } }),
+		/stale wiki snapshot/,
+	);
+	assert.equal(git(home, "rev-parse", "HEAD"), head1);
+});

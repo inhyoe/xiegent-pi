@@ -27,7 +27,15 @@ import registerRetro, { resolveNoteScope } from "../extensions/xiegent-memory/re
 import { applyBatch, ensureRepo, noteKey, noteKeyFor, notesDir } from "../extensions/xiegent-memory/store.ts";
 import { tmpDir } from "./tmp.mjs";
 
-const ENV_KEYS = ["XIEGENT_RETRO", "PI_TASK_DEPTH", "HOME", "PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME"];
+const ENV_KEYS = [
+	"XIEGENT_RETRO",
+	"PI_TASK_DEPTH",
+	"HOME",
+	"USERPROFILE",
+	"PI_CODING_AGENT_DIR",
+	"XIEGENT_MEMORY_HOME",
+	"XIEGENT_STATE_DIR",
+];
 let savedEnv = {};
 beforeEach(() => {
 	savedEnv = {};
@@ -426,6 +434,141 @@ test("wiring: XIEGENT_RETRO=off registers nothing", () => {
 	process.env.XIEGENT_RETRO = "off";
 	const handlers = collectHandlers();
 	assert.deepEqual(Object.keys(handlers), []);
+});
+
+// ---------- R4 (#139): xiegent-retro.json optional enabled + XIEGENT_RETRO precedence ----------
+
+function writeAgentConfig(raw) {
+	const dir = tmpDir("retro-agent-");
+	if (raw !== undefined) {
+		fs.writeFileSync(path.join(dir, "xiegent-retro.json"), typeof raw === "string" ? raw : JSON.stringify(raw));
+	}
+	process.env.PI_CODING_AGENT_DIR = dir;
+	return dir;
+}
+
+test("R4 (#139): loadRetroConfig supports optional boolean enabled independently of keywords", () => {
+	const missingDir = tmpDir("retro-r4-missing-");
+	assert.deepEqual(loadRetroConfig(missingDir), { enabled: true, keywords: DEFAULT_KEYWORDS });
+
+	const cases = [
+		{ name: "enabled false only", raw: { enabled: false }, enabled: false, keywords: DEFAULT_KEYWORDS },
+		{ name: "enabled true only", raw: { enabled: true }, enabled: true, keywords: DEFAULT_KEYWORDS },
+		{
+			name: "enabled false preserves custom keywords",
+			raw: { enabled: false, keywords: ["별로", "실망"] },
+			enabled: false,
+			keywords: ["별로", "실망"],
+		},
+		{
+			name: "enabled false with empty keywords keeps false and defaults keywords",
+			raw: { enabled: false, keywords: [] },
+			enabled: false,
+			keywords: DEFAULT_KEYWORDS,
+		},
+		{
+			name: "enabled false with non-string keywords keeps false and defaults keywords",
+			raw: { enabled: false, keywords: [123, null] },
+			enabled: false,
+			keywords: DEFAULT_KEYWORDS,
+		},
+		{
+			name: "string false does not disable and preserves keywords",
+			raw: { enabled: "false", keywords: ["별로"] },
+			enabled: true,
+			keywords: ["별로"],
+		},
+		{
+			name: "numeric 0 does not disable",
+			raw: { enabled: 0, keywords: ["별로"] },
+			enabled: true,
+			keywords: ["별로"],
+		},
+		{
+			name: "null enabled does not disable",
+			raw: { enabled: null, keywords: ["별로"] },
+			enabled: true,
+			keywords: ["별로"],
+		},
+		{
+			name: "typo key does not disable",
+			raw: { enabeld: false, keywords: ["별로"] },
+			enabled: true,
+			keywords: ["별로"],
+		},
+		{ name: "json null", raw: "null", enabled: true, keywords: DEFAULT_KEYWORDS },
+		{ name: "json array", raw: "[]", enabled: true, keywords: DEFAULT_KEYWORDS },
+		{ name: "json boolean false", raw: "false", enabled: true, keywords: DEFAULT_KEYWORDS },
+		{ name: "empty file", raw: "", enabled: true, keywords: DEFAULT_KEYWORDS },
+		{ name: "malformed json", raw: "{broken", enabled: true, keywords: DEFAULT_KEYWORDS },
+	];
+
+	for (const tc of cases) {
+		const dir = tmpDir("retro-r4-cfg-");
+		fs.writeFileSync(path.join(dir, "xiegent-retro.json"), typeof tc.raw === "string" ? tc.raw : JSON.stringify(tc.raw));
+		assert.deepEqual(loadRetroConfig(dir), { enabled: tc.enabled, keywords: tc.keywords }, tc.name);
+	}
+});
+
+test("R4 (#139): enabled:false disables registration when XIEGENT_RETRO is unset or whitespace, and logs/blocks nothing", async () => {
+	// Positive control: with enabled:true, handlers register, judge, log, and block.
+	const stateOn = tmpDir("retro-r4-state-on-");
+	process.env.XIEGENT_STATE_DIR = stateOn;
+	writeAgentConfig({ enabled: true, keywords: ["커스텀지적"] });
+	const activeHandlers = collectHandlers();
+	assert.ok(Object.keys(activeHandlers).length > 0);
+	const injected = await userStart(activeHandlers, "이건 커스텀지적 테스트야");
+	assert.ok(injected);
+	assert.equal((await toolCall(activeHandlers, "edit", { path: "a.ts" }))?.block, true);
+	assert.equal(fs.existsSync(path.join(stateOn, "retro-log.jsonl")), true);
+
+	// Disabled via config when XIEGENT_RETRO is unset, empty, or whitespace.
+	for (const envVal of [undefined, "", "   ", "\t\n"]) {
+		if (envVal === undefined) delete process.env.XIEGENT_RETRO;
+		else process.env.XIEGENT_RETRO = envVal;
+		const stateOff = tmpDir("retro-r4-state-off-");
+		process.env.XIEGENT_STATE_DIR = stateOff;
+		writeAgentConfig({ enabled: false, keywords: ["커스텀지적"] });
+		const handlers = collectHandlers();
+		assert.deepEqual(Object.keys(handlers), [], `env=${JSON.stringify(envVal)}`);
+		assert.equal(fs.existsSync(path.join(stateOff, "retro-log.jsonl")), false);
+	}
+});
+
+test("R4 (#139): explicit non-empty XIEGENT_RETRO wins over xiegent-retro.json and preserves keywords", async () => {
+	writeAgentConfig({ enabled: false, keywords: ["커스텀지적"] });
+	for (const envVal of ["on", " ON ", "1", "true"]) {
+		process.env.XIEGENT_RETRO = envVal;
+		const handlers = collectHandlers();
+		assert.ok(Object.keys(handlers).length > 0, `env=${JSON.stringify(envVal)}`);
+		const res = await userStart(handlers, "이건 커스텀지적 테스트야");
+		assert.ok(res, `custom keyword should still work for env=${JSON.stringify(envVal)}`);
+		assert.equal((await toolCall(handlers, "edit", { path: "a.ts" }))?.block, true);
+	}
+
+	writeAgentConfig({ enabled: true, keywords: ["커스텀지적"] });
+	for (const envVal of ["off", " OFF ", " Off "]) {
+		process.env.XIEGENT_RETRO = envVal;
+		assert.deepEqual(Object.keys(collectHandlers()), [], `env=${JSON.stringify(envVal)}`);
+	}
+});
+
+test("R4 (#139): malformed/non-false config stays enabled; child process stays excluded even when enabled", () => {
+	delete process.env.XIEGENT_RETRO;
+	for (const raw of [{ enabled: "false" }, { enabled: 0 }, { enabled: null }, { enabeld: false }, "{broken", "null", ""]) {
+		writeAgentConfig(raw);
+		assert.ok(Object.keys(collectHandlers()).length > 0, `raw=${JSON.stringify(raw)}`);
+	}
+
+	// Child exclusion takes precedence before env and config.
+	process.env.PI_TASK_DEPTH = "1";
+	process.env.XIEGENT_RETRO = "on";
+	writeAgentConfig({ enabled: true, keywords: ["커스텀지적"] });
+	assert.deepEqual(Object.keys(collectHandlers()), []);
+
+	delete process.env.XIEGENT_RETRO;
+	writeAgentConfig({ enabled: false });
+	assert.deepEqual(Object.keys(collectHandlers()), []);
 });
 
 // ---------- R1 (2026-11-22): replace verifies full note on disk ----------

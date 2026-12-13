@@ -61,6 +61,17 @@ jobs:
       # Public repository runners have 4 CPUs: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
       # Earlier failures ran 4 tests on 2 CPUs, oversubscribing the runner.
       - run: node --test --test-concurrency=4 --test-shard=${{ matrix.shard }}/3 --import ./tests/hermetic-env.mjs tests/*.test.mjs
+      - name: Compare long-command timing in isolation
+        if: always()
+        shell: bash
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          # shortcut: mirrors Node 24's sorted round-robin; revisit if Node changes sharding.
+          comparison_shard=$(node -p 'const index = require("node:fs").globSync("*.test.mjs", { cwd: "tests" }).sort().indexOf("guard-long-command-time.test.mjs"); if (index < 0) throw new Error("Missing long-command timing test"); index % 3 + 1')
+          if [ "$TEST_SHARD" = "$comparison_shard" ]; then
+            node --test --import ./tests/hermetic-env.mjs tests/guard-long-command-time.test.mjs
+          fi
   test:
     needs: test-shard
     if: always()
