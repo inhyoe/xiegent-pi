@@ -355,7 +355,15 @@ test("11 classes: prefixes (env/command/path), state changes (cd/pushd/subshell)
 test("11 classes: expansion, empty arg shift, redirections, pipe/xargs, options/env-prefix, comments/continuations", (t) => {
 	const fx = makeFixtures(t);
 	const linkedSlash = slash(fx.linkedWt);
-	const linkedWin = fx.linkedWt.replace(/\//g, "\\");
+	const linkedWin = process.platform === "win32" ? fx.linkedWt.replace(/\//g, "\\") : "\\linked\\wt";
+	if (process.platform !== "win32") {
+		fs.symlinkSync(fx.linkedWt, path.resolve(fx.ordinaryWt, linkedWin));
+	}
+	assert.equal(
+		fs.realpathSync(path.resolve(fx.ordinaryWt, linkedWin)),
+		fs.realpathSync(fx.linkedWt),
+		"linkedWin fixture must resolve to linkedWt",
+	);
 
 	// Blocked even when cwd is ordinary (dynamic/ambiguous OR explicit target is linked)
 	const blockedFromOrdinary = [
