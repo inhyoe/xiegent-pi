@@ -190,7 +190,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-memory/retro/retro.ts",
       "agy": "core/memory/retro/retro.ts",
-      "piSha256": "cc392dde89f3f05fd9a03273dd65a901b742678786c01595b56b12e3b9e5cc8e",
+      "piSha256": "55c6ae11b3bfc03d4994b481aa1df519a97ab8c94da3e8d801c668be520799f2",
       "agySha256": "2f0f66122444e58777afcf1a2d1542ced7edd90527481c2901a2c34d05485819"
     },
     {

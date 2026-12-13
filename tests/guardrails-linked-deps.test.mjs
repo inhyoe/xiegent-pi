@@ -16,7 +16,13 @@ const LINKED_DEPS_PATH = path.join(HERE, "..", "extensions", "xiegent-guard", "g
 const INDEX_PATH = path.join(HERE, "..", "extensions", "xiegent-guard", "guardrails", "index.ts");
 const CHILD_ENTRY_PATH = path.join(HERE, "..", "extensions", "child-entry.ts");
 
-const linkedDeps = await import(pathToFileURL(LINKED_DEPS_PATH).href);
+const linkedDepsModule = await import(pathToFileURL(LINKED_DEPS_PATH).href);
+const CLEAN_ENV = Object.freeze({});
+const linkedDeps = {
+	...linkedDepsModule,
+	findLinkedDepsBlock: (command, cwd, opts = {}) =>
+		linkedDepsModule.findLinkedDepsBlock(command, cwd, { env: CLEAN_ENV, ...opts }),
+};
 const indexModule = await import(pathToFileURL(INDEX_PATH).href);
 const childEntryModule = await import(pathToFileURL(CHILD_ENTRY_PATH).href);
 
@@ -40,8 +46,9 @@ function makeTempDir(t, prefix) {
  * Builds a temp fixture set (never links to real repo dependencies):
  * - sourceNm: real directory holding a marker file
  * - linkedWt: worktree dir with .git file, package.json, linked node_modules -> sourceNm, packages/app
- * - ordinaryWt: worktree dir with .git file, package.json, real directory node_modules,
- *               packages/app (ordinary) and packages/linked-ws (own linked node_modules)
+ * - ordinaryWt: truly clean worktree dir with .git file, package.json, real directory node_modules,
+ *               and packages/app (ordinary only)
+ * - linkedWsRoot: ordinary root node_modules with packages/app (ordinary) and packages/linked-ws (linked node_modules)
  * - emptyDir: plain dir with package.json and no node_modules
  */
 function makeFixtures(t) {
@@ -69,7 +76,6 @@ function makeFixtures(t) {
 	const ordinaryWt = path.join(root, "ordinary-wt");
 	fs.mkdirSync(path.join(ordinaryWt, "node_modules", "own-pkg"), { recursive: true });
 	fs.mkdirSync(path.join(ordinaryWt, "packages", "app"), { recursive: true });
-	fs.mkdirSync(path.join(ordinaryWt, "packages", "linked-ws"), { recursive: true });
 	fs.writeFileSync(path.join(ordinaryWt, ".git"), "gitdir: ../fake-gitdir-2\n", "utf8");
 	fs.writeFileSync(
 		path.join(ordinaryWt, "package.json"),
@@ -77,18 +83,30 @@ function makeFixtures(t) {
 		"utf8",
 	);
 	fs.writeFileSync(path.join(ordinaryWt, "packages", "app", "package.json"), JSON.stringify({ name: "@ord/app" }), "utf8");
+
+	const linkedWsRoot = path.join(root, "linked-ws-root");
+	fs.mkdirSync(path.join(linkedWsRoot, "node_modules", "own-pkg"), { recursive: true });
+	fs.mkdirSync(path.join(linkedWsRoot, "packages", "app"), { recursive: true });
+	fs.mkdirSync(path.join(linkedWsRoot, "packages", "linked-ws"), { recursive: true });
+	fs.writeFileSync(path.join(linkedWsRoot, ".git"), "gitdir: ../fake-gitdir-3\n", "utf8");
 	fs.writeFileSync(
-		path.join(ordinaryWt, "packages", "linked-ws", "package.json"),
-		JSON.stringify({ name: "@ord/linked-ws" }),
+		path.join(linkedWsRoot, "package.json"),
+		JSON.stringify({ name: "ws-linked-root", workspaces: ["packages/*"], scripts: { typecheck: "echo ok", test: "echo ok" } }),
 		"utf8",
 	);
-	fs.symlinkSync(sourceNm, path.join(ordinaryWt, "packages", "linked-ws", "node_modules"), LINK_TYPE);
+	fs.writeFileSync(path.join(linkedWsRoot, "packages", "app", "package.json"), JSON.stringify({ name: "@lws/app" }), "utf8");
+	fs.writeFileSync(
+		path.join(linkedWsRoot, "packages", "linked-ws", "package.json"),
+		JSON.stringify({ name: "@lws/linked-ws" }),
+		"utf8",
+	);
+	fs.symlinkSync(sourceNm, path.join(linkedWsRoot, "packages", "linked-ws", "node_modules"), LINK_TYPE);
 
 	const emptyDir = path.join(root, "empty-proj");
 	fs.mkdirSync(emptyDir, { recursive: true });
 	fs.writeFileSync(path.join(emptyDir, "package.json"), JSON.stringify({ name: "empty-proj" }), "utf8");
 
-	return { root, sourceNm, markerPath, linkedWt, ordinaryWt, emptyDir };
+	return { root, sourceNm, markerPath, linkedWt, ordinaryWt, linkedWsRoot, emptyDir };
 }
 
 function wireLeadHarness(t, opts = {}) {
@@ -104,7 +122,8 @@ function wireLeadHarness(t, opts = {}) {
 			commands[name] = spec;
 		},
 	};
-	indexModule.guardrailsExtension({ child: false, liveRoot: plainLive, ...opts })(pi);
+	const linkedDepsOpts = { env: CLEAN_ENV, ...opts.linkedDeps };
+	indexModule.guardrailsExtension({ child: false, liveRoot: plainLive, ...opts, linkedDeps: linkedDepsOpts })(pi);
 	const call = (toolName, input, cwd) => handlers.tool_call[0]({ toolName, input, toolCallId: "c1" }, { cwd });
 	return {
 		call,
@@ -394,9 +413,6 @@ test("11 classes: expansion, empty arg shift, redirections, pipe/xargs, options/
 		`npm ci --prefix="${linkedSlash}"`,
 		`npm ci -C "${linkedSlash}"`,
 		`npm ci -C"${linkedSlash}"`,
-		`npm --workspace packages/linked-ws ci`,
-		`npm -w packages/linked-ws install`,
-		`npm -wpackages/linked-ws ci`,
 		`npm_config_prefix="${linkedSlash}" npm ci`,
 		`NPM_CONFIG_PREFIX="${linkedSlash}" npm ci`,
 		`env npm_config_prefix="${linkedSlash}" npm ci`,
@@ -412,6 +428,15 @@ test("11 classes: expansion, empty arg shift, redirections, pipe/xargs, options/
 
 	for (const cmd of blockedFromOrdinary) {
 		assertBlocked(linkedDeps.findLinkedDepsBlock(cmd, fx.ordinaryWt), `blocked from ordinary: ${cmd}`);
+	}
+
+	// Workspace option injection targeting a linked workspace under an ordinary root
+	for (const cmd of [
+		`npm --workspace packages/linked-ws ci`,
+		`npm -w packages/linked-ws install`,
+		`npm -wpackages/linked-ws ci`,
+	]) {
+		assertBlocked(linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWsRoot), `blocked from linkedWsRoot: ${cmd}`);
 	}
 
 	// Blocked on linked tree (cwd is linkedWt)
@@ -565,22 +590,40 @@ test("R2: a nested git marker or exhausted ancestor budget does not authorize in
 
 test("R2: inherited npm config is consulted on each call, without touching unrelated values", (t) => {
 	const fx = makeFixtures(t);
-	const key = "npm_config_prefix";
-	const saved = process.env[key];
+	const npmKeys = [
+		"npm_config_prefix",
+		"NPM_CONFIG_PREFIX",
+		"npm_config_workspace",
+		"NPM_CONFIG_WORKSPACE",
+		"npm_config_workspaces",
+		"NPM_CONFIG_WORKSPACES",
+	];
+	const saved = Object.fromEntries(npmKeys.map((k) => [k, process.env[k]]));
 	try {
-		process.env[key] = fx.linkedWt;
-		assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "inherited prefix");
-		assertAllowed(linkedDeps.findLinkedDepsBlock("npm test", fx.ordinaryWt), "inherited prefix with non-install");
-		process.env[key] = fx.ordinaryWt;
-		assertAllowed(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "updated prefix");
-		assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", fx.linkedWt), "global env prefix does not replace local cwd");
+		for (const k of npmKeys) delete process.env[k];
+		process.env.npm_config_prefix = fx.linkedWt;
+		assertBlocked(linkedDepsModule.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "inherited prefix");
+		assertAllowed(linkedDepsModule.findLinkedDepsBlock("npm test", fx.ordinaryWt), "inherited prefix with non-install");
+		process.env.npm_config_prefix = fx.ordinaryWt;
+		assertAllowed(linkedDepsModule.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "updated prefix");
+		assertBlocked(linkedDepsModule.findLinkedDepsBlock("npm ci", fx.linkedWt), "global env prefix does not replace local cwd");
 	} finally {
-		if (saved === undefined) delete process.env[key];
-		else process.env[key] = saved;
+		for (const k of npmKeys) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
 	}
 	const env = { get unrelated() { throw new Error("unrelated environment read"); } };
-	assertAllowed(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { env }), "no unrelated reads");
-	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { env: { NPM_CONFIG_WORKSPACE: "packages/linked-ws" } }), "inherited workspace");
+	assertAllowed(linkedDepsModule.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { env }), "no unrelated reads");
+	// Extra linked workspace outside packages/* proves NPM_CONFIG_WORKSPACE itself triggers inspection
+	const extraWs = path.join(fx.ordinaryWt, "extra-linked-ws");
+	fs.mkdirSync(extraWs, { recursive: true });
+	fs.symlinkSync(fx.sourceNm, path.join(extraWs, "node_modules"), LINK_TYPE);
+	assertAllowed(linkedDepsModule.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { env: {} }), "without inherited workspace stays allowed");
+	assertBlocked(
+		linkedDepsModule.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { env: { NPM_CONFIG_WORKSPACE: "extra-linked-ws" } }),
+		"inherited workspace",
+	);
 });
 
 test("R2: argv quoting, boolean options and ambiguous cd cannot hide an install", (t) => {
@@ -858,12 +901,13 @@ test("R2 integration: exec call targets, nested relative prefixes, and executabl
 	const fx = makeFixtures(t);
 	const linked = slash(fx.linkedWt);
 	const ordinary = slash(fx.ordinaryWt);
+	const linkedWs = slash(fx.linkedWsRoot);
 	const cases = [
 		[fx.emptyDir, `npm exec -c 'npm ci' --prefix "${linked}"`],
 		[fx.emptyDir, `npm exec --call='npm ci' --prefix="${linked}"`],
-		[fx.ordinaryWt, `npm exec --workspace packages/linked-ws --call 'npm ci'`],
-		[fx.emptyDir, `npm exec --prefix "${ordinary}" -- npm --prefix packages/linked-ws ci`],
-		[fx.emptyDir, `npm exec --prefix "${ordinary}" -- npm exec --prefix packages/linked-ws -c 'npm ci'`],
+		[fx.linkedWsRoot, `npm exec --workspace packages/linked-ws --call 'npm ci'`],
+		[fx.emptyDir, `npm exec --prefix "${linkedWs}" -- npm --prefix packages/linked-ws ci`],
+		[fx.emptyDir, `npm exec --prefix "${linkedWs}" -- npm exec --prefix packages/linked-ws -c 'npm ci'`],
 		[fx.linkedWt, `npm exec --prefix "${ordinary}" -c 'npm ci' --prefix=`],
 		[fx.linkedWt, `npm --call='npm ci' exec`],
 		[fx.linkedWt, `npm exec -c='npm ci'`],
@@ -887,4 +931,194 @@ test("R2 integration: explicit non-installs and ordinary exec targets remain usa
 		`npm --call='npm test' exec`, `npm exec --prefix "${ordinary}" -- npm test -- "$FILTER"`,
 	];
 	assert.deepEqual(allowed.filter(cmd => linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWt)), []);
+});
+
+// ---------------------------------------------------------------------------
+// 7. PR review findings: default workspace scan, glob regular files, visitor
+//    error fail-closed, nested shell && separator, and host env isolation
+// ---------------------------------------------------------------------------
+test("R2 review 1: default npm ci inspects workspaces even without -w/--workspaces (mock fs + real seams)", async (t) => {
+	const fx = makeFixtures(t);
+	const lead = wireLeadHarness(t);
+	const child = await wireChildEntryHarness(t);
+
+	// Real fixtures: ordinary root node_modules + linked workspace -> blocked on bare `npm ci` & `npm install`
+	for (const cmd of ["npm ci", "npm install"]) {
+		assertBlocked(linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWsRoot), `pure bare ${cmd} on linkedWsRoot`);
+		assertBlocked(lead.bash(cmd, fx.linkedWsRoot), `lead bash bare ${cmd} on linkedWsRoot`);
+		assertBlocked(
+			lead.bgRun({ command: cmd, cwd: fx.linkedWsRoot }, fx.ordinaryWt),
+			`lead bg_run bare ${cmd} on linkedWsRoot`,
+		);
+		assertBlocked(await child.bash(cmd, fx.linkedWsRoot), `child bash bare ${cmd} on linkedWsRoot`);
+		assertBlocked(
+			await child.bgRun({ command: cmd, cwd: fx.linkedWsRoot }, fx.ordinaryWt),
+			`child bg_run bare ${cmd} on linkedWsRoot`,
+		);
+	}
+	// Positive control: truly clean ordinaryWt allows bare `npm ci`, marker intact
+	assertAllowed(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "pure bare npm ci on clean ordinaryWt");
+	assertAllowed(lead.bash("npm ci", fx.ordinaryWt), "lead bash bare npm ci on clean ordinaryWt");
+	assertAllowed(await child.bash("npm ci", fx.ordinaryWt), "child bash bare npm ci on clean ordinaryWt");
+	assert.equal(fs.readFileSync(fx.markerPath, "utf8"), "ORIGINAL_MARKER_DO_NOT_TOUCH\n", "marker untouched");
+
+	// An inner .git without its own npm project does not stop npm's parent lookup.
+	const nested = path.join(fx.linkedWsRoot, "nested");
+	fs.mkdirSync(path.join(nested, ".git"), { recursive: true });
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", nested), "implicit workspace above a nested git marker");
+	assertBlocked(lead.bgRun({ command: "npm ci", cwd: nested }, fx.ordinaryWt), "nested bg_run inherits workspace root");
+
+	// Mock filesystem: verify packages/linked-ws/node_modules is lstat-checked and blocks bare `npm ci`
+	const root = path.resolve(fx.root, "mock-ws-proj");
+	const wsDir = path.join(root, "packages", "linked-ws");
+	const wsNm = path.join(wsDir, "node_modules");
+	const probed = [];
+	const mockFs = {
+		lstatSync(p) {
+			probed.push(p);
+			if (p === wsNm) return { isSymbolicLink: () => true, isDirectory: () => false };
+			if (p === path.join(root, "node_modules") || p === root || p === wsDir || p === path.join(root, ".git") || p === path.join(root, "package.json")) {
+				return { isSymbolicLink: () => false, isDirectory: () => true };
+			}
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		},
+		realpathSync: (p) => p,
+		readFileSync(p) {
+			if (p === path.join(root, "package.json")) return JSON.stringify({ name: "mock-root", workspaces: ["packages/*"] });
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		},
+		readdirSync(p) {
+			if (p === path.join(root, "packages")) return ["linked-ws"];
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		},
+	};
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", root, { fs: mockFs }), "mock fs blocks bare npm ci");
+	assert.ok(probed.includes(wsNm), `expected mock fs to lstat workspace node_modules (${wsNm})`);
+});
+
+test("R2 review 2: workspace glob skips regular files (README.md), inspects directory symlinks, and fails closed on stat error", async (t) => {
+	const fx = makeFixtures(t);
+	const lead = wireLeadHarness(t);
+	const child = await wireChildEntryHarness(t);
+
+	// Regular file alongside valid workspace under packages/* must NOT block npm ci or npm ci --workspaces
+	fs.writeFileSync(path.join(fx.ordinaryWt, "packages", "README.md"), "# packages\n", "utf8");
+	for (const cmd of ["npm ci", "npm ci --workspaces"]) {
+		assertAllowed(linkedDeps.findLinkedDepsBlock(cmd, fx.ordinaryWt), `pure ${cmd} with packages/README.md`);
+		assertAllowed(lead.bash(cmd, fx.ordinaryWt), `lead bash ${cmd} with packages/README.md`);
+		assertAllowed(
+			lead.bgRun({ command: cmd, cwd: fx.ordinaryWt }, fx.emptyDir),
+			`lead bg_run ${cmd} with packages/README.md`,
+		);
+		assertAllowed(await child.bash(cmd, fx.ordinaryWt), `child bash ${cmd} with packages/README.md`);
+	}
+
+	// Directory symlink under packages/* pointing to a dir with linked node_modules MUST still be inspected and blocked
+	const externalWs = path.join(fx.root, "external-ws-with-link");
+	fs.mkdirSync(externalWs, { recursive: true });
+	fs.writeFileSync(path.join(externalWs, "package.json"), JSON.stringify({ name: "@ext/ws" }), "utf8");
+	fs.symlinkSync(fx.sourceNm, path.join(externalWs, "node_modules"), LINK_TYPE);
+	fs.symlinkSync(externalWs, path.join(fx.ordinaryWt, "packages", "linked-dir"), LINK_TYPE);
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "dir symlink workspace blocks npm ci");
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci --workspaces", fx.ordinaryWt), "dir symlink workspace blocks --workspaces");
+
+	// Stat error on a glob candidate must stay fail-closed
+	const root = path.resolve(fx.root, "mock-glob-err");
+	const errFs = {
+		lstatSync(p) {
+			if (p === path.join(root, "packages", "unreadable")) {
+				throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+			}
+			if (p === root || p === path.join(root, ".git") || p === path.join(root, "package.json")) {
+				return { isSymbolicLink: () => false, isDirectory: () => true };
+			}
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		},
+		realpathSync: (p) => p,
+		readFileSync: (p) => {
+			if (p === path.join(root, "package.json")) return JSON.stringify({ workspaces: ["packages/*"] });
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		},
+		readdirSync: () => ["unreadable"],
+	};
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci --workspaces", root, { fs: errFs }), "EACCES on glob entry fails closed");
+});
+
+test("R2 review 3: internal visitor error fails closed instead of turning into allow via walkSegments catch", (t) => {
+	const fx = makeFixtures(t);
+	// Returning a non-string from realpathSync triggers an uncaught TypeError inside the
+	// walkSegments visitor callback (outside inner fs try/catch); without a local visitor
+	// catch, walkSegments swallows it and returns undefined (allow).
+	const brokenFs = {
+		lstatSync(p) {
+			if (path.basename(p) === "node_modules") throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+			return { isSymbolicLink: () => false, isDirectory: () => true };
+		},
+		realpathSync: () => 123,
+	};
+	assertBlocked(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt, { fs: brokenFs }), "pure visitor error fails closed");
+	const lead = wireLeadHarness(t, { linkedDeps: { fs: brokenFs } });
+	assertBlocked(lead.bash("npm ci", fx.ordinaryWt), "lead bash visitor error fails closed");
+	assertBlocked(lead.bgRun({ command: "npm ci", cwd: fx.ordinaryWt }, fx.emptyDir), "lead bg_run visitor error fails closed");
+});
+
+test("R2 review 4: nested shell preserves && separator for literal cd while keeping ; / || / linked / complex chains fail-closed", async (t) => {
+	const fx = makeFixtures(t);
+	const ordSlash = slash(fx.ordinaryWt);
+	const linkedSlash = slash(fx.linkedWt);
+	const lead = wireLeadHarness(t);
+	const child = await wireChildEntryHarness(t);
+
+	const nestedOrdinaryAnd = `sh -c 'cd "${ordSlash}" && npm ci'`;
+	assertAllowed(linkedDeps.findLinkedDepsBlock(nestedOrdinaryAnd, fx.linkedWt), "pure nested sh -c cd ordinary && npm ci");
+	assertAllowed(lead.bash(nestedOrdinaryAnd, fx.linkedWt), "lead bash nested sh -c cd ordinary && npm ci");
+	assertAllowed(
+		lead.bgRun({ command: nestedOrdinaryAnd, cwd: fx.linkedWt }, fx.emptyDir),
+		"lead bg_run nested sh -c cd ordinary && npm ci",
+	);
+	assertAllowed(await child.bash(nestedOrdinaryAnd, fx.linkedWt), "child bash nested sh -c cd ordinary && npm ci");
+
+	// Must remain blocked: semicolon (runs even if cd fails), ||, linked target, and preceding state risk
+	for (const cmd of [
+		`sh -c 'cd "${ordSlash}"; npm ci'`,
+		`sh -c 'cd "${ordSlash}" || npm ci'`,
+		`sh -c 'cd "${linkedSlash}" && npm ci'`,
+		`ln -s target node_modules && sh -c 'cd "${ordSlash}" && npm ci'`,
+	]) {
+		assertBlocked(linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWt), `nested fail-closed: ${cmd}`);
+		assertBlocked(lead.bash(cmd, fx.linkedWt), `lead nested fail-closed: ${cmd}`);
+	}
+});
+
+test("R2: nested DFS and comment-only sources cannot lend && to a sibling shell", (t) => {
+	const fx = makeFixtures(t);
+	// Only the last here-string supplies stdin. If cd fails, ';' runs npm in linkedWt.
+	const unsafe = [
+		`sh <<< '# cd ../missing && npm ci' <<< 'cd ../missing; npm ci'`,
+		`sh <<< 'sh -c "echo noop # cd ../missing && npm ci"' <<< 'cd ../missing; npm ci'`,
+	];
+	assert.deepEqual(unsafe.filter(cmd => !linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWt)), []);
+	const lead = wireLeadHarness(t);
+	for (const cmd of unsafe) {
+		assertBlocked(lead.bash(cmd, fx.linkedWt), cmd);
+		assertBlocked(lead.bgRun({ command: cmd, cwd: fx.linkedWt }, fx.ordinaryWt), cmd);
+	}
+	for (const cmd of [
+		`sh <<< '# comment' <<< 'cd ../ordinary-wt && npm ci'`,
+		`sh <<< 'sh -c "echo noop"' <<< 'cd ../ordinary-wt && npm ci'`,
+	]) assertAllowed(linkedDeps.findLinkedDepsBlock(cmd, fx.linkedWt), cmd);
+});
+
+test("R2 review 5: host NPM_CONFIG_WORKSPACES=true does not leak into clean fixture tests or isolated lead harness", (t) => {
+	const fx = makeFixtures(t);
+	const prev = process.env.NPM_CONFIG_WORKSPACES;
+	try {
+		process.env.NPM_CONFIG_WORKSPACES = "true";
+		const lead = wireLeadHarness(t);
+		assertAllowed(linkedDeps.findLinkedDepsBlock("npm ci", fx.ordinaryWt), "clean helper isolated from host NPM_CONFIG_WORKSPACES");
+		assertAllowed(lead.bash("npm ci", fx.ordinaryWt), "lead harness isolated from host NPM_CONFIG_WORKSPACES");
+	} finally {
+		if (prev === undefined) delete process.env.NPM_CONFIG_WORKSPACES;
+		else process.env.NPM_CONFIG_WORKSPACES = prev;
+	}
 });

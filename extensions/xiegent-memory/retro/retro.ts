@@ -50,9 +50,10 @@ export interface RetroConfig {
 
 /** Reads the agent-dir xiegent-retro.json; missing or broken means the defaults. */
 export function loadRetroConfig(agentDir?: string): RetroConfig {
+	const envDir = process.env.PI_CODING_AGENT_DIR;
 	const dir =
 		(agentDir !== undefined && agentDir.trim() !== "" ? agentDir : undefined) ??
-		(process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent"));
+		(envDir !== undefined && envDir.trim() !== "" ? envDir : path.join(os.homedir(), ".pi", "agent"));
 	let enabled = true;
 	let keywords = [...DEFAULT_KEYWORDS];
 	try {

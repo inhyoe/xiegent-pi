@@ -571,6 +571,37 @@ test("R4 (#139): malformed/non-false config stays enabled; child process stays e
 	assert.deepEqual(Object.keys(collectHandlers()), []);
 });
 
+test("R4 (#139): preserves non-blank PI_CODING_AGENT_DIR verbatim (leading space) and falls back on whitespace-only", () => {
+	const parent = tmpDir("retro-r4-space-");
+	const leadingDirName = " agent-dir";
+	const leadingAbs = path.join(parent, leadingDirName);
+	fs.mkdirSync(leadingAbs, { recursive: true });
+	fs.writeFileSync(path.join(leadingAbs, "xiegent-retro.json"), JSON.stringify({ enabled: false, keywords: ["공백경로"] }));
+
+	const prevCwd = process.cwd();
+	try {
+		process.chdir(parent);
+		process.env.PI_CODING_AGENT_DIR = leadingDirName;
+		assert.deepEqual(loadRetroConfig(), { enabled: false, keywords: ["공백경로"] });
+		delete process.env.XIEGENT_RETRO;
+		assert.deepEqual(Object.keys(collectHandlers()), []);
+
+		// Whitespace-only env still falls back to home/.pi/agent (never reads repo/cwd).
+		const fakeHome = tmpDir("retro-r4-home-");
+		const homeAgent = path.join(fakeHome, ".pi", "agent");
+		fs.mkdirSync(homeAgent, { recursive: true });
+		fs.writeFileSync(path.join(homeAgent, "xiegent-retro.json"), JSON.stringify({ enabled: false, keywords: ["홈폴백"] }));
+		process.env.HOME = fakeHome;
+		process.env.USERPROFILE = fakeHome;
+		process.env.PI_CODING_AGENT_DIR = "   ";
+		assert.deepEqual(loadRetroConfig(), { enabled: false, keywords: ["홈폴백"] });
+		process.env.PI_CODING_AGENT_DIR = "";
+		assert.deepEqual(loadRetroConfig(), { enabled: false, keywords: ["홈폴백"] });
+	} finally {
+		process.chdir(prevCwd);
+	}
+});
+
 // ---------- R1 (2026-11-22): replace verifies full note on disk ----------
 
 function setupMemoryStore() {

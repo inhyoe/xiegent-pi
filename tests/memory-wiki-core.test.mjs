@@ -1055,3 +1055,83 @@ test("R3: batch semantics — normal+long commits; normal+dangerous, long+danger
 	);
 	assert.equal(git(home, "rev-parse", "HEAD"), head1);
 });
+
+test("R3: single-quoted oversized title with backslashes preserves single-quoted style when JSON escaping alone overflows 12000; never retries size/secret failures", async () => {
+	// Decoded 81-char title with 1 single quote, 1 colon, and 6 backslashes:
+	// YAML single-quoted length = 81 + 2 + 1 = 84; JSON.stringify length = 81 + 2 + 6 = 89 (+5 chars).
+	const decodedPrefix = "it's a:b\\c\\d\\e\\f\\g\\";
+	assert.equal(decodedPrefix.length, 19);
+	const decoded81 = `${decodedPrefix}${"x".repeat(61)}Z`;
+	assert.equal(decoded81.length, 81);
+	const decoded80 = `${decodedPrefix}${"x".repeat(61)}`;
+	const singleQuoted81 = `'${decoded81.replace(/'/g, "''")}'`;
+	const singleQuoted80 = `'${decoded80.replace(/'/g, "''")}'`;
+	const expectedShort = `${decodedPrefix}${"x".repeat(60)}…`;
+	assert.equal(expectedShort.length, 80);
+
+	// 8 leading newlines before ## 요약 are stripped by serializeWikiPage, so raw=12000 has canonical <=12000 for BOTH trusts
+	const leadingBlankLines = "\n".repeat(8);
+	const baseBody = `${leadingBlankLines}## 요약\n핵심\n\n## 내용\n`;
+	const probe81 = makePage({ title: singleQuoted81, sources: ['"session:s1.jsonl"'], body: `${baseBody}\n` });
+	const padLen = 12_000 - probe81.length;
+	assert.ok(padLen > 0);
+	const rawPage = makePage({ title: singleQuoted81, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen)}\n` });
+	assert.equal(rawPage.length, 12_000);
+
+	// Prove canonical size of 81-char title before repair is <=12000 under BOTH session and external trusts (check via 80-char equivalent + 1)
+	const equiv80 = makePage({ title: singleQuoted80, sources: ['"session:s1.jsonl"'], body: `${baseBody}${"b".repeat(padLen)}\n` });
+	const s80 = validateWikiPage("wiki/topics/sq.md", equiv80, { hasRawInRun: false, headTrust: "session" });
+	const e80 = validateWikiPage("wiki/topics/sq.md", equiv80, { hasRawInRun: true, headTrust: "external" });
+	assert.equal(s80.ok, true);
+	assert.equal(e80.ok, true);
+	assert.ok(s80.finalText.length + 1 <= 12_000, `pre-repair session canonical must be <=12000, got ${s80.finalText.length + 1}`);
+	assert.ok(e80.finalText.length + 1 <= 12_000, `pre-repair external canonical must be <=12000, got ${e80.finalText.length + 1}`);
+	// Prove JSON-escaped shortened title alone would overflow raw length past 12000
+	assert.ok(rawPage.length - singleQuoted81.length + JSON.stringify(expectedShort).length > 12_000);
+
+	const [repaired] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/sq.md", action: "put", text: rawPage }]),
+	);
+	assert.notEqual(repaired.text, rawPage, "valid single-quoted title overflowing only due to JSON escaping must be repaired");
+	assert.ok(repaired.text.length <= 12_000);
+	assert.match(repaired.text, /^title: 'it''s a:b\\c\\d\\e\\f\\g\\x+…'$/m);
+
+	const recheckS = validateWikiPage("wiki/topics/sq.md", repaired.text, { hasRawInRun: false, headTrust: "session" });
+	const recheckE = validateWikiPage("wiki/topics/sq.md", repaired.text, { hasRawInRun: true, headTrust: "external" });
+	assert.equal(recheckS.ok, true, JSON.stringify(recheckS));
+	assert.equal(recheckE.ok, true, JSON.stringify(recheckE));
+	assert.equal(recheckS.page.frontmatter.title, expectedShort);
+	assert.equal(recheckE.page.frontmatter.title, expectedShort);
+
+	const { home, cwd } = freshEnv();
+	const commitRes = await applyWikiBatch(home, { cwd, proposals: [repaired], expect: {} });
+	assert.equal(commitRes.committed, true);
+	const headAfterOk = git(home, "rev-parse", "HEAD");
+
+	// Negative 1: when pre-repair external canonical size is 12001 (only 5 leading blank lines instead of 8), must NOT repair
+	const tightBody = `${"\n".repeat(5)}## 요약\n핵심\n\n## 내용\n`;
+	const tightProbe = makePage({ title: singleQuoted81, sources: ['"session:s1.jsonl"'], body: `${tightBody}\n` });
+	const tightPad = 12_000 - tightProbe.length;
+	const tightPage = makePage({ title: singleQuoted81, sources: ['"session:s1.jsonl"'], body: `${tightBody}${"b".repeat(tightPad)}\n` });
+	assert.equal(tightPage.length, 12_000);
+	const tightEquiv80 = makePage({ title: singleQuoted80, sources: ['"session:s1.jsonl"'], body: `${tightBody}${"b".repeat(tightPad)}\n` });
+	const tightE80 = validateWikiPage("wiki/topics/sq-fail.md", tightEquiv80, { hasRawInRun: true, headTrust: "external" });
+	assert.equal(tightE80.ok && tightE80.finalText.length + 1, 12_001);
+	const [declinedSize] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/sq-fail.md", action: "put", text: tightPage }]),
+	);
+	assert.equal(declinedSize.text, tightPage, "must not retry/repair when pre-repair canonical external size exceeds 12000");
+	await assert.rejects(applyWikiBatch(home, { cwd, proposals: [declinedSize], expect: {} }), /title exceeds 80 characters/);
+	assert.equal(git(home, "rev-parse", "HEAD"), headAfterOk);
+
+	// Negative 2: single-quoted backslash title with a secret past cut boundary must NOT be repaired
+	const fakeSk = ["s", "k", "-", "p", "r", "o", "j", "-", "Z9y8X7w6V5u4T3s2R1q0P9o8"].join("");
+	const secretTitle = `'${decodedPrefix}${"x".repeat(62)} ${fakeSk}'`;
+	const secretPage = makePage({ title: secretTitle, sources: ['"session:s1.jsonl"'], body: `${baseBody}body\n` });
+	const [declinedSecret] = parseIngestProposals(
+		JSON.stringify([{ scope: "project", target: "wiki/topics/sq-secret.md", action: "put", text: secretPage }]),
+	);
+	assert.equal(declinedSecret.text, secretPage, "must not retry/repair when secret screen fails");
+	await assert.rejects(applyWikiBatch(home, { cwd, proposals: [declinedSecret], expect: {} }));
+	assert.equal(git(home, "rev-parse", "HEAD"), headAfterOk);
+});

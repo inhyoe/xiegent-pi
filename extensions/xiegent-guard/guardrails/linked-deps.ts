@@ -18,7 +18,7 @@ import {
 	reinterpCodes,
 	WRAPPER_LONG_ARG_OPTIONS,
 } from "../../shared/bash-analyze.ts";
-import { decodeAnsiC } from "../../shared/bash-parse.ts";
+import { decodeAnsiC, parseBash } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
 import { GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
 import { networkRootToProbe } from "./network.ts";
@@ -1657,9 +1657,8 @@ function collectWorkspaceDirs(
 		dirs.push(candidate);
 	}
 
-	if (explicitWorkspaces.length === 0 && !hasWorkspacesFlag) {
-		return { dirs };
-	}
+	// npm ci enumerates all declared workspaces regardless of -w/--workspaces flags.
+	void hasWorkspacesFlag;
 
 	let cur = targetDir;
 	for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
@@ -1699,7 +1698,18 @@ function collectWorkspaceDirs(
 						try {
 							const entries = fsOps.readdirSync(parentAbs);
 							for (const entry of entries) {
-								dirs.push(path.join(parentAbs, entry));
+								const candidate = path.join(parentAbs, entry);
+								try {
+									const st = fsOps.lstatSync(candidate);
+									// Skip regular files (e.g. packages/README.md); inspect directories and symlinks.
+									if (st.isDirectory() || st.isSymbolicLink()) {
+										dirs.push(candidate);
+									}
+								} catch (entryErr) {
+									const entryCode = errorCode(entryErr);
+									if (entryCode === "ENOENT") continue;
+									return { dirs: [], error: `failed to inspect workspace entry ${candidate} (${entryCode ?? "error"})` };
+								}
 							}
 						} catch (err) {
 							const code = errorCode(err);
@@ -1723,7 +1733,8 @@ function collectWorkspaceDirs(
 		} catch {
 			// continue
 		}
-		if (isGitRoot) break;
+		// Match the ancestor check: .git alone does not identify an npm project.
+		if (isGitRoot && text !== undefined) break;
 		const parent = path.dirname(cur);
 		if (parent === cur) break;
 		cur = parent;
@@ -1846,6 +1857,7 @@ interface ScopeState {
 	shellVars: Map<string, string>;
 	precedingRisk: string | undefined;
 	lastSeg: BashSegment | undefined;
+	sourceText: string;
 	cursor: number;
 }
 
@@ -1895,13 +1907,25 @@ export function findLinkedDepsBlock(
 			if (blocked !== undefined) return;
 			let precedingRisk: string | undefined;
 			const decoded = decodeAnsiCQuoting(cmdText);
+			const topSegments = parseBash(decoded, { bodiesToOpener: true });
+			let visitedTopCount = 0;
 			const scopes = new WeakMap<object, ScopeState>();
+			// walkSegments visits each parent's children depth-first. A grandchild must
+			// never consume a pending sibling's source (and therefore its separators).
+			const childrenByDepth: Array<{ code: string[]; cmd: string[] }> = [];
 
-			const getScope = (scopeObj: object, fallbackCwd: string): ScopeState => {
-				let st = scopes.get(scopeObj);
+			const getScope = (v: SegmentVisit): ScopeState => {
+				let st = scopes.get(v.scope);
 				if (st === undefined) {
+					let sourceText = "";
+					if (v.depth === 0) {
+						sourceText = decoded;
+					} else if (v.via !== "substitution") {
+						const siblings = childrenByDepth[v.depth - 1]?.[v.via ?? "cmd"];
+						sourceText = siblings?.pop() ?? "";
+					}
 					st = {
-						curDir: unknownStart ? "" : fallbackCwd,
+						curDir: unknownStart ? "" : v.cwd,
 						prevDir: undefined,
 						needsCdSuccess: false,
 						subshellStack: [],
@@ -1909,9 +1933,10 @@ export function findLinkedDepsBlock(
 						shellVars: new Map<string, string>(),
 						precedingRisk: undefined,
 						lastSeg: undefined,
+						sourceText,
 						cursor: 0,
 					};
-					scopes.set(scopeObj, st);
+					scopes.set(v.scope, st);
 				}
 				return st;
 			};
@@ -1921,12 +1946,14 @@ export function findLinkedDepsBlock(
 				startCwd,
 				(v: SegmentVisit) => {
 					if (blocked !== undefined) return;
-					const st = getScope(v.scope, v.cwd);
+					try {
+					if (v.depth === 0 && v.via === undefined) visitedTopCount++;
+					const st = getScope(v);
 
-					// Determine separator before this top-level segment in this walk (to detect `||` fallback)
+					// Determine separator before this segment in its shell body (top-level or nested)
 					let sepBefore = "";
-					if (v.depth === 0) {
-						const sepInfo = findSeparatorBefore(decoded, v.segment.raw, st.cursor);
+					if (v.via !== "substitution" && st.sourceText !== "") {
+						const sepInfo = findSeparatorBefore(st.sourceText, v.segment.raw, st.cursor);
 						sepBefore = sepInfo.sep;
 						st.cursor = sepInfo.nextIdx;
 					}
@@ -2063,15 +2090,20 @@ export function findLinkedDepsBlock(
 
 					if (npmShadowed && sawAnyNpmCall) return block();
 
-					// Handle depth-4 continuation so nested shells beyond walkSegments MAX_WALK_DEPTH cannot bypass
-					if (v.depth === WALK_MAX_DEPTH) {
+					// Handle nested code sources: queue decoded bodies for depth < WALK_MAX_DEPTH so
+					// nested scopes can inspect real `&&` vs `;` separators, and continue past depth 4.
+					if (v.depth < WALK_MAX_DEPTH) {
+						const childReinterp = reinterpCodes(v.segment, st.lastSeg, v.pipeBefore, st.sourceText || decoded);
+						const codes = childReinterp.map(decodeAnsiCQuoting);
+						// Bodies with no segments produce no callback and cannot own a scope.
+						childrenByDepth[v.depth] = {
+							code: codes.length > 1 ? codes.filter(code => parseBash(code, { bodiesToOpener: true }).length > 0).reverse() : codes,
+							cmd: extractCmdStringCodes(v.base, v.commandWords).map(decodeAnsiCQuoting),
+						};
+					} else if (v.depth === WALK_MAX_DEPTH) {
 						const nextCodes: string[] = [...v.segment.substitutions];
-						try {
-							const reinterp = reinterpCodes(v.segment, st.lastSeg, v.pipeBefore, decoded);
-							nextCodes.push(...reinterp);
-						} catch {
-							return block();
-						}
+						const reinterp = reinterpCodes(v.segment, st.lastSeg, v.pipeBefore, st.sourceText || decoded);
+						nextCodes.push(...reinterp);
 						nextCodes.push(...extractCmdStringCodes(v.base, v.commandWords));
 						if (nextCodes.length > 0) {
 							if (outerLevel >= MAX_OUTER_CONTINUATIONS) return block();
@@ -2111,10 +2143,16 @@ export function findLinkedDepsBlock(
 
 					if (st.precedingRisk) precedingRisk = st.precedingRisk;
 					st.lastSeg = v.segment;
+					} catch {
+						block();
+					}
 				},
 				0,
 				unknownStart,
 			);
+			if (blocked === undefined && visitedTopCount < topSegments.length) {
+				block();
+			}
 			return precedingRisk;
 		};
 

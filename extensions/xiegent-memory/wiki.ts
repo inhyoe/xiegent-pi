@@ -236,6 +236,7 @@ interface RawFrontmatterResult {
 	fields: Record<string, string | string[]>;
 	body: string;
 	titleLineRange?: { start: number; end: number };
+	titleSingleQuoted?: boolean;
 }
 
 /**
@@ -261,6 +262,7 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 	const body = lines.slice(closeIdx + 1).join("\n");
 	const fields: Record<string, string | string[]> = {};
 	let titleLineRange: { start: number; end: number } | undefined;
+	let titleSingleQuoted = false;
 	let i = 0;
 	while (i < fmLines.length) {
 		const line = fmLines[i];
@@ -345,9 +347,13 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 		const parsed = parseYamlScalar(raw);
 		if (!parsed.ok) return { ok: false, error: `${key} ${parsed.error}` };
 		fields[key] = parsed.value;
-		if (key === "title") titleLineRange = { start: startLine, end: i };
+		if (key === "title") {
+			titleLineRange = { start: startLine, end: i };
+			const trimmedRaw = raw.trim();
+			titleSingleQuoted = trimmedRaw.startsWith("'") && trimmedRaw.endsWith("'");
+		}
 	}
-	return { ok: true, data: { fields, body, titleLineRange } };
+	return { ok: true, data: { fields, body, titleLineRange, titleSingleQuoted } };
 }
 
 function formatYamlScalar(value: string): string {
@@ -408,6 +414,7 @@ type WikiPageValidationInternal =
 			trust: WikiTrust;
 			finalText: string;
 			titleLineRange?: { start: number; end: number };
+			titleSingleQuoted?: boolean;
 	  }
 	| { ok: false; error: string };
 
@@ -427,7 +434,7 @@ function validateWikiPageImpl(
 	}
 	const fmRes = parseStrictFrontmatter(text);
 	if (!fmRes.ok) return { ok: false, error: `${target}: ${fmRes.error}` };
-	const { fields, body, titleLineRange } = fmRes.data;
+	const { fields, body, titleLineRange, titleSingleQuoted } = fmRes.data;
 	for (const key of REQUIRED_KEYS) {
 		if (!(key in fields)) return { ok: false, error: `${target}: missing frontmatter key ${key}` };
 	}
@@ -525,7 +532,7 @@ function validateWikiPageImpl(
 	if (!finalScreen.ok) {
 		return { ok: false, error: `${target}: rejected by secret screen (${finalScreen.reason})` };
 	}
-	return { ok: true, target: parsedTarget, page: { frontmatter, body: trimmedBody }, trust, finalText, titleLineRange };
+	return { ok: true, target: parsedTarget, page: { frontmatter, body: trimmedBody }, trust, finalText, titleLineRange, titleSingleQuoted };
 }
 
 /**
@@ -561,13 +568,25 @@ function shortenWikiTitle(title: string): string | null {
 	return `${kept.join("")}${WIKI_TITLE_ELLIPSIS}`;
 }
 
-function replaceFrontmatterTitleLines(text: string, range: { start: number; end: number }, newTitle: string): string {
+function formatSingleQuotedYamlScalar(value: string): string {
+	return `'${value.replace(/'/g, "''")}'`;
+}
+
+function replaceFrontmatterTitleLines(text: string, range: { start: number; end: number }, formattedScalar: string): string {
 	const parts = text.split(/(\r\n|\n)/);
 	const lineStart = 1 + range.start;
 	const lineEnd = 1 + range.end;
 	const before = parts.slice(0, 2 * lineStart).join("");
 	const after = parts.slice(2 * (lineEnd - 1) + 1).join("");
-	return `${before}title: ${formatYamlScalar(newTitle)}${after}`;
+	return `${before}title: ${formattedScalar}${after}`;
+}
+
+function isValidRepairedCandidate(target: string, candidate: string, shortened: string): boolean {
+	const recheckSession = validateWikiPage(target, candidate, { hasRawInRun: false, headTrust: "session" });
+	if (!recheckSession.ok || recheckSession.page.frontmatter.title !== shortened) return false;
+	const recheckExternal = validateWikiPage(target, candidate, { hasRawInRun: true, headTrust: "external" });
+	if (!recheckExternal.ok || recheckExternal.page.frontmatter.title !== shortened) return false;
+	return true;
 }
 
 /**
@@ -599,14 +618,19 @@ export function repairOversizedWikiTitle(target: string, text: string): string {
 	const shortened = shortenWikiTitle(title);
 	if (!shortened) return text;
 
-	const candidate = replaceFrontmatterTitleLines(text, sessionCheck.titleLineRange, shortened);
-
-	const recheckSession = validateWikiPage(target, candidate, { hasRawInRun: false, headTrust: "session" });
-	if (!recheckSession.ok || recheckSession.page.frontmatter.title !== shortened) return text;
-	const recheckExternal = validateWikiPage(target, candidate, { hasRawInRun: true, headTrust: "external" });
-	if (!recheckExternal.ok || recheckExternal.page.frontmatter.title !== shortened) return text;
-
-	return candidate;
+	const candidate = replaceFrontmatterTitleLines(text, sessionCheck.titleLineRange, formatYamlScalar(shortened));
+	if (candidate.length <= WIKI_MAX_PAGE_CHARS) {
+		return isValidRepairedCandidate(target, candidate, shortened) ? candidate : text;
+	}
+	if (sessionCheck.titleSingleQuoted) {
+		const singleQuoted = replaceFrontmatterTitleLines(
+			text,
+			sessionCheck.titleLineRange,
+			formatSingleQuotedYamlScalar(shortened),
+		);
+		if (isValidRepairedCandidate(target, singleQuoted, shortened)) return singleQuoted;
+	}
+	return text;
 }
 
 export interface LooseWikiPage {
