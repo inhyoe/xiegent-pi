@@ -1,0 +1,10 @@
+{
+  "name": "xiegent-telegram-skill-menu",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./telegram-skill-menu.ts"
+    ]
+  }
+}

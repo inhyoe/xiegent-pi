@@ -46,6 +46,7 @@ import { clearOnReviewerPass, endReviewPendingNote, isEndReviewEnabled, markPend
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
+import { OAUTH_REQUIRED_PROVIDERS } from "../setup-flow/recommend.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { clampThinking, companyOfRef, loadMergedRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel, sameModel, tableRoleModels, type RoleRoute, type TableLoad, type ThinkingRange } from "./role-routing.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, getGitLifecycleState, lifecycleLockHint, releaseSessionLeaseEntries, writeSessionLease } from "../shared/git-lifecycle.ts";
@@ -2693,7 +2694,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return list.some((a) => (rests.get(`${a}/${id}`) ?? 0) <= now);
 	};
 	/** Providers whose candidates count only with a subscription (OAuth) login, never an API key (makeLoginCheck, onUsableAccount). */
-	const oauthOnly = (provider: string): boolean => provider === "openai" || subscriptionOnly(provider);
+	const oauthOnly = (provider: string): boolean => OAUTH_REQUIRED_PROVIDERS.has(provider) || subscriptionOnly(provider);
 	/**
 	 * A ref whose own account cannot run it moves to the first usable subscription account of its company (as
 	 * makeLoginCheck allowed): an account with no login, or an API key on a provider that counts only subscriptions

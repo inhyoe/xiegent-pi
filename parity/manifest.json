@@ -613,6 +613,20 @@
       "reason": "the stage-0 pass list that lets the pi task router send writes to an agy child (balanced spec 2026-12-06, Requirement 2); agy itself never routes writes to agy"
     },
     {
+      "id": "config-claude-md",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/CLAUDE.md",
+      "reason": "default ~/CLAUDE.md copied exclusively by the pi installer when missing; agy uses its own agent instructions"
+    },
+    {
+      "id": "config-mcp-json",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/mcp.json",
+      "reason": "default pi context-mode MCP stanza merged into ~/.pi/agent/mcp.json when missing; agy configures MCP servers separately"
+    },
+    {
       "id": "docs-model-prompts-evidence",
       "kind": "same",
       "pi": "docs/model-prompts-evidence.md",
@@ -765,6 +779,55 @@
       "platform": "pi",
       "path": "skills/promote",
       "reason": "The opt-in product promotion skill was added to pi after the agy archive."
+    },
+    {
+      "id": "skill-code-review",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/code-review",
+      "reason": "Publicly shipped pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-security-review",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/security-review",
+      "reason": "Publicly shipped optional pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-verify-and-stop",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/verify-and-stop",
+      "reason": "Publicly shipped pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-investigate-first",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/investigate-first",
+      "reason": "Publicly shipped optional pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-codebase-design",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/codebase-design",
+      "reason": "Publicly shipped pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-improve-codebase-architecture",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/improve-codebase-architecture",
+      "reason": "Publicly shipped optional pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-ui-design",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/ui-design",
+      "reason": "Publicly shipped optional pi UI design skills group (better-interface, emil-design-eng, frontend-design, impeccable) migrated from overlay after the agy archive (share-env-public R2)."
     },
     {
       "id": "skill-memory",
@@ -940,6 +1003,13 @@
       "platform": "pi",
       "path": "extensions/shared/wake-state.ts",
       "reason": "how many background jobs will wake the pi lead when they finish, shared on globalThis; agy has no module of this name and nothing in agy imports one"
+    },
+    {
+      "id": "shared-public-defaults",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/public-defaults.ts",
+      "reason": "applies public pi install defaults (CLAUDE.md, context-mode MCP, missing settings keys) without overwriting user files; agy has no pi installer defaults"
     }
   ]
 }

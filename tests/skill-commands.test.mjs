@@ -48,22 +48,55 @@ function fakeCtx({ idle = true, signal = undefined, onWait = undefined } = {}) {
 	return { notes, waits, ctx };
 }
 
-const packageSkillDirs = () =>
-	fs
-		.readdirSync(SKILLS, { withFileTypes: true })
-		.filter((e) => e.isDirectory() && fs.existsSync(path.join(SKILLS, e.name, "SKILL.md")))
-		.map((e) => e.name)
-		.sort();
+const REQUIRED_NEW_SKILLS = ["verify-and-stop", "code-review", "codebase-design"];
+const OPTIONAL_SKILL_PATHS = [
+	"security-review",
+	"investigate-first",
+	"improve-codebase-architecture",
+	"ui-design/frontend-design",
+	"ui-design/better-interface",
+	"ui-design/emil-design-eng",
+	"ui-design/impeccable",
+];
+const OPTIONAL_SKILL_NAMES = OPTIONAL_SKILL_PATHS.map((p) => p.split("/").at(-1));
 
-test("every package skill gets /<name> except the ones with their own command; descriptions come from SKILL.md", () => {
-	const dirs = packageSkillDirs();
+const manifestSkillNames = () => {
+	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+	const skills = pkg.pi.skills;
+	assert.ok(Array.isArray(skills) && skills.length > 0, "package.json pi.skills must be a non-empty array");
+	assert.ok(!skills.includes("./skills"), "package.json pi.skills must not expose the whole ./skills directory");
+	return skills
+		.map((entry) => {
+			const match = /^\.\/skills\/([a-z0-9-]+)\/SKILL\.md$/.exec(entry);
+			assert.ok(match, `expected explicit ./skills/<name>/SKILL.md entry, got: ${entry}`);
+			assert.ok(fs.existsSync(path.join(ROOT, entry)), `manifest skill file missing: ${entry}`);
+			return match[1];
+		})
+		.sort();
+};
+
+test("only root-manifest skills get /<name> except own-command skills; optional skills and xiegent-setup are excluded", () => {
+	const allowed = manifestSkillNames();
 	const aliases = skillAliases();
+	const aliasNames = aliases.map((a) => a.name);
 	assert.deepEqual(
-		aliases.map((a) => a.name),
-		dirs.filter((name) => !OWN_COMMAND_SKILLS.has(name)),
+		aliasNames,
+		allowed.filter((name) => !OWN_COMMAND_SKILLS.has(name)),
 	);
-	assert.ok(aliases.some((a) => a.name === "retro"), "/retro is the command the spec names (2.6)");
-	for (const name of OWN_COMMAND_SKILLS) assert.ok(dirs.includes(name), `${name} is still a package skill`);
+	assert.ok(aliasNames.includes("retro"), "/retro is the command the spec names (2.6)");
+	for (const name of REQUIRED_NEW_SKILLS) {
+		assert.ok(allowed.includes(name), `${name} must be in root pi.skills`);
+		assert.ok(aliasNames.includes(name), `${name} must get a /<name> alias`);
+	}
+	for (const rel of OPTIONAL_SKILL_PATHS) {
+		const name = rel.split("/").at(-1);
+		assert.ok(fs.existsSync(path.join(SKILLS, ...rel.split("/"), "SKILL.md")), `${rel} exists on disk`);
+		assert.ok(!allowed.includes(name), `optional skill ${rel} must not be in root pi.skills`);
+		assert.ok(!aliasNames.includes(name), `optional skill ${rel} must not get a /<name> alias`);
+	}
+	assert.ok(OWN_COMMAND_SKILLS.has("xiegent-setup"), "xiegent-setup must be in OWN_COMMAND_SKILLS (R7)");
+	assert.ok(!aliasNames.includes("xiegent-setup"), "xiegent-setup must not get a /xiegent-setup alias");
+	for (const name of OWN_COMMAND_SKILLS) assert.ok(allowed.includes(name), `${name} is still a root-manifest skill`);
 	for (const { name, description } of aliases) {
 		const raw = fs.readFileSync(path.join(SKILLS, name, "SKILL.md"), "utf8");
 		assert.ok(description.length > 0 && description.length <= 200, name);
@@ -71,7 +104,7 @@ test("every package skill gets /<name> except the ones with their own command; d
 	}
 });
 
-// The lead loads these six entries (package.json "pi.extensions"); the subs read process.env, so the lead case is
+// The lead loads these ten entries (package.json "pi.extensions"); the subs read process.env, so the lead case is
 // set up the way tests/extension-groups.test.mjs does it and restored afterwards.
 const SAVED_ENV = new Map();
 for (const key of Object.keys(process.env)) {
@@ -105,6 +138,8 @@ test("no /<skill> name is registered twice by this package, and each skill left 
 	assert.deepEqual(twice, [], `pi would rename these to /<name>:1 and :2: ${twice.join(", ")}`);
 	for (const { name } of skillAliases()) assert.equal(counts.get(name), 1, `/${name}`);
 	for (const name of OWN_COMMAND_SKILLS) assert.equal(counts.get(name), 1, `/${name} comes from its own extension`);
+	for (const name of OPTIONAL_SKILL_NAMES) assert.equal(counts.get(name), undefined, `optional /${name} must not be registered by default`);
+	assert.equal(counts.get("tg-skill-reload"), undefined, "telegram command must not be registered by default");
 });
 
 test("no /<skill> name is one of pi's built-in interactive commands (those are matched before extension commands)", () => {
@@ -227,6 +262,7 @@ test("folder boundaries: invalid names, files, folders without SKILL.md and own-
 		"plain-file": "<file>",
 		"clarify": ok("Own command."),
 		"colab-gpu": ok("Own command."),
+		"xiegent-setup": ok("Own command."),
 	});
 	assert.deepEqual(
 		skillAliases(dir).map((a) => a.name),

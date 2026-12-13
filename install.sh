@@ -66,6 +66,12 @@ else
 	echo "note    node not found; the private overlay is applied on the next session start."
 fi
 
+if command -v node >/dev/null 2>&1; then
+	node "$REPO/scripts/public-defaults-apply.mjs"
+else
+	echo "note    node not found; skipped public defaults."
+fi
+
 "$PI" install "$REPO"
 
 node_path() {

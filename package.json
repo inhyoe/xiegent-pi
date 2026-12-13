@@ -24,9 +24,38 @@
       "./extensions/xiegent-memory/group.ts",
       "./extensions/xiegent-ux/index.ts",
       "./extensions/xiegent-guard/index.ts",
-      "./extensions/xiegent-checkpoint/index.ts"
+      "./extensions/xiegent-checkpoint/index.ts",
+      "./extensions/orca-agent-status.ts",
+      "./extensions/orca-prefill.ts",
+      "./extensions/orca-titlebar-spinner.ts",
+      "./extensions/role-model-recommend.ts"
     ],
-    "skills": ["./skills"]
+    "skills": [
+      "./skills/accessibility/SKILL.md",
+      "./skills/caveman-explore/SKILL.md",
+      "./skills/clarify/SKILL.md",
+      "./skills/code-review/SKILL.md",
+      "./skills/codebase-design/SKILL.md",
+      "./skills/colab-gpu/SKILL.md",
+      "./skills/delegation-brief/SKILL.md",
+      "./skills/dev-team/SKILL.md",
+      "./skills/device-qa/SKILL.md",
+      "./skills/diagnosing-bugs/SKILL.md",
+      "./skills/focus-lens/SKILL.md",
+      "./skills/guard-runtime-input-review/SKILL.md",
+      "./skills/pr/SKILL.md",
+      "./skills/promote/SKILL.md",
+      "./skills/prototype/SKILL.md",
+      "./skills/retro/SKILL.md",
+      "./skills/source-driven-development/SKILL.md",
+      "./skills/tdd/SKILL.md",
+      "./skills/to-questionnaire/SKILL.md",
+      "./skills/verify-and-stop/SKILL.md",
+      "./skills/visualize/SKILL.md",
+      "./skills/worklog/SKILL.md",
+      "./skills/writing-for-agents/SKILL.md",
+      "./skills/xiegent-setup/SKILL.md"
+    ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

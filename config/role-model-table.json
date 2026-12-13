@@ -48,20 +48,30 @@
       "cli": "agy",
       "pi": { "ref": "agy/gemini-4-hydrogen", "canEdit": false }
     },
+    "gemini-4-hydrogen-native": {
+      "label": "Hydrogen (native)",
+      "company": "google",
+      "cli": "pi",
+      "canonicalModel": "gemini-4-hydrogen",
+      "pi": { "ref": "google-ai-ultra/gemini-4-hydrogen", "canEdit": true }
+    },
     "gpt-6.3-astra": {
       "label": "Astra",
       "company": "openai",
-      "cli": "codex"
+      "cli": "codex",
+      "pi": { "ref": "openai-codex/gpt-6.3-astra", "canEdit": true }
     },
     "gpt-6.2-sol": {
       "label": "Sol",
       "company": "openai",
-      "cli": "codex"
+      "cli": "codex",
+      "pi": { "ref": "openai-codex/gpt-6.2-sol", "canEdit": true }
     },
     "gpt-6.1-terra": {
       "label": "Terra",
       "company": "openai",
-      "cli": "codex"
+      "cli": "codex",
+      "pi": { "ref": "openai-codex/gpt-6.1-terra", "canEdit": true }
     },
     "deepseek-v4.1-flash-fast": {
       "label": "DeepSeek V4.1 Flash Fast",

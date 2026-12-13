@@ -480,6 +480,26 @@ test("T14: openai table candidates require isUsingOAuth (API-key-only and regist
 	assert.match(noApi.logs.join("\n"), /gpt-6\.1-terra: no-subscription/);
 });
 
+test("T14b (share-env R5.4): the shipped table's official openai-codex refs run only with a subscription (OAuth) login, never an API key alone", async () => {
+	const shippedTable = path.join(tmpDir("xg-role-table-shipped-"), "role-model-table.json");
+	fs.writeFileSync(shippedTable, fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8"));
+	const providers = ["anthropic", "openai-codex", "commandcode"];
+	const keyOnly = await run({
+		jobs: [{ role: "backend", hard: true }],
+		tablePath: shippedTable,
+		registry: registryFor(providers, { extraKnown: ["openai-codex"], oauth: ["anthropic", "commandcode"] }),
+	});
+	assert.deepEqual(keyOnly.spawned.map((s) => s.model), [SONNET]);
+	assert.match(keyOnly.logs.join("\n"), /gpt-6\.2-sol: no-subscription/);
+
+	const oauth = await run({
+		jobs: [{ role: "backend", hard: true }],
+		tablePath: shippedTable,
+		registry: registryFor(providers, { extraKnown: ["openai-codex"] }),
+	});
+	assert.deepEqual(oauth.spawned.map((s) => s.model), ["openai-codex/gpt-6.2-sol"]);
+});
+
 
 test("T16: Jev difficulty routing does not overwrite table-fixed effort, while explicit thinking and jev roles still apply", async () => {
 	const mockLow = async () => ({

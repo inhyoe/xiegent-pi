@@ -39,14 +39,18 @@ Install xiegent-pi by following https://raw.githubusercontent.com/inhyoe/xiegent
 - `XIEGENT_DIR`: 설치 폴더(기본 `~/xiegent-pi`)
 - `XIEGENT_REF`: 받을 브랜치나 태그(기본 `main`)
 - `PI`: 쓸 실행 파일(기본 `pi`. Pi-Bolt를 쓰려면 `PI=pi-bolt`)
-- `XIEGENT_PRIVATE_REPO`: 개인 저장소(비공개, `계정/저장소` 또는 URL). `~/.xiegent/memory`가 없을 때만 거기에 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다.
+- `XIEGENT_PRIVATE_REPO`: 개인 저장소(비공개, `계정/저장소` 또는 URL). `~/.xiegent/memory`가 없을 때만 거기에 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다. 설치 뒤 `/xiegent-setup`이 같은 일을 묻고 하므로 이 변수는 호환용 수동 경로입니다.
 
-macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/xiegent-private bash`처럼 `bash` 앞에, Windows는 `$env:XIEGENT_PRIVATE_REPO = '<계정>/xiegent-private'`를 먼저 실행해 넘깁니다.
+macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소> bash`처럼 `bash` 앞에, Windows는 `$env:XIEGENT_PRIVATE_REPO = '<계정>/<저장소>'`를 먼저 실행해 넘깁니다.
 
 ### 설치 뒤
 
-1. 아래 표를 보고 가진 구독에 로그인합니다.
-2. pi를 다시 시작하거나 `/reload`를 실행한 뒤 `/skill:xiegent-setup`으로 설치 상태 진단과 첫 사용 안내를 받습니다.
+1. 아래 표를 보고 가진 구독에 로그인합니다. ChatGPT 구독(Codex)은 pi에서 `/login openai-codex`입니다.
+2. pi를 다시 시작하거나 `/reload`를 실행한 뒤 `/xiegent-setup`을 실행합니다(`/skill:xiegent-setup`을 입력해도 같은 흐름입니다). 다음 순서로 묻습니다.
+   1. 진단: 설치 상태를 확인합니다.
+   2. 개인 저장소: `~/.xiegent/memory`가 없을 때만 `비공개 저장소가 있나요?`라고 묻고, 있다고 하면 GitHub `계정/저장소`만 받아 gh 로그인으로 받아 옵니다. 토큰은 묻지 않습니다.
+   3. 모델 추천: 로그인한 구독으로 역할별 모델 추천 표를 보여 주고, 승인하면 차이만 `~/.pi/agent/role-model-table.json`에 저장합니다.
+   4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트(스킬 7개와 텔레그램 묶음)에서 고른 것만 설치합니다. `impeccable`은 외부 엔진 다운로드와 사용 핑이 있어 고르기 전에 안내합니다.
 
 | 공급자 | 쓰는 곳 | 준비 |
 |---|---|---|
@@ -55,7 +59,7 @@ macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/xiegent-pri
 
 구독이 적을 때는 두 가지 길이 있습니다.
 - 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
-- `config/xiegent-task.json`에서 그 역할의 `model`을 빈 문자열(`""`)로 바꿉니다. 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
+- 로그인한 구독으로 역할을 맞춥니다. `/xiegent-setup`의 모델 추천 단계(로그인을 바꾼 뒤에는 `/xiegent-recommend-models`)가 로그인한 모델을 고릅니다. 손으로 정할 때는 차이만 `~/.pi/agent/role-model-table.json`(필요하면 `~/.pi/agent/xiegent-task.json`)에 둡니다. 설치가 `xiegent-task.json`을 배포 파일의 링크로 걸기 때문에, 링크를 따라 `config/xiegent-task.json`을 고치면 업데이트가 멈춥니다. 링크는 지우고 바꿀 키만 담은 새 파일로 바꾼 뒤 고칩니다([자세히](skills/xiegent-setup/SKILL.md)). 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
 
 CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합니다.
 
@@ -90,7 +94,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
 | 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
 | 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
-| Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`) | `XIEGENT_THREE_TIER=off` |
+| Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`). T2 `claude` 워커가 따르는 역할 파일(`~/.claude/agents/<역할>.md`)은 Xiegent-Agy 플러그인이 만들고 Xiegent-Pi는 읽기만 합니다. Xiegent-Pi만 설치했으면 이 파일이 없어 모든 역할이 T1(`task`)으로 돕니다 | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
 | 세션 대화·자료 자동 위키(ai-docs) 반영 | `XIEGENT_WIKI=off` |
 
@@ -136,6 +140,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 - 디자인 승인: 에이전트가 물으면 답합니다.
 - `/skill-drafts approve <이름>`: 에이전트가 만든 스킬 초안을 설치합니다.
+- `/xiegent-recommend-models`: 로그인을 바꾼 뒤 역할별 모델 추천 표를 다시 보고, 승인한 차이만 저장합니다.
 - `/rewind`: 최근 턴 목록을 봅니다. `/rewind <번호>`로 그 턴 이후 에이전트가 `edit`/`write`로 바꾼 파일을 되돌립니다(확인 후 실행, bash로 바뀐 파일은 제외).
 
 ## 업데이트
@@ -165,7 +170,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `skills/to-questionnaire/` | 혼자 못 정하는 결정을 다른 사람이 채울 질문지로 작성 (mattpocock/skills) |
 | `skills/visualize/` | 수치 비교·추이·구조도를 독립 HTML 페이지로 표시 |
 | `skills/writing-for-agents/` | 에이전트가 읽는 스킬·지침 문서 작성 원칙 (mattpocock/skills) |
-| `skills/xiegent-setup/` | 신규 설치 진단·설치·첫 사용 안내, check.mjs 검사 포함 |
+| `skills/xiegent-setup/` | 신규 설치 진단·설치·첫 사용 안내(개인 저장소·모델 추천·부가 스킬 질문은 `/xiegent-setup` 명령이 맡음), check.mjs 검사 포함 |
 | `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |
 | `docs/`, `plans/` | 프롬프트 기준, 평가, 설계 기록 |
 
