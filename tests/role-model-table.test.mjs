@@ -25,6 +25,7 @@ const SONNET = "claude-sonnet-5-5";
 const FABLE = "claude-fable-5-2";
 const NEON = "gemini-4-neon";
 const HYDROGEN = "gemini-4-hydrogen";
+const HYDROGEN_NATIVE = "gemini-4-hydrogen-native";
 const ASTRA = "gpt-6.3-astra";
 const SOL = "gpt-6.2-sol";
 const TERRA = "gpt-6.1-terra";
@@ -32,7 +33,7 @@ const DEEPSEEK = "deepseek-v4.1-flash-fast";
 // Balanced spec 2026-12-06, Requirement 1: the agy paths of Opus and Sonnet are their own keys (one key, one pi.ref).
 const AGY_OPUS = "agy-claude-opus-5-5";
 const AGY_SONNET = "agy-claude-sonnet-5-5";
-const KNOWN_MODEL_IDS = [OPUS, SONNET, FABLE, NEON, HYDROGEN, ASTRA, SOL, TERRA, DEEPSEEK, AGY_OPUS, AGY_SONNET];
+const KNOWN_MODEL_IDS = [OPUS, SONNET, FABLE, NEON, HYDROGEN, HYDROGEN_NATIVE, ASTRA, SOL, TERRA, DEEPSEEK, AGY_OPUS, AGY_SONNET];
 
 const CLIS = ["claude", "codex", "agy", "pi"];
 const COMPANIES = ["anthropic", "openai", "google", "deepseek"];
@@ -107,8 +108,6 @@ function validateTable(table, knownIds = KNOWN_MODEL_IDS) {
 		if (!knownIds.includes(id)) problems.push(`unknown model id ${id}`);
 		if (!CLIS.includes(model.cli)) problems.push(`model ${id} has an unknown cli ${JSON.stringify(model.cli)}`);
 		if (!COMPANIES.includes(model.company)) problems.push(`model ${id} has an unknown company ${JSON.stringify(model.company)}`);
-		// OpenAI models ship without a pi model (an owner's ~/.pi/agent/role-model-table.json adds it); every other model needs one.
-		if (model.company === "openai" && model.pi === undefined) continue;
 		if (typeof model.pi?.ref !== "string" || typeof model.pi?.canEdit !== "boolean") problems.push(`model ${id} has no pi { ref, canEdit }`);
 	}
 	for (const role of Object.keys(SPEC_1_1)) if (!table.roles?.[role]) problems.push(`role ${role} is missing`);
@@ -296,25 +295,35 @@ test("R2.6 reviewer and verifier (Opus, Astra or Neon since 2026-12-11) are comp
 	assert.equal(table.roles.verifier.rotation, undefined);
 });
 
-test("R2.7 balanced spec R1-R2: native Neon can write; OpenAI needs owner pi refs; a read-only agy model stays out of a writing child", () => {
+test("R2.7 R5 public table & balanced spec R1-R2: Sol is first structurally with official Codex ref, Neon follows without Codex; native Hydrogen can write while agy Hydrogen stays read-only", () => {
 	const table = readTable();
 	assert.equal(lookup(table, "backend", "hard").first, SOL, "the raw backend hard order starts with Sol");
-	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: true }), NEON);
-	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: false }), NEON);
-	// backend other starts with Sol for Orca; the shipped table names no pi model for OpenAI (#194), so a pi child starts on
-	// native Neon until an owner's overlay (~/.pi/agent/role-model-table.json) adds the OpenAI pi refs.
+	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: true }), SOL);
+	assert.equal(firstForPiChild(table, "backend", "hard", { needsEdit: false }), SOL);
 	assert.equal(lookup(table, "backend", "other").first, SOL, "the Orca worker starts backend other with Sol");
-	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), NEON);
-	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: false }), NEON);
+	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: true }), SOL);
+	assert.equal(firstForPiChild(table, "backend", "other", { needsEdit: false }), SOL);
+	// Without Codex/OpenAI pi candidates available, the next candidate is native Neon.
+	const withoutOpenai = clone(table);
+	for (const m of Object.values(withoutOpenai.models)) if (m.company === "openai") delete m.pi;
+	assert.equal(firstForPiChild(withoutOpenai, "backend", "hard", { needsEdit: true }), NEON);
+	assert.equal(firstForPiChild(withoutOpenai, "backend", "other", { needsEdit: true }), NEON);
+	// A user overlay ref on OpenAI overrides the shipped ref while keeping Sol first.
 	const owner = clone(table);
 	for (const [id, m] of Object.entries(owner.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 	assert.equal(firstForPiChild(owner, "backend", "other", { needsEdit: true }), SOL);
 	assert.equal(firstForPiChild(owner, "backend", "other", { needsEdit: false }), SOL);
+	assert.equal(owner.models[SOL].pi.ref, `openai/${SOL}`);
 	// A test table with a read-only (agy) model first: a writing child must pass over it, a reading one may take it.
 	const readOnlyFirst = clone(table);
 	readOnlyFirst.roles.backend.hard = [HYDROGEN, NEON];
 	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: true }), NEON);
 	assert.equal(firstForPiChild(readOnlyFirst, "backend", "hard", { needsEdit: false }), HYDROGEN);
+	// Native Hydrogen is a separate writable ref.
+	const nativeHydrogenFirst = clone(table);
+	nativeHydrogenFirst.roles.backend.hard = [HYDROGEN_NATIVE, NEON];
+	assert.equal(firstForPiChild(nativeHydrogenFirst, "backend", "hard", { needsEdit: true }), HYDROGEN_NATIVE);
+	assert.equal(firstForPiChild(nativeHydrogenFirst, "backend", "hard", { needsEdit: false }), HYDROGEN_NATIVE);
 });
 
 // --- Requirement 3: real ids, checked against a second source where the repository has one ---
@@ -333,15 +342,19 @@ test("R3.1 the table's models are exactly the known real ids (a typo fails here)
 	]);
 });
 
-test("R3.2 pi refs of Anthropic and DeepSeek models are ids config/xiegent-task.json already runs; agy refs match its agy/ categories", () => {
+test("R3.2 pi refs match xiegent-task.json (Anthropic/DeepSeek/agy), official Codex (OpenAI), and writable native Hydrogen vs read-only agy Hydrogen", () => {
 	const table = readTable();
 	const task = JSON.parse(readText("config", "xiegent-task.json"));
 	const configured = new Set();
 	for (const entry of Object.values(task.agents)) for (const id of [entry.model, ...(entry.fallback ?? [])]) if (id) configured.add(id);
 	const agyConfigured = Object.values(task.categories).map((c) => c.model).filter((m) => typeof m === "string" && m.startsWith("agy/"));
 	for (const [id, model] of Object.entries(table.models)) {
-		if (model.company === "openai") continue; // no pi model in the shipped table (R3.3)
 		const ref = model.pi.ref;
+		if (model.company === "openai") {
+			assert.equal(ref, `openai-codex/${id}`, `${id}: official ChatGPT subscription Codex ref`);
+			assert.equal(model.pi.canEdit, true, `${id}: a pi child on OpenAI Codex can edit`);
+			continue;
+		}
 		if (ref.startsWith("anthropic/") || ref.startsWith("commandcode/")) assert.ok(configured.has(ref), `${id}: ${ref} is not a model id in config/xiegent-task.json`);
 		if (ref.startsWith("agy/") && model.canonicalModel !== undefined && model.canonicalModel !== id) {
 			// agy Claude: not in the shipped categories (writing is a personal overlay only); its ref is agy/<canonical model>.
@@ -350,14 +363,16 @@ test("R3.2 pi refs of Anthropic and DeepSeek models are ids config/xiegent-task.
 		} else if (ref.startsWith("agy/")) {
 			assert.ok(agyConfigured.some((m) => m.startsWith(`${ref}-`)), `${id}: no agy/ category in config/xiegent-task.json starts with ${ref}-`);
 			assert.equal(model.pi.canEdit, false, `${id}: the agy multimodal model is read-only`);
-		} else assert.equal(model.pi.canEdit, true, `${id}: a pi child on this model can edit`);
+		} else {
+			if (id === HYDROGEN_NATIVE) assert.equal(model.canonicalModel, HYDROGEN, `${id}: native Hydrogen maps to canonicalModel ${HYDROGEN}`);
+			assert.equal(model.pi.canEdit, true, `${id}: a pi child on this model can edit`);
+		}
 	}
-	// The shipped table gives the OpenAI ids no pi model (an owner's ~/.pi/agent/role-model-table.json can): pi skips them as not-in-table.
 });
 
-test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config/xiegent-task.json)", () => {
+test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1, config/xiegent-task.json and R5 public table)", () => {
 	const table = readTable();
-	// Worker CLI per model (spec 1-1): pin all nine so Astra/Hydrogen swaps cannot hide inside backend/debugger's 3-CLI list.
+	// Worker CLI per model: pin every entry so Astra/Hydrogen swaps cannot hide inside backend/debugger's 3-CLI list.
 	const clis = Object.fromEntries(Object.entries(table.models).map(([id, m]) => [id, m.cli]));
 	assert.deepEqual(clis, {
 		[OPUS]: "claude",
@@ -365,6 +380,7 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config
 		[FABLE]: "claude",
 		[NEON]: "pi",
 		[HYDROGEN]: "agy",
+		[HYDROGEN_NATIVE]: "pi",
 		[ASTRA]: "codex",
 		[SOL]: "codex",
 		[TERRA]: "codex",
@@ -372,7 +388,7 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config
 		[AGY_OPUS]: "agy",
 		[AGY_SONNET]: "agy",
 	});
-	// Exact pi.ref per model (Anthropic/DeepSeek/agy from config/xiegent-task.json, OpenAI from spec 1-2): pin all nine so swapping two valid ids fails.
+	// Exact pi.ref per model: pin every entry so swapping two valid ids fails.
 	const piRefs = Object.fromEntries(Object.entries(table.models).map(([id, m]) => [id, m.pi?.ref]));
 	assert.deepEqual(piRefs, {
 		[OPUS]: "anthropic/claude-opus-5-5",
@@ -380,9 +396,10 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1 and config
 		[FABLE]: "anthropic/claude-fable-5-2",
 		[NEON]: "google-ai-ultra/gemini-4-neon",
 		[HYDROGEN]: "agy/gemini-4-hydrogen",
-		[ASTRA]: undefined,
-		[SOL]: undefined,
-		[TERRA]: undefined,
+		[HYDROGEN_NATIVE]: "google-ai-ultra/gemini-4-hydrogen",
+		[ASTRA]: "openai-codex/gpt-6.3-astra",
+		[SOL]: "openai-codex/gpt-6.2-sol",
+		[TERRA]: "openai-codex/gpt-6.1-terra",
 		[DEEPSEEK]: "commandcode/deepseek/deepseek-v4.1-flash-fast",
 		[AGY_OPUS]: "agy/claude-opus-5-5",
 		[AGY_SONNET]: "agy/claude-sonnet-5-5",
@@ -480,7 +497,7 @@ test("B5 other broken tables: a dropped role, an extra role, a model on the wron
 
 	// The company of each model is what spec section 2 pairs on: pin it.
 	const companies = Object.fromEntries(Object.entries(readTable().models).map(([id, m]) => [id, m.company]));
-	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek", [AGY_OPUS]: "anthropic", [AGY_SONNET]: "anthropic" });
+	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [HYDROGEN_NATIVE]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek", [AGY_OPUS]: "anthropic", [AGY_SONNET]: "anthropic" });
 });
 
 // --- Requirement 4: the 11-19 "no GPT" decision text is gone (spec 4: the table, not a ban, decides) ---

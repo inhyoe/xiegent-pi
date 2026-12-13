@@ -222,7 +222,7 @@ test("O6: the warning names the shipped values the owner's file overrode, once, 
 });
 
 test("O7: a user file equal to the shipped one, or one that only adds keys, names no override", async () => {
-	for (const userConfig of [SHIPPED_CONFIG, "{}", JSON.stringify({ categories: { writing: { model: SONNET, description: "d" } } })]) {
+	for (const userConfig of [SHIPPED_CONFIG, "{}", JSON.stringify({ categories: { translation: { model: SONNET, description: "d" } } })]) {
 		const { notes } = await run({ jobs: [{ role: "explore" }], userConfig });
 		assert.equal(notes.some((n) => /overrides shipped values/.test(n.msg)), false, userConfig.slice(0, 40));
 	}

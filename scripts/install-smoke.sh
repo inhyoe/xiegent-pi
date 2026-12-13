@@ -28,6 +28,40 @@ for file in xiegent-task.json APPEND_SYSTEM.md xiegent-memory.json xiegent-clari
   grep -Fq "ok      $PI_CODING_AGENT_DIR/$file" "$tmp/run-2.log"
 done
 [ -f "$PI_CODING_AGENT_DIR/models.json" ]
+[ -f "$HOME/CLAUDE.md" ] && [ ! -L "$HOME/CLAUDE.md" ]
+cmp -s "$REPO/config/CLAUDE.md" "$HOME/CLAUDE.md"
+grep -Fq "kept    " "$tmp/run-2.log"
+[ -f "$PI_CODING_AGENT_DIR/mcp.json" ] && [ ! -L "$PI_CODING_AGENT_DIR/mcp.json" ]
+[ -f "$PI_CODING_AGENT_DIR/settings.json" ] && [ ! -L "$PI_CODING_AGENT_DIR/settings.json" ]
+if command -v cygpath >/dev/null 2>&1; then
+  agent_host="$(cygpath -m "$PI_CODING_AGENT_DIR")"
+else
+  agent_host="$PI_CODING_AGENT_DIR"
+fi
+node - "$agent_host" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const agentDir = process.argv[2];
+const mcpPath = path.join(agentDir, "mcp.json");
+const mcp = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+assert.ok(mcp.mcpServers && mcp.mcpServers["context-mode"], "mcp.json missing context-mode");
+assert.equal("csearch" in mcp.mcpServers, false, "mcp.json must not include csearch");
+if (process.platform !== "win32") {
+  assert.equal(fs.lstatSync(mcpPath).mode & 0o777, 0o600, "mcp.json must be 0600");
+}
+const settings = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
+assert.equal(settings.defaultThinkingLevel, "high");
+assert.equal(settings.compaction?.thresholdPercent, 60);
+assert.equal("defaultProvider" in settings, false);
+assert.equal("defaultModel" in settings, false);
+assert.equal("enabledModels" in settings, false);
+const task = JSON.parse(fs.readFileSync(path.join(agentDir, "xiegent-task.json"), "utf8"));
+assert.ok(task.categories?.writing, "xiegent-task.json missing categories.writing");
+assert.ok(task.categories?.multimodal, "xiegent-task.json missing categories.multimodal");
+assert.equal(task.maxEffortTimeoutMinutes, 30);
+assert.equal("providerPackages" in task, false);
+NODE
 [ "$(grep -Fxc "install $REPO" "$PI_LOG")" -eq 2 ]
 # Run 3: no PI_CODING_AGENT_DIR, and HOME differs from USERPROFILE (a Git Bash user with a custom HOME).
 # pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), so the links must land there.
@@ -36,6 +70,7 @@ mkdir -p "$tmp/home3" "$tmp/profile3"
   unset PI_CODING_AGENT_DIR
   export HOME="$tmp/home3"
   if command -v cygpath >/dev/null 2>&1; then export USERPROFILE="$(cygpath -m "$tmp/profile3")"; else export USERPROFILE="$tmp/profile3"; fi
+  homedir="$(node -p 'require("os").homedir().replace(/\\/g, "/")')"
   agent="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
   PI="$tmp/bin/pi" bash "$REPO/install.sh" > "$tmp/run-3.log"
   grep -Fq 'done.' "$tmp/run-3.log"
@@ -43,6 +78,12 @@ mkdir -p "$tmp/home3" "$tmp/profile3"
     [ -L "$agent/$file" ] || { echo "run 3: $file is not linked in the agent folder pi reads ($agent)" >&2; exit 1; }
     [ "$(readlink "$agent/$file")" = "$REPO/config/$file" ]
   done
+  [ -f "$homedir/CLAUDE.md" ] && [ ! -L "$homedir/CLAUDE.md" ] || { echo "run 3: CLAUDE.md missing in os.homedir() ($homedir)" >&2; exit 1; }
+  cmp -s "$REPO/config/CLAUDE.md" "$homedir/CLAUDE.md"
+  if command -v cygpath >/dev/null 2>&1; then
+    [ ! -e "$tmp/home3/CLAUDE.md" ] || { echo "run 3: CLAUDE.md should not be written to HOME when USERPROFILE differs" >&2; exit 1; }
+  fi
+  [ -f "$agent/mcp.json" ] && [ -f "$agent/settings.json" ]
 )
 # get.sh (one-line install). The source is a local clone of this repo, so nothing touches the network.
 # The target folder has a space in its path; PI is unset so the fake pi on PATH is auto-detected.

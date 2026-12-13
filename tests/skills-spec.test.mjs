@@ -274,11 +274,22 @@ export function validateSkillDir(skillDir) {
 
 describe("Agent Skills specification (skills/*/SKILL.md)", () => {
 	test("Scenario 1-1: all repository skills (>= 14) pass validateSkillDir", () => {
-		const entries = fs.readdirSync(SKILLS_DIR, { withFileTypes: true });
-		const skillDirs = entries
-			.filter((e) => e.isDirectory())
-			.map((e) => e.name)
-			.sort();
+		function collectSkillDirs(dir, relPrefix = "") {
+			const out = [];
+			for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+				if (!e.isDirectory()) continue;
+				const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
+				const full = path.join(dir, e.name);
+				const skillMd = path.join(full, "SKILL.md");
+				if (fs.existsSync(skillMd) && fs.statSync(skillMd).isFile()) {
+					out.push(rel);
+				} else {
+					out.push(...collectSkillDirs(full, rel));
+				}
+			}
+			return out;
+		}
+		const skillDirs = collectSkillDirs(SKILLS_DIR).sort();
 
 		assert.ok(
 			skillDirs.length >= 14,
@@ -290,6 +301,10 @@ describe("Agent Skills specification (skills/*/SKILL.md)", () => {
 				`expected skill "${expected}" to exist under skills/`,
 			);
 		}
+		assert.ok(
+			skillDirs.some((d) => d.startsWith("ui-design/")),
+			"expected nested skills under skills/ui-design/ to be validated",
+		);
 
 		for (const dirName of skillDirs) {
 			const res = validateSkillDir(path.join(SKILLS_DIR, dirName));

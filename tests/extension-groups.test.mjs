@@ -1,5 +1,5 @@
 // Extension groups (extensions/{xiegent-guard,xiegent-review,xiegent-ux,xiegent-memory} + extensions/shared/group.ts):
-// package.json points at six entries, each group entry must register exactly what its subs registered one by
+// package.json points at ten entries, each group entry must register exactly what its subs registered one by
 // one, and a throwing sub must not take the group down. Everything runs through the real factories with a fake
 // pi API; no module is stubbed.
 import assert from "node:assert/strict";
@@ -16,12 +16,15 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 // restored afterwards. There is no injection point for this: the factories read process.env themselves.
 const SAVED_ENV = new Map();
 for (const key of Object.keys(process.env)) {
-	if (/^(PI_TASK_|XIEGENT_)/.test(key)) {
+	if (/^(PI_TASK_|XIEGENT_|ORCA_)/.test(key)) {
 		SAVED_ENV.set(key, process.env[key]);
 		delete process.env[key];
 	}
 }
 after(() => {
+	for (const key of Object.keys(process.env)) {
+		if (key.startsWith("ORCA_") && !SAVED_ENV.has(key)) delete process.env[key];
+	}
 	for (const [key, value] of SAVED_ENV) process.env[key] = value;
 	delete process.env.XIEGENT_PARALLEL_GATE;
 	if (SAVED_ENV.has("XIEGENT_PARALLEL_GATE")) process.env.XIEGENT_PARALLEL_GATE = SAVED_ENV.get("XIEGENT_PARALLEL_GATE");
@@ -74,10 +77,10 @@ async function load(relPath) {
 	return pi;
 }
 
-test("package.json registers exactly six extension entries whose files exist with this exact case", () => {
+test("package.json registers exactly ten extension entries whose files exist with this exact case", () => {
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 	const entries = pkg.pi.extensions;
-	assert.equal(entries.length, 6, `pi.extensions has ${entries.length} entries: ${entries.join(", ")}`);
+	assert.equal(entries.length, 10, `pi.extensions has ${entries.length} entries: ${entries.join(", ")}`);
 	assert.deepEqual(entries, [
 		"./extensions/xiegent-task/index.ts",
 		"./extensions/xiegent-review/index.ts",
@@ -85,30 +88,101 @@ test("package.json registers exactly six extension entries whose files exist wit
 		"./extensions/xiegent-ux/index.ts",
 		"./extensions/xiegent-guard/index.ts",
 		"./extensions/xiegent-checkpoint/index.ts",
+		"./extensions/orca-agent-status.ts",
+		"./extensions/orca-prefill.ts",
+		"./extensions/orca-titlebar-spinner.ts",
+		"./extensions/role-model-recommend.ts",
 	]);
+
+	// Telegram skill menu lives only in its local optional package manifest, never in root or config/packages.json.
+	assert.ok(!entries.some((e) => e.includes("telegram")), "telegram must not be in root pi.extensions");
+	const stdPackages = JSON.parse(fs.readFileSync(path.join(ROOT, "config", "packages.json"), "utf8"));
+	assert.ok(
+		!(stdPackages.packages ?? []).some((p) => String(typeof p === "string" ? p : p?.source ?? "").includes("telegram")),
+		"telegram must not be in config/packages.json",
+	);
+	const tgManifestPath = path.join(ROOT, "extensions", "telegram-skill-menu", "package.json");
+	const tgPkg = JSON.parse(fs.readFileSync(tgManifestPath, "utf8"));
+	assert.deepEqual(tgPkg, {
+		name: "xiegent-telegram-skill-menu",
+		private: true,
+		type: "module",
+		pi: { extensions: ["./telegram-skill-menu.ts"] },
+	});
 
 	// CI runs on macOS, whose file systems fold case: "index.TS" would resolve there and not on Linux.
 	// Every segment must appear verbatim in its directory's readdir.
 	const missing = [];
-	for (const entry of entries) {
-		const segments = entry.replace(/^\.\//, "").split("/");
-		let dir = ROOT;
+	const verifyExactCase = (baseDir, relEntry) => {
+		const segments = relEntry.replace(/^\.\//, "").split("/");
+		let dir = baseDir;
 		let ok = segments.length > 0;
 		for (let i = 0; i < segments.length && ok; i++) {
 			const last = i === segments.length - 1;
 			const listing = fs.readdirSync(dir);
 			if (!listing.includes(segments[i])) {
 				ok = false;
-				missing.push(`${entry}: "${segments[i]}" is not in ${path.relative(ROOT, dir) || "."} (found: ${listing.slice(0, 6).join(", ")})`);
+				missing.push(`${relEntry}: "${segments[i]}" is not in ${path.relative(ROOT, dir) || "."} (found: ${listing.slice(0, 6).join(", ")})`);
 				break;
 			}
 			const next = path.join(dir, segments[i]);
 			if (last) ok = fs.statSync(next).isFile();
 			else dir = next;
 		}
-		if (!ok && !missing.some((line) => line.startsWith(entry))) missing.push(`${entry}: not a file`);
-	}
+		if (!ok && !missing.some((line) => line.startsWith(relEntry))) missing.push(`${relEntry}: not a file`);
+	};
+	for (const entry of entries) verifyExactCase(ROOT, entry);
+	verifyExactCase(path.join(ROOT, "extensions", "telegram-skill-menu"), "./telegram-skill-menu.ts");
 	assert.deepEqual(missing, [], missing.join("\n"));
+});
+
+test("Orca entries stay silent outside Orca and activate only for an Orca lead session (R2.2)", async () => {
+	const orcaEntries = ["orca-agent-status.ts", "orca-prefill.ts", "orca-titlebar-spinner.ts"];
+	for (const rel of orcaEntries) {
+		const outside = await load(rel);
+		assert.equal(outside.tools.size, 0, `${rel}: no tools outside Orca`);
+		assert.equal(outside.commands.size, 0, `${rel}: no commands outside Orca`);
+		assert.equal(outside.handlers.size, 0, `${rel}: no handlers outside Orca`);
+	}
+	assert.equal(process.env.ORCA_PI_STATUS_OWNED, undefined, "no status env side effect outside Orca");
+	assert.equal(process.env.ORCA_PI_TITLE_MARKER_OWNED, undefined, "no title marker env side effect outside Orca");
+
+	process.env.ORCA_PANE_KEY = "test-orca-lead-pane";
+	try {
+		for (const rel of orcaEntries) {
+			const inside = await load(rel);
+			assert.ok(inside.handlers.size > 0, `${rel}: must register handlers in an Orca lead session`);
+		}
+	} finally {
+		const owners = globalThis[Symbol.for("orca.pi.titlebar.owners")];
+		if (owners instanceof Map) {
+			owners.get("test-orca-lead-pane")?.();
+			owners.delete("test-orca-lead-pane");
+		}
+		delete process.env.ORCA_PANE_KEY;
+		delete process.env.ORCA_PI_STATUS_OWNED;
+		delete process.env.ORCA_PI_TITLE_MARKER_OWNED;
+	}
+});
+
+test("Orca status registers without a pane key in a structured lead session, but not in a child (R2.2)", async () => {
+	process.env.ORCA_STRUCTURED_SESSION = "1";
+	try {
+		process.env.PI_TASK_DEPTH = "1";
+		const child = await load("orca-agent-status.ts");
+		assert.equal(child.tools.size, 0);
+		assert.equal(child.commands.size, 0);
+		assert.equal(child.handlers.size, 0);
+		assert.equal(process.env.ORCA_PI_STATUS_OWNED, undefined);
+
+		delete process.env.PI_TASK_DEPTH;
+		const lead = await load("orca-agent-status.ts");
+		assert.ok(lead.handlers.has("session_start"));
+	} finally {
+		delete process.env.PI_TASK_DEPTH;
+		delete process.env.ORCA_STRUCTURED_SESSION;
+		delete process.env.ORCA_PI_STATUS_OWNED;
+	}
 });
 
 for (const [groupName, subs] of Object.entries(GROUPS)) {

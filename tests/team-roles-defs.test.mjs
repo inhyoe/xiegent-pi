@@ -332,7 +332,13 @@ test("the setup skill and the models.json template name only the providers the r
 	assert.ok(from >= 0, line);
 	const list = line.slice(from, line.indexOf(".", from));
 	assert.deepEqual([...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort(), [...used].sort());
-	assert.doesNotMatch(skill, /antigravity|muse-sdk|openai-\w|google\//);
+	// The official provider name `openai-codex` is allowed (R5/R7); only numbered accounts stay out.
+	const numbered = /openai-codex-\d+|anthropic-\d+/;
+	assert.match(["openai-codex", "2"].join("-"), numbered, "the narrowed pattern still catches a numbered Codex account");
+	assert.match(["anthropic", "3"].join("-"), numbered, "the narrowed pattern still catches a numbered Anthropic account");
+	assert.match(skill, /\/login openai-codex(?![-\w])/, "SKILL.md names the official Codex login");
+	assert.doesNotMatch(skill, /antigravity|muse-sdk|google\//);
+	assert.doesNotMatch(skill, numbered);
 
 	const exampleText = fs.readFileSync(path.join(repoRoot, "config", "models.example.json"), "utf8");
 	const example = JSON.parse(exampleText);

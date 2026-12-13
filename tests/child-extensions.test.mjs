@@ -417,15 +417,16 @@ async function withCleanChildEnv(overrides, fn) {
 	}
 }
 
-test("extensions/child-entry.ts matches package.json 6 entries identically at PI_TASK_DEPTH=1 (and no-ops at depth 0)", async () => {
+test("extensions/child-entry.ts matches package.json 10 entries identically at PI_TASK_DEPTH=1 (and no-ops at depth 0)", async () => {
 	const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
 	const childEntryHref = new URL("../extensions/child-entry.ts", import.meta.url).href;
 	const colabStatusHref = new URL("../extensions/xiegent-ux/colab-status/index.ts", import.meta.url).href;
+	const telegramMenuHref = new URL("../extensions/telegram-skill-menu/telegram-skill-menu.ts", import.meta.url).href;
 	const mailboxDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "xg-parity-mb-")));
 
 	try {
 		for (const docsMode of ["off", undefined]) {
-			await withCleanChildEnv({ PI_TASK_DEPTH: "1", PI_TASK_MAILBOX: mailboxDir, XIEGENT_DOCS_MCP: docsMode }, async () => {
+			await withCleanChildEnv({ PI_TASK_DEPTH: "1", PI_TASK_MAILBOX: mailboxDir, XIEGENT_DOCS_MCP: docsMode, ORCA_PANE_KEY: "test-child-pane" }, async () => {
 				const full = createRecordingPi();
 				for (const rel of pkg.pi.extensions) {
 					const mod = await import(new URL(`../${rel.replace(/^\.\//, "")}`, import.meta.url).href);
@@ -434,6 +435,30 @@ test("extensions/child-entry.ts matches package.json 6 entries identically at PI
 				const child = createRecordingPi();
 				const childMod = await import(childEntryHref);
 				await childMod.default(child.api);
+
+				// The 4 new lead-only root entries (3 Orca + role-model-recommend) must register nothing in children.
+				for (const rel of [
+					"./extensions/orca-agent-status.ts",
+					"./extensions/orca-prefill.ts",
+					"./extensions/orca-titlebar-spinner.ts",
+					"./extensions/role-model-recommend.ts",
+				]) {
+					const rec = createRecordingPi();
+					const mod = await import(new URL(`../${rel.replace(/^\.\//, "")}`, import.meta.url).href);
+					await mod.default(rec.api);
+					assert.deepEqual(rec.tools, [], `${rel} must register no tools in child`);
+					assert.deepEqual(rec.commands, [], `${rel} must register no commands in child`);
+					assert.deepEqual(rec.providers, [], `${rel} must register no providers in child`);
+					assert.equal(rec.handlers.size, 0, `${rel} must register no handlers in child`);
+				}
+
+				// Optional telegram-skill-menu also registers nothing when loaded in a child (R2.2/R2.3).
+				const tgChild = createRecordingPi();
+				const tgMod = await import(telegramMenuHref);
+				await tgMod.default(tgChild.api);
+				assert.deepEqual(tgChild.tools, [], "telegram-skill-menu must register no tools in child");
+				assert.deepEqual(tgChild.commands, [], "telegram-skill-menu must register no commands in child");
+				assert.equal(tgChild.handlers.size, 0, "telegram-skill-menu must register no handlers in child");
 
 				// colab-status registers its session_start / session_shutdown handlers unconditionally and
 				// checks `if (isChild(env)) return;` inside the session_start callback. child-entry.ts omits
@@ -484,6 +509,13 @@ test("extensions/child-entry.ts matches package.json 6 entries identically at PI
 			assert.deepEqual(lead.commands, []);
 			assert.deepEqual(lead.providers, []);
 			assert.equal(lead.handlers.size, 0);
+
+			// Positive control: telegram-skill-menu registers its command and handlers in a lead session.
+			const tgLead = createRecordingPi();
+			const tgMod = await import(telegramMenuHref);
+			await tgMod.default(tgLead.api);
+			assert.deepEqual(tgLead.commands, ["tg-skill-reload"]);
+			assert.deepEqual(eventCounts(tgLead.handlers), { session_shutdown: 1, session_start: 1 });
 		});
 	} finally {
 		fs.rmSync(mailboxDir, { recursive: true, force: true });

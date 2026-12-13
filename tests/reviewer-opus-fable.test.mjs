@@ -63,7 +63,7 @@ test("the shipped reviewer and verifier lists are Opus, Astra and Neon, for hard
 
 // ---------------------------------------------------------------- criteria 1-3: the reviewer
 
-test("B1: a Sonnet implementation takes equal Astra and Neon turns, then falls to low-independence Opus once both are at their limit", () => {
+test("B1: a Sonnet implementation rotates Astra and Neon, falls back when limited, and skips shipped Astra without Codex login", () => {
 	setTurn(0);
 	const r = review(SONNET);
 	assert.equal(r.ok, true);
@@ -99,11 +99,18 @@ test("B1: a Sonnet implementation takes equal Astra and Neon turns, then falls t
 	assert.deepEqual(bothLimited.thinkingRange, { min: "high", max: "high" });
 	assert.match(bothLimited.line, /low independence/);
 
-	// Shipped table alone (no OpenAI pi.ref): Astra is omitted (not-in-table) and only Neon + low-independence Opus remain.
+	// The shipped table now includes Codex Astra; without its login only Neon and low-independence Opus remain.
+	const codexAstra = "openai-codex/gpt-6.3-astra";
 	setTurn(0);
-	const shippedOnly = pickReviewModel({ table: REAL, role: "reviewer", implModel: SONNET, check: usable() });
-	assert.equal(shippedOnly.ok, true);
-	assert.deepEqual(models(shippedOnly), [NEON, OPUS]);
+	const shipped = review(SONNET, usable(), { table: REAL });
+	assert.equal(shipped.ok, true);
+	assert.deepEqual(models(shipped), [codexAstra, NEON, OPUS]);
+
+	setTurn(0);
+	const noLogin = review(SONNET, usable({ noLogin: [codexAstra] }), { table: REAL });
+	assert.equal(noLogin.ok, true);
+	assert.deepEqual(models(noLogin), [NEON, OPUS]);
+	assert.equal(noLogin.candidates[1].low, true);
 });
 
 test("B2: an Opus implementation is reviewed by Neon and Astra only, on every path and account; both resting leaves NO_REVIEWER", () => {
@@ -248,17 +255,22 @@ test("B5: the verifier never lands on the reviewer's model or the implementation
 	}
 });
 
-test("B5: when no verifier candidate remains (excluded or resting/not-in-table), the failure sets noCandidate", () => {
+test("B5: shipped Codex Astra verifies Opus + Neon; no remaining candidate (including when Astra lacks a ref) sets noCandidate", () => {
 	for (const impl of [OPUS, AGY_OPUS, "anthropic-work/claude-opus-5-5"]) {
 		const r = verify(impl, NEON, usable({ resting: [ASTRA] }), { accounts: new Map([["anthropic-work", "anthropic"]]) });
 		assert.equal(r.ok, false, impl);
 		assert.equal(r.noCandidate, true, `${impl}: the caller can tell nothing could be picked from a bad request`);
 		assert.match(r.line, /no usable candidate/);
 	}
-	// On the shipped table alone (no OpenAI pi.ref), Astra is absent so Opus + Neon also has no verifier candidate.
-	const shippedNone = pickReviewModel({ table: REAL, role: "verifier", implModel: OPUS, reviewerModel: NEON, check: usable() });
-	assert.equal(shippedNone.ok, false);
-	assert.equal(shippedNone.noCandidate, true);
+	const shipped = verify(OPUS, NEON, usable(), { table: REAL });
+	assert.equal(shipped.ok, true);
+	assert.deepEqual(models(shipped), ["openai-codex/gpt-6.3-astra"]);
+
+	const withoutAstraRef = structuredClone(REAL);
+	delete withoutAstraRef.models["gpt-6.3-astra"].pi.ref;
+	const none = verify(OPUS, NEON, usable(), { table: withoutAstraRef });
+	assert.equal(none.ok, false);
+	assert.equal(none.noCandidate, true);
 
 	// Every remaining model at its limit leaves nothing too: still the no-candidate case.
 	const limited = verify(SONNET, OPUS, usable({ resting: [NEON, ASTRA] }));
@@ -289,7 +301,7 @@ test("B5: a verifier whose reviewer model the table does not know still excludes
 	assert.match(r.line, /low independence/);
 });
 
-test("B6: with Opus, Neon and Astra spanning three companies, independent pairs pick a third-company verifier (shipped table without OpenAI refs has two)", () => {
+test("B6: independent pairs pick a third-company verifier, including shipped Codex Astra when logged in", () => {
 	const pairs = [
 		[SONNET, NEON, "openai", ASTRA],
 		[SONNET, ASTRA, "google", NEON],
@@ -307,9 +319,16 @@ test("B6: with Opus, Neon and Astra spanning three companies, independent pairs 
 		assert.equal(v.candidates[0].company, wantCompany, `${impl} after ${reviewerModel}`);
 		assert.equal(v.candidates[0].low, undefined, `${impl} after ${reviewerModel}: independent third company`);
 	}
-	// Without OpenAI pi refs (shipped table alone), Sonnet + Neon has no third company and drops to low-independence Opus.
-	const shippedTwo = pickReviewModel({ table: REAL, role: "verifier", implModel: SONNET, reviewerModel: NEON, check: usable() });
-	assert.equal(shippedTwo.ok, true);
-	assert.equal(shippedTwo.model, OPUS);
-	assert.equal(shippedTwo.candidates[0].low, true);
+	const codexAstra = "openai-codex/gpt-6.3-astra";
+	const shipped = verify(SONNET, NEON, usable(), { table: REAL });
+	assert.equal(shipped.ok, true);
+	assert.equal(shipped.model, codexAstra);
+	assert.equal(shipped.candidates[0].company, "openai");
+	assert.equal(shipped.candidates[0].low, undefined);
+
+	// Without Codex login, Sonnet + Neon has no third company and drops to low-independence Opus.
+	const noLogin = verify(SONNET, NEON, usable({ noLogin: [codexAstra] }), { table: REAL });
+	assert.equal(noLogin.ok, true);
+	assert.equal(noLogin.model, OPUS);
+	assert.equal(noLogin.candidates[0].low, true);
 });

@@ -1010,11 +1010,11 @@ test("S6-3 features.md 줄이 정확히 한 번, 438바이트", () => {
 	assert.ok(lines[0].includes("XIEGENT_CONTINUE=off"));
 });
 
-test("S6-4 그룹 고정값과 등록 확장 6개", () => {
+test("S6-4 그룹 고정값과 등록 확장 10개", () => {
 	const groups = fs.readFileSync(path.join(ROOT, "tests", "extension-groups.test.mjs"), "utf8");
 	assert.ok(groups.includes('"warden/index.ts", "lead-429/index.ts", "replycheck/index.ts", "continue/index.ts"'), "review 그룹에서 lead-429, replycheck, continue는 warden 바로 뒤에 있다");
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-	assert.equal(pkg.pi.extensions.length, 6);
+	assert.equal(pkg.pi.extensions.length, 10);
 });
 
 // ---------- S7: clarify verdict pending ----------

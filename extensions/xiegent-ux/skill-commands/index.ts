@@ -12,7 +12,8 @@
  * interactive editor holds a typed `/skill:` line until it ends.
  *
  * Not aliased: skills that already have their own command in this package (OWN_COMMAND_SKILLS: `/clarify`,
- * `/colab-gpu`). A second command with the same name would make pi rename both to `/<name>:1` and `:2`.
+ * `/colab-gpu`, `/xiegent-setup`), and optional skills omitted from the root manifest `pi.skills`. A second
+ * command with the same name would make pi rename both to `/<name>:1` and `:2`.
  *
  * One difference from typing `/skill:<name>` remains: `input` handlers see source "extension", so the typed
  * line is not recorded as interactive input (handoff notes, memory consent receipts). The skill text, the
@@ -27,14 +28,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 
-/** Skills with their own command in this package (clarify/index.ts, colab-status/index.ts). */
-export const OWN_COMMAND_SKILLS: ReadonlySet<string> = new Set(["clarify", "colab-gpu"]);
+/** Skills with their own command in this package (clarify/index.ts, colab-status/index.ts, role-model-recommend.ts). */
+export const OWN_COMMAND_SKILLS: ReadonlySet<string> = new Set(["clarify", "colab-gpu", "xiegent-setup"]);
 
 /** The Agent Skills name rule (lowercase letters, digits, hyphens; at most 64). */
 const SKILL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const DESCRIPTION_MAX = 200;
 
-const DEFAULT_SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "skills");
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const DEFAULT_SKILLS_DIR = path.join(PACKAGE_ROOT, "skills");
+const ROOT_MANIFEST_PATH = path.join(PACKAGE_ROOT, "package.json");
 
 export interface SkillAlias {
 	name: string;
@@ -54,8 +57,45 @@ export function skillDescription(text: string): string {
 	return value.length > DESCRIPTION_MAX ? `${value.slice(0, DESCRIPTION_MAX - 1)}…` : value;
 }
 
-/** The package skills that get a `/<name>` command, sorted by name. A missing or unreadable folder gives none. */
-export function skillAliases(skillsDir: string = DEFAULT_SKILLS_DIR): SkillAlias[] {
+function manifestSkillAliases(manifestPath: string = ROOT_MANIFEST_PATH): SkillAlias[] {
+	let entries: unknown;
+	try {
+		const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { pi?: { skills?: unknown } } | null;
+		entries = raw?.pi?.skills;
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(entries)) return [];
+	const packageRoot = path.dirname(manifestPath);
+	const skillsRoot = path.join(packageRoot, "skills");
+	const seen = new Set<string>();
+	const aliases: SkillAlias[] = [];
+	for (const entry of entries) {
+		if (typeof entry !== "string") continue;
+		const resolved = path.resolve(packageRoot, entry);
+		const rel = path.relative(skillsRoot, resolved);
+		if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+		const parts = rel.split(path.sep);
+		if (parts.length !== 2 || parts[1] !== "SKILL.md") continue;
+		const name = parts[0];
+		if (!SKILL_NAME.test(name) || OWN_COMMAND_SKILLS.has(name) || seen.has(name)) continue;
+		let text: string;
+		try {
+			text = fs.readFileSync(resolved, "utf8");
+		} catch {
+			continue;
+		}
+		seen.add(name);
+		aliases.push({ name, description: skillDescription(text) || `/skill:${name}` });
+	}
+	return aliases.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The package skills that get a `/<name>` command, sorted by name. Uses root `pi.skills` allowlist by default. */
+export function skillAliases(skillsDir?: string): SkillAlias[] {
+	if (skillsDir === undefined || path.resolve(skillsDir) === DEFAULT_SKILLS_DIR) {
+		return manifestSkillAliases();
+	}
 	let entries: fs.Dirent[];
 	try {
 		entries = fs.readdirSync(skillsDir, { withFileTypes: true });
