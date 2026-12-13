@@ -28,6 +28,7 @@ import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { isChild } from "../shared/task-env.ts";
 import { rank } from "./bm25.ts";
+import { resolveMemoryModelCandidates, runWithModelFallback } from "./model-fallback.ts";
 import { CHANGE_FILE, flushMemoryChanges, lastChangeLine, readHead, recordBatch, takeMemoryNotice } from "./change-notice.ts";
 import {
 	appendConsentLog,
@@ -536,8 +537,24 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	};
 
 	// ---- Reflection: a tool-less child proposes memory changes; this process validates and commits them (plans/memory.md, phase 2)
-	const reflCfg = ((config.reflection ?? {}) as { model?: string; thinking?: string; everyToolCalls?: number });
+	const reflCfg = (config.reflection ?? {}) as { model?: string; fallback?: unknown; thinking?: string; everyToolCalls?: number };
 	const cwdNow = () => sessionCwd ?? process.cwd();
+	let sessionModel: string | undefined;
+	const rememberSessionModel = (model?: { provider: string; id: string }) => {
+		const provider = model?.provider?.trim();
+		const id = model?.id?.trim();
+		if (provider && id) sessionModel = `${provider}/${id}`;
+	};
+	const runMemoryModel = (
+		runner: typeof runReflection, prompt: string, signal: AbortSignal,
+		configuredModel = reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking = reflCfg.thinking ?? "medium",
+	) => {
+		const candidates = resolveMemoryModelCandidates({
+			configuredModel, configuredFallbacks: reflCfg.fallback, sessionModel, agentDir: getAgentDir(), env,
+		});
+		const cwd = cwdNow();
+		return runWithModelFallback(candidates, (model) => runner(prompt, { model, thinking, signal, cwd }), signal);
+	};
 	let notifyLine: ((line: string) => void) | undefined;
 	let tidier: Tidier | undefined; // set below; the reflector's notify triggers it after each Reflection
 	// Shared lock: Reflection and tidy must never overlap their whole execute
@@ -566,7 +583,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			run: (prompt, signal) =>
 				opts.reflectionRunner
 					? opts.reflectionRunner(prompt, signal)
-					: runReflection(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
+					: runMemoryModel(runReflection, prompt, signal),
 			parse: parseProposals,
 			mask: maskMemory,
 			readRules: (scope) => readRules(home, scope, cwdNow()),
@@ -651,7 +668,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				run: (prompt, signal) =>
 					opts.tidyRunner
 						? opts.tidyRunner(prompt, signal)
-						: runTidyModel(prompt, { model: reflCfg.model ?? DEFAULT_REFLECTION_MODEL, thinking: reflCfg.thinking ?? "medium", signal, cwd: cwdNow() }),
+						: runMemoryModel(runTidyModel, prompt, signal),
 				parse: parseTidyProposals,
 				relPath: (scope, target) => relPath(scope, target, cwdNow()),
 				hashes: (rels) => fileHashes(home, rels),
@@ -724,12 +741,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				run: (prompt, signal) =>
 					opts.wikiRunner
 						? opts.wikiRunner(prompt, signal)
-						: runIngest(prompt, {
-								model: wikiCfg.model ?? reflCfg.model ?? DEFAULT_REFLECTION_MODEL,
-								thinking: wikiCfg.thinking ?? reflCfg.thinking ?? "medium",
-								signal,
-								cwd: cwdNow(),
-							}),
+						: runMemoryModel(runIngest, prompt, signal, wikiCfg.model, wikiCfg.thinking),
 				parse: parseIngestProposals,
 				mask: maskMemory,
 				listPages: () => {
@@ -897,6 +909,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		reflector.onToolCall();
 		ingester?.onToolCall();
 	});
+	pi.on("agent_end", (_event, ctx) => rememberSessionModel(ctx?.model));
 	pi.on("agent_settled", (_event, ctx) => {
 		// Same lock, other direction: skip the automatic Reflection trigger while tidy is
 		// anywhere in its execute span. Ingest receives the event directly and waits for
@@ -944,6 +957,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	pi.registerCommand("reflect", {
 		description: "Run memory Reflection now: a child model reads the conversation since the last run and proposes rules or notes to save",
 		handler: async (_args, ctx) => {
+			rememberSessionModel(ctx?.model);
 			ctx.ui.notify("memory: reflecting…", "info");
 			// Queue behind a tidy run: wait for its whole span, then start.
 			const messages = toConversation(ctx.sessionManager.getBranch());
@@ -954,6 +968,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		sessionModel = undefined;
+		rememberSessionModel(ctx?.model);
 		const startReason = (_event as unknown as { reason?: unknown }).reason;
 		if (startReason === "startup" || startReason === "new" || startReason === "resume" || startReason === "fork") {
 			resetOrcaWorker(env);
@@ -1051,6 +1067,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		};
 	});
 	pi.on("before_agent_start", (event, ctx) => {
+		rememberSessionModel(ctx?.model);
 		const orcaWorker = syncOrcaWorkerFromPrompt(event.prompt, env);
 		sessionCwd = ctx.cwd;
 		registry = (ctx as any).modelRegistry ?? registry;
@@ -1363,6 +1380,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 					ctx.ui.notify("memory tidy: busy — reflection or tidy is already running", "info");
 					return;
 				}
+				rememberSessionModel(ctx?.model);
 				ctx.ui.notify("memory: tidying…", "info");
 				await tidier.runNow();
 				return;

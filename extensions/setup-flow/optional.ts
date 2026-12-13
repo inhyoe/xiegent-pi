@@ -27,6 +27,8 @@ export const OPTIONAL_SKILL_IDS = [
 	"ui-design/better-interface",
 	"ui-design/emil-design-eng",
 	"ui-design/impeccable",
+	"colab-gpu",
+	"device-qa",
 ] as const;
 
 export type OptionalSkillId = (typeof OPTIONAL_SKILL_IDS)[number];
@@ -89,6 +91,20 @@ export const OPTIONAL_ITEMS: readonly OptionalItemDefinition[] = [
 		label: "ui-design/impeccable",
 		description: "UI 디자인 어댑트 스킬 — 외부 엔진을 내려받아 실행하고 사용 핑을 보냅니다",
 		skillRelPath: "ui-design/impeccable",
+	},
+	{
+		id: "colab-gpu",
+		kind: "skill",
+		label: "colab-gpu",
+		description: "Colab L4 GPU 상태 확인·기동 스킬 (csearch 시맨틱 검색 전용)",
+		skillRelPath: "colab-gpu",
+	},
+	{
+		id: "device-qa",
+		kind: "skill",
+		label: "device-qa",
+		description: "adb로 안드로이드 기기·에뮬레이터를 조작해 QA하는 스킬",
+		skillRelPath: "device-qa",
 	},
 	{
 		id: "telegram",

@@ -504,7 +504,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/notify/notify.ts",
       "agy": "core/ux/notify/notify.ts",
-      "sha256": "b1b377bfaffed3b5cb5e4257f7b66867f8cd41b5c72dd8afd03b42d4ce2625d4"
+      "sha256": "117d4d7d7ed581e5f89c2cba07c3231b68f52f73e457ecf14303398da4aca61c"
     },
     {
       "id": "core-ux-portable-env-lock",
@@ -525,7 +525,7 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "84d502f99ea35bb4092f3b863671f412e66894469ca8d88df5a92b2bccd2753d"
+      "sha256": "a923d98bec2b54697e18c13dd10200999f3fbea3f5e0d795e758c873d05bfc01"
     },
     {
       "id": "config-model-prompts",

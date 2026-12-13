@@ -45,6 +45,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { isOff } from "../../shared/flags.ts";
+import { isOrcaAvailable } from "../../shared/orca-install.ts";
 import { isOrcaWorker, syncOrcaWorkerFromPrompt } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { anchorUserText } from "../continue/continue.ts";
@@ -56,6 +57,9 @@ export const MAX_GATE_CONTINUES = 2;
 export const COMPLETION_GATE_CUSTOM_TYPE = "xiegent-completion-gate";
 /** Tag name of the system-prompt section (pi wraps `sections` entries in XML tags named by the key). */
 export const COMPLETION_GATE_SECTION = "completion_gate";
+/** Extra screen-observation guidance injected only when both an Orca session and the `orca` binary are available. */
+export const ORCA_SCREEN_READ_LINE =
+	"- For a TUI running in an Orca window, read the screen with `orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen`.";
 /** Shared per-process counter state surviving `/reload` across module reloads. */
 export const COMPLETION_GATE_STATE_KEY = Symbol.for("xiegent.completionGate.v1");
 
@@ -203,6 +207,8 @@ export interface CompletionGateOptions {
 	env?: NodeJS.ProcessEnv;
 	/** The rule file (default: <repo>/config/completion-gate.md). */
 	ruleFile?: string;
+	/** Override for whether the `orca` executable is installed (default: isOrcaInstalled(env)). */
+	orcaInstalled?: () => boolean;
 }
 
 interface PiLike {
@@ -242,7 +248,12 @@ export function registerCompletionGate(pi: PiLike, opts: CompletionGateOptions =
 			if (typeof event?.prompt === "string") syncOrcaWorkerFromPrompt(event.prompt, env);
 			const sections = event?.systemPromptOptions?.sections;
 			if (!sections || typeof sections !== "object") return;
-			const text = skipped() ? "" : ruleText();
+			const baseText = skipped() ? "" : ruleText();
+			const text = baseText
+				? isOrcaAvailable(env, opts.orcaInstalled ? { orcaInstalled: opts.orcaInstalled } : undefined)
+					? `${baseText}\n\n${ORCA_SCREEN_READ_LINE}`
+					: baseText
+				: "";
 			if (text) sections[COMPLETION_GATE_SECTION] = text;
 			else delete sections[COMPLETION_GATE_SECTION];
 		} catch {

@@ -4,6 +4,7 @@ import nodePath from 'node:path'
 import os from 'node:os'
 import { execFileSync, spawn } from 'node:child_process'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { isOrcaInstalled } from './shared/orca-install.ts'
 import { taskDepth } from './shared/task-env.ts'
 
 interface OrcaModelCommandCtx {
@@ -838,7 +839,7 @@ function isStatusOwnerAlive(pid: string): boolean {
 
 // Inherited pane identity permits only the lead process; PID equality retains in-process reloads.
 export default function (extensionPi: ExtensionAPI): void {
-  if (taskDepth() >= 1 || (!process.env.ORCA_PANE_KEY && !process.env.ORCA_STRUCTURED_SESSION)) return
+  if (taskDepth() >= 1 || (!process.env.ORCA_PANE_KEY?.trim() && !process.env.ORCA_STRUCTURED_SESSION?.trim()) || !isOrcaInstalled()) return
   const pi = extensionPi as unknown as OrcaPiApi
   const ownerPid = process.env.ORCA_PI_STATUS_OWNED
   const selfPid = String(process.pid)

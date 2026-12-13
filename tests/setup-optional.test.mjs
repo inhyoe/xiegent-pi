@@ -33,9 +33,9 @@ function createLinkOrJunction(targetFile, targetDir, linkPath) {
 	}
 }
 
-test("OPTIONAL_ITEMS: 정확히 8개 항목(스킬 7개 + Telegram 1개)과 impeccable 외부 엔진·핑 안내를 포함한다", () => {
+test("OPTIONAL_ITEMS: 정확히 10개 항목(스킬 9개 + Telegram 1개)과 impeccable 외부 엔진·핑 안내를 포함한다", () => {
 	assert.equal(OPTIONAL_CHECKLIST_TITLE, "부가 스킬을 설치할까요?");
-	assert.equal(OPTIONAL_ITEMS.length, 8);
+	assert.equal(OPTIONAL_ITEMS.length, 10);
 
 	const ids = OPTIONAL_ITEMS.map((item) => item.id);
 	assert.deepEqual(ids, [
@@ -46,6 +46,8 @@ test("OPTIONAL_ITEMS: 정확히 8개 항목(스킬 7개 + Telegram 1개)과 impe
 		"ui-design/better-interface",
 		"ui-design/emil-design-eng",
 		"ui-design/impeccable",
+		"colab-gpu",
+		"device-qa",
 		"telegram",
 	]);
 
@@ -82,6 +84,24 @@ test("applyOptionalSelection: 스킬 1개와 Telegram 선택 시 정확한 setti
 		"security-review",
 		"telegram",
 	]);
+});
+
+test("applyOptionalSelection: colab-gpu·device-qa를 선택·해제해도 사용자 스킬 항목은 유지된다", () => {
+	const installRoot = "/opt/xiegent-pi";
+	const userSkill = "/work/my-skill/SKILL.md";
+
+	const on = applyOptionalSelection({ skills: [userSkill] }, ["colab-gpu", "device-qa"], { installRoot });
+	assert.equal(on.ok, true);
+	assert.deepEqual(on.nextSettings.skills, [
+		userSkill,
+		`+${installRoot}/skills/colab-gpu/SKILL.md`,
+		`+${installRoot}/skills/device-qa/SKILL.md`,
+	]);
+	assert.deepEqual(readManagedOptionalSelection(on.nextSettings, { installRoot }), ["colab-gpu", "device-qa"]);
+
+	const off = applyOptionalSelection(on.nextSettings, [], { installRoot });
+	assert.equal(off.ok, true);
+	assert.deepEqual(off.nextSettings.skills, [userSkill]);
 });
 
 test("applyOptionalSelection: Windows 백슬래시 설치 루트를 / 경로로 정규화해 저장한다", () => {
@@ -388,8 +408,8 @@ test("Scenario R2.3: runOptionalChecklist 최초 선택→동일 재확정 무�
 	};
 	fs.writeFileSync(settingsPath, `${JSON.stringify(initialSettings, null, 2)}\n`, "utf8");
 
-	// 1. 최초 실행: security-review(0) + Telegram(7) 선택 후 Enter
-	const run1 = makeFakeUiContext([" ", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", " ", "\r"]);
+	// 1. 최초 실행: security-review(0) + Telegram(9) 선택 후 Enter
+	const run1 = makeFakeUiContext([" ", ...Array(9).fill("\x1b[B"), " ", "\r"]);
 	const res1 = await runOptionalChecklist(run1.ctx, { agentDir, installRoot, env: {} });
 	assert.equal(res1.ok, true);
 	assert.equal(res1.saved, true);
@@ -441,7 +461,7 @@ test("Scenario R2.3: runOptionalChecklist 최초 선택→동일 재확정 무�
 	assert.match(frame2, /\[x\].*Telegram/);
 
 	// 3. 다시 열어 Telegram만 해제 → 관리 Telegram 선언만 제거, security-review와 사용자 항목 유지
-	const run3 = makeFakeUiContext(["\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", " ", "\r"]);
+	const run3 = makeFakeUiContext([...Array(9).fill("\x1b[B"), " ", "\r"]);
 	const res3 = await runOptionalChecklist(run3.ctx, { agentDir, installRoot, env: {} });
 	assert.equal(res3.ok, true);
 	assert.equal(res3.saved, true);
@@ -610,10 +630,10 @@ test("Scenario R2.3 (보강): 방향키 위/아래 경계·사용자 별도 Tele
 		"utf8",
 	);
 
-	// 0에서 위(Up) 눌러도 취소되지 않고 0 유지 → 아래로 8번(경계 clamp) → 위로 1번(6번 impeccable) → 다시 아래로 1번(7번 telegram) → Space → Enter
+	// 0에서 위(Up) 눌러도 취소되지 않고 0 유지 → 아래로 10번(경계 clamp) → 위로 1번(8번 device-qa) → 다시 아래로 1번(9번 telegram) → Space → Enter
 	const runSelect = makeFakeUiContext([
 		"\x1b[A",
-		"\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B",
+		...Array(10).fill("\x1b[B"),
 		"\x1b[A",
 		"\x1b[B",
 		" ",
@@ -633,7 +653,7 @@ test("Scenario R2.3 (보강): 방향키 위/아래 경계·사용자 별도 Tele
 
 	// 다시 열어 Telegram 해제 → 로컬 확장 관리 객체만 제거, 사용자 별도 Telegram 선언 유지
 	const runUnselect = makeFakeUiContext([
-		"\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B",
+		...Array(9).fill("\x1b[B"),
 		" ",
 		"\r",
 	]);

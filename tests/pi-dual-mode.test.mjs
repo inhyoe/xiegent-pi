@@ -395,7 +395,7 @@ describe("Requirement 8: mode C pi worker bypasses lead plan gate / 3-file cap /
 		test(`(${label}) three-tier, completion-gate, and xiegentTask treat the session as worker mode C`, async () => {
 			// three-tier: no <three_tier> lead delegation rule injected; stale section removed.
 			const ttPi = fakePi();
-			registerThreeTier(ttPi.pi, { env: workerEnv });
+			registerThreeTier(ttPi.pi, { env: workerEnv, orcaInstalled: () => true });
 			const ttSections = { [THREE_TIER_SECTION]: "stale", other: "kept" };
 			ttPi.handlers.before_agent_start[0]({ prompt: NOTED_PREAMBLE, systemPromptOptions: { sections: ttSections } }, {});
 			assert.equal(ttSections[THREE_TIER_SECTION], undefined, `${label}: three-tier section must be omitted`);
@@ -478,13 +478,22 @@ describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap,
 
 			// 3. completion-gate stays injected in modes A and B; three-tier stays injected in mode B only (omitted in mode A).
 			const ttPi = fakePi();
-			registerThreeTier(ttPi.pi, { env: leadEnv });
+			registerThreeTier(ttPi.pi, { env: leadEnv, orcaInstalled: () => true });
 			const ttSections = { [THREE_TIER_SECTION]: "stale" };
 			ttPi.handlers.before_agent_start[0]({ prompt: PLAIN, systemPromptOptions: { sections: ttSections } }, {});
 			if (leadEnv === PANE) {
 				assert.ok(ttSections[THREE_TIER_SECTION] && ttSections[THREE_TIER_SECTION] !== "stale", `${label}: three-tier stays injected`);
 			} else {
 				assert.equal(ttSections[THREE_TIER_SECTION], undefined, `${label}: three-tier section must be omitted`);
+			}
+
+			// Mode B without orca installed must omit <three_tier>.
+			if (leadEnv === PANE) {
+				const ttNoOrca = fakePi();
+				registerThreeTier(ttNoOrca.pi, { env: leadEnv, orcaInstalled: () => false });
+				const ttNoOrcaSections = { [THREE_TIER_SECTION]: "stale" };
+				ttNoOrca.handlers.before_agent_start[0]({ prompt: PLAIN, systemPromptOptions: { sections: ttNoOrcaSections } }, {});
+				assert.equal(ttNoOrcaSections[THREE_TIER_SECTION], undefined, `${label}: three-tier omitted when orca not installed`);
 			}
 
 			const cgPi = fakePi();

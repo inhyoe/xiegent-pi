@@ -453,8 +453,9 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			else notify(ctx, `GPU 켜기 실패 · 로그: ${store.upLogPath ?? upLogPath()}`, "warning");
 		};
 
-		// Child sessions get no command, like no badge (the user drives the GPU from the lead).
-		if (!isChild(env)) {
+		// Child sessions get no command, like no badge (the user drives the GPU from the lead). Plain pi without csearch
+		// (no session file, no install.json) does not see `/colab-gpu` at all.
+		if (!isChild(env) && colabConfigured()) {
 			pi.registerCommand(COLAB_GPU_COMMAND, {
 				description: "Colab L4 GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
 				getArgumentCompletions: (prefix: string) => ("status".startsWith(prefix.trim().toLowerCase()) ? [{ value: "status", label: "status" }] : null),

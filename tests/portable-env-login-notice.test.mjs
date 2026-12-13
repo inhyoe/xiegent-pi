@@ -136,3 +136,98 @@ test("checkMissingLoginNotice: all logged in stays silent without burning the sl
 		delete globalThis[KEY];
 	}
 });
+
+// A role is covered when any of its candidates (task config model/fallback, or the owner's role-model-table.json
+// merged over the shipped table) has a local login: its other, unlogged providers are not warned about.
+const SHIPPED_TABLE = {
+	version: 1,
+	models: {
+		"claude-sonnet-5-5": { pi: { ref: "anthropic/claude-sonnet-5-5", canEdit: true } },
+		"gpt-6.1-terra": { pi: { ref: "openai-codex/gpt-6.1-terra", canEdit: true } },
+	},
+	roles: { backend: { hard: ["claude-sonnet-5-5"], other: ["claude-sonnet-5-5"] } },
+};
+const BACKEND_ONLY_ANTHROPIC = { agents: { backend: { model: "anthropic/claude-opus-5-5", fallback: ["anthropic/claude-sonnet-5-5"] } } };
+
+let sessionSeq = 0;
+function loginNotice({ auth, taskConfig, settings = {}, userTable }) {
+	const KEY = SHARED.PORTABLE_ENV_STATE_KEY;
+	delete globalThis[KEY];
+	try {
+		const agentDir = agentDirWithAuth(auth);
+		const shippedRoleTablePath = path.join(agentDir, "shipped-role-model-table.json");
+		fs.writeFileSync(shippedRoleTablePath, JSON.stringify(SHIPPED_TABLE));
+		if (userTable !== undefined) {
+			fs.writeFileSync(path.join(agentDir, "role-model-table.json"), typeof userTable === "string" ? userTable : JSON.stringify(userTable));
+		}
+		return MODULE.checkMissingLoginNotice({
+			agentDir,
+			env: {},
+			sessionKey: `ses-cover-${++sessionSeq}`,
+			settings,
+			taskConfig,
+			shippedRoleTablePath,
+		});
+	} finally {
+		delete globalThis[KEY];
+	}
+}
+
+test("checkMissingLoginNotice: a role whose fallback is logged in is covered, and one with no login at all still warns", () => {
+	const taskConfig = {
+		agents: { explore: { model: "commandcode/deepseek/deepseek-v4.1-flash-fast", fallback: ["anthropic/claude-sonnet-5-5"] } },
+	};
+	assert.equal(loginNotice({ auth: { anthropic: { key: TOKEN } }, taskConfig }), undefined);
+	assert.equal(loginNotice({ auth: { "openai-codex": { key: TOKEN } }, taskConfig }), "xiegent: missing login for anthropic, commandcode — run /login");
+});
+
+test("checkMissingLoginNotice: the owner's role-model-table.json candidate that is logged in covers the role", () => {
+	const userTable = { roles: { backend: { hard: ["gpt-6.1-terra"], other: ["gpt-6.1-terra"] } } };
+	const auth = { "openai-codex": { key: TOKEN } };
+	assert.equal(loginNotice({ auth, taskConfig: BACKEND_ONLY_ANTHROPIC, userTable }), undefined);
+	// Positive control: without the owner's table the same login does not cover the anthropic-only role.
+	assert.equal(loginNotice({ auth, taskConfig: BACKEND_ONLY_ANTHROPIC }), "xiegent: missing login for anthropic — run /login");
+});
+
+test("checkMissingLoginNotice: an owner table whose candidates are not logged in either keeps the warning", () => {
+	const userTable = { roles: { backend: { other: ["gpt-6.1-terra"] } } };
+	assert.equal(
+		loginNotice({ auth: { google: { key: TOKEN } }, taskConfig: BACKEND_ONLY_ANTHROPIC, userTable }),
+		"xiegent: missing login for anthropic — run /login",
+	);
+});
+
+test("checkMissingLoginNotice: a broken or wrong-typed owner table is ignored without throwing", () => {
+	const auth = { "openai-codex": { key: TOKEN } };
+	const expected = "xiegent: missing login for anthropic — run /login";
+	for (const userTable of ["{broken", "[]", "42", { roles: "nope" }, { roles: { backend: { other: 7 } } }]) {
+		assert.equal(loginNotice({ auth, taskConfig: BACKEND_ONLY_ANTHROPIC, userTable }), expected, JSON.stringify(userTable));
+	}
+});
+
+test("checkMissingLoginNotice: settings providers are still checked and a role with no model or fallback asks for nothing", () => {
+	const taskConfig = { agents: { librarian: { model: "", fallback: [] }, backend: { model: "anthropic/claude-opus-5-5", fallback: ["openai-codex/gpt-6.1-terra"] } } };
+	const auth = { "openai-codex": { key: TOKEN } };
+	assert.equal(loginNotice({ auth, taskConfig }), undefined);
+	assert.equal(
+		loginNotice({ auth, taskConfig, settings: { defaultProvider: "anthropic" } }),
+		"xiegent: missing login for anthropic — run /login",
+	);
+});
+
+test("checkMissingLoginNotice: a provider an uncovered role needs is named even when another role is covered", () => {
+	const taskConfig = {
+		agents: {
+			backend: { model: "anthropic/claude-opus-5-5", fallback: ["openai-codex/gpt-6.1-terra"] },
+			planner: { model: "anthropic/claude-opus-5-5", fallback: ["commandcode/deepseek/deepseek-v4.1-flash-fast"] },
+		},
+	};
+	assert.equal(
+		loginNotice({ auth: { "openai-codex": { key: TOKEN } }, taskConfig }),
+		"xiegent: missing login for anthropic, commandcode — run /login",
+	);
+});
+
+test("checkMissingLoginNotice: an unverifiable auth store still gives the fixed fallback line when roles ask for providers", () => {
+	assert.equal(loginNotice({ auth: "{broken", taskConfig: BACKEND_ONLY_ANTHROPIC }), MODULE.MISSING_LOGIN_FALLBACK_NOTICE);
+});

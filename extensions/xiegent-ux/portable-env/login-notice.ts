@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadTaskConfigRaw } from "../../shared/config-overlay.ts";
+import { loadTaskConfigRaw, mergeOverlay, readShippedJson } from "../../shared/config-overlay.ts";
 import { noteOnce } from "../../shared/portable-env.ts";
 
 /** R6.4: one-line fallback when the local auth store is missing, unreadable or corrupt. */
@@ -144,6 +144,36 @@ export function readTaskConfig(agentDir: string, shippedFile: string = SHIPPED_T
 	}
 }
 
+const SHIPPED_ROLE_TABLE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "config", "role-model-table.json");
+
+/**
+ * Providers of each role's candidate models in the owner's `<agentDir>/role-model-table.json` merged over the shipped table
+ * (hard and other orders). Empty when the owner's file is missing, broken or not an object, or the table has the wrong shape. Never throws.
+ */
+function userTableProviders(agentDir: string, shippedFile: string): Map<string, Set<string>> {
+	const byRole = new Map<string, Set<string>>();
+	const user = readJsonIfPresent(path.join(agentDir, "role-model-table.json"));
+	if (!isRecord(user)) return byRole;
+	const table = mergeOverlay(readShippedJson(shippedFile).value ?? {}, user).value;
+	if (!isRecord(table) || !isRecord(table.models) || !isRecord(table.roles)) return byRole;
+	const models = table.models;
+	for (const [role, entry] of Object.entries(table.roles)) {
+		if (!isRecord(entry)) continue;
+		const found = new Set<string>();
+		for (const order of [entry.hard, entry.other]) {
+			if (!Array.isArray(order)) continue;
+			for (const id of order) {
+				const model = typeof id === "string" && Object.hasOwn(models, id) ? models[id] : undefined;
+				const ref = isRecord(model) && isRecord(model.pi) ? model.pi.ref : undefined;
+				const provider = providerOf(ref);
+				if (provider !== undefined) found.add(provider);
+			}
+		}
+		byRole.set(role, found);
+	}
+	return byRole;
+}
+
 export interface MissingLoginNoticeOptions {
 	agentDir: string;
 	env: Record<string, string | undefined>;
@@ -152,22 +182,52 @@ export interface MissingLoginNoticeOptions {
 	taskConfig?: unknown;
 	/** The shipped config/xiegent-task.json the owner's file is merged over (default: the package's own). */
 	shippedTaskConfigPath?: string;
+	/** The shipped config/role-model-table.json the owner's role-model-table.json is merged over (default: the package's own). */
+	shippedRoleTablePath?: string;
+}
+
+/** R6 notice text, if needed, without consuming the once-per-session slot. */
+export function missingLoginNoticeText(opts: Omit<MissingLoginNoticeOptions, "sessionKey">): string | undefined {
+	const settings = opts.settings ?? readJsonIfPresent(path.join(opts.agentDir, "settings.json"));
+	const taskConfig = opts.taskConfig ?? readTaskConfig(opts.agentDir, opts.shippedTaskConfigPath);
+	const providers = requiredProviders(settings, undefined);
+	// Per role: every provider it asks for, and its candidates (model, fallback, the owner's table); one logged-in candidate covers the role.
+	const roles: { all: string[]; candidates: string[] }[] = [];
+	if (isRecord(taskConfig) && isRecord(taskConfig.agents)) {
+		const tableProviders = userTableProviders(opts.agentDir, opts.shippedRoleTablePath ?? SHIPPED_ROLE_TABLE);
+		for (const [name, role] of Object.entries(taskConfig.agents)) {
+			if (!isRecord(role)) continue;
+			const all = requiredProviders(undefined, { agents: { [name]: role } });
+			if (all.length === 0) continue;
+			const own = new Set<string>(tableProviders.get(name));
+			addProviders(role.model, own);
+			addProviders(role.fallback, own);
+			roles.push({ all, candidates: [...own] });
+		}
+	}
+	const everything = [...new Set([...providers, ...roles.flatMap((r) => [...r.all, ...r.candidates])])];
+	if (everything.length === 0) return undefined;
+	const result = missingLogins({ agentDir: opts.agentDir, env: opts.env, providers: everything });
+	if ("missing" in result) {
+		const missing = new Set(result.missing);
+		const needed = new Set(providers.filter((p) => missing.has(p)));
+		for (const r of roles) {
+			if (r.candidates.some((p) => !missing.has(p))) continue;
+			for (const p of r.all) if (missing.has(p)) needed.add(p);
+		}
+		result.missing = [...needed];
+	}
+	if ("unverifiable" in result) return MISSING_LOGIN_FALLBACK_NOTICE;
+	return formatMissingLoginNotice(result.missing) || undefined;
 }
 
 /**
- * R6 runner for session_start: the one-line notice to show now, or undefined when every required
- * provider has a local login or this session already showed a login notice. Only an actual notice
- * consumes the once-per-session slot. Never throws and never carries a token value.
+ * R6 runner for session_start: show the notice at most once per session.
+ * Only an actual notice consumes the once-per-session slot.
  */
 export function checkMissingLoginNotice(opts: MissingLoginNoticeOptions): string | undefined {
-	const settings = opts.settings ?? readJsonIfPresent(path.join(opts.agentDir, "settings.json"));
-	const taskConfig = opts.taskConfig ?? readTaskConfig(opts.agentDir, opts.shippedTaskConfigPath);
-	const providers = requiredProviders(settings, taskConfig);
-	if (providers.length === 0) return undefined;
-	const result = missingLogins({ agentDir: opts.agentDir, env: opts.env, providers });
-	const notice = "unverifiable" in result ? MISSING_LOGIN_FALLBACK_NOTICE : formatMissingLoginNotice(result.missing);
-	if (notice === "") return undefined;
-	if (!noteOnce(opts.sessionKey, "missingLogin")) return undefined;
+	const notice = missingLoginNoticeText(opts);
+	if (notice === undefined || !noteOnce(opts.sessionKey, "missingLogin")) return undefined;
 	return notice;
 }
 

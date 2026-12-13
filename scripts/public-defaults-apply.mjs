@@ -6,13 +6,11 @@ import { applyPublicDefaults } from "../extensions/shared/public-defaults.ts";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoDir = path.resolve(here, "..");
 const homedir = os.homedir();
-const agentDir =
-	process.env.PI_CODING_AGENT_DIR && process.env.PI_CODING_AGENT_DIR !== ""
-		? process.env.PI_CODING_AGENT_DIR
-		: path.join(homedir, ".pi", "agent");
+const envAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
+const agentDir = envAgentDir || path.join(homedir, ".pi", "agent");
 
 try {
-	const res = applyPublicDefaults({ repoDir, agentDir, homedir });
+	const res = applyPublicDefaults({ repoDir, agentDir, homedir, env: process.env });
 	for (const p of res.created) {
 		console.log(`created ${p}`);
 	}

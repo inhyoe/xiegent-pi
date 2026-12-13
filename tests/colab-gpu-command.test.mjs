@@ -111,12 +111,15 @@ const counted = (impl) => {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 /** Loads the extension with no session_start (the command must work on its own); `session: null` writes no file. */
-function load({ session = validSession(), fetch = refused, env = {}, store = {}, sp = fakeSpawn() } = {}) {
+function load({ session = validSession(), fetch = refused, env = {}, store = {}, sp = fakeSpawn(), vanish = false } = {}) {
 	const bus = getColabOnlineBus({});
 	resetColabOnlineBusForTest(bus);
 	const dir = home(session ?? undefined);
 	const pi = fakePi();
+	// `vanish`: csearch was installed when the extension loaded (so the command registers), then the file is gone.
+	if (vanish) fs.writeFileSync(path.join(dir, "install.json"), JSON.stringify({ version: 1 }));
 	colabStatusExtension({ csearchHome: dir, fetch, bus, intervalMs: 60_000, env, store, spawn: sp.spawn, logPath: LOG, csearchScript: "C:/tools/csearch/csearch.py" })(pi.api);
+	if (vanish) fs.rmSync(path.join(dir, "install.json"));
 	return { pi, dir, sp, bus, command: pi.commands.get(COLAB_GPU_COMMAND) };
 }
 
@@ -131,10 +134,17 @@ test("the lead registers /colab-gpu with a description; a task child registers n
 	}
 });
 
-test("no session file: agy-aligned unconfigured warning on /colab-gpu and status, empty badge, no request/dialog/spawn", async () => {
+test("csearch not set up (no session file, no install.json): /colab-gpu is not registered; a configured home still registers it", () => {
+	const plain = load({ session: null });
+	assert.equal(plain.pi.commands.size, 0);
+	assert.equal(plain.command, undefined);
+	assert.equal(load({ session: validSession() }).pi.commands.size, 1);
+});
+
+test("registered while csearch was installed, then the files vanish: agy-aligned unconfigured warning on /colab-gpu and status, empty badge, no request/dialog/spawn", async () => {
 	for (const arg of ["", "status"]) {
 		const fetch = counted(healthy(60));
-		const { command, pi, sp, dir } = load({ session: null, fetch });
+		const { command, pi, sp, dir } = load({ session: null, fetch, vanish: true });
 		const u = fakeUiCtx();
 		for (const h of pi.handlers.get("session_start") ?? []) await h({ type: "session_start" }, u.ctx);
 		await command.handler(arg, u.ctx);
@@ -147,7 +157,7 @@ test("no session file: agy-aligned unconfigured warning on /colab-gpu and status
 	}
 	// Calling /colab-gpu directly without session_start still warns without touching the badge.
 	const fetch = counted(healthy(60));
-	const { command, sp, dir } = load({ session: null, fetch });
+	const { command, sp, dir } = load({ session: null, fetch, vanish: true });
 	const u = fakeUiCtx();
 	await command.handler("status", u.ctx);
 	assert.deepEqual(u.notes, [[unconfigured(dir), "warning"]]);
@@ -159,7 +169,7 @@ test("no session file: agy-aligned unconfigured warning on /colab-gpu and status
 
 test("#92 the unconfigured notice names the session file that was actually checked, not a fixed ~/.csearch", async () => {
 	// csearchHome is the same seam CSEARCH_HOME feeds (colab-client resolveCsearchHome): a folder outside ~/.csearch.
-	const { command, dir } = load({ session: null });
+	const { command, dir } = load({ session: null, vanish: true });
 	const u = fakeUiCtx();
 	await command.handler("status", u.ctx);
 	assert.equal(u.notes.length, 1);

@@ -57,6 +57,8 @@ const OPTIONAL_SKILL_PATHS = [
 	"ui-design/better-interface",
 	"ui-design/emil-design-eng",
 	"ui-design/impeccable",
+	"colab-gpu",
+	"device-qa",
 ];
 const OPTIONAL_SKILL_NAMES = OPTIONAL_SKILL_PATHS.map((p) => p.split("/").at(-1));
 
@@ -96,7 +98,8 @@ test("only root-manifest skills get /<name> except own-command skills; optional 
 	}
 	assert.ok(OWN_COMMAND_SKILLS.has("xiegent-setup"), "xiegent-setup must be in OWN_COMMAND_SKILLS (R7)");
 	assert.ok(!aliasNames.includes("xiegent-setup"), "xiegent-setup must not get a /xiegent-setup alias");
-	for (const name of OWN_COMMAND_SKILLS) assert.ok(allowed.includes(name), `${name} is still a root-manifest skill`);
+	// colab-gpu is an optional skill (setup checklist); the other own-command skills stay in the manifest.
+	for (const name of OWN_COMMAND_SKILLS) assert.ok(name === "colab-gpu" || allowed.includes(name), `${name} is still a root-manifest skill`);
 	for (const { name, description } of aliases) {
 		const raw = fs.readFileSync(path.join(SKILLS, name, "SKILL.md"), "utf8");
 		assert.ok(description.length > 0 && description.length <= 200, name);
@@ -117,7 +120,14 @@ after(() => {
 	for (const [key, value] of SAVED_ENV) process.env[key] = value;
 });
 
-test("no /<skill> name is registered twice by this package, and each skill left out is registered by its own extension", async () => {
+test("no /<skill> name is registered twice by this package, and each skill left out is registered by its own extension", async (t) => {
+	// An empty csearch home: plain pi (no real ~/.csearch on this machine decides whether /colab-gpu shows).
+	const savedCsearchHome = process.env.CSEARCH_HOME;
+	process.env.CSEARCH_HOME = fs.mkdtempSync(path.join(tmpDir("xg-skill-cmds-"), "csearch-"));
+	t.after(() => {
+		if (savedCsearchHome === undefined) delete process.env.CSEARCH_HOME;
+		else process.env.CSEARCH_HOME = savedCsearchHome;
+	});
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 	const counts = new Map();
 	const api = new Proxy(
@@ -137,7 +147,10 @@ test("no /<skill> name is registered twice by this package, and each skill left 
 	const twice = [...counts].filter(([, n]) => n > 1).map(([name]) => name);
 	assert.deepEqual(twice, [], `pi would rename these to /<name>:1 and :2: ${twice.join(", ")}`);
 	for (const { name } of skillAliases()) assert.equal(counts.get(name), 1, `/${name}`);
-	for (const name of OWN_COMMAND_SKILLS) assert.equal(counts.get(name), 1, `/${name} comes from its own extension`);
+	for (const name of OWN_COMMAND_SKILLS) {
+		// /colab-gpu registers only when csearch is set up; the hermetic CSEARCH_HOME is empty.
+		assert.equal(counts.get(name), name === "colab-gpu" ? undefined : 1, `/${name} comes from its own extension`);
+	}
 	for (const name of OPTIONAL_SKILL_NAMES) assert.equal(counts.get(name), undefined, `optional /${name} must not be registered by default`);
 	assert.equal(counts.get("tg-skill-reload"), undefined, "telegram command must not be registered by default");
 });

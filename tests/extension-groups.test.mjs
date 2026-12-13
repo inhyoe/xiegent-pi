@@ -136,19 +136,35 @@ test("package.json registers exactly ten extension entries whose files exist wit
 	assert.deepEqual(missing, [], missing.join("\n"));
 });
 
-test("Orca entries stay silent outside Orca and activate only for an Orca lead session (R2.2)", async () => {
-	const orcaEntries = ["orca-agent-status.ts", "orca-prefill.ts", "orca-titlebar-spinner.ts"];
-	for (const rel of orcaEntries) {
-		const outside = await load(rel);
-		assert.equal(outside.tools.size, 0, `${rel}: no tools outside Orca`);
-		assert.equal(outside.commands.size, 0, `${rel}: no commands outside Orca`);
-		assert.equal(outside.handlers.size, 0, `${rel}: no handlers outside Orca`);
-	}
-	assert.equal(process.env.ORCA_PI_STATUS_OWNED, undefined, "no status env side effect outside Orca");
-	assert.equal(process.env.ORCA_PI_TITLE_MARKER_OWNED, undefined, "no title marker env side effect outside Orca");
+function writeOrcaFixture(dir) {
+	const win = process.platform === "win32";
+	const bin = path.join(dir, win ? "orca.cmd" : "orca");
+	fs.writeFileSync(bin, win ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	return bin;
+}
 
-	process.env.ORCA_PANE_KEY = "test-orca-lead-pane";
+test("Orca entries activate only in an Orca lead session with Orca installed (R2.2)", async () => {
+	const orcaEntries = ["orca-agent-status.ts", "orca-prefill.ts", "orca-titlebar-spinner.ts"];
+	const dir = tmpDir("xg-orca-");
 	try {
+		const bin = writeOrcaFixture(dir);
+		process.env.XIEGENT_ORCA_BIN = bin;
+		for (const rel of orcaEntries) {
+			const outside = await load(rel);
+			assert.equal(outside.tools.size, 0, `${rel}: no tools outside Orca`);
+			assert.equal(outside.commands.size, 0, `${rel}: no commands outside Orca`);
+			assert.equal(outside.handlers.size, 0, `${rel}: no handlers outside Orca`);
+		}
+		assert.equal(process.env.ORCA_PI_STATUS_OWNED, undefined, "no status env side effect outside Orca");
+		assert.equal(process.env.ORCA_PI_TITLE_MARKER_OWNED, undefined, "no title marker env side effect outside Orca");
+
+		process.env.ORCA_PANE_KEY = "test-orca-lead-pane";
+		process.env.XIEGENT_ORCA_BIN = "";
+		for (const rel of orcaEntries) {
+			assert.equal((await load(rel)).handlers.size, 0, `${rel}: no handlers without Orca installed`);
+		}
+
+		process.env.XIEGENT_ORCA_BIN = bin;
 		for (const rel of orcaEntries) {
 			const inside = await load(rel);
 			assert.ok(inside.handlers.size > 0, `${rel}: must register handlers in an Orca lead session`);
@@ -162,12 +178,19 @@ test("Orca entries stay silent outside Orca and activate only for an Orca lead s
 		delete process.env.ORCA_PANE_KEY;
 		delete process.env.ORCA_PI_STATUS_OWNED;
 		delete process.env.ORCA_PI_TITLE_MARKER_OWNED;
+		delete process.env.XIEGENT_ORCA_BIN;
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
 
 test("Orca status registers without a pane key in a structured lead session, but not in a child (R2.2)", async () => {
-	process.env.ORCA_STRUCTURED_SESSION = "1";
+	const dir = tmpDir("xg-orca-");
 	try {
+		process.env.ORCA_STRUCTURED_SESSION = "1";
+		process.env.XIEGENT_ORCA_BIN = "";
+		assert.equal((await load("orca-agent-status.ts")).handlers.size, 0, "no structured-session handlers without Orca installed");
+
+		process.env.XIEGENT_ORCA_BIN = writeOrcaFixture(dir);
 		process.env.PI_TASK_DEPTH = "1";
 		const child = await load("orca-agent-status.ts");
 		assert.equal(child.tools.size, 0);
@@ -182,6 +205,8 @@ test("Orca status registers without a pane key in a structured lead session, but
 		delete process.env.PI_TASK_DEPTH;
 		delete process.env.ORCA_STRUCTURED_SESSION;
 		delete process.env.ORCA_PI_STATUS_OWNED;
+		delete process.env.XIEGENT_ORCA_BIN;
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
 

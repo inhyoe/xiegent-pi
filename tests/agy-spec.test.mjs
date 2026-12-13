@@ -313,7 +313,7 @@ test("the lead's bash and bg_run calls are checked; a block comes back as a tool
 	const dir = tmp();
 	const pi = fakePi();
 	const notes = [];
-	registerAgySpec(pi, { env: {}, home: path.join(dir, "home"), platform: process.platform });
+	registerAgySpec(pi, { env: { ORCA_PANE_KEY: "p1" }, home: path.join(dir, "home"), platform: process.platform, orcaInstalled: () => true });
 	const [handler] = pi.handlers.get("tool_call");
 	const ctx = { cwd: dir, ui: { notify: (m) => notes.push(m) } };
 
@@ -341,11 +341,50 @@ test("XIEGENT_AGY_SPEC=off and a task child register nothing; an Orca worker's c
 	}
 	const dir = tmp();
 	const pi = fakePi();
-	registerAgySpec(pi, { env: { XIEGENT_ORCA_WORKER: "1" }, home: dir });
+	registerAgySpec(pi, { env: { ORCA_PANE_KEY: "p1", XIEGENT_ORCA_WORKER: "1" }, home: dir, orcaInstalled: () => true });
 	const p = writeSpec(dir, specOf(2000));
 	const before = fs.readFileSync(p);
 	assert.equal(await pi.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: start("antigravity", p) } }, { cwd: dir }), undefined);
 	assert.ok(fs.readFileSync(p).equals(before));
+});
+
+test("inactive outside Orca (mode A) or when orca is not installed, while keeping handler registration count", async () => {
+	const dir = tmp();
+	const longInline = `orca orchestration worker-start --agent antigravity --spec "${"x".repeat(900)}"`;
+
+	// Mode A (outside Orca), even if orca is installed -> handler registered, returns undefined, does not rewrite
+	const piOutside = fakePi();
+	registerAgySpec(piOutside, { env: {}, home: dir, orcaInstalled: () => true });
+	assert.equal(piOutside.handlers.get("tool_call")?.length, 1);
+	const p1 = writeSpec(dir, specOf(2000), "outside.md");
+	const b1 = fs.readFileSync(p1);
+	assert.equal(await piOutside.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: start("antigravity", p1) } }, { cwd: dir }), undefined);
+	assert.equal(await piOutside.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: longInline } }, { cwd: dir }), undefined);
+	assert.ok(fs.readFileSync(p1).equals(b1));
+
+	// Mode B (inside Orca) but orca not installed -> handler registered, returns undefined, does not rewrite
+	const piNoOrca = fakePi();
+	registerAgySpec(piNoOrca, { env: { ORCA_PANE_KEY: "p1" }, home: dir, orcaInstalled: () => false });
+	assert.equal(piNoOrca.handlers.get("tool_call")?.length, 1);
+	const p2 = writeSpec(dir, specOf(2000), "nobin.md");
+	const b2 = fs.readFileSync(p2);
+	assert.equal(await piNoOrca.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: start("antigravity", p2) } }, { cwd: dir }), undefined);
+	assert.equal(await piNoOrca.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: longInline } }, { cwd: dir }), undefined);
+	assert.ok(fs.readFileSync(p2).equals(b2));
+
+	// Mode B with default orcaInstalled and empty PATH -> inactive; with fake bin on PATH -> active
+	const piEmptyPath = fakePi();
+	registerAgySpec(piEmptyPath, { env: { ORCA_PANE_KEY: "p1", PATH: "" }, home: dir });
+	assert.equal(await piEmptyPath.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: longInline } }, { cwd: dir }), undefined);
+
+	const binDir = tmp();
+	const fakeBin = path.join(binDir, process.platform === "win32" ? "orca.exe" : "orca");
+	fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
+	if (process.platform !== "win32") fs.chmodSync(fakeBin, 0o755);
+	const piWithBin = fakePi();
+	registerAgySpec(piWithBin, { env: { ORCA_PANE_KEY: "p1", PATH: binDir, PATHEXT: ".EXE;.CMD" }, home: dir });
+	const blocked = await piWithBin.handlers.get("tool_call")[0]({ toolName: "bash", input: { command: longInline } }, { cwd: dir });
+	assert.equal(blocked?.block, true);
 });
 
 test("the three-tier rule names the T3 limit and the file method", () => {

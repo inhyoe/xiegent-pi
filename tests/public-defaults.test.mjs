@@ -144,6 +144,61 @@ test("R3.2: empty home creates mcp.json with context-mode only, 0600 on POSIX, n
 	assert.equal(fs.lstatSync(mcpPath).mtimeMs, mtimeBefore);
 });
 
+function contextModeCommand(agentDir) {
+	return JSON.parse(fs.readFileSync(path.join(agentDir, "mcp.json"), "utf8")).mcpServers["context-mode"].command;
+}
+
+test("R3.2: PI_CODING_AGENT_DIR outside home points context-mode at that folder with POSIX slashes", (t) => {
+	const { homedir, agentDir } = makeTmpEnv(t);
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir, homedir, env: { PI_CODING_AGENT_DIR: agentDir } });
+	const expected = `${agentDir.split(path.sep).join("/")}/npm/node_modules/.bin/context-mode`;
+	assert.equal(contextModeCommand(agentDir), expected);
+	assert.equal(contextModeCommand(agentDir).includes("\\"), false);
+});
+
+test("R3.2: PI_CODING_AGENT_DIR under home gives a ~/ relative context-mode command", (t) => {
+	const { homedir } = makeTmpEnv(t);
+	const agentDir = path.join(homedir, "custom", "pi-agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir, homedir, env: { PI_CODING_AGENT_DIR: agentDir } });
+	assert.equal(contextModeCommand(agentDir), "~/custom/pi-agent/npm/node_modules/.bin/context-mode");
+});
+
+test("R3.2: a missing, blank or default PI_CODING_AGENT_DIR keeps the shipped context-mode command", (t) => {
+	const shipped = "~/.pi/agent/npm/node_modules/.bin/context-mode";
+	const blank = makeTmpEnv(t);
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir: blank.agentDir, homedir: blank.homedir, env: { PI_CODING_AGENT_DIR: "   " } });
+	assert.equal(contextModeCommand(blank.agentDir), shipped);
+
+	const unset = makeTmpEnv(t);
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir: unset.agentDir, homedir: unset.homedir, env: {} });
+	assert.equal(contextModeCommand(unset.agentDir), shipped);
+
+	const dflt = makeTmpEnv(t);
+	const agentDir = path.join(dflt.homedir, ".pi", "agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir, homedir: dflt.homedir, env: { PI_CODING_AGENT_DIR: agentDir } });
+	assert.equal(contextModeCommand(agentDir), shipped);
+});
+
+test("R3.2: a relative PI_CODING_AGENT_DIR resolves to an absolute context-mode command", (t) => {
+	const { homedir, agentDir } = makeTmpEnv(t);
+	const rel = path.relative(process.cwd(), agentDir);
+	if (path.isAbsolute(rel)) return t.skip("no relative path from cwd to the temp folder (different drive)");
+	applyPublicDefaults({ repoDir: REPO_DIR, agentDir: rel, homedir, env: { PI_CODING_AGENT_DIR: rel } });
+	assert.equal(contextModeCommand(agentDir), `${agentDir.split(path.sep).join("/")}/npm/node_modules/.bin/context-mode`);
+});
+
+test("R3.2: a custom PI_CODING_AGENT_DIR never overwrites an existing context-mode entry", (t) => {
+	const { homedir, agentDir } = makeTmpEnv(t);
+	const mcpPath = path.join(agentDir, "mcp.json");
+	const original = JSON.stringify({ mcpServers: { "context-mode": { command: "custom-cm" } } }, null, 2);
+	fs.writeFileSync(mcpPath, original, "utf8");
+	const res = applyPublicDefaults({ repoDir: REPO_DIR, agentDir, homedir, env: { PI_CODING_AGENT_DIR: agentDir } });
+	assert.ok(res.kept.includes(mcpPath));
+	assert.equal(fs.readFileSync(mcpPath, "utf8"), original);
+});
+
 test("R3.2: preserves existing user MCP servers and existing context-mode value", (t) => {
 	// Existing other server + extra top-level key -> adds context-mode only
 	{

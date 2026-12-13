@@ -95,6 +95,13 @@ test("installed csearch without a session file: /colab-gpu asks, then starts cse
 	assert.equal(w.fetchCalls(), 0);
 });
 
+test("a csearch home with neither install.json nor a session file registers no /colab-gpu (plain pi)", () => {
+	const dir = path.join(tmp, `home${++seq}`);
+	fs.mkdirSync(dir, { recursive: true });
+	assert.equal(wire(dir).commands.size, 0);
+	assert.equal(wire(installedHome()).commands.has(COLAB_GPU_COMMAND), true);
+});
+
 test("installed csearch without a session file: /colab-gpu status only reports the off line", async () => {
 	const w = wire(installedHome());
 	const u = uiCtx(true);

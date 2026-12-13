@@ -425,7 +425,7 @@ export function encodeProgramStatus(state: ProgramStatusState, opts: { kind?: "q
 
 /** Orca 패널 안에서 도는가: Orca가 패널·터미널에 넣는 환경변수(orca-worker.ts 주석 참고). */
 export function insideOrca(env: Record<string, string | undefined>): boolean {
-	return Boolean(env.ORCA_PANE_KEY || env.ORCA_TERMINAL_HANDLE);
+	return Boolean(env.ORCA_PANE_KEY?.trim() || env.ORCA_TERMINAL_HANDLE?.trim());
 }
 
 /** 공식 예제와 같은 OSC 777 알림 시퀀스 문자열. */

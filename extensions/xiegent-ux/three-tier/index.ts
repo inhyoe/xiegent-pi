@@ -28,6 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOff } from "../../shared/flags.ts";
+import { isOrcaInstalled } from "../../shared/orca-install.ts";
 import { resolveExecutionMode, syncOrcaWorkerFromPrompt } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 
@@ -99,17 +100,21 @@ export interface ThreeTierOptions {
 	/** Where the T2 role files live (default: ~/.claude/agents). */
 	agentsDir?: string;
 	env?: NodeJS.ProcessEnv;
+	/** Override for whether the `orca` executable is installed (default: isOrcaInstalled(env)). */
+	orcaInstalled?: () => boolean;
 }
 
 /**
  * Registers the before_agent_start handler that sets `<three_tier>` only in an Orca pane lead session (mode B)
- * and removes any stale section in modes A, C, or D. Registers nothing in a task child or when XIEGENT_THREE_TIER=off.
+ * when `orca` is installed, and removes any stale section otherwise (modes A, C, D, or missing `orca`).
+ * Registers nothing in a task child or when XIEGENT_THREE_TIER=off.
  */
 export function registerThreeTier(pi: PiLike, opts: ThreeTierOptions = {}): void {
 	const env = opts.env ?? process.env;
 	if (isOff("XIEGENT_THREE_TIER", env) || taskDepth(env) >= 1) return;
 	const file = opts.file ?? DEFAULT_RULE_FILE;
 	const agentsDir = opts.agentsDir ?? path.join(os.homedir(), ".claude", "agents");
+	const orcaInstalled = opts.orcaInstalled ?? (() => isOrcaInstalled(env));
 	let cache: { key: string; rule: string } | undefined;
 	const loadRule = (): string => {
 		try {
@@ -127,7 +132,7 @@ export function registerThreeTier(pi: PiLike, opts: ThreeTierOptions = {}): void
 			const sections = event?.systemPromptOptions?.sections;
 			if (!sections || typeof sections !== "object") return;
 			const worker = syncOrcaWorkerFromPrompt(event?.prompt, env);
-			if (resolveExecutionMode({ env, firstMessageWorker: () => worker }) !== "B") {
+			if (resolveExecutionMode({ env, firstMessageWorker: () => worker }) !== "B" || !orcaInstalled()) {
 				delete sections[THREE_TIER_SECTION];
 				return;
 			}
