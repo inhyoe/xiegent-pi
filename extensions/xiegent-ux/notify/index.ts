@@ -14,6 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOff } from "../../shared/flags.ts";
+import { isOrcaInstalled } from "../../shared/orca-install.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import {
 	taskQuestionText,
@@ -97,6 +98,8 @@ export interface NotifyOptions {
 	 * 참이면 답 뒤 working으로, 거짓이면 clear로 되돌린다. 기본: 실행 파일 이름이 pi-bolt로 시작하는가.
 	 */
 	builtinProgramStatus?: boolean;
+	/** PATH에 orca 실행 파일이 설치돼 있는가 (기본 isOrcaInstalled(env, platform)). */
+	orcaInstalled?: () => boolean;
 }
 
 export function notifyExtension(opts: NotifyOptions = {}) {
@@ -225,6 +228,7 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 	};
 	const writeStatus = opts.writeStatus ?? ((text: string) => process.stdout.write(text));
 	const builtinStatus = opts.builtinProgramStatus ?? path.basename(process.execPath).toLowerCase().startsWith("pi-bolt");
+	const orcaInstalled = opts.orcaInstalled ?? (() => isOrcaInstalled(env, platform));
 	/** 지금 Orca에 blocked를 보낸 상태인가: 시작·끝 신호를 한 번씩만 보낸다(ask_user는 tool_call과 herdr:blocked를 둘 다 낸다). */
 	let orcaBlocked = false;
 	const statusOut = (text: string): void => {
@@ -235,7 +239,7 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 		}
 	};
 	const orcaBlock = (message: string): void => {
-		if (orcaBlocked || !insideOrca(env)) return;
+		if (orcaBlocked || !insideOrca(env) || !orcaInstalled()) return;
 		orcaBlocked = true;
 		statusOut(encodeProgramStatus("blocked", { kind: "question", message }));
 	};

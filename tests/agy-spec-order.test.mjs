@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import xiegentCheckpoint from "../extensions/xiegent-checkpoint/index.ts";
 import xiegentGuard from "../extensions/xiegent-guard/index.ts";
 import xiegentUx from "../extensions/xiegent-ux/index.ts";
@@ -16,22 +16,38 @@ import agySpec from "../extensions/xiegent-ux/agy-spec/index.ts";
 import { SPEC_MARKER } from "../extensions/xiegent-ux/agy-spec/limit.ts";
 import { resetOrcaWorker } from "../extensions/shared/orca-worker.ts";
 
-// Lead session: the subs read process.env themselves (PI_TASK_DEPTH, XIEGENT_*=off).
+// Lead session: the subs read process.env themselves (PI_TASK_DEPTH, XIEGENT_*=off, ORCA_*, XIEGENT_ORCA_BIN).
 const SAVED = new Map();
+const ENV_KEYS = /^(PI_TASK_|XIEGENT_AGY_SPEC|XIEGENT_CHECKPOINT|XIEGENT_ORCA_WORKER|XIEGENT_PARALLEL_GATE|XIEGENT_ORCA_BIN|ORCA_)/;
 for (const key of Object.keys(process.env)) {
-	if (/^(PI_TASK_|XIEGENT_AGY_SPEC|XIEGENT_CHECKPOINT|XIEGENT_ORCA_WORKER|XIEGENT_PARALLEL_GATE)/.test(key)) {
+	if (ENV_KEYS.test(key)) {
 		SAVED.set(key, process.env[key]);
 		delete process.env[key];
 	}
 }
 
 const dirs = [];
+function setupOrcaEnv() {
+	const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "xg-agy-order-orca-"));
+	dirs.push(binDir);
+	const fakeBin = path.join(binDir, process.platform === "win32" ? "orca.exe" : "orca");
+	fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
+	if (process.platform !== "win32") fs.chmodSync(fakeBin, 0o755);
+	process.env.ORCA_PANE_KEY = "p1";
+	process.env.XIEGENT_ORCA_BIN = fakeBin;
+}
+
 afterEach(() => {
 	// The guard may still have a short-lived child (git) whose cwd is the folder: Windows refuses to remove it until
 	// that child exits, so retry instead of failing the test.
 	for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	resetOrcaWorker();
 	delete process.env.XIEGENT_PARALLEL_GATE;
+	delete process.env.ORCA_PANE_KEY;
+	delete process.env.XIEGENT_ORCA_BIN;
+});
+
+after(() => {
 	for (const [k, v] of SAVED) process.env[k] = v;
 });
 
@@ -111,6 +127,7 @@ function ctxFor() {
 }
 
 test("[#105] /readonly on: the guard blocks the start and the long spec in temp is left byte for byte, with no .full copy", async () => {
+	setupOrcaEnv();
 	const { dir, p, bytes } = longSpec();
 	// The parallel gate registers before the read-only guard and would block this start first (PR #159 review,
 	// finding 6): turn it off so the block seen here is the read-only one.
@@ -128,6 +145,7 @@ test("[#105] /readonly on: the guard blocks the start and the long spec in temp 
 });
 
 test("[#105] worker-start before parallel_plan: the gate blocks it and the long spec is unchanged", async () => {
+	setupOrcaEnv();
 	const { dir, p, bytes } = longSpec();
 	delete process.env.XIEGENT_PARALLEL_GATE;
 	const exts = await loadInOrder([xiegentUx, xiegentGuard, xiegentCheckpoint]);
@@ -139,6 +157,7 @@ test("[#105] worker-start before parallel_plan: the gate blocks it and the long 
 });
 
 test("[#105] the xiegent-ux part only judges: a long temp spec passes unchanged, a long inline --spec is still blocked", async () => {
+	setupOrcaEnv();
 	const { dir, p, bytes } = longSpec();
 	const e = fakeApi();
 	agySpec(e.api);
@@ -152,6 +171,7 @@ test("[#105] the xiegent-ux part only judges: a long temp spec passes unchanged,
 });
 
 test("[#105] with nothing blocking, the spec is rewritten once, by the handler after the guard", async () => {
+	setupOrcaEnv();
 	const { dir, p } = longSpec();
 	// Without the guard in between (its gate would block a start before parallel_plan): ux judges, checkpoint writes.
 	const exts = await loadInOrder([xiegentUx, xiegentCheckpoint]);
@@ -171,4 +191,26 @@ test("[#105] with nothing blocking, the spec is rewritten once, by the handler a
 	} finally {
 		delete process.env.XIEGENT_AGY_SPEC;
 	}
+});
+
+test("outside Orca or without orca binary installed, agy-spec neither blocks nor rewrites", async () => {
+	const longInline = `orca orchestration worker-start --agent antigravity --spec "${"x".repeat(900)}"`;
+
+	// Outside Orca (no ORCA_PANE_KEY) even when XIEGENT_ORCA_BIN points to a valid bin
+	setupOrcaEnv();
+	delete process.env.ORCA_PANE_KEY;
+	const { dir: d1, p: p1, bytes: b1 } = longSpec();
+	const extsOutside = await loadInOrder([xiegentUx, xiegentCheckpoint]);
+	assert.equal((await emitToolCall(extsOutside, { type: "tool_call", toolName: "bash", toolCallId: "o1", input: { command: startCmd(p1) } }, ctxFor(d1))).result, undefined);
+	assert.equal((await emitToolCall(extsOutside, { type: "tool_call", toolName: "bash", toolCallId: "o2", input: { command: longInline } }, ctxFor(d1))).result, undefined);
+	assert.ok(fs.readFileSync(p1).equals(b1));
+
+	// Inside Orca pane but XIEGENT_ORCA_BIN="" (not installed)
+	process.env.ORCA_PANE_KEY = "p1";
+	process.env.XIEGENT_ORCA_BIN = "";
+	const { dir: d2, p: p2, bytes: b2 } = longSpec();
+	const extsNoBin = await loadInOrder([xiegentUx, xiegentCheckpoint]);
+	assert.equal((await emitToolCall(extsNoBin, { type: "tool_call", toolName: "bash", toolCallId: "o3", input: { command: startCmd(p2) } }, ctxFor(d2))).result, undefined);
+	assert.equal((await emitToolCall(extsNoBin, { type: "tool_call", toolName: "bash", toolCallId: "o4", input: { command: longInline } }, ctxFor(d2))).result, undefined);
+	assert.ok(fs.readFileSync(p2).equals(b2));
 });

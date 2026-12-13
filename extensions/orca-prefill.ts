@@ -1,9 +1,10 @@
 // @orca-managed-pi-extension
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { isOrcaInstalled } from './shared/orca-install.ts'
 import { taskDepth } from './shared/task-env.ts'
 
 export default function (pi: ExtensionAPI): void {
-  if (!process.env.ORCA_PANE_KEY || taskDepth() >= 1) return
+  if (!process.env.ORCA_PANE_KEY?.trim() || taskDepth() >= 1 || !isOrcaInstalled()) return
   pi.on('session_start', async (event, ctx) => {
     if (!process.env.ORCA_PANE_KEY || ctx?.hasUI === false) return
     if ((event as { reason?: unknown }).reason !== 'startup') return

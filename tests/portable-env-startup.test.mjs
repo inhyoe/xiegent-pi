@@ -364,6 +364,33 @@ test("row 5 (real steps): local-only memory repo without overlay stays silent an
 	assert.equal(corrupt.notifications[0].msg, "xiegent: could not verify local logins — run /login if a provider fails");
 });
 
+test("session_start skips login warnings for roles covered by the owner's model table or a logged-in fallback", async () => {
+	resetShared();
+	const dirs = makeDirs();
+	const writeJson = (dir, file, data) => fs.writeFileSync(path.join(dir, file), JSON.stringify(data));
+	const configDir = path.join(dirs.repoDir, "config");
+	writeJson(configDir, "xiegent-task.json", { agents: { backend: { model: "anthropic/claude-opus-5-5" } } });
+	writeJson(configDir, "role-model-table.json", { models: { codex: { pi: { ref: "openai-codex/test" } } } });
+	writeJson(dirs.agentDir, "xiegent-task.json", {
+		agents: { explore: { model: "commandcode/test", fallback: ["openai-codex/test"] } },
+	});
+	writeJson(dirs.agentDir, "role-model-table.json", { roles: { backend: { other: ["codex"] } } });
+	writeJson(dirs.agentDir, "auth.json", { "openai-codex": { type: "oauth" } });
+	const runtime = {};
+	const pi = fakePi();
+	portableEnvExtension(baseOpts(dirs, { state: runtime, loginNotice: undefined }))(pi.api);
+
+	const { ctx, notifications } = fakeCtx(nextSession());
+	start(pi, ctx);
+	await runtime.pending;
+	assert.deepEqual(notifications, []);
+
+	fs.unlinkSync(path.join(dirs.agentDir, "role-model-table.json"));
+	start(pi, ctx);
+	await runtime.pending;
+	assert.deepEqual(notifications, [{ msg: "xiegent: missing login for anthropic — run /login", level: "warning" }]);
+});
+
 test("row 5 (real steps): memory home does not exist yet - zero notices and nothing created", async () => {
 	resetShared();
 	const dirs = makeDirs();

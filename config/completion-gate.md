@@ -1,6 +1,6 @@
 # Completion Report Gate
 
-**`실경로`** (real path) is the path the user actually uses: the TUI screen the user sees, the real installed copy, the exact command the user types. **`프록시`** (proxy) is every other check: `agy -p`, unit tests, hand-written spawn scripts, another shell, fake inputs.
+**`실경로`** (real path) is the path the user actually uses: the TUI screen the user sees, the real installed copy, the exact command the user types. **`프록시`** (proxy) is every other check: `pi -p`, unit tests, hand-written spawn scripts, another shell, fake inputs.
 
 ## When Verification Fails
 
@@ -13,7 +13,7 @@
 A report finishing a task includes a status line and a verification table.
 
 ```
-상태: 미확인 (남은 확인: GPU line on agy TUI bottom status bar)
+상태: 미확인 (남은 확인: GPU line on pi TUI bottom status bar)
 
 | 사용자에게 보이는 주장 | 확인 경로 | 근거 |
 |---|---|---|
@@ -26,7 +26,7 @@ A report finishing a task includes a status line and a verification table.
 - A feature that calls an external model or CLI is complete only with one real-path row: the command a user would run, run once against the real model or CLI, with its result. Fake binaries and unit tests are `프록시`.
 - Write `상태: 완료` when every row is `실경로`.
 - If even one row is `프록시`, anything remains for the user to check directly, or you could not capture or reproduce the screen, write `상태: 미확인 (남은 확인: <what and where>)`.
-- Observe what is on screen yourself before handing it off to the user: compare every remaining item against screenshots the user sent, and for a TUI running in an Orca window read the screen with `orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen`. If you still cannot observe it, write `못 함: <reason and command tried>`.
+- Observe what is on screen yourself before handing it off to the user: compare every remaining item against screenshots the user sent. If you still cannot observe it, write `못 함: <reason and command tried>`.
 - If the task is not finished, write `상태: 진행 중`.
 - Put items that need a user decision (such as review, merge, or choosing an option) on a `결정 요청:` line.
 

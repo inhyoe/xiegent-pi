@@ -25,7 +25,8 @@
  */
 import os from "node:os";
 import { isOff } from "../../shared/flags.ts";
-import { isOrcaWorker } from "../../shared/orca-worker.ts";
+import { isOrcaInstalled } from "../../shared/orca-install.ts";
+import { orcaWorkerState, resolveExecutionMode } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
 import { checkAgyWorkerStart, judgeAgyWorkerStart } from "./limit.ts";
@@ -38,11 +39,19 @@ export interface AgySpecOptions {
 	env?: NodeJS.ProcessEnv;
 	home?: string;
 	platform?: NodeJS.Platform;
+	orcaInstalled?: () => boolean;
 }
 
 /** The lead's bash command and its cwd, or undefined when this call is not one the guard reads. */
-function leadBash(event: any, ctx: any, env: NodeJS.ProcessEnv): { command: string; cwd: string } | undefined {
-	if (isOrcaWorker(env)) return undefined;
+function leadBash(
+	event: any,
+	ctx: any,
+	env: NodeJS.ProcessEnv,
+	orcaInstalled: () => boolean,
+): { command: string; cwd: string } | undefined {
+	if (resolveExecutionMode({ env, firstMessageWorker: () => orcaWorkerState().active === true }) !== "B" || !orcaInstalled()) {
+		return undefined;
+	}
 	const call = asShellToolCall(event?.toolName, event?.input ?? {}, ctx?.cwd);
 	if (call.toolName !== "bash") return undefined;
 	const command = (call.input as Record<string, unknown>)?.command;
@@ -50,10 +59,14 @@ function leadBash(event: any, ctx: any, env: NodeJS.ProcessEnv): { command: stri
 	return { command, cwd: call.cwd ?? ctx?.cwd ?? process.cwd() };
 }
 
-function setup(opts: AgySpecOptions): { env: NodeJS.ProcessEnv; home: string; platform: NodeJS.Platform } | undefined {
+function setup(
+	opts: AgySpecOptions,
+): { env: NodeJS.ProcessEnv; home: string; platform: NodeJS.Platform; orcaInstalled: () => boolean } | undefined {
 	const env = opts.env ?? process.env;
 	if (isOff("XIEGENT_AGY_SPEC", env) || taskDepth(env) >= 1) return undefined;
-	return { env, home: opts.home ?? os.homedir(), platform: opts.platform ?? process.platform };
+	const platform = opts.platform ?? process.platform;
+	const orcaInstalled = opts.orcaInstalled ?? (() => isOrcaInstalled(env, platform));
+	return { env, home: opts.home ?? os.homedir(), platform, orcaInstalled };
 }
 
 /** The judge-only part (issue #105): blocks a start that must be blocked, writes nothing. Registered by xiegent-ux. */
@@ -62,7 +75,7 @@ function registerAgySpecCheck(pi: PiLike, opts: AgySpecOptions = {}): void {
 	if (s === undefined) return;
 	pi.on("tool_call", (event, ctx) => {
 		try {
-			const bash = leadBash(event, ctx, s.env);
+			const bash = leadBash(event, ctx, s.env, s.orcaInstalled);
 			if (bash === undefined) return undefined;
 			const verdict = judgeAgyWorkerStart(bash.command, { cwd: bash.cwd, home: s.home, env: s.env, platform: s.platform });
 			return verdict.action === "block" ? { block: true, reason: verdict.reason } : undefined;
@@ -79,7 +92,7 @@ export function registerAgySpec(pi: PiLike, opts: AgySpecOptions = {}): void {
 	if (s === undefined) return;
 	pi.on("tool_call", (event, ctx) => {
 		try {
-			const bash = leadBash(event, ctx, s.env);
+			const bash = leadBash(event, ctx, s.env, s.orcaInstalled);
 			if (bash === undefined) return undefined;
 			const verdict = checkAgyWorkerStart(bash.command, { cwd: bash.cwd, home: s.home, env: s.env, platform: s.platform });
 			if (verdict.action === "block") return { block: true, reason: verdict.reason };

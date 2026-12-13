@@ -28,9 +28,12 @@ const ORCA_PANE = { ORCA_PANE_KEY: "p1" };
 afterEach(() => resetOrcaWorker());
 
 /** The real factory on a fake pi; `turn` fires before_agent_start and returns the sections object. */
-function lead({ env = {}, file = RULE_FILE, agentsDir = agentsWith(["reviewer", "frontend"]) } = {}) {
+function lead({ env = {}, file = RULE_FILE, agentsDir = agentsWith(["reviewer", "frontend"]), orcaInstalled = () => true } = {}) {
 	const handlers = [];
-	registerThreeTier({ on: (event, h) => (event === "before_agent_start" ? handlers.push(h) : undefined) }, { env, file, agentsDir });
+	registerThreeTier(
+		{ on: (event, h) => (event === "before_agent_start" ? handlers.push(h) : undefined) },
+		{ env, file, agentsDir, ...(orcaInstalled === null ? {} : { orcaInstalled }) },
+	);
 	return {
 		registered: handlers.length,
 		turn: (prompt = "이 저장소 구조를 요약해 줘", sections = {}) => {
@@ -360,4 +363,36 @@ test("[#138] the rule file's own comment says that only an Orca pane lead (mode 
 	for (const word of [/outside Orca \(A\)/, /Orca worker \(C\)/, /bot session \(D\)/, /task child/]) assert.match(comment, word);
 	// The comment is stripped before injection, so the injected text does not carry it.
 	assert.ok(!ruleText(src).includes("execution mode B"));
+});
+
+test("requires BOTH mode B AND orca installed: omits <three_tier> when orca is missing or outside Orca", () => {
+	const agentsDir = agentsWith(["frontend"]);
+
+	// Mode B + orcaInstalled: () => false -> omitted and stale removed
+	resetOrcaWorker();
+	const sectionsMissing = { [THREE_TIER_SECTION]: "stale", other: "kept" };
+	lead({ env: ORCA_PANE, agentsDir, orcaInstalled: () => false }).turn("hello", sectionsMissing);
+	assert.equal(sectionsMissing[THREE_TIER_SECTION], undefined);
+	assert.equal(sectionsMissing.other, "kept");
+
+	// Mode A + orcaInstalled: () => true -> omitted
+	resetOrcaWorker();
+	const sectionsOutside = { [THREE_TIER_SECTION]: "stale", other: "kept" };
+	lead({ env: {}, agentsDir, orcaInstalled: () => true }).turn("hello", sectionsOutside);
+	assert.equal(sectionsOutside[THREE_TIER_SECTION], undefined);
+	assert.equal(sectionsOutside.other, "kept");
+
+	// Default orcaInstalled reads env (PATH / XIEGENT_ORCA_BIN): missing bin omits, real fake bin injects.
+	resetOrcaWorker();
+	const noPathSections = { [THREE_TIER_SECTION]: "stale" };
+	lead({ env: { ...ORCA_PANE, PATH: "" }, agentsDir, orcaInstalled: null }).turn("hello", noPathSections);
+	assert.equal(noPathSections[THREE_TIER_SECTION], undefined, "mode B with empty PATH omits <three_tier>");
+
+	resetOrcaWorker();
+	const binDir = tmpDir("three-tier-orca-bin-");
+	const fakeBin = path.join(binDir, process.platform === "win32" ? "orca.exe" : "orca");
+	fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
+	if (process.platform !== "win32") fs.chmodSync(fakeBin, 0o755);
+	const withBin = lead({ env: { ...ORCA_PANE, PATH: binDir, PATHEXT: ".EXE;.CMD" }, agentsDir, orcaInstalled: null }).turn();
+	assert.ok(withBin[THREE_TIER_SECTION], "mode B with orca on PATH injects <three_tier>");
 });

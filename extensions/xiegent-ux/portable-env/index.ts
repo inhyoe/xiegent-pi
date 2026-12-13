@@ -37,7 +37,7 @@ import { checkMcpEnvLiterals, checkSymlinkEscape, formatBlockReason, scanFile } 
 import { isChild } from "../../shared/task-env.ts";
 import { applyEnvSync as applyEnvSyncReal, resolveEffectiveManifest, resolveEnvSyncOpts } from "../env-sync/sync.ts";
 import { mergeLockThreeWay, runLockSync as runLockSyncReal } from "./lock.ts";
-import { MISSING_LOGIN_FALLBACK_NOTICE, formatMissingLoginNotice, missingLogins, readTaskConfig, requiredProviders } from "./login-notice.ts";
+import { missingLoginNoticeText } from "./login-notice.ts";
 import { applyOverlay as applyOverlayReal } from "./overlay.ts";
 import { requestAutoReload } from "../auto-reload/index.ts";
 
@@ -115,14 +115,6 @@ function safeRealpath(p: string): string {
 
 function oneLine(s: string): string {
 	return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function readJson(file: string): unknown {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-	} catch {
-		return undefined;
-	}
 }
 
 export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
@@ -246,17 +238,12 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 
 		const loginStep =
 			opts.loginNotice ??
-			((): string | undefined => {
-				const providers = requiredProviders(
-					readJson(path.join(agentDir, "settings.json")),
-					readTaskConfig(agentDir, path.join(repoDir, "config", "xiegent-task.json")),
-				);
-				if (providers.length === 0) return undefined;
-				const res = missingLogins({ agentDir, env, providers });
-				if ("unverifiable" in res) return MISSING_LOGIN_FALLBACK_NOTICE;
-				if (res.missing.length === 0) return undefined;
-				return formatMissingLoginNotice(res.missing) || undefined;
-			});
+			(() => missingLoginNoticeText({
+				agentDir,
+				env,
+				shippedTaskConfigPath: path.join(repoDir, "config", "xiegent-task.json"),
+				shippedRoleTablePath: path.join(repoDir, "config", "role-model-table.json"),
+			}));
 
 		let lastCtx: unknown;
 		let lastSessionKey: string | undefined;

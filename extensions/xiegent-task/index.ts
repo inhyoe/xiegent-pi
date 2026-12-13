@@ -2561,7 +2561,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const agentLines = [...agents.values()].map((a) => `- ${a.name} [${a.tools.join(", ")}] (${modelLabel(roleConfig(config, a.name))}): ${a.description}`);
 	/** Role names for the tool's promptSnippet: pi already prefixes it with "- <tool name>: ". */
 	const agentNames = [...agents.values()].map((a) => a.name);
-	const categoryLines = Object.entries(categories).map(([name, c]) => `- ${name}${c.tools?.length ? ` [${c.tools.join(", ")}]` : ""} (${modelLabel(c)}): ${c.description}`);
+	// Without agy installed the multimodal text must not talk about the agy child (plain pi never has one).
+	const agyInstalled = resolveAgyBin({ env: baseEnv }) !== undefined;
+	const categoryDescription = (name: string, c: CategoryConfig): string =>
+		name === "multimodal" && !agyInstalled && /agy/i.test(c.description) ? "Read and summarize PDFs, images and videos; never changes files. Pass the files to read in mustRead." : c.description;
+	const categoryLines = Object.entries(categories).map(([name, c]) => `- ${name}${c.tools?.length ? ` [${c.tools.join(", ")}]` : ""} (${name === "multimodal" && !agyInstalled && isAgyModel(c.model) ? "pi fallback" : modelLabel(c)}): ${categoryDescription(name, c)}`);
 
 	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; unsplittable?: string; single_reason?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
 	/** A worktree made for one item, before the child starts (see ./worktree.ts). `id` is the task id its branch is named after. */
@@ -3150,7 +3154,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			joinPrompt(
 				"implement",
 				TEAM_RULES({ bash: catTools.includes("bash"), gitWrite: false }),
-				`<category>\nCategory: ${item.category}\n${c.description}${method ? `\n\n${method}` : ""}${c.prompt_append ? `\n\n${c.prompt_append}` : ""}\n</category>`,
+				`<category>\nCategory: ${item.category}\n${categoryDescription(item.category!, c)}${method ? `\n\n${method}` : ""}${c.prompt_append ? `\n\n${c.prompt_append}` : ""}\n</category>`,
 			),
 			"category",
 		);
@@ -3168,6 +3172,20 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (rest.length === 0) throw new Error(`${line}; no other model is configured for this category`);
 				picked = { ...picked, model: rest[0], fallback: rest.slice(1) };
 				if (route.routeSimple) route = { ...route, routeSimple: route.routeSimple.filter((m) => !isAgyModel(m)) };
+			}
+		}
+		// Saved credentials may have expired. Keep the session model last even when the registry reports a login.
+		if (item.category === "multimodal" && inherited.model && !isAgyModel(inherited.model) && !resolveAgyBin({ env: baseEnv })) {
+			const agyDefault = isAgyModel(picked.model);
+			const agySimple = route.routeSimple?.some((m) => isAgyModel(m)) ?? false;
+			if (agyDefault) {
+				const fallback = ("fallback" in picked ? picked.fallback : undefined) ?? [];
+				if (picked.model !== inherited.model && !fallback.includes(inherited.model)) {
+					picked = { ...picked, fallback: [...fallback, inherited.model] };
+				}
+			}
+			if ((agyDefault || agySimple) && route.routeSimple?.length && !route.routeSimple.includes(inherited.model)) {
+				route = { ...route, routeSimple: [...route.routeSimple, inherited.model] };
 			}
 		}
 		return [withTimeout(applyThinkingOverride({ ...base, target: `category:${item.category}`, systemPrompt, memVersion: memVersionOf("category"), tools: catTools, bashAllow: allowOf(c.bashAllow), ...picked, ...route }, item.thinking), c.timeoutMinutes)];
@@ -3396,7 +3414,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const rc = kind === "agent" ? roleConfig(config, role) : categories[role];
 		const tableKnown = kind === "agent" ? resumeTableModels(role) : [];
 		const known = new Set([rc?.model, ...(rc?.fallback ?? []), ...(rc?.route?.simple ?? []), ...(rc?.panel ?? []).map((m) => m.model), ...tableKnown].filter(Boolean));
+		const isValidPiModel = (m: string | undefined): m is string => {
+			if (!m) return false;
+			const i = m.indexOf("/");
+			return i > 0 && i < m.length - 1 && !isAgyModel(m) && modelKnown(registry, m);
+		};
 		let model = base.model && known.has(base.model) ? base.model : rc?.model;
+		// multimodal without agy appends the live pi session model dynamically; keep that recorded pi model on resume even after agy is installed.
+		if (kind === "category" && role === "multimodal" && (isAgyModel(rc?.model) || (rc?.route?.simple?.some(isAgyModel) ?? false)) && isValidPiModel(base.model)) {
+			model = base.model;
+		}
 		if (kind === "agent" && tableDecides(role)) {
 			// The table decides (Requirement 2 and 4): the recorded model is kept only while it is one of the role's candidates
 			// that can run now (login checked; for a reviewer, an upper model of another company than this implementation).
@@ -3425,8 +3452,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const low = role === "reviewer" && !(typeof item.impl_model === "string" && item.impl_model.trim()) ? " (low independence: implementation model unknown)" : "";
 			if (base.model && !kept) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} is not usable now; starting on ${model ? maskModel(model) : "the routed model"}${low}`);
 			else if (base.model && kept && low) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} kept${low}`);
-		} else if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
-			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (low independence)`);
+		} else {
+			if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
+				logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (low independence)`);
+			}
+			// Headless agy cannot read a pi session file; switch to a configured non-agy model or refuse the resume.
+			if (isAgyModel(model)) {
+				const fallbackPi = [...(rc?.fallback ?? []), ...(rc?.route?.simple ?? [])].find((m) => isValidPiModel(m));
+				if (fallbackPi) {
+					model = fallbackPi;
+				} else {
+					throw new Error(`Resuming ${key} cannot continue its conversation: ${maskModel(model)} (agy) cannot read the pi session file. Start a fresh task.`);
+				}
+			}
 		}
 		return { dir: sessionStore.dir, resume: file, item, model, base, key, worktree: wt };
 	};
@@ -3457,8 +3495,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const limitRoute = picked
 				? { ...picked, candidates: resumable(ordered ?? []), ...(picked.fallback ? { fallback: resumable(picked.fallback) } : {}) }
 				: picked;
+			const resumedFallback = spec.fallback?.filter((m) => !isAgyModel(m) && m !== plan.model);
 			const resumed = {
 				...spec,
+				...(resumedFallback !== undefined ? { fallback: resumedFallback } : {}),
 				...(limitRoute !== lr ? { limitRoute } : {}),
 				...(plan.model ? { model: plan.model, thinking: capThinking(plan.model, spec.thinking) } : {}),
 				session: { dir: plan.dir, resume: plan.resume },
@@ -3511,8 +3551,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Modes C and D keep recording the planned model, as before this change (only the table modes resume on the last one).
 		// Stored as its company's ref (the base provider, not the account): the index keeps the model, the account rules pick
 		// the account at resume time.
+		const agyFellBackToPi = isAgyModel(p.spec.model) && typeof lastModel === "string" && !isAgyModel(lastModel) && chain.has(norm(lastModel));
 		const ranOn =
-			routesByTable() && typeof lastModel === "string" && chain.has(norm(lastModel))
+			(routesByTable() || agyFellBackToPi) && typeof lastModel === "string" && chain.has(norm(lastModel))
 				? plannedOf(p.spec).includes(lastModel)
 					? lastModel // an account the user wrote in the chain stays as written
 					: norm(lastModel)
@@ -3568,8 +3609,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		single_reason: Type.Optional(
 			Type.String({ description: `Why this single task cannot be split into parallel parts (at least ${MIN_SINGLE_REASON_CHARS} characters). It is shown to the user.` }),
 		),
-		hard: Type.Optional(Type.Boolean({ description: "Only when pi runs alone (not inside Orca): true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
-		impl_model: Type.Optional(Type.String({ description: "Only when pi runs alone and subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
+		hard: Type.Optional(Type.Boolean({ description: "true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
+		impl_model: Type.Optional(Type.String({ description: "Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
 		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
 		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 		mustRead: Type.Optional(

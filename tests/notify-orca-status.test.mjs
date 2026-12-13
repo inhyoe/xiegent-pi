@@ -5,6 +5,9 @@
 // 버리는 조건(msg의 제어 문자, 2048바이트 초과)도 본다.
 // 놓치는 것: Orca가 실제로 데스크톱 알림을 띄우는지(실경로 확인 몫).
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 
 import { notifyExtension } from "../extensions/xiegent-ux/notify/index.ts";
@@ -39,18 +42,19 @@ function fakePi(withEvents) {
 	};
 }
 
-function wire({ env = { ORCA_PANE_KEY: "pane-1" }, builtin = false, withEvents = true } = {}) {
+function wire({ env = { ORCA_PANE_KEY: "pane-1" }, builtin = false, withEvents = true, orcaInstalled = () => true, platform = "darwin" } = {}) {
 	const statuses = [];
 	const toasts = [];
 	const f = fakePi(withEvents);
 	notifyExtension({
 		env,
-		platform: "darwin",
+		platform,
 		exec: (file, args) => toasts.push([file, args]),
 		write: () => {},
 		writeStatus: (text) => statuses.push(text),
 		builtinProgramStatus: builtin,
 		fs: stubFs,
+		...(orcaInstalled === null ? {} : { orcaInstalled }),
 	})(f.pi);
 	return { ...f, statuses, toasts };
 }
@@ -122,6 +126,36 @@ test("outside Orca no status is written (the toast still goes), and a child agen
 	const handle = wire({ env: { ORCA_TERMINAL_HANDLE: "term_abc" } });
 	handle.fire("tool_call", ask("c1", "q"));
 	assert.equal(handle.statuses.length, 1, "an Orca terminal handle alone also counts as inside Orca");
+});
+
+test("inside Orca without orca installed writes no OSC 7501 status (toast still goes); real bin on PATH enables it", (t) => {
+	const blank = wire({ env: { ORCA_PANE_KEY: "   ", ORCA_TERMINAL_HANDLE: "\t" } });
+	blank.fire("tool_call", ask("c1", "q"));
+	assert.equal(blank.statuses.length, 0);
+
+	const noBinSeam = wire({ env: { ORCA_PANE_KEY: "pane-1" }, orcaInstalled: () => false });
+	noBinSeam.fire("tool_call", ask("c1", "q"));
+	noBinSeam.emit("herdr:blocked", { active: true, label: "x" });
+	assert.equal(noBinSeam.statuses.length, 0);
+	assert.equal(noBinSeam.toasts.length, 1);
+
+	const emptyPath = wire({ env: { ORCA_PANE_KEY: "pane-1", PATH: "" }, orcaInstalled: null, platform: process.platform });
+	emptyPath.fire("tool_call", ask("c1", "q"));
+	assert.equal(emptyPath.statuses.length, 0);
+
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xg-notify-orca-bin-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const bin = path.join(dir, process.platform === "win32" ? "orca.exe" : "orca");
+	fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+	if (process.platform !== "win32") fs.chmodSync(bin, 0o755);
+	const withBin = wire({
+		env: { ORCA_PANE_KEY: "pane-1", PATH: dir, PATHEXT: ".EXE;.CMD" },
+		orcaInstalled: null,
+		platform: process.platform,
+	});
+	withBin.fire("tool_call", ask("c1", "q"));
+	assert.equal(withBin.statuses.length, 1);
+	assert.equal(parse(withBin.statuses[0]).state, "blocked");
 });
 
 test("another extension's herdr:blocked alone blocks with its label and unblocks; a tool result of another call does not unblock", () => {

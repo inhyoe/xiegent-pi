@@ -588,9 +588,12 @@ async function taskHarness(personalConfig, opts = {}) {
 	const sessionSupport = opts.writePiSession
 		? `import path from "node:path";\nconst sDir = a.includes("--session-dir") ? a[a.indexOf("--session-dir") + 1] : undefined;\nconst sId = a.includes("--session-id") ? a[a.indexOf("--session-id") + 1] : undefined;\nif (sDir && sId) { fs.mkdirSync(sDir, { recursive: true }); fs.writeFileSync(path.join(sDir, "2026-01-01T00-00-00-000Z_" + sId + ".jsonl"), JSON.stringify({ type: "session", id: sId }) + "\\n"); }\n`
 		: "";
+	const noLogin = opts.noLoginModel
+		? `if (fs.readFileSync(a[a.indexOf("--append-system-prompt") + 1], "utf8").includes("headless agy child")) throw new Error("incorrect agy instructions in pi child");\nif (model === ${JSON.stringify(opts.noLoginModel)}) { console.error("No API key found for " + model); process.exit(1); }\n`
+		: "";
 	fs.writeFileSync(
 		fakePi,
-		`import fs from "node:fs";\nconst a = process.argv.slice(2);\n${sessionSupport}fs.appendFileSync(${JSON.stringify(piLog)}, JSON.stringify({ model: a[a.indexOf("--model") + 1], resume: a.includes("--session") ? a[a.indexOf("--session") + 1] : undefined }) + "\\n");\nconst message = { role: "assistant", content: [{ type: "text", text: "pi fallback summary" }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };\nprocess.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");\n`,
+		`import fs from "node:fs";\nconst a = process.argv.slice(2);\nconst model = a[a.indexOf("--model") + 1];\nconst slash = typeof model === "string" ? model.indexOf("/") : -1;\nconst prov = slash > 0 ? model.slice(0, slash) : "p";\nconst mod = slash > 0 ? model.slice(slash + 1) : (model || "m");\n${sessionSupport}fs.appendFileSync(${JSON.stringify(piLog)}, JSON.stringify({ model, resume: a.includes("--session") ? a[a.indexOf("--session") + 1] : undefined }) + "\\n");\n${noLogin}const message = { role: "assistant", content: [{ type: "text", text: "pi fallback summary" }], stopReason: "stop", provider: prov, model: mod, usage: { input: 1, output: 1 } };\nprocess.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");\n`,
 	);
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	delete process.env.PI_TASK_DEPTH;
@@ -627,7 +630,8 @@ async function taskHarness(personalConfig, opts = {}) {
 		ui,
 		cwd,
 		sessionManager: { getSessionId: () => "12345678-0000-4000-8000-000000000000" },
-		modelRegistry: { findOfType: () => undefined, classify: async () => ({ answers: {}, stopReason: "stop" }) },
+		model: opts.model,
+		modelRegistry: { findOfType: () => undefined, classify: async () => ({ answers: {}, stopReason: "stop" }), ...opts.modelRegistry },
 	};
 	for (const fn of handlers.session_start ?? []) await fn({}, ctx);
 	const piRuns = () => (fs.existsSync(piLog) ? fs.readFileSync(piLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -721,6 +725,223 @@ test("3-4 task 경로: XIEGENT_AGY_BIN이 없는 경로면 'agy를 찾지 못함
 		assert.ok(child.items.some((i) => i.type === "text" && i.text === AGY_NOT_FOUND), JSON.stringify(child.items));
 	} finally {
 		restoreAgyBin(prevAgyBin);
+	}
+});
+
+test("multimodal은 agy가 없고 설정된 대체 모델에 미로그인 상태면 현재 세션 모델로 끝난다", async (t) => {
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
+	const prevDifficulty = process.env.XIEGENT_DIFFICULTY;
+	t.after(() => {
+		restoreAgyBin(prevAgyBin);
+		if (prevDifficulty === undefined) delete process.env.XIEGENT_DIFFICULTY;
+		else process.env.XIEGENT_DIFFICULTY = prevDifficulty;
+	});
+	process.env.XIEGENT_AGY_BIN = path.join(tmpDir("xg-agy-none-"), "missing-agy.exe");
+	process.env.XIEGENT_DIFFICULTY = "off";
+	const model = { provider: "openai-codex", id: "session-model" };
+	// A saved credential can still fail in the pi child (expired or revoked).
+	for (const stored of [false, true]) {
+		const h = await taskHarness({ categories: { multimodal: shipped.categories.multimodal }, retries: 0 }, {
+			model,
+			modelRegistry: {
+				find: (provider, id) => ({ provider, id }),
+				hasConfiguredAuth: ({ provider, id }) => stored || (provider === model.provider && id === model.id),
+			},
+			noLoginModel: "anthropic/claude-sonnet-5-5",
+		});
+		const line = h.tools.task.description.split("\n").find((s) => s.startsWith("- multimodal "));
+		assert.match(line, /mustRead/);
+		assert.doesNotMatch(line, /agy/i);
+		const res = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const child = res.details.children[0];
+		assert.equal(child.status, "completed", child.error);
+		assert.equal(child.output, "pi fallback summary");
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+	}
+});
+
+test("multimodal의 route.simple 경로에서도 agy 미설치·anthropic 인증 실패 시 현재 세션 모델이 마지막 fallback으로 유지된다(중복 방지 포함)", async (t) => {
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
+	const prevDifficulty = process.env.XIEGENT_DIFFICULTY;
+	t.after(() => {
+		restoreAgyBin(prevAgyBin);
+		if (prevDifficulty === undefined) delete process.env.XIEGENT_DIFFICULTY;
+		else process.env.XIEGENT_DIFFICULTY = prevDifficulty;
+	});
+	process.env.XIEGENT_AGY_BIN = path.join(tmpDir("xg-agy-none-"), "missing-agy.exe");
+	process.env.XIEGENT_DIFFICULTY = "off";
+	const sessionModel = { provider: "openai-codex", id: "session-model" };
+	const simpleDecision = async () => ({
+		thinking: "low",
+		tier: "simple",
+		confidence: 0.9,
+		risky: false,
+		tierProbs: { hard: 0.05 },
+		hardReported: true,
+		log: "jev: simple",
+	});
+
+	// 1) route.simple without agy head -> anthropic fails auth -> falls back to session model
+	{
+		const h = await taskHarness(
+			{
+				categories: {
+					multimodal: {
+						...shipped.categories.multimodal,
+						route: { simple: ["anthropic/claude-sonnet-5-5"], threshold: 0.5 },
+					},
+				},
+				retries: 0,
+			},
+			{
+				model: sessionModel,
+				noLoginModel: "anthropic/claude-sonnet-5-5",
+				testDeps: { classifyDifficulty: simpleDecision },
+			},
+		);
+		const res = await h.run({ description: "simple pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const child = res.details.children[0];
+		assert.equal(child.status, "completed", child.error);
+		assert.equal(child.output, "pi fallback summary");
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+	}
+
+	// 2) route.simple with agy head -> agy missing -> anthropic fails auth -> falls back to session model
+	{
+		const h = await taskHarness(
+			{
+				categories: {
+					multimodal: {
+						...shipped.categories.multimodal,
+						route: { simple: ["agy/gemini-4-hydrogen-low", "anthropic/claude-sonnet-5-5"], threshold: 0.5 },
+					},
+				},
+				retries: 0,
+			},
+			{
+				model: sessionModel,
+				noLoginModel: "anthropic/claude-sonnet-5-5",
+				testDeps: { classifyDifficulty: simpleDecision },
+			},
+		);
+		const res = await h.run({ description: "simple agy pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const child = res.details.children[0];
+		assert.equal(child.status, "completed", child.error);
+		assert.equal(child.output, "pi fallback summary");
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+	}
+
+	// 3) deduplication: route.simple already ends with the session model -> no duplicate attempt when it fails
+	{
+		const h = await taskHarness(
+			{
+				categories: {
+					multimodal: {
+						...shipped.categories.multimodal,
+						route: { simple: ["openai-codex/session-model"], threshold: 0.5 },
+					},
+				},
+				retries: 0,
+			},
+			{
+				model: sessionModel,
+				noLoginModel: "openai-codex/session-model",
+				testDeps: { classifyDifficulty: simpleDecision },
+			},
+		);
+		const res = await h.run({ description: "dedup simple pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const child = res.details.children[0];
+		assert.equal(child.status, "error");
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["openai-codex/session-model"]);
+	}
+});
+
+test("multimodal이 agy 미설치 시 세션 모델로 완료된 뒤 agy가 설치돼도 resume은 기록된 세션 모델로 pi 세션을 이어가고, 재개 가능한 비-agy 모델이 없으면 거부한다", async (t) => {
+	const prevAgyBin = process.env.XIEGENT_AGY_BIN;
+	const prevDifficulty = process.env.XIEGENT_DIFFICULTY;
+	t.after(() => {
+		restoreAgyBin(prevAgyBin);
+		if (prevDifficulty === undefined) delete process.env.XIEGENT_DIFFICULTY;
+		else process.env.XIEGENT_DIFFICULTY = prevDifficulty;
+	});
+	process.env.XIEGENT_DIFFICULTY = "off";
+	const sessionModel = { provider: "openai-codex", id: "session-model" };
+
+	// 1) Main path: completes on dynamic session model without agy -> agy gets installed -> resume stays on recorded session model with the pi session file
+	{
+		process.env.XIEGENT_AGY_BIN = path.join(tmpDir("xg-agy-none-"), "missing-agy.exe");
+		const h = await taskHarness(
+			{ categories: { multimodal: shipped.categories.multimodal }, retries: 0 },
+			{
+				model: sessionModel,
+				noLoginModel: "anthropic/claude-sonnet-5-5",
+				writePiSession: true,
+			},
+		);
+		const first = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const firstChild = first.details.children[0];
+		assert.equal(firstChild.status, "completed", firstChild.error);
+		assert.ok(firstChild.resumeKey, "pi session model completion must yield a resume key");
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+
+		// Install agy before resuming.
+		const fake = fakeAgy({ kind: "success", response: "agy hijacked session" });
+		process.env.XIEGENT_AGY_BIN = fake.bin;
+
+		const resumed = await h.run({
+			description: "follow-up on pdf",
+			prompt: FULL_BRIEF,
+			category: "multimodal",
+			resume: firstChild.resumeKey,
+			single_reason: "follow-up on previous multimodal summary",
+		});
+		const resumedChild = resumed.details.children[0];
+		assert.equal(resumedChild.status, "completed", resumedChild.error);
+		assert.equal(resumedChild.output, "pi fallback summary");
+		assert.equal(fake.readLog(), undefined, "resume must not switch a pi session to agy");
+		const runs = h.piRuns();
+		assert.equal(runs.length, 3);
+		assert.equal(runs[2].model, "openai-codex/session-model");
+		assert.ok(typeof runs[2].resume === "string" && runs[2].resume.endsWith(".jsonl"), JSON.stringify(runs[2]));
+	}
+
+	// 2) Failure case: when the recorded session model is no longer available and no non-agy fallback exists, refuse resume instead of silently handing off to agy
+	{
+		process.env.XIEGENT_AGY_BIN = path.join(tmpDir("xg-agy-none-"), "missing-agy.exe");
+		let knowSessionModel = true;
+		const h = await taskHarness(
+			{
+				categories: {
+					multimodal: {
+						description: "pdf",
+						model: "agy/gemini-4-hydrogen-medium",
+						fallback: [],
+						tools: ["read", "grep", "find", "ls"],
+					},
+				},
+				retries: 0,
+			},
+			{
+				model: sessionModel,
+				writePiSession: true,
+				modelRegistry: {
+					find: (provider, id) => (knowSessionModel && provider === sessionModel.provider && id === sessionModel.id ? { provider, id } : undefined),
+				},
+			},
+		);
+		const first = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
+		const key = first.details.children[0].resumeKey;
+		assert.ok(key);
+
+		const fake = fakeAgy({ kind: "success", response: "agy hijacked session" });
+		process.env.XIEGENT_AGY_BIN = fake.bin;
+		knowSessionModel = false;
+
+		await assert.rejects(
+			() => h.run({ description: "follow-up on pdf", prompt: FULL_BRIEF, category: "multimodal", resume: key, single_reason: "follow-up on previous multimodal summary" }),
+			/agy/,
+		);
+		assert.equal(fake.readLog(), undefined, "refused resume must never spawn agy");
 	}
 });
 

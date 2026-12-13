@@ -12,6 +12,8 @@ export interface ApplyPublicDefaultsOptions {
 	repoDir: string;
 	agentDir: string;
 	homedir: string;
+	/** Only PI_CODING_AGENT_DIR is read: a custom agent folder gives context-mode's command a path inside it. */
+	env?: NodeJS.ProcessEnv;
 	fsOps?: PublicDefaultsFsOps;
 }
 
@@ -261,13 +263,26 @@ function loadShippedContextModeServer(repoDir: string): Record<string, unknown> 
 	return isPlainObject(entry) ? entry : null;
 }
 
+/** The context-mode command inside a custom PI_CODING_AGENT_DIR: `~/<rel>` under home, else an absolute POSIX-slash path. Undefined for no or the default folder. */
+function customContextModeCommand(opts: ApplyPublicDefaultsOptions): string | undefined {
+	if (!opts.env?.PI_CODING_AGENT_DIR?.trim()) return undefined;
+	const agentDir = path.resolve(opts.agentDir);
+	if (agentDir === path.resolve(opts.homedir, ".pi", "agent")) return undefined;
+	const rel = path.relative(path.resolve(opts.homedir), agentDir);
+	const bin = "npm/node_modules/.bin/context-mode";
+	if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) return `~/${rel.split(path.sep).join("/")}/${bin}`;
+	return `${agentDir.split(path.sep).join("/")}/${bin}`;
+}
+
 function applyMcpDefault(opts: ApplyPublicDefaultsOptions, result: ApplyPublicDefaultsResult): void {
 	const dst = path.join(opts.agentDir, "mcp.json");
-	const defaultServer = loadShippedContextModeServer(opts.repoDir);
-	if (!defaultServer) {
+	const shipped = loadShippedContextModeServer(opts.repoDir);
+	if (!shipped) {
 		result.warnings.push(`skipped ${dst} (missing or invalid shipped config/mcp.json)`);
 		return;
 	}
+	const command = customContextModeCommand(opts);
+	const defaultServer = command === undefined ? shipped : { ...shipped, command };
 
 	const read = readRegularFileSnapshot(dst);
 	if (!read.ok) {

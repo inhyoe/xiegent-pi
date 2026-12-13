@@ -2,6 +2,7 @@
   "enabled": true,
   "reflection": {
     "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
+    "fallback": [],
     "thinking": "medium",
     "everyToolCalls": 25
   },

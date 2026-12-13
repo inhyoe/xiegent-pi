@@ -20,7 +20,7 @@ description: Installs xiegent on a new machine, diagnoses and repairs an existin
 1. 진단: 아래 1절의 check.mjs 결과를 보여 준다.
 2. 개인 저장소: `~/.xiegent/memory`가 없을 때만 `비공개 저장소가 있나요?`라고 묻는다. 동의하면 GitHub `계정/저장소`만 받아 사용자의 gh 로그인으로 받아 온다. 토큰은 묻지 않는다.
 3. 모델 추천: `/login`(Codex는 `/login openai-codex`)을 안내한 뒤 역할별 모델 추천 표를 보여 주고 저장할지 묻는다. 승인한 차이만 `~/.pi/agent/role-model-table.json`에 저장된다.
-4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트를 한 번 연다. 스킬 7개와 텔레그램 묶음이 들어 있고, `impeccable`은 외부 엔진 다운로드와 사용 핑을 먼저 안내한다.
+4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트를 한 번 연다. 스킬 9개와 텔레그램 묶음이 들어 있고, `impeccable`은 외부 엔진 다운로드와 사용 핑을 먼저 안내한다.
 
 이 본문이 모델에게 직접 오면(확장이 보낸 `/skill:xiegent-setup`, 자식 세션) 질문은 `/xiegent-setup`의 몫이다. 사용자에게 `/xiegent-setup` 실행을 안내하고 1절 진단만 한다.
 

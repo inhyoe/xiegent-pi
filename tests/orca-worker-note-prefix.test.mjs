@@ -295,7 +295,7 @@ describe("pi extensions: a structured worker with Orca's note in front", () => {
 				assert.equal((await gatePi.handlers.tool_call[0]({ toolName: "bash", input: { command: WORKER_START } }, ctx))?.block, true, `${envName} / ${textName} / worker-start`);
 
 				const ttPi = fakePi();
-				registerThreeTier(ttPi.pi, { env });
+				registerThreeTier(ttPi.pi, { env, orcaInstalled: () => true });
 				const sections = { [THREE_TIER_SECTION]: "stale" };
 				ttPi.handlers.before_agent_start[0]({ prompt: text, systemPromptOptions: { sections } }, {});
 				assert.equal(sections[THREE_TIER_SECTION], undefined, `${envName} / ${textName} / three-tier`);
@@ -328,7 +328,7 @@ describe("pi extensions: a structured worker with Orca's note in front", () => {
 				assert.match(blocked?.reason, /\[parallel-gate\]/);
 
 				const ttPi = fakePi();
-				registerThreeTier(ttPi.pi, { env });
+				registerThreeTier(ttPi.pi, { env, orcaInstalled: () => true });
 				const sections = { [THREE_TIER_SECTION]: "stale" };
 				ttPi.handlers.before_agent_start[0]({ prompt: text, systemPromptOptions: { sections } }, {});
 				if (env === TERMINAL_ENV) {

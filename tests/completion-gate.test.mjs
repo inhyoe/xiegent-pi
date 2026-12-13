@@ -559,6 +559,49 @@ describe("before_agent_start: the rule section", () => {
 		assert.equal(sections[COMPLETION_GATE_SECTION], undefined);
 		for (const event of [undefined, {}, { systemPromptOptions: null }, { systemPromptOptions: { sections: "x" } }]) pi.fire("before_agent_start", event);
 	});
+
+	test("Orca screen-read line is omitted outside Orca or when orca is not installed, and added only when BOTH Orca session and orca binary are available", (t) => {
+		const baseRule = fs.readFileSync(RULE_FILE, "utf8").replace(/\r\n/g, "\n").trim();
+		assert.ok(!baseRule.includes("orca terminal read"), "config/completion-gate.md must not hardcode orca terminal read");
+		assert.ok(!baseRule.includes("agy -p"), "config/completion-gate.md must not hardcode agy -p");
+
+		// Mode A (outside Orca) even with orca installed -> no Orca screen-read guidance
+		const outside = {};
+		gate({}, { orcaInstalled: () => true }).fire("before_agent_start", { systemPromptOptions: { sections: outside } });
+		assert.equal(outside[COMPLETION_GATE_SECTION], baseRule);
+		assert.ok(!outside[COMPLETION_GATE_SECTION].includes("orca terminal read"));
+
+		// Inside Orca but orca not installed -> no Orca screen-read guidance
+		const noBin = {};
+		gate({ ORCA_PANE_KEY: "p1" }, { orcaInstalled: () => false }).fire("before_agent_start", { systemPromptOptions: { sections: noBin } });
+		assert.equal(noBin[COMPLETION_GATE_SECTION], baseRule);
+		assert.ok(!noBin[COMPLETION_GATE_SECTION].includes("orca terminal read"));
+
+		// Inside Orca with empty PATH (default orcaInstalled) -> no Orca screen-read guidance
+		const emptyPath = {};
+		gate({ ORCA_PANE_KEY: "p1", PATH: "" }).fire("before_agent_start", { systemPromptOptions: { sections: emptyPath } });
+		assert.equal(emptyPath[COMPLETION_GATE_SECTION], baseRule);
+
+		// Inside Orca AND orca installed (seam) -> Orca screen-read guidance appended, byte-identical across turns
+		const pi = gate({ ORCA_PANE_KEY: "p1" }, { orcaInstalled: () => true });
+		const t1 = {};
+		const t2 = {};
+		pi.fire("before_agent_start", { systemPromptOptions: { sections: t1 } });
+		pi.fire("before_agent_start", { systemPromptOptions: { sections: t2 } });
+		assert.equal(t1[COMPLETION_GATE_SECTION], t2[COMPLETION_GATE_SECTION]);
+		assert.ok(t1[COMPLETION_GATE_SECTION].startsWith(baseRule));
+		assert.ok(t1[COMPLETION_GATE_SECTION].includes("orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen"));
+
+		// Inside Orca AND real fake bin on PATH (default orcaInstalled) -> Orca screen-read guidance appended
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xg-gate-orca-bin-"));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const bin = path.join(dir, process.platform === "win32" ? "orca.exe" : "orca");
+		fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+		if (process.platform !== "win32") fs.chmodSync(bin, 0o755);
+		const withRealBin = {};
+		gate({ ORCA_TERMINAL_HANDLE: "term_1", PATH: dir, PATHEXT: ".EXE;.CMD" }).fire("before_agent_start", { systemPromptOptions: { sections: withRealBin } });
+		assert.ok(withRealBin[COMPLETION_GATE_SECTION].includes("orca terminal read --terminal <ORCA_TERMINAL_HANDLE value> --screen"));
+	});
 });
 
 describe("the rewind message on screen", () => {
@@ -573,6 +616,9 @@ describe("the rewind message on screen", () => {
 	});
 
 	test("the group entry registers the renderer in the lead, and nothing in a child", (t) => {
+		const saved = process.env.PI_TASK_DEPTH;
+		t.after(() => (saved === undefined ? delete process.env.PI_TASK_DEPTH : (process.env.PI_TASK_DEPTH = saved)));
+		delete process.env.PI_TASK_DEPTH;
 		const pi = { ...fakePi(), renderers: new Map() };
 		pi.registerMessageRenderer = (type, renderer) => pi.renderers.set(type, renderer);
 		completionGate(pi);
@@ -583,8 +629,6 @@ describe("the rewind message on screen", () => {
 		assert.ok(lines[0].startsWith(`${COMPLETION_GATE_MARKER} Your final report`), JSON.stringify(lines[0]));
 		assert.ok(pi.handlers.has("agent_before_settle"));
 
-		const saved = process.env.PI_TASK_DEPTH;
-		t.after(() => (saved === undefined ? delete process.env.PI_TASK_DEPTH : (process.env.PI_TASK_DEPTH = saved)));
 		process.env.PI_TASK_DEPTH = "1";
 		const child = { ...fakePi(), renderers: new Map() };
 		child.registerMessageRenderer = (type, renderer) => child.renderers.set(type, renderer);
