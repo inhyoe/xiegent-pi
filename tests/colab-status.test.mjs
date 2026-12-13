@@ -93,7 +93,7 @@ test("2-1 a healthy tunnel shows the remaining minutes and fires the bus once", 
 	await emit(pi, "session_start", ctx);
 	await settle();
 
-	assert.deepEqual(statuses, [["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 32분"]]);
+	assert.deepEqual(statuses, [["colab-gpu", "GPU 켜짐 · 유휴 반납까지 32분"]]);
 	assert.equal(fetcher.calls.length, 1);
 	assert.equal(fetcher.calls[0].url, "http://127.0.0.1:8091/health");
 	assert.equal(fetcher.calls[0].init.headers.Authorization, `Bearer ${KEY}`);
@@ -128,9 +128,9 @@ test("2-1 a late subscriber gets the transition, a later poll clamps to 0 with n
 	await new Promise((r) => setTimeout(r, intervalMs * 3));
 	await settle();
 
-	assert.deepEqual(statuses[0], ["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 32분"]);
+	assert.deepEqual(statuses[0], ["colab-gpu", "GPU 켜짐 · 유휴 반납까지 32분"]);
 	assert.ok(statuses.length >= 2, `ticks kept polling: ${statuses.length}`);
-	assert.deepEqual(statuses[statuses.length - 1], ["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 0분"]);
+	assert.deepEqual(statuses[statuses.length - 1], ["colab-gpu", "GPU 켜짐 · 유휴 반납까지 0분"]);
 	assert.deepEqual(late, [32], "on -> on must not fire the subscriber again");
 	assert.ok(fetcher.calls.length >= 2);
 
@@ -200,7 +200,7 @@ test("a tunnel_error recorded by csearch picks the blocked line only while the t
 		// csearch saw `Already-active SSH session (HTTP 429)`: the badge names the fix.
 		{ over: { tunnel_error: "ssh-429-already-active" }, respond: refused, want: "GPU 연결 막힘 · colab down 후 up 필요" },
 		// A stale code with a working tunnel never hides the online line.
-		{ over: { tunnel_error: "ssh-429-already-active" }, respond: healthy, want: "GPU: L4 켜짐 · 유휴 반납까지 44분" },
+		{ over: { tunnel_error: "ssh-429-already-active" }, respond: healthy, want: "GPU 켜짐 · 유휴 반납까지 44분" },
 		// Unknown, malformed or non-string codes fall back to the plain line.
 		{ over: { tunnel_error: "something-else" }, respond: refused, want: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬" },
 		{ over: { tunnel_error: "SSH-429 <b>" }, respond: refused, want: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬" },
@@ -251,9 +251,9 @@ test("2-1 a poll that overlaps the in-flight one is skipped (one request at a ti
 	assert.equal(calls.length, 1, "ticks during the in-flight request send nothing");
 	release();
 	await settle();
-	assert.deepEqual(statuses[0], ["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 44분"]);
+	assert.deepEqual(statuses[0], ["colab-gpu", "GPU 켜짐 · 유휴 반납까지 44분"]);
 	// The badge is shown from the single request that was allowed through; further ticks only re-poll.
-	assert.ok(statuses.every(([, text]) => text === "GPU: L4 켜짐 · 유휴 반납까지 44분"));
+	assert.ok(statuses.every(([, text]) => text === "GPU 켜짐 · 유휴 반납까지 44분"));
 
 	await emit(pi, "session_shutdown", ctx);
 	const after = calls.length;
@@ -296,7 +296,7 @@ test("8-1 the online badge appends the CU estimate from the session file", async
 	await emit(pi, "session_start", ctx);
 	await settle();
 
-	assert.deepEqual(statuses, [["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 908 (1.94/h)"]]);
+	assert.deepEqual(statuses, [["colab-gpu", "GPU 켜짐 · 유휴 반납까지 43분 · CU 약 908 (1.94/h)"]]);
 	await emit(pi, "session_shutdown", ctx);
 	resetColabOnlineBusForTest(bus);
 });
@@ -328,7 +328,7 @@ test("8-3 a failure past the idle-return point shows the released line; 8-4 well
 		colabStatusExtension({ csearchHome: dir, fetch: okThenRefused(idleSeconds), bus, intervalMs: 10, now: () => nowMs, env: {} })(pi.api);
 		await emit(pi, "session_start", ctx);
 		await settle();
-		assert.equal(statuses[0][1].startsWith("GPU: L4 켜짐"), true, `online first: ${statuses[0][1]}`);
+		assert.equal(statuses[0][1].startsWith("GPU 켜짐"), true, `online first: ${statuses[0][1]}`);
 		nowMs += advanceMs;
 		await new Promise((r) => setTimeout(r, 50));
 		await settle();
@@ -443,7 +443,7 @@ test("R2/R3 click+confirm runs uv csearch up once, widget shows running, double 
 	comp.handleMouse(clickLeft);
 	await settle();
 	await settle();
-	assert.deepEqual(u.confirms, [["GPU 켜기", "GPU L4를 켤까요? (Colab CU 사용)"]]);
+	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 	assert.equal(sp.calls.length, 1);
 	assert.equal(sp.calls[0][0], "uv");
 	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
@@ -481,7 +481,7 @@ test("R3 exit 0 re-checks health at once and ok hides the widget", async () => {
 	sp.children[0].emit("close", 0);
 	await settle();
 	await settle();
-	assert.deepEqual(u.statuses[u.statuses.length - 1], ["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 44분"]);
+	assert.deepEqual(u.statuses[u.statuses.length - 1], ["colab-gpu", "GPU 켜짐 · 유휴 반납까지 44분"]);
 	assert.equal(u.widgetShown(), false, "widget cleared with setWidget(key, undefined)");
 	await emit(pi, "session_shutdown", u.ctx);
 	resetColabOnlineBusForTest(bus);
@@ -577,7 +577,7 @@ test("R1 a second module copy shares lastOk through the globalThis slot (reload 
 		colabStatusExtension({ csearchHome: dir, fetch: okFetch, bus, intervalMs: 60_000, now: () => nowMs, env: {} })(pi1.api);
 		await emit(pi1, "session_start", u1.ctx);
 		await settle();
-		assert.ok(u1.statuses[0][1].startsWith("GPU: L4 켜짐"));
+		assert.ok(u1.statuses[0][1].startsWith("GPU 켜짐"));
 		await emit(pi1, "session_shutdown", u1.ctx);
 		// /reload: a fresh module copy (own closure state), same process/globalThis.
 		nowMs += 120_000;
@@ -696,6 +696,70 @@ test("R3 up finishing after /reload: the invalidated old ctx never throws and th
 	assert.equal(sp2.calls.length, 0);
 	await emit(pi2, "session_shutdown", u2.ctx);
 	resetColabOnlineBusForTest(bus);
+});
+
+test("R1/R2 the badge names the session's gpu and the live other sessions; a dead other session leaves the default line as is", async () => {
+	const bus = getColabOnlineBus({});
+	const otherKey = ["other", "tok", "456"].join("-");
+	const other = { session_name: "evalgpu", base_url: "http://127.0.0.1:8092", api_key: otherKey, idle_stop_min: 45, gpu: "A100" };
+	const run = async (otherAlive, session) => {
+		resetColabOnlineBusForTest(bus);
+		const dir = home(session);
+		fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+		fs.writeFileSync(path.join(dir, "sessions", "evalgpu.json"), JSON.stringify(other));
+		const calls = [];
+		const fetcher = async (url, init) => {
+			calls.push(String(url));
+			if (String(url).startsWith("http://127.0.0.1:8092") && !otherAlive) throw new Error(`down ${otherKey}`);
+			return new Response(JSON.stringify({ status: "ok", idle_seconds: 60 }), { status: 200, headers: { "content-type": "application/json" } });
+		};
+		const pi = fakePi();
+		const { ctx, statuses } = fakeCtx();
+		colabStatusExtension({ csearchHome: dir, fetch: fetcher, bus, intervalMs: 60_000, env: {} })(pi.api);
+		await emit(pi, "session_start", ctx);
+		await settle();
+		await emit(pi, "session_shutdown", ctx);
+		resetColabOnlineBusForTest(bus);
+		assert.equal(JSON.stringify(statuses).includes(otherKey) || JSON.stringify(statuses).includes(KEY), false);
+		return { statuses, calls };
+	};
+	const live = await run(true, validSession({ gpu: "L4" }));
+	assert.deepEqual(live.statuses, [["colab-gpu", "GPU: L4 켜짐 + A100(evalgpu) · 유휴 반납까지 44분"]]);
+	assert.equal(live.calls.length, 2);
+	const dead = await run(false, validSession({ gpu: "L4" }));
+	assert.deepEqual(dead.statuses, [["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 44분"]]);
+	// No gpu key and no other session name clash: no guessed kind.
+	const noGpu = await run(true, validSession());
+	assert.deepEqual(noGpu.statuses, [["colab-gpu", "GPU 켜짐 + A100(evalgpu) · 유휴 반납까지 44분"]]);
+});
+
+test("R2 a slow tunnel cannot hold the main badge; a late answer enriches only a still-current badge", async () => {
+	for (const shutdownFirst of [false, true]) {
+		const dir = home(validSession({ gpu: "H100" }));
+		fs.mkdirSync(path.join(dir, "sessions"));
+		const other = validSession({ base_url: "http://127.0.0.1:8092", session_name: "evalgpu", gpu: "A100" });
+		fs.writeFileSync(path.join(dir, "sessions", "evalgpu.json"), JSON.stringify(other));
+		const pi = fakePi();
+		const { ctx, statuses } = fakeCtx();
+		let release;
+		const gate = new Promise((resolve) => { release = resolve; });
+		const fetch = async (url) => {
+			if (String(url).includes(":8092/")) await gate;
+			return new Response(JSON.stringify({ status: "ok", idle_seconds: 60 }));
+		};
+		colabStatusExtension({ csearchHome: dir, fetch, bus: getColabOnlineBus({}), intervalMs: 60_000, env: {} })(pi.api);
+		await emit(pi, "session_start", ctx);
+		await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setImmediate(resolve));
+		const main = ["colab-gpu", "GPU: H100 켜짐 · 유휴 반납까지 44분"];
+		assert.deepEqual(statuses, [main], "the other fetch is still pending");
+		if (shutdownFirst) await emit(pi, "session_shutdown", ctx);
+		release();
+		await settle();
+		const enriched = ["colab-gpu", "GPU: H100 켜짐 + A100(evalgpu) · 유휴 반납까지 44분"];
+		assert.deepEqual(statuses, shutdownFirst ? [main] : [main, enriched]);
+		if (!shutdownFirst) await emit(pi, "session_shutdown", ctx);
+	}
 });
 
 test("the exported default factory wires the session handlers", () => {

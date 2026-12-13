@@ -1,7 +1,8 @@
 /**
  * GPU 상태 줄 (design §4.2, Requirement 2): when a csearch-managed `colab_session.json` exists,
  * poll `GET /health` once at `session_start` and every 30s (1500ms timeout, one request in
- * flight, never blocking a turn) and show `GPU: L4 켜짐 · 유휴 반납까지 N분` or
+ * flight, never blocking a turn) and show `GPU: A100 켜짐 · 유휴 반납까지 N분` (the kind is the session file's `gpu`,
+ * `GPU 켜짐` without it; other live sessions in `sessions/` are appended after `켜짐`, e.g. ` + A100(evalgpu)`) or
  * `GPU 연결 안 됨 · 판정 Jev, 검색 로컬` (or `GPU 연결 막힘 · colab down 후 up 필요` when csearch
  * recorded Colab's stale-ssh 429 as `tunnel_error`). No session file and no csearch install, no badge and
  * no request. `csearch down` deletes the session file, so an installed csearch (`install.json` in the csearch
@@ -45,8 +46,10 @@ import {
 	type ColabLineStatus,
 	type ColabOnlineBus,
 	type ColabOnlineEvent,
+	type ColabOtherSession,
 	type ColabStatusStore,
 	checkHealth,
+	checkOtherColabSessions,
 	colabFailureStatus,
 	colabSessionFileExists,
 	colabSessionPath,
@@ -151,7 +154,9 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 					? `GPU 켜기 실패 · 다시 클릭 (로그: ${store.upLogPath ?? upLogPath()})`
 					: COLAB_UP_TEXT;
 
+		let badgeVersion = 0;
 		const setStatus = (ctx: unknown, text: string | undefined): void => {
+			badgeVersion += 1;
 			try {
 				(ctx as { ui?: { setStatus?: (k: string, v: string | undefined) => void } } | null)?.ui?.setStatus?.(COLAB_STATUS_KEY, text);
 			} catch {
@@ -279,7 +284,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			store.confirming = true;
 			let ok = false;
 			try {
-				ok = (await ctx.ui.confirm("GPU 켜기", "GPU L4를 켤까요? (Colab CU 사용)")) === true;
+				ok = (await ctx.ui.confirm("GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)")) === true;
 			} catch {
 				ok = false;
 			} finally {
@@ -297,6 +302,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 
 		const stop = (): void => {
 			generation += 1;
+			badgeVersion += 1;
 			if (timer) clearInterval(timer);
 			timer = undefined;
 			inFlight = false;
@@ -321,10 +327,20 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			return status;
 		};
 
-		const checkNow = (): Promise<ColabHealthResult> => checkHealth({ csearchHome: opts.csearchHome, fetch: opts.fetch, now: opts.now, timeoutMs });
+		type BadgeHealth = ColabHealthResult & { pendingOthers?: Promise<ColabOtherSession[]> };
+		const checkNow = async (): Promise<BadgeHealth> => {
+			const clientOpts = { csearchHome: opts.csearchHome, fetch: opts.fetch, now: opts.now, timeoutMs };
+			const main = checkHealth(clientOpts);
+			const pendingOthers = checkOtherColabSessions(clientOpts);
+			const health = await main;
+			if (!health.ok) return health;
+			// Coalesce immediate answers, but never hold the main badge or command for a slow tunnel.
+			const others = await Promise.race([pendingOthers, new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))]);
+			return others ? { ...health, others } : { ...health, pendingOthers };
+		};
 
 		/** Shows one health result on the badge and the bus; returns the status it showed. */
-		const applyHealth = (ctx: unknown, health: ColabHealthResult): ColabLineStatus => {
+		const applyHealth = (ctx: unknown, health: BadgeHealth): ColabLineStatus => {
 			if (!health.ok) return showFailure(ctx);
 			const event: ColabOnlineEvent = {
 				atMs: health.atMs,
@@ -339,11 +355,20 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				state: "on",
 				remainingMin: health.remainingMin,
 				nowMs: health.atMs,
+				...(typeof health.gpu === "string" ? { gpu: health.gpu } : {}),
+				...(health.others ? { others: health.others } : {}),
 				...(typeof health.cuBalance === "number" ? { cuBalance: health.cuBalance } : {}),
 				...(typeof health.cuRatePerHour === "number" ? { cuRatePerHour: health.cuRatePerHour } : {}),
 				...(typeof health.cuCheckedAt === "string" ? { cuCheckedAt: health.cuCheckedAt } : {}),
 			};
 			setStatus(ctx, lineOf(status));
+			if (health.pendingOthers) {
+				// A late response may enrich only this exact badge, never a later poll or a replaced session.
+				const version = badgeVersion;
+				void health.pendingOthers.then((others) => {
+					if (others.length && badgeVersion === version) setStatus(ctx, lineOf({ ...status, others }));
+				});
+			}
 			publishColabStatus(true, event, bus);
 			return status;
 		};
@@ -422,7 +447,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				return;
 			}
 			const gen = generation;
-			let health: ColabHealthResult;
+			let health: BadgeHealth;
 			try {
 				health = await checkNow();
 			} catch {
@@ -456,7 +481,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 		// Child sessions get no command, like no badge (the user drives the GPU from the lead).
 		if (!isChild(env)) {
 			pi.registerCommand(COLAB_GPU_COMMAND, {
-				description: "Colab L4 GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
+				description: "Colab GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
 				getArgumentCompletions: (prefix: string) => ("status".startsWith(prefix.trim().toLowerCase()) ? [{ value: "status", label: "status" }] : null),
 				handler: async (args, ctx) => {
 					try {

@@ -13,6 +13,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 export const COLAB_SESSION_FILE = "colab_session.json";
+/** Other csearch sessions (`<name>.json`, same keys as the default file) live here, next to the default file. */
+export const COLAB_SESSIONS_DIR = "sessions";
+export const COLAB_MAX_OTHER_SESSIONS = 3;
+/** Bound discovery separately: malformed files and copies of the main session do not count towards the three probes. */
+const COLAB_MAX_SESSION_ENTRIES = 128;
+/** What may reach the status line from a session file: an allow-list, never the raw value (`gpu`, `session_name`). */
+const COLAB_GPU_RE = /^[A-Za-z0-9-]{1,16}$/;
+const COLAB_SESSION_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const COLAB_DEFAULT_PORT = 8091;
 export const COLAB_DEFAULT_IDLE_STOP_MIN = 45;
 export const COLAB_MAX_SESSION_BYTES = 64 * 1024;
@@ -41,8 +49,33 @@ function colabCuSuffix(cu: ColabCuInfo | undefined, nowMs: number): string {
 	return ` · CU 약 ${est} (${cuRatePerHour}/h)`;
 }
 
-export const COLAB_ONLINE_TEXT = (remainingMin: number, cu?: ColabCuInfo, nowMs: number = Date.now()): string =>
-	`GPU: L4 켜짐 · 유휴 반납까지 ${remainingMin}분${colabCuSuffix(cu, nowMs)}`;
+/** A live session other than the default one, as the line names it: `A100(evalgpu)`, or `evalgpu` without a gpu. */
+export interface ColabOtherSession {
+	name: string;
+	gpu?: string;
+}
+
+/** `GPU: A100 켜짐 + L4(evalgpu)`: gpu and session names come only through their allow-list regexes, so a broken value is left out. */
+function colabOnPrefix(extra?: { gpu?: unknown; others?: unknown }): string {
+	const gpu = typeof extra?.gpu === "string" && COLAB_GPU_RE.test(extra.gpu) ? extra.gpu : undefined;
+	const others: string[] = [];
+	if (Array.isArray(extra?.others)) {
+		for (const o of extra.others as Partial<Record<string, unknown>>[]) {
+			if (others.length >= COLAB_MAX_OTHER_SESSIONS) break;
+			if (!o || typeof o.name !== "string" || !COLAB_SESSION_NAME_RE.test(o.name)) continue;
+			const otherGpu = typeof o.gpu === "string" && COLAB_GPU_RE.test(o.gpu) ? o.gpu : undefined;
+			others.push(otherGpu ? `${otherGpu}(${o.name})` : o.name);
+		}
+	}
+	return `${gpu ? `GPU: ${gpu}` : "GPU"} 켜짐${others.map((o) => ` + ${o}`).join("")}`;
+}
+
+export const COLAB_ONLINE_TEXT = (
+	remainingMin: number,
+	cu?: ColabCuInfo,
+	nowMs: number = Date.now(),
+	extra?: { gpu?: string; others?: ColabOtherSession[] },
+): string => `${colabOnPrefix(extra)} · 유휴 반납까지 ${remainingMin}분${colabCuSuffix(cu, nowMs)}`;
 // The status line only sees whether the loopback tunnel answers, not whether the Colab runtime
 // is running (it can be on and billing behind a dead tunnel), so the failure text says "연결 안 됨".
 export const COLAB_OFFLINE_TEXT = "GPU 연결 안 됨 · 판정 Jev, 검색 로컬";
@@ -61,6 +94,10 @@ export interface ColabSession extends ColabCuInfo {
 	baseUrl: string;
 	apiKey: string;
 	idleStopMin: number;
+	/** csearch's `gpu` (`^[A-Za-z0-9-]{1,16}$`), absent when missing or malformed. */
+	gpu?: string;
+	/** csearch's `session_name` (`^[A-Za-z0-9_-]{1,32}$`), absent when missing or malformed. */
+	sessionName?: string;
 	updatedAt?: string;
 	/** csearch's last tunnel failure code (`^[a-z0-9-]{1,64}$`), absent once a tunnel succeeded. */
 	tunnelError?: string;
@@ -83,6 +120,9 @@ export type ColabLoadResult = { ok: true; session: ColabSession } | { ok: false;
 
 export interface ColabHealthOk extends ColabCuInfo {
 	ok: true;
+	gpu?: string;
+	/** Live non-default sessions; the caller adds them (`checkOtherColabSessions`), `checkHealth` never sets it. */
+	others?: ColabOtherSession[];
 	idleSeconds: number;
 	idleStopMin: number;
 	remainingMin: number;
@@ -175,7 +215,11 @@ export function scrubColabText(text: string, apiKey?: string, maxChars = 200): s
  * non-loopback session is `{ ok: false, reason }` and the caller treats Colab as off.
  */
 export function loadColabSession(opts: { csearchHome?: string } = {}): ColabLoadResult {
-	const file = colabSessionPath(opts.csearchHome);
+	return loadColabSessionFile(colabSessionPath(opts.csearchHome));
+}
+
+/** The validation of `loadColabSession` for any session file (the default one or one in `sessions/`). */
+function loadColabSessionFile(file: string): ColabLoadResult {
 	let size: number;
 	try {
 		const st = fs.statSync(file, { throwIfNoEntry: false });
@@ -187,7 +231,15 @@ export function loadColabSession(opts: { csearchHome?: string } = {}): ColabLoad
 	if (size > COLAB_MAX_SESSION_BYTES) return { ok: false, reason: "too-large" };
 	let raw: unknown;
 	try {
-		raw = JSON.parse(fs.readFileSync(file, "utf8"));
+		// Bound the read itself too: a session can be replaced between stat and open.
+		const fd = fs.openSync(file, "r");
+		try {
+			const bytes = Buffer.allocUnsafe(size);
+			if (fs.fstatSync(fd).size !== size || fs.readSync(fd, bytes, 0, size, 0) !== size) return { ok: false, reason: "unreadable" };
+			raw = JSON.parse(bytes.toString("utf8"));
+		} finally {
+			fs.closeSync(fd);
+		}
 	} catch {
 		return { ok: false, reason: "bad-json" };
 	}
@@ -200,6 +252,9 @@ export function loadColabSession(opts: { csearchHome?: string } = {}): ColabLoad
 	const idleRaw = rec.idle_stop_min;
 	const idleStopMin = typeof idleRaw === "number" && Number.isFinite(idleRaw) && idleRaw > 0 ? idleRaw : COLAB_DEFAULT_IDLE_STOP_MIN;
 	const updatedAt = typeof rec.updated_at === "string" ? rec.updated_at : undefined;
+	// A misplaced credential can itself match the label regexes.
+	const gpu = typeof rec.gpu === "string" && COLAB_GPU_RE.test(rec.gpu) && !rec.gpu.includes(rec.api_key) ? rec.gpu : undefined;
+	const sessionName = typeof rec.session_name === "string" && COLAB_SESSION_NAME_RE.test(rec.session_name) && !rec.session_name.includes(rec.api_key) ? rec.session_name : undefined;
 	const tunnelError = typeof rec.tunnel_error === "string" && /^[a-z0-9-]{1,64}$/.test(rec.tunnel_error) ? rec.tunnel_error : undefined;
 	const cuNumber = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
 	const cuBalance = cuNumber(rec.cu_balance);
@@ -212,6 +267,8 @@ export function loadColabSession(opts: { csearchHome?: string } = {}): ColabLoad
 			baseUrl: String(rec.base_url).replace(/\/+$/, ""),
 			apiKey: rec.api_key,
 			idleStopMin,
+			...(gpu ? { gpu } : {}),
+			...(sessionName ? { sessionName } : {}),
 			...(updatedAt ? { updatedAt } : {}),
 			...(tunnelError ? { tunnelError } : {}),
 			...(cuBalance !== undefined ? { cuBalance } : {}),
@@ -233,7 +290,7 @@ export type ColabStatusPlatform = "pi" | "agy";
  * here and a new branch in `colabStatusLine`; until a caller's copy has it, it reads as `off`.
  */
 export type ColabLineStatus =
-	| ({ state: "on"; remainingMin: number; nowMs?: number } & ColabCuInfo)
+	| ({ state: "on"; remainingMin: number; nowMs?: number; gpu?: string; others?: ColabOtherSession[] } & ColabCuInfo)
 	| { state: "off" }
 	| { state: "blocked" }
 	| { state: "released"; idleStopMin: number }
@@ -278,13 +335,14 @@ export function colabStatusLine(status: ColabLineStatus, opts: { platform: Colab
 	const s: Partial<Record<string, unknown>> = status && typeof status === "object" ? { ...status } : {};
 	if (s.state === "on") {
 		const min = s.remainingMin;
-		if (typeof min !== "number" || !Number.isFinite(min)) return "GPU: L4 켜짐";
+		const extra = { gpu: s.gpu as string | undefined, others: s.others as ColabOtherSession[] | undefined };
+		if (typeof min !== "number" || !Number.isFinite(min)) return colabOnPrefix(extra);
 		const cu: ColabCuInfo = {
 			...(typeof s.cuBalance === "number" ? { cuBalance: s.cuBalance } : {}),
 			...(typeof s.cuRatePerHour === "number" ? { cuRatePerHour: s.cuRatePerHour } : {}),
 			...(typeof s.cuCheckedAt === "string" ? { cuCheckedAt: s.cuCheckedAt } : {}),
 		};
-		return COLAB_ONLINE_TEXT(Math.max(0, Math.floor(min)), cu, typeof s.nowMs === "number" ? s.nowMs : Date.now());
+		return COLAB_ONLINE_TEXT(Math.max(0, Math.floor(min)), cu, typeof s.nowMs === "number" ? s.nowMs : Date.now(), extra);
 	}
 	if (s.state === "blocked") return COLAB_BLOCKED_TEXT;
 	if (s.state === "starting" || s.state === "stopping") {
@@ -345,6 +403,8 @@ async function requestJson(
 	try {
 		res = await fetchImpl(url, {
 			method: init.method,
+			// A loopback /health endpoint must not turn into a request to an external Location.
+			redirect: init.method === "GET" ? "error" : undefined,
 			headers,
 			...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
 			signal: AbortSignal.timeout(timeoutMs),
@@ -414,10 +474,60 @@ export async function checkHealth(opts: ColabClientOptions = {}): Promise<ColabH
 		idleStopMin: session.idleStopMin,
 		remainingMin: remainingIdleMin(session.idleStopMin, idleSeconds),
 		atMs: (opts.now ?? Date.now)(),
+		...(session.gpu ? { gpu: session.gpu } : {}),
 		...(session.cuBalance !== undefined ? { cuBalance: session.cuBalance } : {}),
 		...(session.cuRatePerHour !== undefined ? { cuRatePerHour: session.cuRatePerHour } : {}),
 		...(session.cuCheckedAt ? { cuCheckedAt: session.cuCheckedAt } : {}),
 	};
+}
+
+/**
+ * The other live csearch sessions: sort a bounded directory sample by name and probe up to `COLAB_MAX_OTHER_SESSIONS`
+ * whose `session_name` is valid and differs from the default session's, each given the same validation (loopback only,
+ * size limit) and the same `/health` check. Never throws and never returns a key: a missing folder, a broken file, a
+ * dead or slow session just leaves that session out, and without a loadable default session nothing is requested.
+ */
+export async function checkOtherColabSessions(opts: ColabClientOptions = {}): Promise<ColabOtherSession[]> {
+	try {
+		const main = loadColabSession({ csearchHome: opts.csearchHome });
+		if (!main.ok) return [];
+		const dir = path.join(resolveCsearchHome(opts.csearchHome), COLAB_SESSIONS_DIR);
+		const files: string[] = [];
+		const entries = fs.opendirSync(dir);
+		try {
+			for (let i = 0; i < COLAB_MAX_SESSION_ENTRIES; i++) {
+				const entry = entries.readSync();
+				if (!entry) break;
+				if (entry.isFile() && entry.name.endsWith(".json")) files.push(entry.name);
+			}
+		} finally {
+			entries.closeSync();
+		}
+		files.sort();
+		const seen = new Set<string | undefined>([main.session.sessionName]);
+		const candidates: ColabSession[] = [];
+		for (const [index, f] of files.entries()) {
+			if (candidates.length >= COLAB_MAX_OTHER_SESSIONS) break;
+			// Yield between batches even if every file is broken.
+			if (index > 0 && index % 8 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+			const loaded = loadColabSessionFile(path.join(dir, f));
+			if (!loaded.ok || seen.has(loaded.session.sessionName) || !loaded.session.sessionName) continue;
+			seen.add(loaded.session.sessionName);
+			candidates.push(loaded.session);
+		}
+		const results = await Promise.all(
+			candidates.map((session) => checkHealth({ session, fetch: opts.fetch, now: opts.now, timeoutMs: opts.timeoutMs })),
+		);
+		const keys = [main.session.apiKey, ...candidates.map((s) => s.apiKey)];
+		return candidates.flatMap((s, i) => {
+			const name = s.sessionName;
+			if (!results[i].ok || !name || keys.some((key) => name.includes(key))) return [];
+			const gpu = s.gpu;
+			return [{ name, ...(gpu && !keys.some((key) => gpu.includes(key)) ? { gpu } : {}) }];
+		});
+	} catch {
+		return [];
+	}
 }
 
 /** `POST /v1/judge` (design §4.3): 3000ms by default, no retry, body passed through as given. */

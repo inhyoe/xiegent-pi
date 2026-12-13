@@ -185,8 +185,8 @@ test("on: the badge and the report show the remaining minutes; nothing asks or s
 	const { command, sp, bus } = load({ fetch: healthy(780) });
 	const u = fakeUiCtx();
 	await command.handler("", u.ctx);
-	assert.deepEqual(u.statuses, [["colab-gpu", "GPU: L4 켜짐 · 유휴 반납까지 32분"]]);
-	assert.deepEqual(u.notes, [["GPU: L4 켜짐 · 유휴 반납까지 32분", "info"]]);
+	assert.deepEqual(u.statuses, [["colab-gpu", "GPU 켜짐 · 유휴 반납까지 32분"]]);
+	assert.deepEqual(u.notes, [["GPU 켜짐 · 유휴 반납까지 32분", "info"]]);
 	assert.equal(u.confirms.length, 0);
 	assert.equal(sp.calls.length, 0);
 	assert.equal(bus.isOnline, true);
@@ -202,7 +202,7 @@ test("off + yes: the button's confirm dialog, one `uv run --script csearch.py up
 	const starting = colabStatusLine({ state: "starting", pid: 4321 }, { platform: "pi" });
 	assert.equal(starting, "GPU 켜는 중… (PID 4321)");
 	assert.deepEqual(u.statuses, [["colab-gpu", OFF_LINE], ["colab-gpu", starting]]);
-	assert.deepEqual(u.confirms, [["GPU 켜기", "GPU L4를 켤까요? (Colab CU 사용)"]]);
+	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 	assert.equal(sp.calls.length, 1);
 	assert.equal(sp.calls[0][0], "uv");
 	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
@@ -314,7 +314,7 @@ test("blocked (csearch recorded the 429): the same dialog as off, since `csearch
 		const u = fakeUiCtx({ confirm: async () => true });
 		await command.handler("", u.ctx);
 		assert.deepEqual(u.statuses[0], ["colab-gpu", BLOCKED_LINE]);
-		assert.deepEqual(u.confirms, [["GPU 켜기", "GPU L4를 켤까요? (Colab CU 사용)"]]);
+		assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 		assert.equal(sp.calls.length, 1);
 		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
 	}

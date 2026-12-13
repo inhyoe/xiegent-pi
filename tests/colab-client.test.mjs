@@ -13,6 +13,7 @@ import {
 	COLAB_ONLINE_TEXT,
 	COLAB_RELEASED_TEXT,
 	checkHealth,
+	checkOtherColabSessions,
 	colabFailureStatus,
 	colabFailureText,
 	colabStatusLine,
@@ -72,7 +73,7 @@ test("1-1 valid session file loads and /health carries the Bearer token to the l
 	assert.equal(health.idleStopMin, 45);
 	assert.equal(health.remainingMin, 32); // 45 - floor(780/60) = 45 - 13
 	assert.equal(health.atMs, 1763500000000);
-	assert.equal(COLAB_ONLINE_TEXT(health.remainingMin), "GPU: L4 켜짐 · 유휴 반납까지 32분");
+	assert.equal(COLAB_ONLINE_TEXT(health.remainingMin), "GPU 켜짐 · 유휴 반납까지 32분");
 
 	assert.equal(fetch.calls.length, 1);
 	assert.equal(fetch.calls[0].url, "http://127.0.0.1:8091/health");
@@ -333,14 +334,14 @@ test("8-1 valid CU keys load, ride the health result, and append the estimate; 8
 	assert.equal(health.ok, true);
 	assert.equal(health.remainingMin, 43);
 	// 912.32 - 1.94*2 = 908.44 -> 908
-	assert.equal(COLAB_ONLINE_TEXT(health.remainingMin, health, health.atMs), "GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 908 (1.94/h)");
-	assert.equal(COLAB_ONLINE_TEXT(43), "GPU: L4 켜짐 · 유휴 반납까지 43분", "8-2: no CU keys, plain line");
+	assert.equal(COLAB_ONLINE_TEXT(health.remainingMin, health, health.atMs), "GPU 켜짐 · 유휴 반납까지 43분 · CU 약 908 (1.94/h)");
+	assert.equal(COLAB_ONLINE_TEXT(43), "GPU 켜짐 · 유휴 반납까지 43분", "8-2: no CU keys, plain line");
 });
 
 test("8-1 invalid CU values drop only the CU part; a future checked_at counts as 0 elapsed", () => {
 	const checkedAt = "2026-11-23T00:31:05Z";
 	const nowMs = Date.parse(checkedAt) + 3600_000;
-	const plain = "GPU: L4 켜짐 · 유휴 반납까지 43분";
+	const plain = "GPU 켜짐 · 유휴 반납까지 43분";
 	const bad = [
 		{ cuBalance: "912.32", cuRatePerHour: 1.94, cuCheckedAt: checkedAt },
 		{ cuBalance: Number.NaN, cuRatePerHour: 1.94, cuCheckedAt: checkedAt },
@@ -352,7 +353,7 @@ test("8-1 invalid CU values drop only the CU part; a future checked_at counts as
 	// Clock skew: checked 1h in the future -> elapsed 0 -> balance as-is.
 	assert.equal(
 		COLAB_ONLINE_TEXT(43, { cuBalance: 100, cuRatePerHour: 5, cuCheckedAt: new Date(nowMs + 3600_000).toISOString() }, nowMs),
-		"GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 100 (5/h)",
+		"GPU 켜짐 · 유휴 반납까지 43분 · CU 약 100 (5/h)",
 	);
 	// Bad file values never reach the loaded session either.
 	const dir = home(validSession({ cu_balance: "912", cu_rate_per_hour: -1, cu_checked_at: "junk" }));
@@ -394,7 +395,7 @@ const LINE_STATES = {
 	stopping: { state: "stopping", pid: 4243 },
 };
 const LINE_WANT = {
-	on: { pi: "GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 98 (2/h)", agy: "GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 98 (2/h)" },
+	on: { pi: "GPU 켜짐 · 유휴 반납까지 43분 · CU 약 98 (2/h)", agy: "GPU 켜짐 · 유휴 반납까지 43분 · CU 약 98 (2/h)" },
 	off: { pi: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬", agy: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬 — 켜려면 /colab-gpu" },
 	blocked: { pi: "GPU 연결 막힘 · colab down 후 up 필요", agy: "GPU 연결 막힘 · colab down 후 up 필요" },
 	released: { pi: "GPU 반납됨(45분 유휴) · csearch up으로 켜기", agy: "GPU 반납됨(45분 유휴) — 켜려면 /colab-gpu" },
@@ -446,15 +447,15 @@ test("U1 colabStatusLine boundaries: broken status input never throws; unknown s
 			assert.equal(line({ state: "released", idleStopMin }), off, `${platform} released ${String(idleStopMin)}`);
 		}
 		for (const remainingMin of [undefined, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "43", null]) {
-			assert.equal(line({ state: "on", remainingMin, nowMs: LINE_NOW }), "GPU: L4 켜짐", `${platform} on ${String(remainingMin)}`);
+			assert.equal(line({ state: "on", remainingMin, nowMs: LINE_NOW }), "GPU 켜짐", `${platform} on ${String(remainingMin)}`);
 		}
-		assert.equal(line({ state: "on", remainingMin: -3, nowMs: LINE_NOW }), "GPU: L4 켜짐 · 유휴 반납까지 0분");
-		assert.equal(line({ state: "on", remainingMin: 2.9, nowMs: LINE_NOW }), "GPU: L4 켜짐 · 유휴 반납까지 2분");
+		assert.equal(line({ state: "on", remainingMin: -3, nowMs: LINE_NOW }), "GPU 켜짐 · 유휴 반납까지 0분");
+		assert.equal(line({ state: "on", remainingMin: 2.9, nowMs: LINE_NOW }), "GPU 켜짐 · 유휴 반납까지 2분");
 		// CU values of the wrong type, or a broken clock, drop the CU suffix only.
-		assert.equal(line({ state: "on", remainingMin: 43, nowMs: LINE_NOW, cuBalance: "100", cuRatePerHour: 2, cuCheckedAt: LINE_CU.cuCheckedAt }), "GPU: L4 켜짐 · 유휴 반납까지 43분");
-		assert.equal(line({ state: "on", remainingMin: 43, nowMs: Number.NaN, ...LINE_CU }), "GPU: L4 켜짐 · 유휴 반납까지 43분");
+		assert.equal(line({ state: "on", remainingMin: 43, nowMs: LINE_NOW, cuBalance: "100", cuRatePerHour: 2, cuCheckedAt: LINE_CU.cuCheckedAt }), "GPU 켜짐 · 유휴 반납까지 43분");
+		assert.equal(line({ state: "on", remainingMin: 43, nowMs: Number.NaN, ...LINE_CU }), "GPU 켜짐 · 유휴 반납까지 43분");
 		// Without nowMs the CU estimate uses the clock: still a CU suffix, still the same line on both platforms.
-		assert.match(line({ state: "on", remainingMin: 43, ...LINE_CU }), /^GPU: L4 켜짐 · 유휴 반납까지 43분 · CU 약 \d+ \(2\/h\)$/);
+		assert.match(line({ state: "on", remainingMin: 43, ...LINE_CU }), /^GPU 켜짐 · 유휴 반납까지 43분 · CU 약 \d+ \(2\/h\)$/);
 		// Fields the line does not use (a key, a URL) never reach it.
 		const leaky = line({ state: "on", remainingMin: 43, nowMs: LINE_NOW, apiKey: KEY, baseUrl: "http://127.0.0.1:8091", text: KEY });
 		assert.equal(leaky.includes(KEY), false);
@@ -504,4 +505,224 @@ test("U1 colabFailureStatus: blocked > released > off from the session file and 
 		assert.equal(colabFailureText(dir, lastOk, nowMs), colabStatusLine(got, { platform: "pi" }));
 	}
 	assert.equal(colabStatusLine(colabFailureStatus(plain, releasedOk, atMs), { platform: "agy" }), "GPU 반납됨(45분 유휴) — 켜려면 /colab-gpu");
+});
+
+// ---- R1: the GPU kind comes from the session file's `gpu`, never from a guess ----
+
+test("R1 gpu: a valid kind rides session, health and line; a missing one reads `GPU 켜짐` (no guessed L4)", async () => {
+	for (const gpu of ["H100", "A100", "G4", "L4", "T4"]) {
+		const dir = home(validSession({ gpu }));
+		assert.equal(loadColabSession({ csearchHome: dir }).session.gpu, gpu);
+		const health = await checkHealth({ csearchHome: dir, fetch: fakeFetch(), now: () => 1 });
+		assert.equal(health.gpu, gpu);
+		assert.equal(COLAB_ONLINE_TEXT(32, undefined, 1, { gpu: health.gpu }), `GPU: ${gpu} 켜짐 · 유휴 반납까지 32분`);
+		for (const platform of ["pi", "agy"]) {
+			assert.equal(colabStatusLine({ state: "on", remainingMin: 32, gpu }, { platform }), `GPU: ${gpu} 켜짐 · 유휴 반납까지 32분`);
+			assert.equal(colabStatusLine({ state: "on", remainingMin: Number.NaN, gpu }, { platform }), `GPU: ${gpu} 켜짐`);
+		}
+	}
+	const noGpu = home(validSession());
+	assert.equal("gpu" in loadColabSession({ csearchHome: noGpu }).session, false);
+	const health = await checkHealth({ csearchHome: noGpu, fetch: fakeFetch(), now: () => 1 });
+	assert.equal("gpu" in health, false);
+	assert.equal(colabStatusLine({ state: "on", remainingMin: 32 }, { platform: "pi" }), "GPU 켜짐 · 유휴 반납까지 32분");
+	assert.equal(colabStatusLine({ state: "on", remainingMin: Number.NaN }, { platform: "pi" }), "GPU 켜짐");
+});
+
+test("R1 gpu: a number, array, empty, markup, newline or 200-char value is dropped everywhere (file, status line, text)", async () => {
+	const bad = [123, ["A100"], "", "<b>A100</b>", "A100\n", "A100\nL4", "A".repeat(17), "A".repeat(200), "A100 ", null, { k: "A100" }, true];
+	for (const gpu of bad) {
+		const label = JSON.stringify(gpu).slice(0, 30);
+		const dir = home(validSession({ gpu }));
+		assert.equal("gpu" in loadColabSession({ csearchHome: dir }).session, false, label);
+		assert.equal("gpu" in (await checkHealth({ csearchHome: dir, fetch: fakeFetch() })), false, label);
+		// Hook code passes plain objects, so the line validates `gpu` itself.
+		assert.equal(colabStatusLine({ state: "on", remainingMin: 32, gpu }, { platform: "pi" }), "GPU 켜짐 · 유휴 반납까지 32분", label);
+		assert.equal(COLAB_ONLINE_TEXT(32, undefined, 1, { gpu }), "GPU 켜짐 · 유휴 반납까지 32분", label);
+	}
+	// Positive control: the longest allowed value (16 chars, with a dash) is shown.
+	assert.equal(colabStatusLine({ state: "on", remainingMin: 32, gpu: "A100-80GB-xxxxxx" }, { platform: "pi" }), "GPU: A100-80GB-xxxxxx 켜짐 · 유휴 반납까지 32분");
+});
+
+// ---- R2: other live sessions in $CSEARCH_HOME/sessions/*.json ----
+
+const OTHER_KEY = ["other", "tok", "456"].join("-");
+const otherSession = (over = {}) => ({ session_name: "evalgpu", base_url: "http://127.0.0.1:8092", api_key: OTHER_KEY, idle_stop_min: 45, gpu: "A100", ...over });
+
+/** A temp csearch home with the default session and `sessions/<file>` entries (a string body is written as is). */
+function homeWithSessions(main, others = {}) {
+	const dir = home(main);
+	if (Object.keys(others).length > 0) fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+	for (const [file, body] of Object.entries(others)) {
+		fs.writeFileSync(path.join(dir, "sessions", file), typeof body === "string" ? body : JSON.stringify(body));
+	}
+	return dir;
+}
+
+/** Requests to the other sessions' tunnels (port 8092 and up), apart from the default tunnel on 8091. */
+const otherCalls = (fetch) => fetch.calls.filter((c) => !c.url.startsWith("http://127.0.0.1:8091"));
+
+test("R2 other sessions: a live one is named with its gpu, without a gpu by name only; the answer never holds a key", async () => {
+	const dir = homeWithSessions(validSession({ session_name: "search", gpu: "L4" }), {
+		"evalgpu.json": otherSession(),
+		"plain.json": otherSession({ session_name: "plain", base_url: "http://127.0.0.1:8093", gpu: undefined }),
+	});
+	const fetch = fakeFetch();
+	const others = await checkOtherColabSessions({ csearchHome: dir, fetch });
+	assert.deepEqual(others, [{ name: "evalgpu", gpu: "A100" }, { name: "plain" }]);
+	assert.deepEqual(fetch.calls.map((c) => c.url).sort(), ["http://127.0.0.1:8092/health", "http://127.0.0.1:8093/health"]);
+	assert.equal(fetch.calls[0].init.headers.Authorization, `Bearer ${OTHER_KEY}`, "each session is asked with its own key");
+	assert.equal(JSON.stringify(others).includes(OTHER_KEY), false);
+	// The example line of the requirement, exactly.
+	const cu = { cuBalance: 598.2, cuRatePerHour: 12.32, cuCheckedAt: "2026-12-01T00:00:00.000Z" };
+	assert.equal(
+		colabStatusLine({ state: "on", remainingMin: 44, nowMs: Date.parse(cu.cuCheckedAt), gpu: "L4", others: [others[0]], ...cu }, { platform: "pi" }),
+		"GPU: L4 켜짐 + A100(evalgpu) · 유휴 반납까지 44분 · CU 약 598 (12.32/h)",
+	);
+	assert.equal(colabStatusLine({ state: "on", remainingMin: 44, others }, { platform: "agy" }), "GPU 켜짐 + A100(evalgpu) + plain · 유휴 반납까지 44분");
+	assert.equal(colabStatusLine({ state: "on", remainingMin: Number.NaN, gpu: "A100", others: [{ name: "evalgpu" }] }, { platform: "pi" }), "GPU: A100 켜짐 + evalgpu");
+});
+
+test("R2 other sessions: a dead, refusing, timing-out or erroring session is left out and the default is unaffected", async () => {
+	const dir = homeWithSessions(validSession({ session_name: "search" }), { "evalgpu.json": otherSession() });
+	const hang = (_url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+	// Positive control first: the same home with a live answer does list the session.
+	assert.equal((await checkOtherColabSessions({ csearchHome: dir, fetch: fakeFetch() })).length, 1);
+	const cases = {
+		refused: () => Promise.reject(new TypeError(`fetch failed ${OTHER_KEY}`)),
+		http503: () => jsonResponse({ error: "down" }, 503),
+		notOk: () => jsonResponse({ status: "loading", idle_seconds: 1 }),
+		badIdle: () => jsonResponse({ status: "ok", idle_seconds: -5 }),
+		notJson: () => new Response("<html>", { status: 200 }),
+		hang,
+	};
+	for (const [name, respond] of Object.entries(cases)) {
+		const fetch = fakeFetch(respond);
+		const started = Date.now();
+		assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch, timeoutMs: 40 }), [], name);
+		assert.equal(otherCalls(fetch).length, 1, `${name}: the session was asked`);
+		assert.ok(Date.now() - started < 2000, `${name}: a slow session answers within the timeout`);
+	}
+	// The default session's health does not depend on the others.
+	const fetch = fakeFetch((url) => (url.startsWith("http://127.0.0.1:8091") ? jsonResponse({ status: "ok", idle_seconds: 780 }) : Promise.reject(new Error("down"))));
+	assert.equal((await checkHealth({ csearchHome: dir, fetch })).ok, true);
+});
+
+test("R2 other sessions: the default's own name, a missing/broken folder, broken or oversized files and a missing default ask nobody", async () => {
+	const ask = async (dir) => {
+		const fetch = fakeFetch();
+		const got = await checkOtherColabSessions({ csearchHome: dir, fetch });
+		return { got, calls: fetch.calls.length };
+	};
+	// The default session's own copy in sessions/ is not "another" session.
+	assert.deepEqual(await ask(homeWithSessions(validSession({ session_name: "search" }), { "search.json": otherSession({ session_name: "search" }) })), { got: [], calls: 0 });
+	assert.deepEqual(await ask(home(validSession())), { got: [], calls: 0 }, "no sessions folder");
+	assert.deepEqual(await ask(homeWithSessions(validSession(), { "a.json": "{ broken", "b.json": "[]", "c.json": "null" })), { got: [], calls: 0 }, "broken JSON");
+	assert.deepEqual(await ask(homeWithSessions(validSession(), { "big.json": otherSession({ pad: "x".repeat(COLAB_MAX_SESSION_BYTES) }) })), { got: [], calls: 0 }, "oversized");
+	assert.deepEqual(await ask(homeWithSessions(validSession(), { "readme.txt": otherSession() })), { got: [], calls: 0 }, "not a .json file");
+	assert.deepEqual(await ask(homeWithSessions("{ broken", { "evalgpu.json": otherSession() })), { got: [], calls: 0 }, "broken default");
+	const noDefault = homeWithSessions(undefined, { "evalgpu.json": otherSession() });
+	assert.deepEqual(await ask(noDefault), { got: [], calls: 0 }, "missing default");
+	// Positive control: the same shapes with a valid other session do ask and list it.
+	const ok = await ask(homeWithSessions(validSession(), { "a.json": "{ broken", "evalgpu.json": otherSession() }));
+	assert.deepEqual(ok, { got: [{ name: "evalgpu", gpu: "A100" }], calls: 1 });
+});
+
+test("R2 other sessions: health rejects redirects even from a loopback target", async () => {
+	const dir = homeWithSessions(validSession(), { "evalgpu.json": otherSession() });
+	const fetch = fakeFetch(() => new Response(null, { status: 302, headers: { location: "https://example.invalid/" } }));
+	assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch }), []);
+	assert.equal(fetch.calls.length, 1);
+	assert.equal(fetch.calls[0].init.redirect, "error");
+});
+
+test("R1/R2 a credential copied into a syntactically valid GPU or session name is not a display label", async () => {
+	const dir = homeWithSessions(validSession({ gpu: KEY }), {
+		"a.json": otherSession({ gpu: OTHER_KEY }),
+		"b.json": otherSession({ session_name: KEY }),
+		"c.json": otherSession({ session_name: OTHER_KEY }),
+	});
+	const fetch = fakeFetch();
+	const health = await checkHealth({ csearchHome: dir, fetch });
+	assert.equal(health.ok, true);
+	assert.equal(health.gpu, undefined);
+	assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch }), [{ name: "evalgpu" }]);
+});
+
+test("R2 other sessions: a non-loopback base_url or a bad api_key is never requested", async () => {
+	for (const over of [
+		{ base_url: "http://192.168.1.50:8092" },
+		{ base_url: "https://evil.example/api" },
+		{ base_url: "http://127.0.0.1.evil.com:8092" },
+		{ base_url: "http://user@evil.com@127.0.0.1:8092" },
+		{ base_url: undefined },
+		{ api_key: ["bad", "key"].join("\n") },
+		{ api_key: "" },
+	]) {
+		const fetch = fakeFetch();
+		const dir = homeWithSessions(validSession(), { "evalgpu.json": otherSession(over) });
+		assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch }), [], JSON.stringify(over));
+		assert.equal(fetch.calls.length, 0, JSON.stringify(over));
+	}
+});
+
+test("R2 other sessions: a session_name that fails ^[A-Za-z0-9_-]{1,32}$ is not shown, not even asked", async () => {
+	const badNames = ["eval\ngpu", "eval\u0000", "\u001b[31mred", "a".repeat(33), "", "ev al", "<b>x</b>", 42, ["evalgpu"], undefined];
+	for (const name of badNames) {
+		const fetch = fakeFetch();
+		const dir = homeWithSessions(validSession(), { "evalgpu.json": otherSession({ session_name: name }) });
+		assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch }), [], JSON.stringify(name));
+		assert.equal(fetch.calls.length, 0, JSON.stringify(name));
+		// Hook code passes plain objects to the line, which validates the names again.
+		assert.equal(colabStatusLine({ state: "on", remainingMin: 5, others: [{ name, gpu: "A100" }] }, { platform: "pi" }), "GPU 켜짐 · 유휴 반납까지 5분", JSON.stringify(name));
+	}
+	// Positive controls: the longest and a dash/underscore name pass.
+	for (const name of ["a".repeat(32), "eval_gpu-2"]) {
+		const dir = homeWithSessions(validSession(), { "evalgpu.json": otherSession({ session_name: name }) });
+		assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch: fakeFetch() }), [{ name, gpu: "A100" }]);
+	}
+	// A bad gpu on an other session only drops the kind: `evalgpu`, not `<b>(evalgpu)`.
+	const dir = homeWithSessions(validSession(), { "evalgpu.json": otherSession({ gpu: "<b>A100</b>" }) });
+	assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch: fakeFetch() }), [{ name: "evalgpu" }]);
+});
+
+test("R2 discovery stops after 128 entries even if no file yet supplied a candidate", async () => {
+	const broken = Object.fromEntries(Array.from({ length: 129 }, (_, i) => [`s${i}.json`, "{ broken"]));
+	const dir = homeWithSessions(validSession(), broken);
+	const folder = path.join(dir, "sessions");
+	// Directory iteration need not be alphabetical. Change just the contents of the last entry.
+	const entries = fs.opendirSync(folder);
+	let last;
+	try {
+		for (let entry = entries.readSync(); entry; entry = entries.readSync()) last = entry.name;
+	} finally {
+		entries.closeSync();
+	}
+	fs.writeFileSync(path.join(folder, last), JSON.stringify(otherSession()));
+	const fetch = fakeFetch();
+	assert.deepEqual(await checkOtherColabSessions({ csearchHome: dir, fetch }), []);
+	assert.equal(fetch.calls.length, 0);
+});
+
+test("R2 other sessions: at most 3 are asked and shown out of 100 files; broken files do not use up the 3", async () => {
+	const many = {};
+	for (let i = 0; i < 100; i++) {
+		const n = String(i).padStart(3, "0");
+		many[`s${n}.json`] = otherSession({ session_name: `s${n}`, base_url: `http://127.0.0.1:${9000 + i}` });
+	}
+	const fetch = fakeFetch();
+	const got = await checkOtherColabSessions({ csearchHome: homeWithSessions(validSession(), many), fetch });
+	assert.deepEqual(got.map((o) => o.name), ["s000", "s001", "s002"]);
+	assert.equal(fetch.calls.length, 3);
+	// The line shows the same three at most even when handed more.
+	const four = ["a", "b", "c", "d"].map((name) => ({ name }));
+	assert.equal(colabStatusLine({ state: "on", remainingMin: 5, others: four }, { platform: "pi" }), "GPU 켜짐 + a + b + c · 유휴 반납까지 5분");
+	// 100 broken files, then one valid file: the valid one is still found.
+	const broken = {};
+	for (let i = 0; i < 100; i++) broken[`b${String(i).padStart(3, "0")}.json`] = "{ broken";
+	broken["z.json"] = otherSession();
+	assert.deepEqual(await checkOtherColabSessions({ csearchHome: homeWithSessions(validSession(), broken), fetch: fakeFetch() }), [{ name: "evalgpu", gpu: "A100" }]);
+	// Two files with the same session_name are one session.
+	const dup = homeWithSessions(validSession(), { "a.json": otherSession(), "b.json": otherSession({ base_url: "http://127.0.0.1:8099" }) });
+	assert.equal((await checkOtherColabSessions({ csearchHome: dup, fetch: fakeFetch() })).length, 1);
 });
