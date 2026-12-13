@@ -6,7 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { readPersonal, savePersonal, type PersonalSnapshot, type StoreError } from "./role-mapping-store.ts";
-import { mergeRoleTableOverlay, type TableLoad } from "./role-routing.ts";
+import { REVIEWER_ANY, loadMergedRoleModelTable, mergeRoleTableOverlay, rotationPairsOf, tableOf, type TableLoad } from "./role-routing.ts";
 
 type Rec = Record<string, unknown>;
 const own = (o: unknown, k: string): boolean => typeof o === "object" && o !== null && Object.prototype.hasOwnProperty.call(o, k);
@@ -29,13 +29,14 @@ const entryOf = (t: Rec, role: string): Rec | undefined => {
 	return own(roles, role) && isRecord(roles[role]) ? roles[role] : undefined;
 };
 
-/** Model ids a role may be given: table models that are not agy (its twins follow their model), on one of the role's CLIs, and able to edit unless the role is paired. */
+/** Model ids a role may be given: table models that are not agy (its twins follow their model), on one of the role's CLIs, and able to edit unless the role is paired; a reviewer takes upper models only. */
 export function allowedModels(table: Rec, role: string): string[] {
 	const e = entryOf(table, role);
 	if (!e) return [];
 	return Object.entries(modelsOf(table))
-		.filter(([, m]) => {
+		.filter(([id, m]) => {
 			if (!isRecord(m) || m.cli === "agy") return false;
+			if (role === "reviewer" && !REVIEWER_ANY.includes(id)) return false;
 			if (Array.isArray(e.cli) ? !e.cli.includes(m.cli) : e.cli !== "by-model") return false;
 			if (role === "verifier" && (typeof m.company !== "string" || !VERIFIER_COMPANIES.has(m.company))) return false;
 			return e.selection === "company-pair" || !(isRecord(m.pi) && m.pi.canEdit === false);
@@ -48,7 +49,7 @@ const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is 
 export function placementOf(table: Rec, role: string): Placement | undefined {
 	const e = entryOf(table, role);
 	if (!e) return undefined;
-	const rotation = isRecord(e.rotation) ? Object.entries(e.rotation).filter((kv): kv is [string, number] => typeof kv[1] === "number") : [];
+	const rotation = rotationPairsOf(e).filter((kv): kv is [string, number] => typeof kv[1] === "number");
 	return { hard: idList(e.hard), other: idList(e.other), rotation };
 }
 
@@ -68,11 +69,18 @@ export function checkPlacement(table: Rec, role: string, p: Placement): string |
 	if (role === "verifier" && p.rotation.length > 0) return "no-rotation";
 	if (new Set(p.rotation.map(([id]) => id)).size !== p.rotation.length) return "duplicate";
 	for (const [id, w] of p.rotation) {
+		if (role === "reviewer" && !REVIEWER_ANY.includes(id)) return "model-not-allowed";
 		if (!Number.isInteger(w) || w < 1 || w > 9) return "bad-weight";
 		if (!p.hard.includes(id) || !p.other.includes(id)) return "rotation-not-in-both";
 	}
 	return undefined;
 }
+
+/** The table the router reads from `shipped` and the personal table `personal`: undefined when the merge is no usable table (the router would keep the shipped one). */
+const routable = (shipped: Rec, personal: Rec): Rec | undefined => {
+	const t = tableOf(mergeRoleTableOverlay(shipped, personal));
+	return t.ok ? t.table : undefined;
+};
 
 const placementEntry = (p: Placement): Rec => ({ hard: [...p.hard], other: [...p.other], rotationOrder: p.rotation.map(([id, w]) => [id, w]) });
 
@@ -191,7 +199,7 @@ export function describeRoles(
 	const named = (id: string): Named => ({ id, label: plain(isRecord(models[id]) && models[id].label ? models[id].label : id) || "?" });
 	const stage = (e: Rec, key: Stage): StageView => {
 		const list = idList(e[key]);
-		const rotation = isRecord(e.rotation) ? Object.entries(e.rotation).filter(([id, w]) => list.includes(id) && typeof w === "number") : [];
+		const rotation = rotationPairsOf(e).filter(([id, w]) => list.includes(id) && typeof w === "number");
 		const regular = rotation.length > 0 ? rotation.map(([id, w]) => ({ ...named(id), weight: w as number })) : list.slice(0, 1).map((id) => ({ ...named(id), weight: 1 }));
 		return { regular, fallback: list.filter((id) => !regular.some((r) => r.id === id)).map(named) };
 	};
@@ -292,6 +300,13 @@ export function createMapping(deps: MappingDeps): Mapping {
 		if (deps.taskConfigDecides(role)) return "task-config";
 		return undefined;
 	};
+	/** Why a decision that writes nothing cannot rest on `state`: the personal file cannot be read now, or another window changed it since it was shown. */
+	const stale = (state: MappingState): SaveError | undefined => {
+		const now = read();
+		if (now === undefined) return undefined;
+		if (!now.ok) return now.error;
+		return state.snap && (now.snap.kind !== state.snap.kind || now.snap.real !== state.snap.real || now.snap.ino !== state.snap.ino || now.snap.sha !== state.snap.sha) ? "conflict" : undefined;
+	};
 	const rowsFor = (table: Rec, personal: Rec | undefined, sessionRoles: Iterable<string>): RoleView[] =>
 		describeRoles(table, { personal, sessionRoles: new Set(sessionRoles), taskConfigDecides: deps.taskConfigDecides, probe: deps.probe });
 	const changed = (): void => {
@@ -303,13 +318,14 @@ export function createMapping(deps: MappingDeps): Mapping {
 		const id = sessionId ?? deps.sessionId();
 		deps.sessions.sync(id);
 		deps.invalidate();
-		const load = deps.loadBase();
+		// One read of the personal file: the table shown and the snapshot the save checks against come from the same text.
+		const r = read();
+		const snap = r?.ok ? r.snap : undefined;
+		const sh = deps.shipped();
+		const load = snap && sh.ok ? loadMergedRoleModelTable(() => JSON.stringify(sh.table), () => JSON.stringify(snap.json)) : deps.loadBase();
 		const inactive = deps.inactive();
 		if (!load.ok) return { inactive: inactive ?? "table", table: {}, base: {}, rows: [], sessionId: id };
 		const session = deps.sessions.active(id);
-		const sh = deps.shipped();
-		const r = read();
-		const snap = r?.ok ? r.snap : undefined;
 		const state: MappingState = {
 			...(inactive ? { inactive } : {}),
 			table: applySession(load.table, session),
@@ -334,6 +350,8 @@ export function createMapping(deps: MappingDeps): Mapping {
 			const problem = checkPlacement(state.base, role, p);
 			if (problem) return { ok: false, error: "invalid", problem };
 			if (state.sessionId === undefined) return { ok: false, error: "no-session" };
+			const gone = state.snap && stale(state);
+			if (gone) return { ok: false, error: gone };
 			if (isDeepStrictEqual(placementOf(state.table, role), p)) return { ok: true, unchanged: true };
 			if (isDeepStrictEqual(placementOf(state.base, role), p)) deps.sessions.release(role);
 			else deps.sessions.set(state.sessionId, role, p);
@@ -347,6 +365,8 @@ export function createMapping(deps: MappingDeps): Mapping {
 			if (problem) return { ok: false, error: "invalid", problem };
 			if (!state.snap) return { ok: false, error: state.pcError ?? "no-path" };
 			if (isDeepStrictEqual(placementOf(state.base, role), p)) {
+				const gone = stale(state);
+				if (gone) return { ok: false, error: gone };
 				deps.sessions.release(role);
 				deps.invalidate();
 				return { ok: true, unchanged: true };
@@ -356,8 +376,10 @@ export function createMapping(deps: MappingDeps): Mapping {
 			const res = savePersonal(
 				state.snap,
 				(json) => withPlacement(json, role, p),
-				(parsed, original) =>
-					isDeepStrictEqual(placementOf(mergeRoleTableOverlay(shipped.table, parsed) as Rec, role), p) && isDeepStrictEqual(restWithout(parsed, role), restWithout(original, role)),
+				(parsed, original) => {
+					const merged = routable(shipped.table, parsed);
+					return merged !== undefined && isDeepStrictEqual(placementOf(merged, role), p) && isDeepStrictEqual(restWithout(parsed, role), restWithout(original, role));
+				},
 			);
 			if (!res.ok) return res;
 			deps.sessions.release(role);
@@ -368,6 +390,8 @@ export function createMapping(deps: MappingDeps): Mapping {
 			const bad = gate(state, role);
 			if (bad) return { ok: false, error: bad };
 			if (!deps.sessions.has(role)) return { ok: true, unchanged: true };
+			const gone = state.snap && stale(state);
+			if (gone) return { ok: false, error: gone };
 			deps.sessions.release(role);
 			deps.invalidate();
 			return { ok: true };
@@ -377,6 +401,10 @@ export function createMapping(deps: MappingDeps): Mapping {
 			if (bad) return { ok: false, error: bad };
 			if (!state.snap) return { ok: false, error: state.pcError ?? "no-path" };
 			const inFile = hasPlacement(state.snap.json, role);
+			if (!inFile) {
+				const gone = stale(state);
+				if (gone) return { ok: false, error: gone };
+			}
 			if (!inFile && !deps.sessions.has(role)) return { ok: true, unchanged: true };
 			if (inFile) {
 				const shipped = deps.shipped();
@@ -384,10 +412,15 @@ export function createMapping(deps: MappingDeps): Mapping {
 				const res = savePersonal(
 					state.snap,
 					(json) => withoutPlacement(json, role),
-					(parsed, original) =>
-						!hasPlacement(parsed, role) &&
-						isDeepStrictEqual(placementOf(mergeRoleTableOverlay(shipped.table, parsed) as Rec, role), placementOf(shipped.table, role)) &&
-						isDeepStrictEqual(restWithout(parsed, role), restWithout(original, role)),
+					(parsed, original) => {
+						const merged = routable(shipped.table, parsed);
+						return (
+							merged !== undefined &&
+							!hasPlacement(parsed, role) &&
+							isDeepStrictEqual(placementOf(merged, role), placementOf(shipped.table, role)) &&
+							isDeepStrictEqual(restWithout(parsed, role), restWithout(original, role))
+						);
+					},
 				);
 				if (!res.ok) return res;
 			}

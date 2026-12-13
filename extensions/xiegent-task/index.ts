@@ -2858,7 +2858,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			userPath ? () => fs.readFileSync(userPath, "utf8") : undefined,
 		);
 	};
-	/** What the router reads: the base table with this session's /mapping changes laid over it. */
+	/** What the router reads: the base table with this session's /mapping changes laid over it. A resume re-checks its allowed candidates against this table too (resumeTableModels), so a model /mapping took out of a role is not authorized again. */
 	const readRoleTable = (): TableLoad => {
 		const base = readRoleTableBase();
 		return base.ok ? { ok: true, table: applySession(base.table, mappingSessions.active(parentSessionId)) } : base;

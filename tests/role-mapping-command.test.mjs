@@ -164,8 +164,16 @@ test("this session only: the preview shows before and after, nothing is written,
 	s.press("⏎");
 	assert.match(s.text(), /이번 세션만 this session only/);
 	assert.match(s.text(), /다음 새 작업부터 적용/);
+	const checkTiming = () => {
+		const screen = s.lines(80).join("");
+		assert.match(screen, /다음 새 작업부터 적용 · 진행 중 작업 유지 · 이어 할 때 허용 후보 재확인/);
+		assert.match(screen, /from the next new task; running tasks unchanged; resume rechecks model eligibility/);
+		assert.doesNotMatch(screen, /이어 하기는 그대로|resumes are unchanged/);
+	};
+	checkTiming();
 	s.press("⏎");
 	assert.match(s.text(), /저장 확인 confirm/);
+	checkTiming();
 	assert.equal(fs.existsSync(w.file), false, "nothing is written before the final confirmation");
 	s.press("⏎");
 	assert.match(s.text(), /이번 세션의 다음 새 작업부터 적용됩니다\. 종료·세션 전환·재로딩 시 사라집니다/);
@@ -370,4 +378,111 @@ test("regressions: restore/release confirm shows real target preview, session pr
 	assert.match(sv.text(), /별도 작업 설정이 이 역할을 정해서 바꾸지 않았습니다/);
 	sv.press("⎋");
 	await sv.done;
+});
+
+test("UI review 5: an invalid draft still reaches restore, while saving it stays blocked", async () => {
+	const keep = { effort: { rule: "fixed", value: "high" } };
+	const w = world({ keep: 1, roles: { debugger: keep, backend: { hard: [ID.sonnet], other: [ID.sonnet], rotationOrder: [] } } });
+	const b = await boot(w);
+	const s = await b.open("backend");
+	s.press(" ", "⏎"); // the only candidate removed: the list is empty
+	assert.match(s.text(), /저장 범위 save scope/);
+	assert.match(s.text(), /후보가 비어 있음/);
+	assert.match(s.text(), /기본값 복원 restore default/);
+	s.press("↑", "↑", "⏎"); // the disabled save-on-this-PC and session options do nothing
+	assert.match(s.text(), /저장 범위 save scope/);
+	assert.match(s.text(), /후보가 비어 있음/);
+	s.press("↓", "↓", "⏎");
+	assert.match(s.text(), /저장 확인 confirm/);
+	s.press("⏎");
+	assert.match(s.text(), /기본값으로 복원했습니다/);
+	assert.deepEqual(w.read(), { keep: 1, roles: { debugger: keep } });
+	s.press("⎋");
+	await s.done;
+});
+
+test("UI review 6: entering a weight keeps the existing rotation order", async () => {
+	const w = world({ roles: { backend: { hard: [ID.sol, ID.neon, ID.sonnet], other: [ID.sol, ID.neon, ID.sonnet], rotationOrder: [[ID.neon, 1], [ID.sol, 1]] } } });
+	const b = await boot(w);
+	const s = await b.open("backend");
+	s.press("↓", "2"); // Neon 2
+	assert.match(s.text(), /변경 전 before: 일반·고난도 Neon · Sol 1:1 \+ 예비 backup Sonnet/);
+	assert.match(s.text(), /변경 후 after : 일반·고난도 Neon · Sol 2:1 \+ 예비 backup Sonnet/);
+	s.press("⏎", "↓", "⏎", "⏎");
+	assert.match(s.text(), /이 PC에 저장했습니다/);
+	assert.deepEqual(w.read().roles.backend.rotationOrder, [[ID.neon, 2], [ID.sol, 1]]);
+});
+
+test("UI review 7: a save confirmation needs the before and after in view; 40x5 hides them, a bigger screen saves", async () => {
+	const w = world();
+	const b = await boot(w);
+	const small = await b.open("backend", 5);
+	small.press(...RAISE, "⏎", "↓", "⏎");
+	assert.ok(small.lines(40).length <= 5);
+	assert.match(small.text(40), /키우|enlarge/i);
+	small.press("⏎");
+	assert.equal(fs.existsSync(w.file), false, "nothing is saved while the change cannot be seen");
+	small.press("⎋", "⎋", "⎋", "⎋", "y");
+	await small.done;
+	const clipped = await b.open("backend", 11);
+	clipped.press(...RAISE, "⏎", "↓", "⏎");
+	assert.match(clipped.text(40), /키우|enlarge/i);
+	clipped.press("⏎");
+	assert.equal(fs.existsSync(w.file), false, "nothing is saved while the effective time is clipped");
+	clipped.press("⎋", "⎋", "⎋", "⎋", "y");
+	await clipped.done;
+	const big = await b.open("backend", 12);
+	big.press(...RAISE, "⏎", "↓", "⏎");
+	assert.match(big.text(40), /변경 전 before/);
+	assert.match(big.text(40), /변경 후 after/);
+	assert.match(big.lines(40).join(""), /이어 할 때 허용 후보 재확인 .*resume rechecks model eligibility/);
+	big.press("⏎");
+	assert.deepEqual(w.read().roles.backend.rotationOrder, [[ID.sol, 1], [ID.neon, 1], [ID.sonnet, 1]]);
+	big.press("⎋");
+	await big.done;
+});
+
+test("UI review 9: the verifier shows conditional candidates, never regular and backup, in every view", async () => {
+	const b = await boot(world());
+	const list = await b.open();
+	for (const width of [40, 80, 120]) {
+		const row = list.lines(width).find((l) => l.includes("검증자"));
+		assert.match(row, /조건부/);
+		assert.match(row, /Opus 5\.5/);
+		assert.doesNotMatch(row, /예비|backup/);
+	}
+	list.press("↓", "↓", "↓", "↓");
+	const lines = list.lines(100);
+	const detail = lines[lines.findIndex((l) => l.includes("검증자 · verifier")) + 1];
+	assert.match(detail, /일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra · Neon/);
+	assert.doesNotMatch(detail, /예비|backup/);
+	list.press("⎋");
+	await list.done;
+	const e = await b.open("verifier");
+	assert.match(e.text(), /조건부 conditional/);
+	assert.doesNotMatch(e.text(), /예비|backup|정규|regular/);
+	e.press("↓", "↓", " ", "⏎"); // Neon removed
+	for (const step of [() => {}, () => e.press("↓", "⏎")]) {
+		step();
+		assert.match(e.text(), /변경 전 before: 일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra · Neon/);
+		assert.match(e.text(), /변경 후 after : 일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra$/m);
+		assert.doesNotMatch(e.text(), /예비|backup|정규|regular/);
+	}
+	e.press("⎋", "⎋", "⎋", "⎋", "y");
+	await e.done;
+});
+
+test("UI review: d on the last included candidate keeps the cursor on it", async () => {
+	const s = await (await boot(world())).open("backend");
+	const at = () => s.lines(100).find((l) => l.startsWith("›"));
+	s.press("↓", "↓");
+	assert.match(at(), /^›\s+3 Sonnet 5\.5/);
+	s.press("d");
+	assert.match(at(), /^›\s+3 Sonnet 5\.5/, "nothing below to swap with: the cursor stays and never lands on an addable model");
+	s.press("u");
+	assert.match(at(), /^›\s+2 Sonnet 5\.5/, "u moves the model and the cursor together");
+	s.press("d");
+	assert.match(at(), /^›\s+3 Sonnet 5\.5/);
+	s.press("⎋", "⎋");
+	await s.done;
 });

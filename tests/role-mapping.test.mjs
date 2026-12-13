@@ -11,7 +11,7 @@ import { loadMergedRoleModelTable, mergeRoleTableOverlay } from "../extensions/x
 import { SessionPlacements, applySession, allowedModels, checkPlacement, createMapping, describeRoles, hasPlacement, placementOf, withPlacement, withoutPlacement } from "../extensions/xiegent-task/role-mapping.ts";
 import { readPersonal, savePersonal } from "../extensions/xiegent-task/role-mapping-store.ts";
 
-const SOL = "model-sol", NEON = "model-neon", SONNET = "model-sonnet", OPUS = "model-opus", ASTRA = "model-astra", HYDRO = "model-hydrogen";
+const SOL = "model-sol", NEON = "gemini-4-neon", SONNET = "model-sonnet", OPUS = "claude-opus-5-5", ASTRA = "gpt-6.3-astra", HYDRO = "model-hydrogen";
 const m = (label, company, cli, extra = {}) => ({ label, company, cli, pi: { ref: `${company}/${label.toLowerCase()}`, canEdit: true }, ...extra });
 const table = () => ({
 	version: 1,
@@ -178,6 +178,17 @@ test("store: bad JSON, wrong shape and unknown version are refused without a wri
 	}
 });
 
+test("store: never overwrite duplicate keys or rounded personal data", () => {
+	for (const source of ['{"keep":{"x":1,"x":2}}', '{"keep":9007199254740993}', '{"keep":0.1234567890123456789}']) {
+		const s = setup(source);
+		const mp = mapping(s);
+		assert.deepEqual(mp.savePc(mp.open("s1"), "backend", intended), { ok: false, error: "bad-shape" });
+		assert.equal(fs.readFileSync(s.file, "utf8"), source);
+	}
+	const safe = setup('{"keep":"1:2","ratio":1.00e-1}');
+	assert.equal(readPersonal(safe.dir, safe.home).ok, true, "formatting alone does not change a value");
+});
+
 test("store: two windows from the same original, the second save is a conflict and the first content stays", () => {
 	const s = setup({ roles: { frontend: { hard: [NEON] } } });
 	const a = readPersonal(s.dir, s.home).snap;
@@ -284,4 +295,86 @@ test("regressions: restorePc refuses without snap, unknown-model is unregistered
 	fs.writeFileSync(`${s2.file}.lock.reclaim`, "");
 	assert.deepEqual(savePersonal(readPersonal(s2.dir, s2.home).snap, edit("backend", intended), () => true), { ok: false, error: "busy" });
 	assert.equal(fs.existsSync(`${s2.file}.lock`), true, "stale lock stays untouched while another writer reclaims");
+});
+
+const mapping = (s, sessions = new SessionPlacements(), over = {}) =>
+	createMapping({
+		loadBase: () => ({ ok: true, table: table() }),
+		shipped: () => ({ ok: true, table: table() }),
+		invalidate: () => {},
+		personalDir: s.dir,
+		homeDir: s.home,
+		sessions,
+		sessionId: () => "s1",
+		inactive: () => undefined,
+		taskConfigDecides: () => false,
+		probe: () => undefined,
+		...over,
+	});
+const keep = { roles: { backend: { hard: [SONNET], other: [SONNET], rotationOrder: [] } } };
+
+test("PR147 #8: a reviewer edit takes upper models only, never Sonnet or Sol", () => {
+	const t = table();
+	const lastResort = "deepseek-v4.1-flash-fast";
+	t.models[lastResort] = m("DeepSeek", "deepseek", "pi");
+	assert.deepEqual(allowedModels(t, "reviewer").sort(), [ASTRA, NEON, OPUS].sort());
+	assert.equal(checkPlacement(t, "reviewer", P([lastResort], [lastResort], [])), "model-not-allowed");
+	assert.equal(checkPlacement(t, "reviewer", P([OPUS, SONNET], [OPUS, SONNET], [])), "model-not-allowed");
+	assert.equal(checkPlacement(t, "reviewer", P([OPUS, SOL], [OPUS, SOL], [[OPUS, 1], [SOL, 1]])), "model-not-allowed");
+	assert.equal(checkPlacement(t, "reviewer", P([OPUS, NEON], [OPUS, NEON], [[OPUS, 1], [NEON, 1]])), undefined, "positive control");
+});
+
+test("PR147 #10: the screen and the conflict check come from the same personal snapshot", () => {
+	const s = setup(keep);
+	// loadBase stands for an earlier read of the file (before it changed): the opened state must follow the snapshot it keeps for saving
+	const st = mapping(s).open("s1");
+	assert.deepEqual(placementOf(st.base, "backend"), P([SONNET], [SONNET], []));
+	assert.equal(st.rows.find((r) => r.role === "backend").source, "pc");
+	assert.equal(st.snap.sha, sha(s.file));
+	assert.deepEqual(placementOf(table(), "backend"), P([SOL, NEON, SONNET], [SOL, NEON, SONNET], [[SOL, 1], [NEON, 1]]), "the default is another placement");
+});
+
+test("PR147 #11: a save or restore whose merged table the router cannot read is refused and leaves the file", () => {
+	const bad = { models: [], roles: {} };
+	const s = setup(bad);
+	const before = fs.readFileSync(s.file, "utf8");
+	const mp = mapping(s);
+	assert.deepEqual(mp.savePc(mp.open("s1"), "backend", intended), { ok: false, error: "verify-failed" });
+	assert.equal(fs.readFileSync(s.file, "utf8"), before);
+	const s2 = setup({ ...bad, roles: keep.roles });
+	const before2 = fs.readFileSync(s2.file, "utf8");
+	const mp2 = mapping(s2);
+	assert.deepEqual(mp2.restorePc(mp2.open("s1"), "backend"), { ok: false, error: "verify-failed" });
+	assert.equal(fs.readFileSync(s2.file, "utf8"), before2);
+	// positive control: a readable personal file saves
+	const s3 = setup({ roles: {} });
+	const mp3 = mapping(s3);
+	assert.deepEqual(mp3.savePc(mp3.open("s1"), "backend", intended), { ok: true });
+});
+
+test("PR147 #12: a restore or unchanged save that writes nothing still reports a file changed since it was shown", () => {
+	const other = JSON.stringify(keep);
+	const s = setup({ roles: {} });
+	const mp = mapping(s);
+	assert.deepEqual(mp.restorePc(mp.open("s1"), "backend"), { ok: true, unchanged: true }, "positive control: nothing changed");
+	const st = mp.open("s1");
+	fs.writeFileSync(s.file, other);
+	assert.deepEqual(mp.restorePc(st, "backend"), { ok: false, error: "conflict" });
+	assert.deepEqual(mp.savePc(st, "backend", placementOf(st.base, "backend")), { ok: false, error: "conflict" });
+	assert.equal(fs.readFileSync(s.file, "utf8"), other);
+
+	// a session-only change is not dropped on a stale screen either
+	const s2 = setup({ roles: {} });
+	const sessions = new SessionPlacements();
+	sessions.set("s1", "backend", P([SONNET], [SONNET], []));
+	const mp2 = mapping(s2, sessions);
+	const st2 = mp2.open("s1");
+	fs.writeFileSync(s2.file, other);
+	assert.deepEqual(mp2.releaseSession(st2, "backend"), { ok: false, error: "conflict" });
+	assert.equal(sessions.has("backend"), true, "release cannot reveal a different personal placement than the one shown");
+	assert.deepEqual(mp2.saveSession(st2, "backend", placementOf(st2.base, "backend")), { ok: false, error: "conflict" });
+	assert.equal(sessions.has("backend"), true, "reverting a session draft to the displayed base cannot silently release it either");
+	assert.deepEqual(mp2.restorePc(st2, "backend"), { ok: false, error: "conflict" });
+	assert.equal(sessions.has("backend"), true);
+	assert.deepEqual(mp2.restorePc(mp2.open("s1"), "backend"), { ok: true }, "positive control: shown again, the session change is released");
 });
