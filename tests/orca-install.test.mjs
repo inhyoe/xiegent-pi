@@ -120,6 +120,31 @@ describe("findOrcaBin / isOrcaInstalled: PATH discovery", () => {
 		assert.equal(isOrcaInstalled({ PATH: `${dirBad}:${dirNonExec}:${dirGood}` }, "linux"), true);
 	});
 
+	test("POSIX PATH preserves directory names containing spaces (including trailing spaces) and skips empty entries", { skip: process.platform === "win32" }, () => {
+		const base = mkTmp("xg-orca-posix-space-");
+		const innerSpace = path.join(base, "my orca bin");
+		const trailingSpace = path.join(base, "my orca bin ");
+		fs.mkdirSync(innerSpace);
+		fs.mkdirSync(trailingSpace);
+		const innerBin = makeFile(innerSpace, "orca", 0o755);
+		const trailingBin = makeFile(trailingSpace, "orca", 0o755);
+
+		assert.equal(findOrcaBin({ PATH: `:${innerSpace}:` }, "linux"), innerBin);
+		assert.equal(findOrcaBin({ PATH: `::${trailingSpace}` }, "linux"), trailingBin);
+		assert.equal(isOrcaInstalled({ PATH: trailingSpace }, "linux"), true);
+	});
+
+	test("PATH with spaces in a directory name works on the current platform", () => {
+		const base = mkTmp("xg-orca-space-");
+		const spacedDir = path.join(base, "my orca bin");
+		fs.mkdirSync(spacedDir);
+		const bin = makeFile(spacedDir, process.platform === "win32" ? "orca.exe" : "orca", 0o755);
+		const sep = process.platform === "win32" ? ";" : ":";
+		const env = { PATH: `${sep}${spacedDir}${sep}`, PATHEXT: ".EXE;.CMD" };
+		assert.equal(findOrcaBin(env, process.platform), bin);
+		assert.equal(isOrcaInstalled(env, process.platform), true);
+	});
+
 	test("POSIX PATH ignores directory named orca on all platforms", () => {
 		const dir = mkTmp("xg-orca-dir-");
 		fs.mkdirSync(path.join(dir, "orca"));

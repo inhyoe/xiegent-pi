@@ -3161,9 +3161,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			}
 		}
 		// Saved credentials may have expired. Keep the session model last even when the registry reports a login.
-		if (item.category === "multimodal" && inherited.model && isAgyModel(picked.model) && !resolveAgyBin({ env: baseEnv })) {
-			const fallback = ("fallback" in picked ? picked.fallback : undefined) ?? [];
-			if (!fallback.includes(inherited.model)) picked = { ...picked, fallback: [...fallback, inherited.model] };
+		if (item.category === "multimodal" && inherited.model && !isAgyModel(inherited.model) && !resolveAgyBin({ env: baseEnv })) {
+			const agyDefault = isAgyModel(picked.model);
+			const agySimple = route.routeSimple?.some((m) => isAgyModel(m)) ?? false;
+			if (agyDefault) {
+				const fallback = ("fallback" in picked ? picked.fallback : undefined) ?? [];
+				if (picked.model !== inherited.model && !fallback.includes(inherited.model)) {
+					picked = { ...picked, fallback: [...fallback, inherited.model] };
+				}
+			}
+			if ((agyDefault || agySimple) && route.routeSimple?.length && !route.routeSimple.includes(inherited.model)) {
+				route = { ...route, routeSimple: [...route.routeSimple, inherited.model] };
+			}
 		}
 		return [withTimeout(applyThinkingOverride({ ...base, target: `category:${item.category}`, systemPrompt, memVersion: memVersionOf("category"), tools: catTools, bashAllow: allowOf(c.bashAllow), ...picked, ...route }, item.thinking), c.timeoutMinutes)];
 	};
@@ -3391,7 +3400,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const rc = kind === "agent" ? roleConfig(config, role) : categories[role];
 		const tableKnown = kind === "agent" ? resumeTableModels(role) : [];
 		const known = new Set([rc?.model, ...(rc?.fallback ?? []), ...(rc?.route?.simple ?? []), ...(rc?.panel ?? []).map((m) => m.model), ...tableKnown].filter(Boolean));
+		const isValidPiModel = (m: string | undefined): m is string => {
+			if (!m) return false;
+			const i = m.indexOf("/");
+			return i > 0 && i < m.length - 1 && !isAgyModel(m) && modelKnown(registry, m);
+		};
 		let model = base.model && known.has(base.model) ? base.model : rc?.model;
+		// multimodal without agy appends the live pi session model dynamically; keep that recorded pi model on resume even after agy is installed.
+		if (kind === "category" && role === "multimodal" && (isAgyModel(rc?.model) || (rc?.route?.simple?.some(isAgyModel) ?? false)) && isValidPiModel(base.model)) {
+			model = base.model;
+		}
 		if (kind === "agent" && tableDecides(role)) {
 			// The table decides (Requirement 2 and 4): the recorded model is kept only while it is one of the role's candidates
 			// that can run now (login checked; for a reviewer, an upper model of another company than this implementation).
@@ -3420,8 +3438,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const low = role === "reviewer" && !(typeof item.impl_model === "string" && item.impl_model.trim()) ? " (low independence: implementation model unknown)" : "";
 			if (base.model && !kept) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} is not usable now; starting on ${model ? maskModel(model) : "the routed model"}${low}`);
 			else if (base.model && kept && low) logRoute(`role-model ${role} (resume): recorded model ${maskModel(base.model)} kept${low}`);
-		} else if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
-			logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (low independence)`);
+		} else {
+			if (kind === "agent" && role === "reviewer" && base.model && model !== base.model) {
+				logRoute(`role-model reviewer (resume): recorded model ${maskModel(base.model)} is not usable; falling back to ${maskModel(model)} (low independence)`);
+			}
+			// Headless agy cannot read a pi session file; switch to a configured non-agy model or refuse the resume.
+			if (isAgyModel(model)) {
+				const fallbackPi = [...(rc?.fallback ?? []), ...(rc?.route?.simple ?? [])].find((m) => isValidPiModel(m));
+				if (fallbackPi) {
+					model = fallbackPi;
+				} else {
+					throw new Error(`Resuming ${key} cannot continue its conversation: ${maskModel(model)} (agy) cannot read the pi session file. Start a fresh task.`);
+				}
+			}
 		}
 		return { dir: sessionStore.dir, resume: file, item, model, base, key, worktree: wt };
 	};
@@ -3452,8 +3481,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const limitRoute = picked
 				? { ...picked, candidates: resumable(ordered ?? []), ...(picked.fallback ? { fallback: resumable(picked.fallback) } : {}) }
 				: picked;
+			const resumedFallback = spec.fallback?.filter((m) => !isAgyModel(m) && m !== plan.model);
 			const resumed = {
 				...spec,
+				...(resumedFallback !== undefined ? { fallback: resumedFallback } : {}),
 				...(limitRoute !== lr ? { limitRoute } : {}),
 				...(plan.model ? { model: plan.model, thinking: capThinking(plan.model, spec.thinking) } : {}),
 				session: { dir: plan.dir, resume: plan.resume },
@@ -3506,8 +3537,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Modes C and D keep recording the planned model, as before this change (only the table modes resume on the last one).
 		// Stored as its company's ref (the base provider, not the account): the index keeps the model, the account rules pick
 		// the account at resume time.
+		const agyFellBackToPi = isAgyModel(p.spec.model) && typeof lastModel === "string" && !isAgyModel(lastModel) && chain.has(norm(lastModel));
 		const ranOn =
-			routesByTable() && typeof lastModel === "string" && chain.has(norm(lastModel))
+			(routesByTable() || agyFellBackToPi) && typeof lastModel === "string" && chain.has(norm(lastModel))
 				? plannedOf(p.spec).includes(lastModel)
 					? lastModel // an account the user wrote in the chain stays as written
 					: norm(lastModel)

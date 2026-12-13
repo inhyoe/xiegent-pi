@@ -84,15 +84,15 @@ export function findOrcaBin(env: NodeJS.ProcessEnv = process.env, platform: stri
 			return isExecutableFile(candidate, platform) ? candidate : undefined;
 		}
 		const pathVar = readEnv(env, "PATH", isWin).value;
-		if (typeof pathVar !== "string" || pathVar.trim() === "") return undefined;
+		if (typeof pathVar !== "string" || (isWin ? pathVar.trim() === "" : pathVar === "")) return undefined;
 		const sep = isWin ? ";" : ":";
 		const names = isWin ? windowsExtensions(env).map((ext) => `orca${ext}`) : ["orca"];
 		for (const entry of pathVar.split(sep)) {
-			let dir = entry.trim();
+			let dir = isWin ? entry.trim() : entry;
 			if (isWin && dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
 				dir = dir.slice(1, -1).trim();
 			}
-			if (!dir) continue;
+			if (dir === "") continue;
 			for (const name of names) {
 				const full = path.join(dir, name);
 				if (isExecutableFile(full, platform)) return full;

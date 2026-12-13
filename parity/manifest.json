@@ -1010,6 +1010,13 @@
       "platform": "pi",
       "path": "extensions/shared/public-defaults.ts",
       "reason": "applies public pi install defaults (CLAUDE.md, context-mode MCP, missing settings keys) without overwriting user files; agy has no pi installer defaults"
+    },
+    {
+      "id": "shared-orca-install",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/orca-install.ts",
+      "reason": "detects whether the Orca CLI binary is installed and whether this process runs inside an Orca session so Orca-only pi extensions stay off in standalone pi; agy has no module of this name"
     }
   ]
 }

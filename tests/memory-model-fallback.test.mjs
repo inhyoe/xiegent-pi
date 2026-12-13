@@ -161,3 +161,67 @@ test("Reflection, Tidy, and Wiki ingest use the current pi model with their real
 	assert.ok(notices.includes("memory tidy: nothing new"));
 	assert.ok(notices.every((line) => !line.includes("failed") && !line.includes(secret)));
 });
+
+test("model_select updates sessionModel so subsequent Reflection uses the newly selected model", async (t) => {
+	const agentDir = tmpDir("memory-model-select-");
+	const home = path.join(agentDir, "memory");
+	const script = path.join(agentDir, "fake-pi.mjs");
+	const attemptFile = path.join(agentDir, "models.log");
+	const switchedModel = "openai-codex/switched-test";
+	fs.mkdirSync(home);
+	ensureRepo(home);
+	fs.writeFileSync(path.join(agentDir, "xiegent-memory.json"), JSON.stringify({
+		recall: { enabled: false },
+		wiki: { enabled: false },
+	}));
+	fs.writeFileSync(path.join(agentDir, "auth.json"), '{"openai-codex": {}}');
+	fs.writeFileSync(script, `
+		import fs from "node:fs";
+		const model = process.argv[process.argv.indexOf("--model") + 1];
+		process.stdin.resume();
+		process.stdin.on("end", () => {
+			fs.appendFileSync(${JSON.stringify(attemptFile)}, model + "\\n");
+			const message = model === ${JSON.stringify(switchedModel)}
+				? { role: "assistant", content: [{ type: "text", text: "[]" }], stopReason: "stop" }
+				: { role: "assistant", errorMessage: "Unknown model", stopReason: "error" };
+			console.log(JSON.stringify({ type: "message_end", message }));
+		});
+	`);
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	const prevScript = process.argv[1];
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	process.argv[1] = script;
+	const commands = new Map();
+	const events = new Map();
+	t.after(async () => {
+		try {
+			await events.get("session_shutdown")?.();
+		} finally {
+			if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+			process.argv[1] = prevScript;
+			delete globalThis[Symbol.for("xiegent.memory")];
+		}
+	});
+	xiegentMemory({
+		on: (name, handler) => events.set(name, handler),
+		registerCommand: (name, command) => commands.set(name, command),
+		registerTool: () => {},
+	}, { memoryHome: home, env: { XIEGENT_MEMORY_CONSENT: "off" } });
+	const notices = [];
+	const ctx = {
+		cwd: agentDir,
+		ui: { notify: (text) => notices.push(text) },
+		sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "Switch models mid-session." } }] },
+	};
+	await events.get("session_start")({}, { ...ctx, model: { provider: "openai-codex", id: "initial-test" } });
+	const onModelSelect = events.get("model_select");
+	assert.equal(typeof onModelSelect, "function", "xiegent-memory must subscribe to model_select");
+	await onModelSelect({ model: { provider: "openai-codex", id: "switched-test" } }, ctx);
+	// Incomplete model_select payload must not wipe the updated sessionModel.
+	await onModelSelect({ model: { provider: "openai-codex", id: "" } }, ctx);
+	await commands.get("reflect").handler("", ctx);
+	assert.deepEqual(fs.readFileSync(attemptFile, "utf8").trim().split("\n"), [switchedModel]);
+	assert.ok(notices.includes("memory: nothing new"));
+});
+

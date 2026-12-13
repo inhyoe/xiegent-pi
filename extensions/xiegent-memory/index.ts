@@ -909,6 +909,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		reflector.onToolCall();
 		ingester?.onToolCall();
 	});
+	pi.on("model_select", (event, ctx) => rememberSessionModel(event?.model ?? ctx?.model));
 	pi.on("agent_end", (_event, ctx) => rememberSessionModel(ctx?.model));
 	pi.on("agent_settled", (_event, ctx) => {
 		// Same lock, other direction: skip the automatic Reflection trigger while tidy is
