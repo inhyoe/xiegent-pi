@@ -85,7 +85,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 |---|---|
 | 작업 완료·질문 OS 알림 | `XIEGENT_NOTIFY=off` |
 | 요청 명확화 판정과 질문 | `XIEGENT_CLARIFY=off` |
-| 지적 뒤 회고 저장 강제 | `XIEGENT_RETRO=off` |
+| 지적 뒤 회고 저장 강제 | `XIEGENT_RETRO=off` 또는 `~/.pi/agent/xiegent-retro.json`의 `"enabled": false` (비어 있지 않은 `XIEGENT_RETRO` 우선) |
 | 작업별 자동 리뷰 켜기(기본 꺼짐) | `XIEGENT_AUTO_REVIEW=on` |
 | 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
 | 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
