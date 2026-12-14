@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { gitLifecycleExtension } from "../extensions/xiegent-ux/git-lifecycle/index.ts";
+import { defaultExecRunner } from "../extensions/shared/git-lifecycle.ts";
 import { tmpDir } from "./tmp.mjs";
 
 function git(cwd, ...args) {
@@ -43,16 +44,32 @@ function fixture() {
 }
 
 function wire(fx, { cwd = fx.repo, hasUI = true, confirm = () => true, opts = {} } = {}) {
-	const commands = new Map();
-	gitLifecycleExtension({ home: fx.home, ...opts })({ on() {}, registerCommand: (name, command) => commands.set(name, command) });
+	const commands = new Map(), handlers = new Map();
+	const exec = (bin, args, options) => bin === "gh"
+		? Promise.resolve({ code: 0, stdout: "[]", stderr: "" }) : defaultExecRunner(bin, args, options);
+	gitLifecycleExtension({ home: fx.home, exec, ...opts })({
+		on: (name, handler) => handlers.set(name, handler), registerCommand: (name, command) => commands.set(name, command),
+	});
 	assert.ok(commands.has("worktrees"), "/worktrees is registered");
-	const notices = [], confirmations = [];
+	const notices = [], confirmations = [], badges = [];
 	const ctx = { cwd, hasUI, ui: {
 		notify: (message) => notices.push(message),
 		confirm: async (...args) => { confirmations.push(args.join("\n")); return confirm(...args); },
+		setStatus: (_key, badge) => badges.push(badge),
 	} };
 	const run = (args = "") => commands.get("worktrees").handler(args, ctx);
-	return { notices, confirmations, run, archive: () => run(`archive ${fx.name}`) };
+	return { notices, confirmations, badges, run, archive: () => run(`archive ${fx.name}`),
+		start: () => handlers.get("session_start")({ reason: "startup" }, ctx),
+		prompt: () => handlers.get("before_agent_start")({ messageType: "user", prompt:
+			"설정 화면의 렌더링 지연을 없애줘. 대상은 src/settings.ts이고 공개 API는 바꾸지 말고 npm test로 확인해줘." }, ctx),
+	};
+}
+
+function archivedFolder(fx) {
+	const name = fs.readdirSync(fx.backup, { withFileTypes: true }).find((entry) => entry.isDirectory())?.name;
+	assert.ok(name, "the original worktree must exist in the backup folder");
+	assert.match(name, /-\d{8}-\d{6}$/);
+	return path.join(fx.backup, name);
 }
 
 test("/worktrees lists both worktrees and their local changes without writing the index", async () => {
@@ -76,6 +93,13 @@ test("/worktrees archive saves a restorable binary patch and only removes the co
 	fs.writeFileSync(path.join(fx.wt, "local.notes"), "ignored but not disposable\n");
 	const index = git(fx.wt, "rev-parse", "--path-format=absolute", "--git-path", "index");
 	const before = fs.readFileSync(index);
+	const gitDir = path.dirname(index);
+	const peer = path.join(fx.root, "peer");
+	git(fx.repo, "worktree", "add", "-qb", "peer", peer);
+	const peerStatus = git(peer, "status", "--porcelain");
+	const missing = path.join(fx.root, "missing");
+	git(fx.repo, "worktree", "add", "-qb", "missing", missing);
+	fs.renameSync(missing, `${missing}-moved`);
 	const ui = wire(fx, { confirm: () => {
 		assert.deepEqual(fs.readFileSync(index), before);
 		assert.ok(fs.lstatSync(fx.link).isSymbolicLink());
@@ -84,8 +108,8 @@ test("/worktrees archive saves a restorable binary patch and only removes the co
 	} });
 	await ui.archive();
 	assert.equal(ui.confirmations.length, 1, ui.notices.join("\n"));
-	const [file] = fs.readdirSync(fx.backup);
-	assert.ok(file.startsWith(`${fx.name}-`));
+	const file = fs.readdirSync(fx.backup).find((name) => name.endsWith(".patch"));
+	assert.ok(file?.startsWith(`${fx.name}-`));
 	assert.match(file, /-\d{8}-\d{6}\.patch$/);
 	const patch = path.join(fx.backup, file);
 	const content = fs.readFileSync(patch, "utf8");
@@ -96,11 +120,29 @@ test("/worktrees archive saves a restorable binary patch and only removes the co
 	assert.ok(!fs.existsSync(fx.wt), ui.notices.join("\n"));
 	assert.equal(fs.readFileSync(path.join(fx.deps, "keep"), "utf8"), "not part of the worktree");
 	assert.match(ui.notices.join("\n"), /git worktree add.*\ngit .*apply --index.*\n.*Orca/);
-	git(fx.repo, "worktree", "add", "--", fx.wt, fx.branch);
-	git(fx.wt, "apply", "--index", "--", patch);
-	assert.equal(fs.readFileSync(path.join(fx.wt, "tracked.txt"), "utf8"), "after\n");
+	const folder = archivedFolder(fx);
+	assert.ok(!fs.lstatSync(path.join(folder, "node_modules"), { throwIfNoEntry: false }));
+	assert.ok(ui.notices[0].includes(folder));
+	const registered = git(fx.repo, "worktree", "list", "--porcelain");
+	assert.ok(!registered.split("\n").includes(`branch refs/heads/${fx.branch}`));
+	assert.match(registered, /branch refs\/heads\/peer/);
+	assert.match(registered, /branch refs\/heads\/missing/);
+	assert.equal(git(peer, "status", "--porcelain"), peerStatus);
+	const patchRestore = path.join(fx.root, "patch-restore");
+	git(fx.repo, "worktree", "add", "--detach", "--", patchRestore, fx.branch);
+	git(patchRestore, "apply", "--index", "--", patch);
+	assert.equal(fs.readFileSync(path.join(patchRestore, "tracked.txt"), "utf8"), "after\n");
+	assert.deepEqual(fs.readFileSync(path.join(patchRestore, "new.bin")), fx.binary);
+	assert.equal(fs.readFileSync(path.join(patchRestore, "local.notes"), "utf8"), "ignored but not disposable\n");
+
+	// Move back the original folder and its Git registration, not just the convenience patch.
+	const metadata = path.join(fx.repo, ".git", "xiegent-archived-worktrees");
+	const [savedRegistration] = fs.readdirSync(metadata);
+	fs.renameSync(folder, fx.wt);
+	fs.renameSync(path.join(metadata, savedRegistration), gitDir);
+	assert.deepEqual(fs.readFileSync(index), before);
+	assert.equal(git(fx.wt, "branch", "--show-current"), fx.branch);
 	assert.deepEqual(fs.readFileSync(path.join(fx.wt, "new.bin")), fx.binary);
-	assert.equal(fs.readFileSync(path.join(fx.wt, "local.notes"), "utf8"), "ignored but not disposable\n");
 });
 
 test("archive rejects missing, ambiguous and path-like names and protects main, cwd and live leases", async () => {
@@ -168,6 +210,27 @@ test("a failed or ineffective node_modules unlink never permits worktree removal
 	}
 });
 
+test("a refused directory or registration move restores the worktree and dependency link", async () => {
+	const fx = fixture();
+	const gitDir = git(fx.wt, "rev-parse", "--path-format=absolute", "--git-dir");
+	const registered = git(fx.repo, "worktree", "list", "--porcelain");
+	for (const [i, denied] of [fx.wt, gitDir].entries()) {
+		const ui = wire(fx, { opts: { now: () => 1700000000000 + i * 1000, fsOps: { renameSync(from, to) {
+			if (path.resolve(from) === path.resolve(denied)) {
+				assert.ok(!fs.existsSync(fx.link), "unlink must precede the move");
+				throw Object.assign(new Error("EXDEV: cross-device move"), { code: "EXDEV" });
+			}
+			return fs.renameSync(from, to);
+		} } } });
+		await ui.archive();
+		assert.match(ui.notices[0], /EXDEV/);
+		assert.equal(fs.realpathSync(fx.link), fs.realpathSync(fx.deps));
+		assert.equal(fs.readFileSync(path.join(fx.wt, "tracked.txt"), "utf8"), "after\n");
+		assert.equal(git(fx.repo, "worktree", "list", "--porcelain"), registered);
+		assert.ok(!fs.readdirSync(fx.backup, { withFileTypes: true }).some((entry) => entry.isDirectory()));
+	}
+});
+
 test("archive does not remove a worktree if its saved patch no longer matches", async () => {
 	const fx = fixture();
 	const ui = wire(fx, { confirm: () => {
@@ -180,14 +243,47 @@ test("archive does not remove a worktree if its saved patch no longer matches", 
 	assert.ok(fs.lstatSync(fx.link).isSymbolicLink());
 });
 
-test("changes made while confirmation is open are not removed using an older patch", async () => {
+test("archive preserves bytes discarded by a Git clean filter", async () => {
+	const fx = fixture();
+	fs.writeFileSync(path.join(fx.wt, ".gitattributes"), "*.txt filter=drop\n");
+	git(fx.repo, "config", "filter.drop.clean", "sed '/^LOCAL_ONLY=/d'");
+	git(fx.repo, "config", "filter.drop.required", "true");
+	const original = "before\nLOCAL_ONLY=keep-me\nnew-line\n";
+	fs.writeFileSync(path.join(fx.wt, "tracked.txt"), original);
+	const ui = wire(fx);
+	await ui.archive();
+	assert.ok(!fs.existsSync(fx.wt), ui.notices.join("\n"));
+	const patch = fs.readdirSync(fx.backup).find((name) => name.endsWith(".patch"));
+	assert.doesNotMatch(fs.readFileSync(path.join(fx.backup, patch), "utf8"), /LOCAL_ONLY/);
+	assert.equal(fs.readFileSync(path.join(archivedFolder(fx), "tracked.txt"), "utf8"), original);
+});
+
+test("archive preserves writes made during confirmation and immediately before the move", async () => {
 	const fx = fixture();
 	const ui = wire(fx, { confirm: () => {
 		fs.writeFileSync(path.join(fx.wt, "tracked.txt"), "changed during confirmation\n");
 		return true;
-	} });
+	}, opts: { fsOps: { renameSync(from, to) {
+		if (path.resolve(from) === fx.wt) fs.writeFileSync(path.join(from, "new.bin"), "last edit\n");
+		fs.renameSync(from, to);
+	} } } });
 	await ui.archive();
-	assert.match(ui.notices[0], /changed during confirmation/i);
-	assert.ok(fs.lstatSync(fx.link).isSymbolicLink());
-	assert.equal(fs.readFileSync(path.join(fx.wt, "tracked.txt"), "utf8"), "changed during confirmation\n");
+	assert.ok(!fs.existsSync(fx.wt), ui.notices.join("\n"));
+	const folder = archivedFolder(fx);
+	assert.ok(!fs.existsSync(path.join(folder, "node_modules")));
+	assert.equal(fs.readFileSync(path.join(folder, "tracked.txt"), "utf8"), "changed during confirmation\n");
+	assert.equal(fs.readFileSync(path.join(folder, "new.bin"), "utf8"), "last edit\n");
+});
+
+test("archive refreshes stale drift before the next prompt", async () => {
+	const fx = fixture();
+	const state = {};
+	const ui = wire(fx, { opts: { state } });
+	await ui.start();
+	await state.inFlight;
+	assert.match(ui.badges.at(-1), /미커밋 wt 1/);
+	await ui.archive();
+	assert.ok(!fs.existsSync(fx.wt), ui.notices.join("\n"));
+	assert.equal(await ui.prompt(), undefined, "the removed worktree must not appear in drift");
+	assert.equal(ui.badges.at(-1), undefined);
 });

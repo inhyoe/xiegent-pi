@@ -4,9 +4,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-	acquireLifecycleLock, canonicalPathForCompare, collectActive, countStatusEntries, getGitLifecycleState,
-	isActiveFor, isInsideOrEqual, nodeModulesState, parseWorktreeListZ, runMutatingGit,
-	type ExecRunner, type GitLifecycleSharedState, type WorktreeEntry,
+	acquireLifecycleLock, canonicalPathForCompare, collectActive, countStatusEntries,
+	isActiveFor, isInsideOrEqual, nodeModulesState, parseWorktreeListZ,
+	type GitLifecycleSharedState, type WorktreeEntry,
 } from "../../shared/git-lifecycle.ts";
 import type { GitLifecycleUxOptions } from "./index.ts";
 
@@ -57,7 +57,7 @@ async function snapshot(wt: WorktreeEntry & { head: string }, F: typeof fs, dir:
 	if (link === "link" && (await git(wt.path, ["ls-files", "--", "node_modules"], index)).length)
 		throw new Error("Cannot archive a tracked node_modules link.");
 	if ((await git(wt.path, ["ls-files", "--unmerged", "-z"], index)).length) throw new Error("Cannot archive an unmerged index.");
-	// Forced removal would also delete ignored files. Preserve them except the dependency link.
+	// Include ignored files in the convenience patch too, except the dependency link.
 	await git(wt.path, ["-c", "core.splitIndex=false", "add", "-A", "--force", ...(link === "link" ? excludingDependencies : ["--", "."])], index);
 	if (paths(await git(wt.path, ["ls-files", "--stage", "-z"], index)).some((entry) => entry.startsWith("160000 ")))
 		throw new Error("Cannot archive a submodule or embedded Git repository.");
@@ -69,7 +69,10 @@ async function snapshot(wt: WorktreeEntry & { head: string }, F: typeof fs, dir:
 	return { patch, files, link };
 }
 
-export function registerWorktrees(pi: ExtensionAPI, opts: GitLifecycleUxOptions, state: GitLifecycleSharedState): void {
+export function registerWorktrees(
+	pi: ExtensionAPI, opts: GitLifecycleUxOptions, state: GitLifecycleSharedState,
+	refreshDrift: (ctx: CommandContext, cwd: string) => Promise<void>,
+): void {
 	const F = opts.fsOps ? { ...fs, ...opts.fsOps } : fs;
 	const canonical = (p: string) => canonicalPathForCompare(p, process.platform, F);
 	const home = opts.home ?? os.homedir();
@@ -77,6 +80,7 @@ export function registerWorktrees(pi: ExtensionAPI, opts: GitLifecycleUxOptions,
 	const commonDir = async (cwd: string) => (await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).toString().trimEnd();
 
 	async function archive(name: string, ctx: CommandContext): Promise<void> {
+		const sessionId = state.sessionId;
 		if (!name || name.includes("..") || /[\\/\x00-\x1f\x7f-\x9f]/.test(name)) throw new Error("Use /worktrees archive <name> with a worktree name, not a path.");
 		if (!ctx.hasUI || typeof ctx.ui.confirm !== "function") throw new Error("Archiving requires interactive confirmation.");
 		const entries = await list(ctx.cwd);
@@ -103,45 +107,84 @@ export function registerWorktrees(pi: ExtensionAPI, opts: GitLifecycleUxOptions,
 		try {
 			const saved = await snapshot({ ...wt, head }, F, temp);
 			const stamp = new Date(opts.now?.() ?? Date.now()).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
-			const backup = path.join(backupDir, `${name}-${stamp}.patch`);
+			const folder = path.join(backupDir, `${name}-${stamp}`);
+			const backup = `${folder}.patch`;
 			F.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
 			F.writeFileSync(backup, saved.patch, { flag: "wx", mode: 0o600, flush: true });
 			const verify = () => {
 				if (!saved.patch.equals(F.readFileSync(backup))) throw new Error(`Patch verification failed: ${backup}`);
 			};
 			verify();
-			const restore = `git worktree add -- ${quote(wt.path)} ${quote(branch)}\ngit -C ${quote(wt.path)} apply --index -- ${quote(backup)}`;
-			if (!(await ctx.ui.confirm("Archive and remove worktree?", `${wt.path}\n${saved.files} uncommitted files\nPatch: ${backup}`))) {
+			if (!(await ctx.ui.confirm("Move and unregister worktree?", `${wt.path}\n${saved.files} files in the convenience patch\nPatch: ${backup}\nOriginal folder backup: ${folder}`))) {
 				ctx.ui.notify(`Archive cancelled; worktree unchanged. Patch: ${backup}`, "info");
 				return;
 			}
 			const lock = acquireLifecycleLock({ commonGitDir, role: "reaper", now: opts.now, pidAlive: opts.pidAlive, fsOps: opts.fsOps });
+			let gitDir: string;
+			let savedGitDir: string;
 			try {
 				if (!lock) throw new Error("Another Git lifecycle operation is running.");
-				const fresh = (await list(ctx.cwd)).find((e) => e.path === wt.path);
-				if (!fresh || fresh.locked || fresh.branch !== wt.branch || fresh.head !== wt.head || canonical(wt.path) !== target)
+				const current = await list(ctx.cwd);
+				const fresh = current.find((e) => e.path === wt.path);
+				if (!fresh || fresh.locked || fresh.branch !== branch || fresh.head !== head || canonical(wt.path) !== target)
 					throw new Error("Worktree changed during confirmation.");
-				const current = await snapshot({ ...wt, head }, F, temp);
-				if (!current.patch.equals(saved.patch) || current.link !== saved.link) throw new Error("Worktree changed during confirmation.");
+				if ([folder, ...current.filter((e) => e !== fresh).map((e) => e.path)].some((p) => isInsideOrEqual(canonical(p), target)))
+					throw new Error("Cannot move a worktree containing another worktree or its backup.");
+
+				const registrations = path.join(commonGitDir, "worktrees");
+				gitDir = (await git(wt.path, ["rev-parse", "--path-format=absolute", "--git-dir"])).toString().replace(/\r?\n$/, "");
+				const dotGit = path.join(wt.path, ".git");
+				if (!path.isAbsolute(gitDir) || canonical(path.dirname(gitDir)) !== canonical(registrations) ||
+					!F.lstatSync(gitDir).isDirectory() || !F.lstatSync(dotGit).isFile() ||
+					canonical(path.resolve(gitDir, F.readFileSync(path.join(gitDir, "gitdir"), "utf8").replace(/\r?\n$/, ""))) !== canonical(dotGit))
+					throw new Error("Cannot verify this worktree's Git registration.");
+				// Move only this registration outside Git's worktrees directory; retain its index for exact restoration.
+				const metadata = path.join(commonGitDir, "xiegent-archived-worktrees");
+				savedGitDir = path.join(metadata, `${path.basename(gitDir)}-${stamp}`);
+				F.mkdirSync(metadata, { recursive: true, mode: 0o700 });
+				if ([folder, savedGitDir].some((p) => F.lstatSync(p, { throwIfNoEntry: false }))) throw new Error("Archive destination already exists.");
 				verify();
 				protectActive();
-				if (saved.link === "link") {
-					const nm = path.join(wt.path, "node_modules");
-					if (nodeModulesState(F, wt.path) !== "link") throw new Error("node_modules changed during archive.");
-					if (process.platform === "win32") F.rmdirSync(nm);
-					else F.unlinkSync(nm);
-					if (nodeModulesState(F, wt.path) !== "absent") throw new Error("Could not unlink node_modules.");
-				} else if (nodeModulesState(F, wt.path) !== saved.link) throw new Error("node_modules changed during archive.");
-				const remove: ExecRunner = async (_bin, args, { cwd }) => ({ code: 0, stdout: (await git(cwd, args)).toString(), stderr: "" });
-				const result = await runMutatingGit(getGitLifecycleState(), remove, ["worktree", "remove", "--force", "--", wt.path], ctx.cwd, 30_000);
-				if (result.code !== 0) throw new Error(result.stderr);
+
+				const nm = path.join(wt.path, "node_modules");
+				const link = nodeModulesState(F, wt.path);
+				if (link === "error") throw new Error("Cannot inspect node_modules.");
+				const linkTarget = link === "link" ? F.readlinkSync(nm) : undefined;
+				let moved = false;
+				try {
+					if (linkTarget !== undefined) {
+						if (process.platform === "win32") F.rmdirSync(nm);
+						else F.unlinkSync(nm);
+						if (nodeModulesState(F, wt.path) !== "absent") throw new Error("Could not unlink node_modules.");
+					}
+					F.renameSync(wt.path, folder);
+					moved = true;
+					const movedLink = nodeModulesState(F, folder);
+					if (movedLink === "link" || movedLink === "error") throw new Error("Cannot verify that the backup is free of dependency links.");
+					F.renameSync(gitDir, savedGitDir);
+				} catch (e) {
+					try {
+						if (moved) {
+							if (F.lstatSync(wt.path, { throwIfNoEntry: false })) throw new Error("Original worktree path is occupied.");
+							F.renameSync(folder, wt.path);
+						}
+						if (linkTarget !== undefined && nodeModulesState(F, wt.path) === "absent")
+							F.symlinkSync(process.platform === "win32" ? path.resolve(wt.path, linkTarget) : linkTarget, nm, process.platform === "win32" ? "junction" : "dir");
+					} catch (rollback) {
+						throw new Error(`${String(e)}\nRollback failed: ${String(rollback)}\nCheck original: ${wt.path}\nBackup folder: ${folder}\nGit registration: ${gitDir}`);
+					}
+					throw e;
+				}
 			} catch (e) {
 				throw new Error(`${e instanceof Error ? e.message : String(e)}\nPatch saved: ${backup}`);
 			} finally {
 				lock?.release();
 			}
+			if (state.sessionId === sessionId) await refreshDrift(ctx, ctx.cwd);
 			const orca = isInsideOrEqual(target, canonical(path.join(home, "orca", "workspaces"))) ? "\nAlso clean up the workspace record in Orca." : "";
-			ctx.ui.notify(`Archived to ${backup}\nRestore from this repository:\n${restore}${orca}`, "info");
+			const restore = `mv -- ${quote(folder)} ${quote(wt.path)} &&\nmv -- ${quote(savedGitDir)} ${quote(gitDir)}`;
+			const apply = `git worktree add -- ${quote(wt.path)} ${quote(branch)}\ngit -C ${quote(wt.path)} apply --index -- ${quote(backup)}`;
+			ctx.ui.notify(`Archived original: ${folder}\nGit registration backup: ${savedGitDir}\nRestore both moves in Git Bash only if both original paths are free and the branch is not checked out elsewhere (recreate the dependency link if needed):\n${restore}\nConvenience patch from before confirmation, which may omit raw file changes: ${backup}\nPatch-only alternative from this repository:\n${apply}${orca}`, "info");
 		} finally {
 			F.rmSync(temp, { recursive: true, force: true });
 		}
