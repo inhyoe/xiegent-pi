@@ -1,6 +1,6 @@
 // xiegent-ux/skill-dedupe: a package skill whose user copy is identical (CRLF/LF aside) is force-excluded in
-// <agentDir>/settings.json at session_start; a differing copy only produces one notice. Everything runs through the
-// real extension factory with a fake pi; home, agent dir and package root are temp dirs injected as options.
+// <agentDir>/settings.json at session_start; a differing copy only produces one notice if the package copy is
+// enabled. Everything runs through the real extension factory with a fake pi and injected temporary directories.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -131,6 +131,58 @@ test("an existing empty skills array (everything disabled) is left alone: adding
 	assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
 });
 
+test("package exclusions silence conflicts with user copies enabled by absolute paths", async () => {
+	const fx = fixture();
+	const skills = ["!**/.agents/skills/**"];
+	const excluded = [];
+	for (const name of ["alpha-skill", "beta-skill"]) {
+		const file = path.join(fx.userDir("agents"), name, "SKILL.md");
+		writeFile(file, skillText(name, "my own version"));
+		skills.push(`+${posixPath(file)}`);
+		excluded.push(`-skills/${name}`);
+	}
+	fx.writeSettings({ skills, packages: [{ source: fx.pkgSource, skills: excluded }] });
+	const before = fs.readFileSync(fx.settings, "utf8");
+	assert.deepEqual((await startSession(fx)).map(({ level }) => level), []);
+	assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
+	fx.writeSettings({ skills, packages: [fx.pkgSource] });
+	assert.deepEqual((await startSession(fx)).map(({ level }) => level), ["warning"]);
+});
+
+test("only package skills without a minus filter warn, even when plus and minus coexist", async () => {
+	for (const filters of [["-skills/alpha-skill"], ["+skills/alpha-skill", "-skills/alpha-skill"]]) {
+		const fx = fixture();
+		for (const name of ["alpha-skill", "beta-skill"]) {
+			writeFile(path.join(fx.userDir("agents"), name, "SKILL.md"), skillText(name, "my own version"));
+		}
+		fx.writeSettings({ packages: [{ source: fx.pkgSource, skills: filters }] });
+		const notices = await startSession(fx);
+		assert.deepEqual(notices.map(({ level }) => level), ["warning"]);
+		assert.match(notices[0].text, /beta-skill/);
+		assert.doesNotMatch(notices[0].text, /alpha-skill/);
+	}
+});
+
+test("an empty package skills array silences warnings for differing copies", async () => {
+	const fx = fixture();
+	writeFile(path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md"), skillText("alpha-skill", "my own version"));
+	fx.writeSettings({ packages: [{ source: fx.pkgSource, skills: [] }] });
+	assert.deepEqual(await startSession(fx), []);
+});
+
+test("only initially enabled identical package skills are candidates for automatic exclusion", async () => {
+	const fx = fixture();
+	for (const name of ["alpha-skill", "beta-skill"]) {
+		writeFile(path.join(fx.userDir("agents"), name, "SKILL.md"), skillText(name));
+	}
+	fx.writeSettings({ packages: [{ source: fx.pkgSource, skills: ["-skills/alpha-skill"] }] });
+	const notices = await startSession(fx, {}, () => fx.writeSettings({ packages: [fx.pkgSource] }));
+	assert.deepEqual(fx.readSettings().packages, [{ source: fx.pkgSource, skills: ["-skills/beta-skill"] }]);
+	assert.deepEqual(notices.map(({ level }) => level), ["info"]);
+	assert.match(notices[0].text, /beta-skill/);
+	assert.doesNotMatch(notices[0].text, /alpha-skill/);
+});
+
 test("different content leaves settings.json byte-identical and notifies once with both paths", async () => {
 	const fx = fixture();
 	const userFile = path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md");
@@ -203,6 +255,38 @@ test("fail-closed: a missing, empty or broken settings.json, packages that is no
 		assert.deepEqual(await startSession(fx), [], label);
 		assert.equal(fs.readFileSync(fx.settings, "utf8"), text, label);
 		assert.deepEqual(fs.readdirSync(fx.agentDir), ["settings.json"], `${label}: no temp file`);
+	}
+});
+
+test("absent or invalid package filters do not suppress conflict warnings", async () => {
+	const cases = {
+		"missing settings": undefined,
+		"non-array packages": (fx) => fx.writeSettings({ packages: {} }),
+		"no matching package": (fx) => fx.writeSettings({ packages: [{ source: "../nowhere", skills: [] }] }),
+		"string package entry": (fx) => fx.writeSettings({ packages: [fx.pkgSource] }),
+		"mixed skill filters": (fx) => fx.writeSettings({ packages: [{ source: fx.pkgSource, skills: ["-skills/alpha-skill", 1] }] }),
+	};
+	for (const [label, setup] of Object.entries(cases)) {
+		const fx = fixture();
+		writeFile(path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md"), skillText("alpha-skill", "my own version"));
+		setup?.(fx);
+		const notices = await startSession(fx);
+		assert.deepEqual(notices.map(({ level }) => level), ["warning"], label);
+		assert.match(notices[0].text, /alpha-skill/, label);
+	}
+});
+
+test("a settings.json that exists but cannot be read or parsed cannot judge top-level skills: a differing copy is not announced", async () => {
+	const cases = {
+		"unreadable settings": (fx) => fs.mkdirSync(fx.settings),
+		"broken JSON": (fx) => fx.writeSettings('{ "packages": ['),
+		empty: (fx) => fx.writeSettings(""),
+	};
+	for (const [label, setup] of Object.entries(cases)) {
+		const fx = fixture();
+		writeFile(path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md"), skillText("alpha-skill", "my own version"));
+		setup(fx);
+		assert.deepEqual(await startSession(fx), [], label);
 	}
 });
 
