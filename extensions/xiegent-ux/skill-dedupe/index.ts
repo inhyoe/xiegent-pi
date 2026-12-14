@@ -117,20 +117,44 @@ function topLevelSkills(agentDir: string): unknown[] | undefined {
 const posix = (p: string) => p.replace(/\\/g, "/").toLowerCase();
 
 /**
- * Whether a top-level `skills` override may switch this user copy off (`!`, `+`, `-` entries; a plain entry only adds
- * paths). `baseDir` is the folder pi matches against: the agent dir, or `<home>/.agents`. A glob counts as "may".
- * shortcut: judged conservatively (any glob, `~` or unknown entry means disabled), so an exotic pattern can only
- * suppress a dedupe, never cause one; upgrade to a real glob match if that costs users a needed dedupe.
+ * pi's normalizeExactPattern (package-manager.js) for a `+`/`-` entry: a leading `./` is dropped and the separators
+ * become `/`. undefined when pi would also rewrite it (`~`, `file://`, a Git Bash `/c/...` path on Windows).
+ */
+function exactPattern(entry: string): string | undefined {
+	const body = entry.slice(1).replace(/^\.[\\/]/, "");
+	if (/^(~|file:\/\/)/.test(body) || (process.platform === "win32" && body.startsWith("/"))) return undefined;
+	return body.split(path.sep).join("/");
+}
+
+/**
+ * Whether a top-level `skills` override may switch this user copy off (a plain entry only adds paths). `baseDir` is the
+ * folder pi matches against: the agent dir, or `<home>/.agents`. Judged in pi's order (isEnabledByOverrides): `-` wins
+ * over `+`, `+` over `!`; `+`/`-` match exactly (case-sensitive), `!` is a glob.
+ * shortcut: a `-` that cannot be normalized here counts as disabled, a `+` as no match, and any `!` glob or `~` counts as
+ * "may", so an exotic pattern can only suppress a dedupe, never cause one; upgrade to a real glob match if that costs
+ * users a needed dedupe.
  */
 function mayBeDisabled(overrides: unknown[] | undefined, file: string, baseDir: string): boolean {
-	if (overrides === undefined) return true;
+	if (overrides === undefined || overrides.some((entry) => typeof entry !== "string")) return true;
+	const entries = overrides as string[];
 	const dir = path.dirname(file);
-	const exact = [dir, file, path.relative(baseDir, dir), path.relative(baseDir, file), path.basename(dir), "SKILL.md"].map(posix);
-	return overrides.some((entry) => {
-		if (typeof entry !== "string") return true;
-		if (!/^[!+-]/.test(entry)) return false;
-		const body = posix(entry.slice(1).trim().replace(/^\.[\\/]/, ""));
-		return /[*?[\]{}()!~]/.test(body) || exact.includes(body);
+	// A case-insensitive read can succeed with the skill name even when pi discovers a differently cased folder.
+	if (entries.length > 0 && !fs.readdirSync(path.dirname(dir)).includes(path.basename(dir))) return true;
+	const piExact = [path.relative(baseDir, file), file, path.relative(baseDir, dir), dir].map((p) => p.split(path.sep).join("/"));
+	const exactly = (entry: string) => {
+		const pattern = exactPattern(entry);
+		return pattern !== undefined && piExact.includes(pattern);
+	};
+	if (entries.some((entry) => entry.startsWith("-") && (exactPattern(entry) === undefined || exactly(entry)))) return true;
+	if (entries.some((entry) => entry.startsWith("+") && exactly(entry))) return false;
+	const globbed = [dir, file, path.relative(baseDir, dir), path.relative(baseDir, file), path.basename(dir), "SKILL.md"].map(posix);
+	return entries.some((entry) => {
+		if (!entry.startsWith("!")) return false;
+		const raw = entry.slice(1);
+		const body = posix(raw.trim().replace(/^\.[\\/]/, ""));
+		// minimatch folds repeated separators and accepts escapes on POSIX; pi also rewrites /c/... on Windows.
+		if (body.includes("//") || (process.platform === "win32" ? body.startsWith("/") : raw.includes("\\"))) return true;
+		return /[*?[\]{}()!~]/.test(body) || globbed.includes(body);
 	});
 }
 
