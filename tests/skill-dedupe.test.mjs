@@ -239,7 +239,10 @@ test("XIEGENT_SKILL_DEDUPE=off and child sessions do nothing", async () => {
 	fx.writeSettings({ packages: [fx.pkgSource] });
 	const before = fs.readFileSync(fx.settings, "utf8");
 	assert.deepEqual(await startSession(fx, { XIEGENT_SKILL_DEDUPE: " Off " }), []);
-	assert.deepEqual(await startSession(fx, { PI_TASK_DEPTH: "1" }), []);
+	// A child registers no handler at all, so child-entry.ts and the full package stay identical there.
+	const childEvents = [];
+	skillDedupeExtension({ homedir: fx.home, agentDir: fx.agentDir, packageRoot: fx.pkg, env: { PI_TASK_DEPTH: "1" } })({ on: (event) => void childEvents.push(event) });
+	assert.deepEqual(childEvents, [], "a child session registers no handler");
 	assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
 	assert.equal((await startSession(fx, { XIEGENT_SKILL_DEDUPE: "on" })).length, 1, "positive control: the same setup writes when not switched off");
 });

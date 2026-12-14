@@ -162,10 +162,12 @@ function excludeInSettings(agentDir: string, homedir: string, root: string, rels
 
 export function skillDedupeExtension(opts: SkillDedupeOptions = {}) {
 	return (pi: ExtensionAPI) => {
+		// Children register nothing: child-entry.ts must match the full package's handlers there (child-extensions test).
+		const env = opts.env ?? process.env;
+		if (isChild(env)) return;
 		pi.on("session_start", (_event, ctx) => {
 			try {
-				const env = opts.env ?? process.env;
-				if (isOff(OFF_FLAG, env) || isChild(env)) return;
+				if (isOff(OFF_FLAG, env)) return;
 				const homedir = opts.homedir ?? os.homedir();
 				const agentDir = opts.agentDir ?? getAgentDir();
 				const root = opts.packageRoot ?? PACKAGE_DIR;
