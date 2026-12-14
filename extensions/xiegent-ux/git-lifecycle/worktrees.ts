@@ -125,6 +125,7 @@ export function registerWorktrees(
 			let gitDir: string;
 			let savedGitDir: string;
 			let archiveRef: string;
+			let ownedIndexLock: string | undefined;
 			try {
 				if (!lock) throw new Error("Another Git lifecycle operation is running.");
 				const current = await list(ctx.cwd);
@@ -147,9 +148,15 @@ export function registerWorktrees(
 				savedGitDir = path.join(metadata, archiveId);
 				F.mkdirSync(metadata, { recursive: true, mode: 0o700 });
 				if ([folder, savedGitDir].some((p) => F.lstatSync(p, { throwIfNoEntry: false }))) throw new Error("Archive destination already exists.");
-				// Keep staged objects reachable after unregistering, without writing to the original index.
+				// Keep the real index stable until its registration is moved; write-tree uses only the copy.
+				const actual = path.join(gitDir, "index");
+				const indexLock = `${actual}.lock`;
+				const fd = F.openSync(indexLock, "wx");
+				ownedIndexLock = indexLock;
+				F.closeSync(fd);
 				const index = path.join(temp, "index");
-				F.copyFileSync(path.join(gitDir, "index"), index);
+				F.copyFileSync(actual, index);
+				const copied = F.readFileSync(index);
 				const tree = (await git(wt.path, ["write-tree"], index)).toString().trim();
 				const commit = (await git(wt.path, ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false",
 					"commit-tree", tree, "-p", head, "-m", "xiegent worktree archive"])).toString().trim();
@@ -157,6 +164,7 @@ export function registerWorktrees(
 				await git(wt.path, ["update-ref", archiveRef, commit, ""]);
 				verify();
 				protectActive();
+				if (!copied.equals(F.readFileSync(actual))) throw new Error("Worktree index changed during archive.");
 
 				const nm = path.join(wt.path, "node_modules");
 				const link = nodeModulesState(F, wt.path);
@@ -174,6 +182,7 @@ export function registerWorktrees(
 					const movedLink = nodeModulesState(F, folder);
 					if (movedLink === "link" || movedLink === "error") throw new Error("Cannot verify that the backup is free of dependency links.");
 					F.renameSync(gitDir, savedGitDir);
+					ownedIndexLock = path.join(savedGitDir, "index.lock");
 				} catch (e) {
 					try {
 						if (moved) {
@@ -190,7 +199,11 @@ export function registerWorktrees(
 			} catch (e) {
 				throw new Error(`${e instanceof Error ? e.message : String(e)}\nPatch saved: ${backup}`);
 			} finally {
-				lock?.release();
+				try {
+					if (ownedIndexLock !== undefined) F.unlinkSync(ownedIndexLock);
+				} finally {
+					lock?.release();
+				}
 			}
 			if (state.sessionId === sessionId) await refreshDrift(ctx, ctx.cwd);
 			const orca = isInsideOrEqual(target, canonical(path.join(home, "orca", "workspaces"))) ? "\nAlso clean up the workspace record in Orca." : "";

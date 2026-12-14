@@ -187,6 +187,57 @@ test("archive restores the staged version separately from the working file after
 	assert.equal(git(fx.wt, "show", ":tracked.txt"), "staged A");
 });
 
+test("archive blocks external staging after copying the index and saves the same tree", async () => {
+	const fx = fixture();
+	const file = path.join(fx.wt, "tracked.txt");
+	const index = git(fx.wt, "rev-parse", "--path-format=absolute", "--git-path", "index");
+	fs.unlinkSync(path.join(fx.wt, "new.bin"));
+	fs.writeFileSync(file, "staged A\n");
+	git(fx.wt, "add", "tracked.txt");
+	fs.writeFileSync(file, "before\n");
+	let confirmed = false;
+	let stagingError = "";
+	const ui = wire(fx, { confirm: () => (confirmed = true), opts: { fsOps: {
+		copyFileSync(from, to, mode) {
+			fs.copyFileSync(from, to, mode);
+			if (!confirmed || path.resolve(from) !== path.resolve(index)) return;
+			fs.writeFileSync(file, "staged B\n");
+			try {
+				git(fx.wt, "add", "tracked.txt");
+			} catch (e) {
+				stagingError = e.stderr;
+			} finally {
+				fs.writeFileSync(file, "before\n");
+			}
+		},
+	} } });
+	await ui.archive();
+	const notice = ui.notices.join("\n");
+	const registration = notice.match(/^Git registration backup: (.+)$/m)?.[1];
+	const ref = notice.match(/^Index archive ref: (refs\/xiegent-archive\/.+)$/m)?.[1];
+	assert.ok(registration && ref, notice);
+	assert.ok(!fs.existsSync(`${index}.lock`));
+	assert.ok(!fs.existsSync(path.join(registration, "index.lock")));
+	fs.renameSync(archivedFolder(fx), fx.wt);
+	fs.renameSync(registration, path.dirname(index));
+	assert.equal(git(fx.wt, "write-tree"), git(fx.wt, "rev-parse", `${ref}^{tree}`));
+	assert.equal(git(fx.wt, "show", ":tracked.txt"), "staged A");
+	assert.match(stagingError, /index\.lock.*File exists/i);
+});
+
+test("archive refuses to move a worktree with an existing Git index lock", async () => {
+	const fx = fixture();
+	const indexLock = `${git(fx.wt, "rev-parse", "--path-format=absolute", "--git-path", "index")}.lock`;
+	const registered = git(fx.repo, "worktree", "list", "--porcelain");
+	fs.writeFileSync(indexLock, "another Git operation", { flag: "wx" });
+	const ui = wire(fx);
+	await ui.archive();
+	assert.match(ui.notices[0], /EEXIST.*index\.lock/);
+	assert.equal(fs.readFileSync(indexLock, "utf8"), "another Git operation");
+	assert.ok(fs.lstatSync(fx.link).isSymbolicLink());
+	assert.equal(git(fx.repo, "worktree", "list", "--porcelain"), registered);
+});
+
 test("archive leaves the worktree and registration in place if the index becomes unmerged", async () => {
 	const fx = fixture();
 	git(fx.wt, "commit", "-qam", "linked edit");
@@ -274,17 +325,20 @@ test("a failed or ineffective node_modules unlink never permits worktree removal
 test("a refused directory or registration move restores the worktree and dependency link", async () => {
 	const fx = fixture();
 	const gitDir = git(fx.wt, "rev-parse", "--path-format=absolute", "--git-dir");
+	const indexLock = path.join(gitDir, "index.lock");
 	const registered = git(fx.repo, "worktree", "list", "--porcelain");
 	for (const [i, denied] of [fx.wt, gitDir].entries()) {
 		const ui = wire(fx, { opts: { now: () => 1700000000000 + i * 1000, fsOps: { renameSync(from, to) {
 			if (path.resolve(from) === path.resolve(denied)) {
 				assert.ok(!fs.existsSync(fx.link), "unlink must precede the move");
+				assert.ok(fs.existsSync(indexLock), "the index must stay locked through both moves");
 				throw Object.assign(new Error("EXDEV: cross-device move"), { code: "EXDEV" });
 			}
 			return fs.renameSync(from, to);
 		} } } });
 		await ui.archive();
 		assert.match(ui.notices[0], /EXDEV/);
+		assert.ok(!fs.existsSync(indexLock));
 		assert.equal(fs.realpathSync(fx.link), fs.realpathSync(fx.deps));
 		assert.equal(fs.readFileSync(path.join(fx.wt, "tracked.txt"), "utf8"), "after\n");
 		assert.equal(git(fx.repo, "worktree", "list", "--porcelain"), registered);
