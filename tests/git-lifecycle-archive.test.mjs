@@ -83,8 +83,34 @@ test("/worktrees lists both worktrees and their local changes without writing th
 	const entry = listing.split("\n").find((line) => line.includes(fx.name));
 	assert.ok(entry?.includes(fx.branch), listing);
 	assert.match(entry, /2 uncommitted.*1 unpushed/);
+	assert.ok(entry.endsWith(` → /worktrees archive ${fx.name}`), entry);
 	assert.equal(fs.statSync(index).mtimeMs, before.mtimeMs);
 	assert.ok(!fs.existsSync(fx.backup));
+});
+
+test("/worktrees list suggests archive only for uncommitted linked rows whose name archive accepts", async () => {
+	const fx = fixture();
+	const clean = path.join(fx.root, "clean-wt");
+	const dotted = path.join(fx.root, "dotted..wt");
+	git(fx.repo, "worktree", "add", "-qb", "clean-topic", clean);
+	git(fx.repo, "worktree", "add", "-qb", "dotted-topic", dotted);
+	fs.writeFileSync(path.join(dotted, "x.txt"), "x\n");
+	fs.writeFileSync(path.join(fx.repo, "main-change.txt"), "x\n");
+	const ui = wire(fx);
+	await ui.run();
+	const rows = ui.notices.join("\n").split("\n");
+	const row = (name) => rows.find((line) => line.startsWith(`${name} (`)) ?? assert.fail(`no row for ${name}: ${rows.join("\n")}`);
+	assert.match(row(fx.name), /2 uncommitted files, 1 unpushed commits → \/worktrees archive /);
+	assert.match(row("clean-wt"), /0 uncommitted files, 0 unpushed commits$/);
+	assert.match(row("dotted..wt"), /1 uncommitted files, 0 unpushed commits$/, "archive rejects names containing ..");
+	assert.match(row("main"), /1 uncommitted files, 0 unpushed commits$/, "archive refuses the main worktree");
+	assert.equal(rows.filter((line) => line.includes("→ /worktrees archive ")).length, 1, rows.join("\n"));
+
+	git(fx.repo, "worktree", "add", "-qb", "duplicate", path.join(fx.root, fx.name));
+	await ui.run();
+	const ambiguous = ui.notices.at(-1);
+	assert.ok(ambiguous.includes(`${fx.name} (${fx.branch}): 2 uncommitted files, 1 unpushed commits`), ambiguous);
+	assert.ok(!ambiguous.includes(`→ /worktrees archive ${fx.name}`), ambiguous);
 });
 
 test("/worktrees archive saves a restorable binary patch and only removes the confirmed worktree", async () => {

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	acquireLifecycleLock, canonicalPathForCompare, collectActive, countStatusEntries,
-	isActiveFor, isInsideOrEqual, nodeModulesState, parseWorktreeListZ,
+	isActiveFor, isArchivableWorktreeName, isInsideOrEqual, nodeModulesState, parseWorktreeListZ,
 	type GitLifecycleSharedState, type WorktreeEntry,
 } from "../../shared/git-lifecycle.ts";
 import type { GitLifecycleUxOptions } from "./index.ts";
@@ -227,7 +227,8 @@ export function registerWorktrees(
 					return;
 				}
 				const rows: string[] = [];
-				for (const wt of await list(ctx.cwd)) {
+				const entries = await list(ctx.cwd);
+				for (const wt of entries) {
 					if (wt.bare) continue;
 					const nm = nodeModulesState(F, wt.path);
 					const counts = await Promise.allSettled([
@@ -236,7 +237,8 @@ export function registerWorktrees(
 						git(wt.path, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).then((out) => out.toString().trim()),
 					]);
 					const [dirty, unpushed] = counts.map((r) => r.status === "fulfilled" ? r.value : "?");
-					rows.push(`${nameOf(wt)} (${wt.branch ?? "detached HEAD"}): ${dirty} uncommitted files, ${unpushed} unpushed commits`);
+					const suggest = wt !== entries[0] && Number(dirty) > 0 && isArchivableWorktreeName(nameOf(wt), entries) ? ` → /worktrees archive ${nameOf(wt)}` : "";
+					rows.push(`${nameOf(wt)} (${wt.branch ?? "detached HEAD"}): ${dirty} uncommitted files, ${unpushed} unpushed commits${suggest}`);
 				}
 				ctx.ui.notify(rows.join("\n"), "info");
 			} catch (e) {
