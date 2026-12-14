@@ -33,8 +33,10 @@ import {
 } from "../../shared/git-lifecycle.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { isEligiblePrompt } from "../clarify/index.ts";
+import { registerWorktrees } from "./worktrees.ts";
 
 export interface GitLifecycleUxOptions {
+	home?: string;
 	exec?: ExecRunner;
 	fsOps?: GitLifecycleFsOps;
 	now?: () => number;
@@ -146,14 +148,16 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 			return { kind: "linked", wtRoot: abs(lines[2]), branch: b && b !== "HEAD" ? b : undefined, commonGitDir };
 		};
 
-		const startScan = (ctx: unknown, cwd: string): void => {
+		const startScan = (ctx: unknown, cwd: string, reap = true): Promise<void> => {
 			const mySessionId = state.sessionId;
 			const myGen = ++state.scanGen;
 			const scanOpts = { cwd, exec: opts.exec, fsOps: opts.fsOps, now: opts.now, pidAlive: opts.pidAlive, processStartTime: opts.processStartTime };
 			state.inFlight = (async () => {
 				try {
-					await pruneSessionLease(scanOpts);
-					await runSafeReaper(scanOpts);
+					if (reap) {
+						await pruneSessionLease(scanOpts);
+						await runSafeReaper(scanOpts);
+					}
 					const drift = await detectGitDrift(scanOpts);
 					if (state.sessionId === mySessionId && state.scanGen === myGen) {
 						state.drift = drift;
@@ -163,7 +167,9 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					/* a background scan never breaks the session */
 				}
 			})();
+			return state.inFlight;
 		};
+		registerWorktrees(pi, opts, state, (ctx, cwd) => startScan(ctx, cwd, false));
 
 		const onMergeSucceeded = (ctx: unknown, command: string): void => {
 			if (!command || !containsGhPrMergeExecution(command)) return;

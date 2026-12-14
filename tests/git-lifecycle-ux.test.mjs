@@ -655,6 +655,7 @@ test("R3-3: untrusted branch names (straddling secret, control chars, markup, 40
 	const block = injected?.message?.content ?? "";
 	assert.ok(block.startsWith("<xiegent-git-drift>"), block.slice(0, 80));
 	assert.ok(block.endsWith("</xiegent-git-drift>"), block.slice(-80));
+	assert.ok(block.endsWith("Archive stale ones with the user command /worktrees archive <name>.\n</xiegent-git-drift>"), block);
 	assert.ok(Buffer.byteLength(block, "utf8") <= MAX_DRIFT_BLOCK_BYTES, `bytes=${Buffer.byteLength(block, "utf8")}`);
 	assert.ok(block.includes("&lt;script&gt;&amp;"), block);
 	assert.match(block, /^- \d+ more worktrees?$/m, block);
@@ -673,6 +674,52 @@ test("R3-3: untrusted branch names (straddling secret, control chars, markup, 40
 	assert.equal(clean.includes("AAAAAAAA"), false, "no secret tail leaks across the truncation boundary");
 	assert.ok(clean.includes("REDACTED"), clean);
 	assert.ok(clean.endsWith("…"), clean);
+});
+
+test("drift item lines suggest the archive command only for uncommitted, non-main worktrees whose name survives sanitizing unchanged", async () => {
+	resetShared();
+	const mainDir = path.join(tmp, `fakemain${++seq}`);
+	const common = path.join(mainDir, ".git");
+	fs.mkdirSync(common, { recursive: true });
+	const shortName = `short${seq}`;
+	const longName = `long-${"n".repeat(30)}${seq}`;
+	const pushOnly = `pushonly${seq}`;
+	const dirty = new Set([mainDir, path.join(tmp, shortName), path.join(tmp, longName)]);
+	const toks = [`worktree ${mainDir}`, `HEAD ${"a".repeat(40)}`, "branch refs/heads/main", ""];
+	for (const name of [shortName, longName, pushOnly]) toks.push(`worktree ${path.join(tmp, name)}`, `HEAD ${"b".repeat(40)}`, `branch refs/heads/feat-x`, "");
+	let porcelain = toks.join("\0");
+	const exec = async (bin, args, opts) => {
+		if (bin === "gh") return { code: 0, stdout: "[]", stderr: "" };
+		const a = args.join(" ");
+		if (args[0] === "worktree") return { code: 0, stdout: porcelain, stderr: "" };
+		if (a.includes("status")) return { code: 0, stdout: dirty.has(opts.cwd) ? "?? x\0" : "", stderr: "" };
+		if (a.includes("@{upstream}")) return { code: 1, stdout: "", stderr: "no upstream" };
+		if (args[0] === "rev-list") return { code: 0, stdout: a.includes("HEAD..") ? "0\n" : opts.cwd === mainDir ? "0\n" : "1\n", stderr: "" };
+		if (a.includes("--show-toplevel") && a.includes("--git-dir")) return { code: 0, stdout: `${common}\n${common}\n${mainDir}\n`, stderr: "" };
+		if (a.includes("--show-toplevel")) return { code: 0, stdout: `${common}\n${mainDir}\n`, stderr: "" };
+		if (a.includes("--git-dir") && a.includes("--git-common-dir")) return { code: 0, stdout: `${common}\n${common}\n`, stderr: "" };
+		if (a.includes("--git-common-dir")) return { code: 0, stdout: `${common}\n`, stderr: "" };
+		if (a.includes("--git-dir")) return { code: 0, stdout: `${common}\n`, stderr: "" };
+		if (a.includes("--abbrev-ref")) return { code: 0, stdout: "main\n", stderr: "" };
+		if (a.includes("for-each-ref")) return { code: 0, stdout: "", stderr: "" };
+		return { code: 1, stdout: "", stderr: "unhandled" };
+	};
+	const block = (await detectGitDrift({ cwd: mainDir, exec })).contextBlock ?? "";
+	const lines = block.split("\n");
+	const lineFor = (prefix) => lines.find((l) => l.startsWith(prefix)) ?? assert.fail(`no line for ${prefix}: ${block}`);
+	assert.equal(lineFor(`- ${shortName} `), `- ${shortName} (feat-x): 1 unpushed commit, 1 uncommitted file → /worktrees archive ${shortName}`);
+	assert.equal(lineFor(`- ${longName.slice(0, 31)}`), `- ${longName.slice(0, 31)}… (feat-x): 1 unpushed commit, 1 uncommitted file`, "a name cut by sanitizing is not a usable archive name");
+	assert.equal(lineFor(`- ${pushOnly} `), `- ${pushOnly} (feat-x): 1 unpushed commit`, "unpushed-only has nothing to archive");
+	assert.equal(lineFor(`- fakemain${seq} `), `- fakemain${seq} (main): 1 uncommitted file`, "archive refuses the main worktree");
+	assert.equal(lines.filter((l) => l.includes("→ /worktrees archive ")).length, 1, block);
+	assert.ok(block.endsWith("Archive stale ones with the user command /worktrees archive <name>.\n</xiegent-git-drift>"), block);
+	assert.ok(Buffer.byteLength(block, "utf8") <= MAX_DRIFT_BLOCK_BYTES, `bytes=${Buffer.byteLength(block, "utf8")}`);
+
+	toks.push(`worktree ${path.join(tmp, "other", shortName)}`, `HEAD ${"c".repeat(40)}`, "branch refs/heads/other", "");
+	porcelain = toks.join("\0");
+	const ambiguous = (await detectGitDrift({ cwd: mainDir, exec })).contextBlock ?? "";
+	assert.ok(ambiguous.includes(`- ${shortName} (feat-x): 1 unpushed commit, 1 uncommitted file\n`), ambiguous);
+	assert.ok(!ambiguous.includes(`→ /worktrees archive ${shortName}`), ambiguous);
 });
 
 test("module copies share one state object; an idle-open worktree registered via copy 1 survives copy 2's reaper", async () => {
