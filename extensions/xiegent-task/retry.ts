@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 import { encodeTaskEnv } from "../shared/task-env.ts";
 import { isAgyModel } from "./agy-child.ts";
+import { isManagedChildModel } from "./managed-child.ts";
 import { docsMcpEnabled, isDocsMcpStorageBroken } from "./docs-mcp.ts";
 import { nextOnLimit, type LimitCandidate } from "./role-routing.ts";
 
@@ -217,6 +218,8 @@ export interface RetryState {
 	model?: string;
 	target?: string;
 	limit?: "quota" | "refused" | "denied" | undefined;
+	/** Set when an opt-in managed child stopped with a non-retryable terminal/control failure. */
+	managedTerminal?: { retryable: false; reason: string; runId?: string; confirmed?: boolean };
 	status: string;
 	usage: { toolCalls: number };
 	failures: number;
@@ -375,6 +378,9 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			state.model = maskModel(model);
 			await runChild({ ...spec, model, prompt }, state, maxConcurrent, signal, onChange, opts);
 			if (state.status !== "error" || signal?.aborted) return state;
+			// Managed child failures (confirmed terminal, missing/late ready, invalid channel, or lost terminal)
+			// stop at once before limit resting, limitRoute, fallback models, or ordinary retries.
+			if (state.managedTerminal?.retryable === false || isManagedChildModel(model)) return state;
 			const limit = state.limit;
 			if (limit && model) rests.set(model, restUntil(state.error, limit, nowFn()));
 			// Headless agy/ children always run read-only in a fresh temp folder, so their tool calls never edit the repo.
@@ -478,7 +484,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			state.failures++;
 			why ??= limit ? ` (${limit === "quota" ? quotaWording(state.error) : limit === "refused" ? "key refused" : "access denied"}, switching model)` : "";
 			state.items.push({ type: "text", text: `attempt ${state.failures} failed${why}: ${state.error ?? "error"}` });
-			Object.assign(state, { status: "queued", error: undefined, limit: undefined, endedAt: undefined, output: "" });
+			Object.assign(state, { status: "queued", error: undefined, limit: undefined, managedTerminal: undefined, endedAt: undefined, output: "" });
 			idx = next;
 			state.model = maskModel(chain[idx]); // show the model the next attempt will use
 			onChange();
