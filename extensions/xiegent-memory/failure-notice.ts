@@ -4,7 +4,7 @@
  * Both runners append one JSON line per run to a log next to the memory repo:
  * `{"t": ISO time, "trigger": ..., "proposals": [...], "applied": n, "error"?: string}`.
  * A run failed when its line carries a non-blank `error`. A tidy run whose proposals fail validation logs two
- * such lines with one `t` (the proposals, then the failure): adjacent failures with the same `t` count once. The notice for a log
+ * such lines (isRejectPair): that pair counts once. Other lines count one each, also when they share a `t`. The notice for a log
  * whose newest line is a failure is surfaced once per session: a warning notify
  * for the user, and one line appended to the lead's `<memory>` section on the
  * first turn only (later turns reuse the cached prompt byte-identically).
@@ -106,6 +106,19 @@ function timeOf(value: unknown): string {
 	return Number.isFinite(ms) ? new Date(ms).toISOString() : "unknown time";
 }
 
+/**
+ * True when `older` and the line right after it, `newer`, are the two lines one tidy run logs for a validation reject
+ * (tidy.ts): the proposals with the error, then the failure itself with `proposals: []`, both with one `t` and one
+ * `error`. Separate runs may share a `t` too (a fixed clock), so the same `t` alone is not enough.
+ */
+function isRejectPair(older: Record<string, unknown>, newer: Record<string, unknown> | undefined): boolean {
+	if (!newer) return false;
+	const t = older.t;
+	return typeof t === "string" && t !== "" && t === newer.t && older.error === newer.error
+		&& Array.isArray(older.proposals) && older.proposals.length > 0
+		&& Array.isArray(newer.proposals) && newer.proposals.length === 0;
+}
+
 function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): FailureNoticeEntry | undefined {
 	const lines = tail.text.split("\n");
 	let newest: Record<string, unknown> | undefined;
@@ -113,7 +126,7 @@ function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): Fail
 	let newestErr = "";
 	let oldest: Record<string, unknown> | undefined;
 	let count = 0;
-	let countedT: unknown; // `t` of the failure line counted last
+	let newer: Record<string, unknown> | undefined; // the failure line right after the current one
 	let successSeen = false;
 	for (let i = lines.length - 1; i >= 0; i--) {
 		const rawLine = lines[i];
@@ -135,10 +148,8 @@ function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): Fail
 				newestErr = err;
 			}
 			oldest = obj;
-			// One run, two lines: the same non-empty `t` as the line just counted is the same failure. A line without a `t` never merges.
-			const t = obj.t;
-			if (!(typeof t === "string" && t !== "" && t === countedT)) count++;
-			countedT = t;
+			if (!isRejectPair(obj, newer)) count++;
+			newer = obj;
 			continue;
 		}
 		successSeen = true;
