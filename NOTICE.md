@@ -13,11 +13,13 @@
 | `skills/clarify/SKILL.md` (specify→plan→tasks flow) | [github/spec-kit](https://github.com/github/spec-kit), adapted | MIT |
 | `skills/clarify/SKILL.md` (explore→propose→apply→archive, SHALL/WHEN-THEN spec format) | [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), adapted | MIT |
 | `extensions/xiegent-task/agents/reviewer.md` (`<spec_review>`: paraphrase first, open decisions; plan check 6), `docs/prompt-standards.md` §7, spec-review steps in `skills/dev-team/SKILL.md` and `skills/clarify/SKILL.md` | [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) `agents/comprehension.md`, `agents/implementation_readiness.md`, `skills/egm-review/SKILL.md` @ e9e1f06, adapted (rewritten; the two paraphrase headings are kept verbatim) | Apache-2.0 |
-| `extensions/xiegent-task/agents/backend.md`, `extensions/xiegent-task/agents/frontend.md` (`## Smallest complete change`), `extensions/xiegent-task/agents/devops.md` (`<smallest_complete_change>`) | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `AGENTS.md` @ `7801d061243d7b753bad0e0b3c057cd250b11755` (v5.3.3), adapted; Copyright (c) 2026 DietrichGebert | MIT (full text below) |
+| `extensions/xiegent-task/agents/backend.md`, `extensions/xiegent-task/agents/frontend.md` (`## Smallest complete change`), `extensions/xiegent-task/agents/devops.md` (`<smallest_complete_change>`), `extensions/xiegent-task/agents/reviewer.md` (`<change_review>` boundary rule) | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `AGENTS.md` @ `7801d061243d7b753bad0e0b3c057cd250b11755` (v5.3.3), adapted; `skills/ponytail-review/SKILL.md` @ `4b36f09c2754e7663f93afe1ee8b79b684e59356` (v5.4.0), one rule; Copyright (c) 2026 DietrichGebert | MIT (full text below) |
 | `skills/caveman-explore/SKILL.md` | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) `skills/caveman-explore` @ `9b243662ff98d392bc0a95b865a554583d71be75`, adapted: condensed guidance; Caveman, Copyright 2026 Julius Brussee | Apache-2.0 (`skills/caveman-explore/LICENSE.md`) |
 | `skills/source-driven-development/SKILL.md` | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) @ `39b723ceebf81474d0557c1fecd01eddab585563`, adapted: condensed guidance; Copyright (c) 2025 Addy Osmani | MIT (`skills/source-driven-development/LICENSE.md`) |
+| `skills/doubt-driven-development/` | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) `skills/doubt-driven-development` @ `57d90c8b288b6d87787e6451f24af6e095ef4488`, adapted: condensed guidance and orchestration reference; Copyright (c) 2025 Addy Osmani | MIT (`skills/doubt-driven-development/LICENSE.md`) |
 | `skills/accessibility/` | [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills) `skills/accessibility` @ `afa8da942115f2961fdbfa80807ea0b232ff6c00`, adapted: condensed guidance; Copyright (c) 2026 Addy Osmani | MIT (`skills/accessibility/LICENSE.md`) |
-| `skills/tdd/`, `skills/diagnosing-bugs/`, `skills/writing-for-agents/`, `skills/pr/`, `skills/prototype/`, `skills/to-questionnaire/` | [mattpocock/skills](https://github.com/mattpocock/skills) @ `5863806dd4e15c63174bee4e7515a4256792ecfa`, adapted: condensed guidance (`agents/openai.yaml` omitted; each folder has `research.md` with the source); `skills/pr/CREDITS.md` credits Dex Horthy's [humanlayer](https://github.com/humanlayer/humanlayer) `show-me` skill for part of the Summary section; Copyright (c) 2026 Matt Pocock | MIT (full text below) |
+| `skills/tdd/`, `skills/diagnosing-bugs/`, `skills/writing-for-agents/`, `skills/pr/`, `skills/prototype/` | [mattpocock/skills](https://github.com/mattpocock/skills) @ `5863806dd4e15c63174bee4e7515a4256792ecfa`, adapted: condensed guidance (`agents/openai.yaml` omitted; each folder has `research.md` with the source); `skills/pr/CREDITS.md` credits Dex Horthy's [humanlayer](https://github.com/humanlayer/humanlayer) `show-me` skill for part of the Summary section; Copyright (c) 2026 Matt Pocock | MIT (full text below) |
+| `skills/domain-modeling/`, `skills/wayfinder/` | [mattpocock/skills](https://github.com/mattpocock/skills) `skills/engineering/domain-modeling` and `skills/engineering/wayfinder` @ `665a2d04a818b88e57e5f535f958794134857c25`, adapted (unreferenced `agents/openai.yaml` omitted); Copyright (c) 2026 Matt Pocock | MIT (full text below) |
 | `skills/codebase-design/` | [mattpocock/skills](https://github.com/mattpocock/skills) `skills/engineering/codebase-design` @ `321658273cb1d20b76026717d027d505790106d4`, adapted: condensed guidance; Copyright (c) 2026 Matt Pocock | MIT (`skills/codebase-design/LICENSE`) |
 | `skills/improve-codebase-architecture/` | [mattpocock/skills](https://github.com/mattpocock/skills) `skills/engineering/improve-codebase-architecture` @ `d80fa0f4ebe0c5714af0adf8670336065233ecc6`, adapted: condensed guidance; Copyright (c) 2026 Matt Pocock | MIT (`skills/improve-codebase-architecture/LICENSE`) |
 | `skills/ui-design/better-interface/` | [jakubkrehel/skills](https://github.com/jakubkrehel/skills) `skills/better-interface` @ `da5f6d59741e93cf9d36a67179f42d33f2cbb452`, adapted: condensed guidance; Copyright (c) 2026 Jakub Krehel | MIT (`skills/ui-design/better-interface/LICENSE`) |
@@ -27,7 +29,7 @@
 
 SUL-1.0 limits redistribution to free, non-commercial use. SUL-1.0 parts stay under SUL-1.0; the Apache License 2.0 in LICENSE does not relicense them.
 
-## DietrichGebert/ponytail (v5.3.3, 7801d061243d7b753bad0e0b3c057cd250b11755)
+## DietrichGebert/ponytail
 
 Source: https://github.com/DietrichGebert/ponytail
 
@@ -55,7 +57,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## mattpocock/skills (5863806dd4e15c63174bee4e7515a4256792ecfa)
+## mattpocock/skills
 
 Source: https://github.com/mattpocock/skills
 

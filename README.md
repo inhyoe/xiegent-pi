@@ -160,6 +160,8 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `skills/dev-team/` | 팀 모드 절차 |
 | `skills/diagnosing-bugs/` | 가설보다 재현 루프(시험·curl·CLI)를 먼저 만드는 버그·성능 회귀 진단 절차 (mattpocock/skills) |
 | `skills/device-qa/` | adb로 실기기·에뮬레이터 QA 체크리스트 실행, 실기기 iPhone·Android의 Maestro 흐름은 `flow.md` |
+| `skills/domain-modeling/` | 도메인 용어를 검증하고 용어집·설계 결정(ADR)에 기록 (mattpocock/skills) |
+| `skills/doubt-driven-development/` | 확정 전 중요한 결정을 새 맥락의 reviewer로 반증 검토 (addyosmani/agent-skills) |
 | `skills/focus-lens/` | 방황 패턴 요청의 상위목표를 정하고 핵심 변수 하나로 좁혀 실행 |
 | `skills/guard-runtime-input-review/` | 셸 가드의 원문과 실행 시 인자 차이로 생기는 우회 검토 (자체) |
 | `skills/pr/` | 그림·전후 증거·되돌릴 수 있는지를 담는 PR 본문 템플릿 (mattpocock/skills) |
@@ -167,8 +169,8 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `skills/retro/` | 사용자 지적 뒤 고치기 전에 회고를 써서 기억에 저장(`xiegent-retro`가 강제) |
 | `skills/source-driven-development/` | 공식 문서 우선 출처 순서·인용 규칙·가져온 내용을 데이터로 다루기 (addyosmani/agent-skills) |
 | `skills/tdd/` | 합의한 공개 경계에서만 시험하고 시험 하나→구현 하나를 반복하는 TDD (mattpocock/skills) |
-| `skills/to-questionnaire/` | 혼자 못 정하는 결정을 다른 사람이 채울 질문지로 작성 (mattpocock/skills) |
 | `skills/visualize/` | 수치 비교·추이·구조도를 독립 HTML 페이지로 표시 |
+| `skills/wayfinder/` | 한 세션에 담기 어려운 계획을 지도와 로컬 결정 티켓으로 정리 (mattpocock/skills) |
 | `skills/writing-for-agents/` | 에이전트가 읽는 스킬·지침 문서 작성 원칙 (mattpocock/skills) |
 | `skills/xiegent-setup/` | 신규 설치 진단·설치·첫 사용 안내(개인 저장소·모델 추천·부가 스킬 질문은 `/xiegent-setup` 명령이 맡음), check.mjs 검사 포함 |
 | `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |

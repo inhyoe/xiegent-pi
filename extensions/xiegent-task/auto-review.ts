@@ -821,6 +821,32 @@ export function renderAutoReviewNotification(args: {
 		lines.join("\n") + "\n</task-notification>";
 }
 
+function renderFinalNotification(
+	loop: AutoReviewLoopRecord,
+	implTask: BgTask,
+	outcome: AutoReviewOutcome,
+	display: { checksAttr: string; checksSummary: string; implOpen: boolean },
+): string {
+	return renderAutoReviewNotification({
+		implId: loop.implId,
+		implTarget: loop.implTarget,
+		checksAttr: display.checksAttr,
+		outcome,
+		label: implTask.state.label,
+		usage: usageLine(implTask.state),
+		loop,
+		elapsed: fmtDuration(loop.activeElapsedMs),
+		checksSummary: display.checksSummary,
+		implOutput: implTask.state.output,
+		revOutput: loop.revOutput,
+		revError: loop.revError,
+		gitStatusRaw: implTask.gitStatusRaw,
+		worktreeBlock: implTask.worktreeBlock,
+		implOpen: display.implOpen,
+		openLine: OPEN_LINE,
+	});
+}
+
 // ------------------------------------------------------------------ git helpers
 
 function runGit(cwd: string, gitArgs: string[], timeoutMs: number, env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string }> {
@@ -1287,24 +1313,7 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 			const collected = !hasChecks || implTask.checksCollected === (implTask.run ?? 0);
 			const checksAttr = hasChecks ? checksAttrValue(implTask.checksResult, true, collected) : "none";
 			const checksSummary = hasChecks ? formatChecksSummary(implTask.checksResult, true, collected) : "checks: none";
-			implTask.customNotification = renderAutoReviewNotification({
-				implId: loop.implId,
-				implTarget: loop.implTarget,
-				checksAttr,
-				outcome: f.outcome,
-				label: implTask.state.label,
-				usage: usageLine(implTask.state),
-				loop,
-				elapsed: fmtDuration(loop.activeElapsedMs),
-				checksSummary,
-				implOutput: implTask.state.output,
-				revOutput: loop.revOutput,
-				revError: loop.revError,
-				gitStatusRaw: implTask.gitStatusRaw,
-				worktreeBlock: implTask.worktreeBlock,
-				implOpen,
-				openLine: OPEN_LINE,
-			});
+			implTask.customNotification = renderFinalNotification(loop, implTask, f.outcome, { checksAttr, checksSummary, implOpen });
 			const delivered = tasks.finishDelivery(implTask);
 			if (stale()) return;
 			if (!delivered) throw new Error("delivery enqueue failed");
@@ -1389,24 +1398,7 @@ export function createLoopLifecycle(deps: LoopLifecycleDeps): LoopLifecycle {
 			implTask.state.error = `auto-review finalization failed: ${errMsg}`;
 			let delivered = false;
 			try {
-				implTask.customNotification = renderAutoReviewNotification({
-					implId: loop.implId,
-					implTarget: loop.implTarget,
-					checksAttr,
-					outcome: errOutcome,
-					label: implTask.state.label,
-					usage: usageLine(implTask.state),
-					loop,
-					elapsed: fmtDuration(loop.activeElapsedMs),
-					checksSummary,
-					implOutput: implTask.state.output,
-					revOutput: loop.revOutput,
-					revError: loop.revError,
-					gitStatusRaw: implTask.gitStatusRaw,
-					worktreeBlock: implTask.worktreeBlock,
-					implOpen,
-					openLine: OPEN_LINE,
-				});
+				implTask.customNotification = renderFinalNotification(loop, implTask, errOutcome, { checksAttr, checksSummary, implOpen });
 				delivered = tasks.finishDelivery(implTask);
 			} catch {
 				delivered = false;

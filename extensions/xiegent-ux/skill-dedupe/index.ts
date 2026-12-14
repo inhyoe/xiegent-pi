@@ -3,8 +3,9 @@
  * skill of this package also exists in the user's skill folders (`<home>/.agents/skills/<name>/SKILL.md`,
  * `<agentDir>/skills/<name>/SKILL.md`) with the same content (CRLF/LF aside), session_start force-excludes the
  * package copy (`-skills/<name>` in this package's entry of `<agentDir>/settings.json`, pi docs packages.md
- * "Package filtering"); a differing copy is only announced. Nothing is written unless settings.json is a valid
- * object with a `packages` array holding an entry for this package. Off: XIEGENT_SKILL_DEDUPE=off.
+ * "Package filtering"); a differing copy is only announced if the package copy is not already excluded. Nothing is
+ * written unless settings.json is a valid object with a `packages` array holding an entry for this package.
+ * Off: XIEGENT_SKILL_DEDUPE=off.
  *
  * shortcut: only a local-path entry (`..\..\xiegent-pi`, absolute or `~/`) is recognised as this package, and the
  * user copy is looked up by the skill's name as folder name; upgrade when npm/git installs or renamed folders matter.
@@ -98,20 +99,30 @@ function canonical(p: string): string {
 	}
 }
 
-/**
- * Top-level `skills` of settings.json: pi applies it to the auto-discovered user skill folders (package-manager.js
- * addAutoDiscoveredResources -> isEnabledByOverrides). undefined when it cannot be judged (unreadable, not an array).
- */
-function topLevelSkills(agentDir: string): unknown[] | undefined {
+function packageIndex(packages: unknown[], agentDir: string, homedir: string, root: string): number {
+	const rootKey = canonical(root);
+	return packages.findIndex((entry) => {
+		const source = isRecord(entry) ? entry.source : entry;
+		const local = typeof source === "string" ? resolveSource(source, agentDir, homedir) : undefined;
+		return local !== undefined && canonical(local) === rootKey;
+	});
+}
+
+/** `{ value: undefined }` when settings.json is absent; undefined when it exists but cannot be read or parsed. */
+function readSettings(agentDir: string): { value: unknown } | undefined {
 	const file = path.join(agentDir, "settings.json");
-	if (!fs.existsSync(file)) return [];
+	if (!fs.existsSync(file)) return { value: undefined };
 	try {
-		const settings: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-		const skills = isRecord(settings) ? settings.skills : undefined;
-		return skills === undefined ? [] : Array.isArray(skills) ? skills : undefined;
+		return { value: JSON.parse(fs.readFileSync(file, "utf8")) };
 	} catch {
 		return undefined;
 	}
+}
+
+/** Top-level `skills` overrides for auto-discovered user copies; undefined for an invalid override. */
+function topLevelSkills(settings: unknown): unknown[] | undefined {
+	const skills = isRecord(settings) ? settings.skills : undefined;
+	return skills === undefined ? [] : Array.isArray(skills) ? skills : undefined;
 }
 
 const posix = (p: string) => p.replace(/\\/g, "/").toLowerCase();
@@ -216,15 +227,10 @@ function rewriteSettings(agentDir: string, homedir: string, root: string, candid
 		return [];
 	}
 	if (!isRecord(settings) || !Array.isArray(settings.packages)) return [];
-	const overrides = settings.skills === undefined ? [] : Array.isArray(settings.skills) ? settings.skills : undefined;
+	const overrides = topLevelSkills(settings);
 	const rels = candidates.filter((c) => c.copies.some(({ file, base }) => !mayBeDisabled(overrides, file, base))).map((c) => c.rel);
 	if (rels.length === 0) return [];
-	const rootKey = canonical(root);
-	const index = settings.packages.findIndex((e: unknown) => {
-		const source = isRecord(e) ? e.source : e;
-		const local = typeof source === "string" ? resolveSource(source, agentDir, homedir) : undefined;
-		return local !== undefined && canonical(local) === rootKey;
-	});
+	const index = packageIndex(settings.packages, agentDir, homedir, root);
 	if (index < 0) return [];
 	const entry: unknown = settings.packages[index];
 	const current = isRecord(entry) ? entry.skills : undefined;
@@ -275,12 +281,22 @@ export function skillDedupeExtension(opts: SkillDedupeOptions = {}) {
 				const homedir = opts.homedir ?? os.homedir();
 				const agentDir = opts.agentDir ?? getAgentDir();
 				const root = opts.packageRoot ?? PACKAGE_DIR;
+				const read = readSettings(agentDir);
+				const settings = read?.value;
+				const entry: unknown = isRecord(settings) && Array.isArray(settings.packages)
+					? settings.packages[packageIndex(settings.packages, agentDir, homedir, root)]
+					: undefined;
+				const filters = isRecord(entry) ? entry.skills : undefined;
+				const hasFilters = Array.isArray(filters) && filters.every((filter) => typeof filter === "string");
+				if (hasFilters && filters.length === 0) return;
 				// pi matches top-level `skills` overrides against these base folders.
 				const userBases = [path.join(homedir, ".agents"), agentDir];
-				const overrides = topLevelSkills(agentDir);
+				// An unreadable or broken settings.json cannot be judged: every user copy may be disabled (HEAD behaviour).
+				const overrides = read === undefined ? undefined : topLevelSkills(settings);
 				const identical: { skill: PackageSkill; copies: Candidate["copies"] }[] = [];
 				const differing: string[] = [];
 				for (const skill of packageSkills(root)) {
+					if (hasFilters && filters.includes(`-${skill.rel}`)) continue;
 					const copies: Candidate["copies"] = [];
 					const others: string[] = [];
 					for (const base of userBases) {
