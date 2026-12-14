@@ -3,6 +3,7 @@
 // real extension factory with a fake pi; home, agent dir and package root are temp dirs injected as options.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -311,4 +312,102 @@ test("a user copy another pi switches off after the first read is judged again u
 	const control = setup();
 	assert.equal((await startSession(control, {}, () => control.writeSettings({ theme: "dark", packages: [control.pkgSource] }))).length, 1, "positive control: an unrelated save in the same window still gets the exclusion");
 	assert.deepEqual(control.readSettings(), { theme: "dark", packages: [{ source: control.pkgSource, skills: ["-skills/alpha-skill"] }] });
+});
+
+const posixPath = (p) => p.split(path.sep).join("/");
+
+/** pi's own enabled flag for a user skill file; pi reads ~/.agents from HOME, so HOME points at the fixture home meanwhile. */
+async function piEnabled(fx, file) {
+	const previous = process.env.HOME;
+	process.env.HOME = fx.home;
+	try {
+		const manager = new DefaultPackageManager({ cwd: fx.home, agentDir: fx.agentDir, settingsManager: SettingsManager.inMemory(fx.readSettings()) });
+		return (await manager.resolve()).skills.find((s) => s.path === file)?.enabled;
+	} finally {
+		if (previous === undefined) delete process.env.HOME;
+		else process.env.HOME = previous;
+	}
+}
+
+test("a `!` glob that a `+` exact path re-enables does not hide the duplicate: judged in pi's order (- over +, + over !)", async () => {
+	const glob = "!**/.agents/skills/**";
+	const cases = [
+		["! glob + exact + path (the real shape)", (file) => [glob, `+${posixPath(file)}`], true],
+		["! glob + relative ./ + path", () => [glob, "+./skills/alpha-skill/SKILL.md"], true],
+		["! glob only", () => [glob], false],
+		["! with repeated separators", () => ["!skills//alpha-skill"], false],
+		["! glob + wildcard + path", () => [glob, "+skills/*/SKILL.md"], false],
+		["! glob + padded + path", () => [glob, "+ skills/alpha-skill/SKILL.md "], false],
+		["+ and - for the same path", (file) => [glob, `+${posixPath(file)}`, `-${posixPath(file)}`], false],
+		["+ path that differs by case only", (file) => [glob, `+${posixPath(file).replace("alpha-skill", "Alpha-Skill")}`], false],
+	];
+	for (const [label, skills, enabled] of cases) {
+		const fx = fixture();
+		const userFile = path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md");
+		writeFile(userFile, skillText("alpha-skill"));
+		fx.writeSettings({ skills: skills(userFile), packages: [fx.pkgSource] });
+		const before = fs.readFileSync(fx.settings, "utf8");
+		assert.equal(await piEnabled(fx, userFile), enabled, `pi: ${label}`);
+		const notices = await startSession(fx);
+		if (enabled) {
+			assert.equal(notices.length, 1, label);
+			assert.deepEqual(fx.readSettings().packages, [{ source: fx.pkgSource, skills: ["-skills/alpha-skill"] }], label);
+		} else {
+			assert.deepEqual(notices, [], label);
+			assert.equal(fs.readFileSync(fx.settings, "utf8"), before, label);
+		}
+	}
+});
+
+for (const phase of ["initial scan", "locked recheck"]) {
+	test(`a directory listing failure during ${phase} skips only the affected copy`, async () => {
+		const fx = fixture();
+		const restricted = fx.userDir("agents");
+		writeFile(path.join(restricted, "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+		writeFile(path.join(fx.userDir("agent"), "beta-skill", "SKILL.md"), skillText("beta-skill"));
+		fx.writeSettings({ packages: [fx.pkgSource], skills: ["-skills/unrelated"] });
+		// A known file is readable even when the parent cannot be listed. chmod cannot emulate this on Windows.
+		let denied = phase === "initial scan";
+		const list = fs.readdirSync;
+		fs.readdirSync = (dir, ...args) => {
+			if (denied && dir === restricted) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+			return list(dir, ...args);
+		};
+		syncBuiltinESMExports();
+		try {
+			const notices = await startSession(fx, {}, () => { denied = true; });
+			assert.deepEqual(fx.readSettings().packages, [{ source: fx.pkgSource, skills: ["-skills/beta-skill"] }]);
+			assert.equal(notices.length, 1);
+			assert.match(notices[0].text, /beta-skill/);
+			assert.doesNotMatch(notices[0].text, /alpha-skill/);
+		} finally {
+			fs.readdirSync = list;
+			syncBuiltinESMExports();
+		}
+	});
+}
+
+test("override matching respects the discovered folder's case even on a case-insensitive filesystem", async () => {
+	for (const skills of [["!**/.agents/skills/**", "+skills/alpha-skill/SKILL.md"], ["-skills/Alpha-Skill"]]) {
+		const fx = fixture();
+		const userFile = path.join(fx.userDir("agents"), "Alpha-Skill", "SKILL.md");
+		writeFile(userFile, skillText("alpha-skill"));
+		fx.writeSettings({ skills, packages: [fx.pkgSource] });
+		const before = fs.readFileSync(fx.settings, "utf8");
+		assert.equal(await piEnabled(fx, userFile), false);
+		assert.deepEqual(await startSession(fx), []);
+		assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
+	}
+});
+
+test("a `+` or `-` path that starts with ~ cannot be judged here: nothing is written", async () => {
+	for (const sign of ["+", "-"]) {
+		const fx = fixture();
+		writeFile(path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+		const entry = `${sign}~/.agents/skills/alpha-skill/SKILL.md`;
+		fx.writeSettings({ skills: sign === "+" ? ["!**/.agents/skills/**", entry] : [entry], packages: [fx.pkgSource] });
+		const before = fs.readFileSync(fx.settings, "utf8");
+		assert.deepEqual(await startSession(fx), [], sign);
+		assert.equal(fs.readFileSync(fx.settings, "utf8"), before, sign);
+	}
 });
