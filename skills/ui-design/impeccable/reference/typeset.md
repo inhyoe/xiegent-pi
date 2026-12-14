@@ -4,68 +4,52 @@ Typography carries information, hierarchy, and voice. Improve it inside the esta
 
 ## Visitor mode
 
-- **Persuade + Experience:** display type may carry the voice. Use decisive contrast and responsive scale when the composition benefits.
-- **Operate + Read:** stability, scanability, and measure come first. A single well-tuned family and fixed role scale are often right.
-- **Native:** follow [ios.md](ios.md) or [android.md](android.md), including platform scaling and accessibility behavior.
+- **Persuade + Experience:** display type may carry the voice; use decisive contrast and responsive scale when the composition benefits.
+- **Operate + Read:** stability, scanability, and measure first; one well-tuned family and a fixed role scale are often right.
+- **Native:** follow [ios.md](ios.md) or [android.md](android.md), including platform scaling and accessibility.
 
-If typography replacement would create a new identity, route through [new-work.md](new-work.md) and update DESIGN.md. Otherwise preserve confirmed families and improve their use.
+If replacing typography would create a new identity, route through [new-work.md](new-work.md) and update DESIGN.md; otherwise keep confirmed families and improve their use.
 
 ## Two isolated assessments
 
-When a sub-agent tool is available and permitted, run these independently; otherwise run them yourself in this order. Do not let detector findings anchor the design assessment.
+When a sub-agent tool is available and permitted, run these independently; otherwise run them yourself in this order. Don't let detector findings anchor the design assessment.
 
-1. **Typographic assessment:** inspect representative pages and styles. Answer every question below with a file, selector, or computed value:
-   - **Authority and fit:** Which faces, weights, and roles are established? Do they fit the product and selected world, or are they unexamined defaults? Is every family necessary?
-   - **Hierarchy:** Can heading, body, label, metadata, and data roles be distinguished at a glance? Are adjacent sizes or weights too close to carry different jobs?
-   - **Scale and consistency:** Is there a deliberate role scale, or a collection of arbitrary values? Do repeated roles stay identical across screens and states?
-   - **Reading:** Does body copy stay within a comfortable 45–75 character measure? Are line height, paragraph rhythm, contrast, and tracking tuned to the actual face, width, language, and surface?
-   - **Stress:** What happens with long headings, localization expansion, zoom, narrow containers, missing weights, and font fallback?
-   - **Delivery:** Are only used assets loaded? Do fallback metrics, loading strategy, and variable-font settings avoid invisible text and disruptive reflow?
-2. **Mechanical scan:** run:
+1. **Typographic assessment:** inspect representative pages and styles; answer each question with a file, selector, or computed value:
+   - **Authority and fit:** which faces, weights, roles are established; do they fit the product and world or are they unexamined defaults; is every family necessary?
+   - **Hierarchy:** can heading, body, label, metadata, data roles be told apart at a glance; are adjacent sizes or weights too close for different jobs?
+   - **Scale and consistency:** deliberate role scale or arbitrary values; do repeated roles stay identical across screens and states?
+   - **Reading:** body within a 45–75 character measure; line height, paragraph rhythm, contrast, tracking tuned to the actual face, width, language, surface?
+   - **Stress:** long headings, localization expansion, zoom, narrow containers, missing weights, font fallback?
+   - **Delivery:** only used assets loaded; fallback metrics, loading strategy, variable-font settings avoiding invisible text and disruptive reflow?
+2. **Mechanical scan:**
 
 ```bash
 "<skill-base-dir>/scripts/impeccable" detect --json --scope type [target files or dirs]
 ```
 
-Also inspect dynamic or arbitrary font values the detector cannot interpret. Synthesize both assessments before editing, noting what each caught alone. A clean scan is a floor, not proof of good typography.
+Also inspect dynamic or arbitrary font values the detector can't read. Synthesize both before editing and note what each caught alone. A clean scan is a floor, not proof of good typography.
 
 ## Set the system
 
-Before editing, state:
-
-- the roles the interface needs;
-- the intended contrast between those roles;
-- the reading measure and density;
-- which existing faces and weights are authoritative;
-- any performance, localization, or accessibility constraints.
-
-Use the fewest roles and families that make the hierarchy unmistakable. Combine size, weight, space, and tone deliberately instead of asking size alone to do all the work. Role names and tokens should describe purpose rather than values.
+Before editing state: roles needed; intended contrast between them; measure and density; which existing faces and weights are authoritative; performance, localization, accessibility constraints. Use the fewest roles and families that make hierarchy unmistakable; combine size, weight, space, and tone instead of leaning on size. Name roles and tokens by purpose, not value.
 
 ## Apply
 
-- Keep body copy comfortably readable and zoomable. Use 1rem / 16px as the ordinary web body floor unless a dense role, platform convention, or user setting justifies otherwise.
-- Keep prose in the 45–75ch range. Tune line height inversely with measure: wider lines generally need more leading.
-- Compensate light text on dark surfaces on all three perceptual axes: slightly more line height, a touch more tracking, and one step more weight when the face needs it.
-- Tune line height to the face, width, language, and contrast, not a universal ratio.
-- Keep repeated roles consistent across screens and states.
-- Use numeric, tabular, code, and label features when their content benefits.
-- Load only used font assets and weights. Provide metric-compatible fallbacks and avoid blocking text.
-- Let marketing display type respond to available space when useful; keep dense product and reading surfaces spatially predictable.
-- Preserve browser zoom, user font settings, Dynamic Type, and platform text scaling.
-- Use paragraph spacing or first-line indentation as the primary paragraph rhythm; combining both usually double-marks the boundary.
-
-Do not make type decorative at the expense of comprehension, or introduce a second family without a clear role it alone can perform.
+- Body readable and zoomable: 1rem / 16px is the ordinary web floor unless a dense role, platform convention, or user setting justifies less.
+- Prose 45–75ch; line height inversely with measure (wider lines need more leading), tuned to face, width, language, and contrast, not a universal ratio.
+- Light text on dark surfaces: slightly more line height, a touch more tracking, one weight step up when the face needs it.
+- Keep repeated roles consistent across screens and states; use numeric, tabular, code, and label features where content benefits.
+- Load only used fonts and weights; metric-compatible fallbacks; never block text.
+- Marketing display type may respond to space; dense product and reading surfaces stay spatially predictable.
+- Preserve browser zoom, user font settings, Dynamic Type, platform text scaling.
+- Paragraph rhythm by spacing or first-line indent, not both (double-marks the boundary).
+- No decoration at the cost of comprehension; no second family without a role only it can perform.
 
 ## Verify
 
-- Primary, secondary, body, and metadata roles are recognizable without reading the copy.
-- Long text remains comfortable across relevant widths and languages.
-- The typography belongs to the product and its established world.
-- Loading does not create disruptive reflow or invisible text.
-- Zoom, text scaling, focus, contrast, and reduced viewport paths remain usable.
-- The final mechanical scan has no unexplained findings.
+Primary, secondary, body, metadata roles are recognizable without reading the copy; long text stays comfortable across widths and languages; typography belongs to the product's world; loading causes no disruptive reflow or invisible text; zoom, text scaling, focus, contrast, reduced viewports remain usable; the final mechanical scan has no unexplained findings.
 
-Answer each item with rendered or source evidence, then rerun the scan. Do not substitute a bare “yes” for verification.
+Answer each item with rendered or source evidence, then rerun the scan; a bare “yes” is not verification.
 
 When the hierarchy holds, hand off to `/impeccable polish`.
 
@@ -77,4 +61,6 @@ Every variant declares a coarse `scale` parameter and authors its type ramp agai
 {"id":"scale","kind":"range","min":0.85,"max":1.3,"step":0.05,"default":1,"label":"Scale"}
 ```
 
-Add at most one pairing or weight parameter when it represents a real system choice. Follow [live.md](live.md)'s parameter contract.
+Add at most one pairing or weight parameter when it is a real system choice. Follow [live.md](live.md)'s parameter contract.
+
+<!-- Condensed by Xiegent. -->

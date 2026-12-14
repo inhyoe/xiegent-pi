@@ -1,65 +1,32 @@
-Run systematic **technical** quality checks and generate a comprehensive report. Don't fix issues; document them for other commands to address.
+Run systematic **technical** quality checks and report them. Don't fix; document for other commands.
 
-This is a code-level audit, not a design critique. Check what's measurable and verifiable in the implementation.
+Code-level audit, not a design critique: check what is measurable in the implementation.
 
-**Web only.** Native platforms (`ios` / `android` / `adaptive`) route to [audit.native.md](audit.native.md) instead; if the project is native, switch to it now.
+**Web only.** Native (`ios` / `android` / `adaptive`) routes to [audit.native.md](audit.native.md); if the project is native, switch now.
 
 ## Diagnostic Scan
 
-Run comprehensive checks across 5 dimensions. Score each dimension 0-4 using the criteria below.
+Score each of 5 dimensions 0-4.
 
-### 1. Accessibility (A11y)
-
-**Check for**:
-- **Contrast issues**: Text contrast ratios < 4.5:1 (or 7:1 for AAA)
-- **Motion sensitivity**: `prefers-reduced-motion` needs an intentional alternative that preserves state change and hierarchy; flag a global `0.01ms` kill that destroys useful feedback, flashing above threshold, and motion that blocks focus, reading, or task completion
-- **Missing ARIA**: Interactive elements without proper roles, labels, or states
-- **Keyboard navigation**: Missing focus indicators, illogical tab order, keyboard traps
-- **Semantic HTML**: Improper heading hierarchy, missing landmarks, divs instead of buttons
-- **Alt text**: Missing or poor image descriptions
-- **Form issues**: Inputs without labels, poor error messaging, missing required indicators
-
-**Score 0-4**: 0=Inaccessible (fails WCAG A), 1=Major gaps (few ARIA labels, no keyboard nav), 2=Partial (some a11y effort, significant gaps), 3=Good (WCAG AA mostly met, minor gaps), 4=Excellent (WCAG AA fully met, approaches AAA)
+### 1. Accessibility
+Check: text contrast <4.5:1 (7:1 AAA); `prefers-reduced-motion` needs an intentional alternative that preserves state change and hierarchy (flag a global `0.01ms` kill that destroys useful feedback, flashing above threshold, motion that blocks focus, reading, or task completion); missing ARIA roles/labels/states; missing focus indicators, illogical tab order, keyboard traps; heading hierarchy, missing landmarks, divs instead of buttons; missing/poor alt text; unlabeled inputs, poor error messaging, missing required indicators.
+**Score**: 0 fails WCAG A · 1 major gaps · 2 partial, significant gaps · 3 WCAG AA mostly met · 4 AA fully met, approaches AAA.
 
 ### 2. Performance
-
-**Check for**:
-- **Layout thrashing**: Reading/writing layout properties in loops
-- **Expensive animations**: Casual layout-property animation, unbounded blur/filter/shadow effects, or effects that visibly drop frames
-- **Missing optimization**: Images without lazy loading, unoptimized assets
-- **will-change overuse**: `will-change` applied broadly or left on at rest (it is a targeted hint for known expensive animations, not a baseline requirement)
-- **Bundle size**: Unnecessary imports, unused dependencies
-- **Render performance**: Unnecessary re-renders, missing memoization
-
-**Score 0-4**: 0=Severe issues (layout thrash, unoptimized everything), 1=Major problems (no lazy loading, expensive animations), 2=Partial (some optimization, gaps remain), 3=Good (mostly optimized, minor improvements possible), 4=Excellent (fast, lean, well-optimized)
+Check: layout thrashing (read/write layout properties in loops); casual layout-property animation, unbounded blur/filter/shadow, visibly dropped frames; images without lazy loading, unoptimized assets; broad or resting `will-change` (a targeted hint for known expensive animations, not a baseline); unnecessary imports/dependencies; unnecessary re-renders, missing memoization.
+**Score**: 0 severe · 1 major (no lazy loading, expensive animations) · 2 partial · 3 mostly optimized · 4 fast, lean.
 
 ### 3. Theming
-
-**Check for**:
-- **Hard-coded colors**: Colors not using design tokens
-- **Broken dark mode**: Missing dark mode variants, poor contrast in dark theme
-- **Inconsistent tokens**: Using wrong tokens, mixing token types
-- **Theme switching issues**: Values that don't update on theme change
-
-**Score 0-4**: 0=No theming (hard-coded everything), 1=Minimal tokens (mostly hard-coded), 2=Partial (tokens exist but inconsistently used), 3=Good (tokens used, minor hard-coded values), 4=Excellent (full token system, dark mode works perfectly)
+Check: hard-coded colors outside tokens; missing dark variants or poor dark contrast; wrong or mixed tokens; values that don't update on theme change.
+**Score**: 0 hard-coded everything · 1 minimal tokens · 2 tokens used inconsistently · 3 minor hard-coded values · 4 full token system, dark mode works.
 
 ### 4. Responsive Design
-
-**Check for**:
-- **Fixed widths**: Hard-coded widths that break on mobile
-- **Touch targets**: Interactive elements < 44x44px
-- **Broken touch interaction**: Custom sliders, drag surfaces, and scrollable control strips whose primary gesture fails under touch, that swallow page scroll or lose the drag to it, or that stay stuck after an interrupted gesture. Code tells: mouse-only handlers, no `touch-action` on a pointer-event drag surface, drag state that nothing clears on cancel, lost capture, or blur. Exercise the gesture when a browser tool can synthesize touch (a rendered viewport proves layout, not the gesture), then say what produced the evidence (emulated viewport, synthesized touch, which engine, physical device) and what stayed untested
-- **Horizontal scroll**: Content overflow on narrow viewports
-- **Text scaling**: Layouts that break when text size increases
-- **Missing breakpoints**: No mobile/tablet variants
-
-**Score 0-4**: 0=Desktop-only (breaks on mobile), 1=Major issues (some breakpoints, many failures), 2=Partial (works on mobile, rough edges), 3=Good (responsive, minor touch target or overflow issues), 4=Excellent (fluid, all viewports, proper touch targets, gestures work under touch)
+Check: fixed widths breaking mobile; touch targets <44x44px; **broken touch interaction**: custom sliders, drag surfaces, scrollable control strips whose primary gesture fails under touch, swallows page scroll or loses the drag to it, or stays stuck after an interrupted gesture. Code tells: mouse-only handlers, no `touch-action` on a pointer-event drag surface, drag state nothing clears on cancel, lost capture, or blur. Exercise the gesture when a browser tool can synthesize touch (a rendered viewport proves layout, not the gesture), then say what produced the evidence (emulated viewport, synthesized touch, which engine, physical device) and what stayed untested. Also: horizontal overflow on narrow viewports; layouts breaking with larger text; missing mobile/tablet breakpoints.
+**Score**: 0 desktop-only · 1 major failures · 2 mobile works, rough edges · 3 minor touch/overflow issues · 4 fluid, all viewports, proper targets, gestures work under touch.
 
 ### 5. Implementation Integrity (CRITICAL)
-
-Run the bundled detector and verify each finding in context. Look for repeated implementation shortcuts, design-system drift, misleading or decorative content, and structure that is interchangeable with an unrelated product. Keep deterministic findings separate from visual judgment and call out false positives.
-
-**Score 0-4**: 0=systemic drift, 1=major repeated failures, 2=several verified issues, 3=minor isolated issues, 4=coherent and intentional
+Run the bundled detector and verify each finding in context. Look for repeated shortcuts, design-system drift, misleading or decorative content, structure interchangeable with an unrelated product. Keep deterministic findings apart from visual judgment; call out false positives.
+**Score**: 0 systemic drift · 1 major repeated failures · 2 several verified issues · 3 minor isolated issues · 4 coherent and intentional.
 
 ## Generate Report
 
@@ -74,64 +41,45 @@ Run the bundled detector and verify each finding in context. Look for repeated i
 | 5 | Implementation Integrity | ? | |
 | **Total** | | **??/20** | **[Rating band]** |
 
-**Rating bands**: 18-20 Excellent (minor polish), 14-17 Good (address weak dimensions), 10-13 Acceptable (significant work needed), 6-9 Poor (major overhaul), 0-5 Critical (fundamental issues)
+**Bands**: 18-20 Excellent (minor polish), 14-17 Good (address weak dimensions), 10-13 Acceptable (significant work), 6-9 Poor (major overhaul), 0-5 Critical (fundamental issues).
 
 ### Implementation Integrity Verdict
 **Start here.** Pass/fail: does the implementation express a coherent product-specific system? Cite verified evidence and detector findings.
 
 ### Executive Summary
-- Audit Health Score: **??/20** ([rating band])
-- Total issues found (count by severity: P0/P1/P2/P3)
-- Top 3-5 critical issues
-- Recommended next steps
+Score and band; issue counts by P0/P1/P2/P3; top 3-5 issues; next steps.
 
 ### Detailed Findings by Severity
+Tag every issue:
+- **P0 Blocking**: prevents task completion; fix immediately
+- **P1 Major**: significant difficulty or WCAG AA violation; fix before release
+- **P2 Minor**: workaround exists; next pass
+- **P3 Polish**: no real user impact; if time permits
 
-Tag every issue with **P0-P3 severity**:
-- **P0 Blocking**: Prevents task completion. Fix immediately
-- **P1 Major**: Significant difficulty or WCAG AA violation. Fix before release
-- **P2 Minor**: Annoyance, workaround exists. Fix in next pass
-- **P3 Polish**: Nice-to-fix, no real user impact. Fix if time permits
-
-For each issue, document:
-- **[P?] Issue name**
-- **Location**: Component, file, line
-- **Category**: Accessibility / Performance / Theming / Responsive / Implementation Integrity
-- **Impact**: How it affects users
-- **WCAG/Standard**: Which standard it violates (if applicable)
-- **Recommendation**: How to fix it
-- **Suggested command**: Which command to use (prefer: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset)
+Per issue: **[P?] name** · **Location** (component, file, line) · **Category** (Accessibility / Performance / Theming / Responsive / Implementation Integrity) · **Impact** · **WCAG/Standard** (if any) · **Recommendation** · **Suggested command** (from Rules below).
 
 ### Patterns & Systemic Issues
-
-Identify recurring problems that indicate systemic gaps rather than one-off mistakes:
-- "Hard-coded colors appear in 15+ components, should use design tokens"
-- "Touch targets consistently too small (<44px) throughout mobile experience"
+Recurring problems, e.g. "Hard-coded colors appear in 15+ components, should use design tokens"; "Touch targets consistently too small (<44px) throughout mobile experience".
 
 ### Positive Findings
-
-Note what's working well: good practices to maintain and replicate.
+Practices to keep and replicate.
 
 ## Recommended Actions
 
-List recommended commands in priority order (P0 first, then P1, then P2):
+List commands in priority order (P0, P1, P2):
+1. **[P?] `/command-name`**: what to fix (specific context)
+2. **[P?] `/command-name`**: ...
 
-1. **[P?] `/command-name`**: Brief description (specific context from audit findings)
-2. **[P?] `/command-name`**: Brief description (specific context)
+**Rules**: Only recommend from: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset. Map findings to the best fit. End with `/impeccable polish` if any fix was recommended.
 
-**Rules**: Only recommend commands from: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset. Map findings to the most appropriate command. End with `/impeccable polish` as the final step if any fixes were recommended.
-
-After presenting the summary, tell the user:
+Then tell the user:
 
 > You can ask me to run these one at a time, all at once, or in any order you prefer.
 >
 > Re-run `/impeccable audit` after fixes to see your score improve.
 
-**IMPORTANT**: Be thorough but actionable. Too many P3 issues creates noise. Focus on what actually matters.
+**IMPORTANT**: Thorough but actionable; many P3 issues are noise.
 
-**NEVER**:
-- Report issues without explaining impact (why does this matter?)
-- Provide generic recommendations (be specific and actionable)
-- Skip positive findings (celebrate what works)
-- Forget to prioritize (everything can't be P0)
-- Report false positives without verification
+**NEVER**: report issues without impact; give generic recommendations; skip positive findings; skip prioritization (not everything is P0); report unverified false positives.
+
+<!-- Condensed by Xiegent. -->
