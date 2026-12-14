@@ -638,91 +638,91 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "08e0f7f0a998fb4b6e4e8676b51238d6f8a7e4b75c500204d7404a7713e621bf"
+      "sha256": "5f770970900d786b38cf43458682d8cf4fed0966582b97c3f3d357844a612d1a"
     },
     {
       "id": "skill-caveman-explore",
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "6250a5168402eb16c5311ac65aeea55205fd6285def62dd7998e678e30c8ffec"
+      "sha256": "814ab8f578574e7053588aa7b7206badc64a27a504b1269677e64133da87dc26"
     },
     {
       "id": "skill-device-qa",
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "83754b2c06d6edb995153a40b6947ae2891fa17725b2920a8f299e2d1bdf373c"
+      "sha256": "5d0f640dda540fb72fe2ed83d2777a2263d50b9e2fb6d47069b100bc7e40d8e4"
     },
     {
       "id": "skill-diagnosing-bugs",
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "3d01e48657157f9b1fb0cccd84b95fc64668fb1ea9fd480afa4b4be6d060af4d"
+      "sha256": "1a2babe8d16dc4fd7cd72dbec3dd7061de9b64d35a4ab3cf6a5cf53712a9301e"
     },
     {
       "id": "skill-focus-lens",
       "kind": "same",
       "pi": "skills/focus-lens",
       "agy": "skills/focus-lens",
-      "sha256": "52efb1ecbde7e7c0ae4d9398d7c3c49737f318668fafcb67192719eee3bd90ac"
+      "sha256": "7d53eaf53932729422b4e2962da5a91756c08449198260a7d6e711ae83a5f231"
     },
     {
       "id": "skill-pr",
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "64884222f09c7d92459471319afb5d974f348af07cfc96a0d0a0b339e5e5b3b2"
+      "sha256": "9f24bbe818e3fb9e6411e56155b9bc028f15cba5c9e742cea08704787f2dc6c4"
     },
     {
       "id": "skill-prototype",
       "kind": "same",
       "pi": "skills/prototype",
       "agy": "skills/prototype",
-      "sha256": "0d3658e05dbee43dd0c9780688635e9be884169d13bb7a27d0a8e5091d57b615"
+      "sha256": "33185770304cc4a38aa65556ac83cc9ccdbe03ba3fd0506b0b9c0215b548cdd9"
     },
     {
       "id": "skill-source-driven-development",
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "1d49977426ae7ff058910a5d24dfd77b197ebdbdeeb3611372ae62e8184242af"
+      "sha256": "08f58c7f0495a08c9a5fbb38c5f307028623f5c876f9c030f37c013f0b96ba4b"
     },
     {
       "id": "skill-tdd",
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "359ec5c2e53c412cd4321ac51dbde97c2920377e4578a1a41cb3277edcab32fe"
+      "sha256": "4595c5fd71aed440148d049642a1850db233e1b3d64bd1d138a15a3437233009"
     },
     {
       "id": "skill-to-questionnaire",
       "kind": "same",
       "pi": "skills/to-questionnaire",
       "agy": "skills/to-questionnaire",
-      "sha256": "ce6079febe3d511092b629150beda3cc52bf871251a7f27021080a9aa1609a4d"
+      "sha256": "e77cb05ab9b434b35019f65d76ff9867077cb44ba77cca6659fb50f4b40312e0"
     },
     {
       "id": "skill-visualize",
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "099690e17f419504a490259303be02341510335dc8f1d5e07b1e79ba635b6239"
+      "sha256": "e170b48703959c3720e3694ea3b829b74d033a96f58919ce6e63f8f6292b156c"
     },
     {
       "id": "skill-worklog",
       "kind": "same",
       "pi": "skills/worklog",
       "agy": "skills/worklog",
-      "sha256": "249597cf4a6a58f7dfbc291e61f8cf72f328202540844f91b452d55ff5bc315f"
+      "sha256": "b5a38534c0d6e09cce7e3f02e73e6c7a67c3bacdb38535138cd149faf2f4401e"
     },
     {
       "id": "skill-writing-for-agents",
       "kind": "same",
       "pi": "skills/writing-for-agents",
       "agy": "skills/writing-for-agents",
-      "sha256": "4c8b9243b7813245527b925af808cbfb720fe5e3f2804997f03d5f2c8e79fceb"
+      "sha256": "01532e426aaaa9e76757ae479eb0d57c69d327fdbec4a2b999564cdad9f5790f"
     },
     {
       "id": "skill-clarify",

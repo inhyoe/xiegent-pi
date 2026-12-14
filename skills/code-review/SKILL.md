@@ -1,47 +1,16 @@
 ---
 name: code-review
-description: Run a comprehensive code review
+description: "Review code comprehensively."
 ---
 
 # Code Review Skill
 
-Conduct a thorough code review for quality, security, and maintainability with severity-rated feedback.
+Use when the user asks for a code review or quality assessment, before merging a PR, or after a major feature.
 
-## When to Use
+## Steps
 
-This skill activates when:
-- User requests "review this code", "code review"
-- Before merging a pull request
-- After implementing a major feature
-- User wants quality assessment
-
-## What It Does
-
-Delegates to the `code-reviewer` agent (Opus model) for deep analysis:
-
-1. **Identify Changes**
-   - Run `git diff` to find changed files
-   - Determine scope of review (specific files or entire PR)
-
-2. **Review Categories**
-   - **Security** - Hardcoded secrets, injection risks, XSS, CSRF
-   - **Code Quality** - Function size, complexity, nesting depth
-   - **Performance** - Algorithm efficiency, N+1 queries, caching
-   - **Best Practices** - Naming, documentation, error handling
-   - **Maintainability** - Duplication, coupling, testability
-
-3. **Severity Rating**
-   - **CRITICAL** - Security vulnerability (must fix before merge)
-   - **HIGH** - Bug or major code smell (should fix before merge)
-   - **MEDIUM** - Minor issue (fix when possible)
-   - **LOW** - Style/suggestion (consider fixing)
-
-4. **Specific Recommendations**
-   - File:line locations for each issue
-   - Concrete fix suggestions
-   - Code examples where applicable
-
-## Agent Delegation
+1. Run `git diff` to find the changed files. Scope is those files or the whole PR.
+2. Delegate to the `code-reviewer` agent (Opus):
 
 ```
 spawn_sub_agent(
@@ -69,36 +38,26 @@ Output: Code review report with:
 )
 ```
 
-## External Model Consultation (Preferred)
+3. The agent checks the Checklist below and gives every issue a severity, a file:line, and a concrete fix.
+4. Review independently first. See Codex consultation for optional cross-checks; verify outside findings.
 
-The code-reviewer agent SHOULD consult Codex for cross-validation.
+## Severity and verdict
 
-### Protocol
-1. **Form your OWN review FIRST** - Complete the review independently
-2. **Consult for validation** - Cross-check findings with Codex
-3. **Critically evaluate** - Never blindly adopt external findings
-4. **Graceful fallback** - Never block if tools unavailable
+- **CRITICAL**: security vulnerability; must fix before merge.
+- **HIGH**: bug or major code smell; should fix before merge.
+- **MEDIUM**: minor; fix when possible.
+- **LOW**: style or suggestion.
 
-### When to Consult
-- Security-sensitive code changes
-- Complex architectural patterns
-- Unfamiliar codebases or languages
-- High-stakes production code
+**APPROVE**: no CRITICAL or HIGH. **REQUEST CHANGES**: any CRITICAL or HIGH. **COMMENT**: only LOW/MEDIUM, nothing blocking.
 
-### When to Skip
-- Simple refactoring
-- Well-understood patterns
-- Time-critical reviews
-- Small, isolated changes
+## Checklist
 
-### Tool Usage
-Before first MCP tool use, call `ToolSearch("mcp")` to discover deferred MCP tools.
-Use `mcp__x__ask_codex` with `agent_role: "code-reviewer"`.
-If ToolSearch finds no MCP tools, fall back to the `code-reviewer` agent.
+- **Security**: no hardcoded secrets; inputs sanitized; SQL/NoSQL injection and XSS prevented; CSRF protection on state-changing operations; authentication/authorization enforced.
+- **Quality**: functions < 50 lines (guideline); cyclomatic complexity < 10; nesting ≤ 4 levels; no duplicate logic; clear names.
+- **Performance**: no N+1 queries; caching where it applies; no O(n²) where O(n) works; no needless re-renders (React/Vue).
+- **Practices**: error handling; logging at appropriate levels; docs for public APIs; tests for critical paths; no commented-out code.
 
-**Note:** Codex calls can take up to 1 hour. Consider the review timeline before consulting.
-
-## Output Format
+## Output format
 
 ```
 CODE REVIEW REPORT
@@ -118,16 +77,6 @@ HIGH (3)
    Risk: SQL injection vulnerability
    Fix: Use parameterized queries or ORM
 
-2. src/components/UserProfile.tsx:89
-   Issue: Password displayed in plain text in logs
-   Risk: Credential exposure
-   Fix: Remove password from log statements
-
-3. src/utils/validation.ts:15
-   Issue: Email regex allows invalid formats
-   Risk: Accepts malformed emails
-   Fix: Use proven email validation library
-
 MEDIUM (7)
 ----------
 ...
@@ -141,68 +90,19 @@ RECOMMENDATION: REQUEST CHANGES
 Critical security issues must be addressed before merge.
 ```
 
-## Review Checklist
+## Codex consultation (preferred)
 
-The code-reviewer agent checks:
+The agent SHOULD consult Codex for cross-validation, and never blocks when tools are missing.
 
-### Security
-- [ ] No hardcoded secrets (API keys, passwords, tokens)
-- [ ] All user inputs sanitized
-- [ ] SQL/NoSQL injection prevention
-- [ ] XSS prevention (escaped outputs)
-- [ ] CSRF protection on state-changing operations
-- [ ] Authentication/authorization properly enforced
+- **Consult** for security-sensitive changes, complex architecture, unfamiliar code or languages, high-stakes production code.
+- **Skip** for simple refactoring, well-understood patterns, time-critical reviews, small isolated changes.
+- **Tools**: before the first MCP tool use, call `ToolSearch("mcp")`, then use `mcp__x__ask_codex` with `agent_role: "code-reviewer"`. If no MCP tools turn up, fall back to the `code-reviewer` agent.
+- Codex calls can take up to 1 hour; weigh the review timeline.
 
-### Code Quality
-- [ ] Functions < 50 lines (guideline)
-- [ ] Cyclomatic complexity < 10
-- [ ] No deeply nested code (> 4 levels)
-- [ ] No duplicate logic (DRY principle)
-- [ ] Clear, descriptive naming
+## With other skills
 
-### Performance
-- [ ] No N+1 query patterns
-- [ ] Appropriate caching where applicable
-- [ ] Efficient algorithms (avoid O(n²) when O(n) possible)
-- [ ] No unnecessary re-renders (React/Vue)
-
-### Best Practices
-- [ ] Error handling present and appropriate
-- [ ] Logging at appropriate levels
-- [ ] Documentation for public APIs
-- [ ] Tests for critical paths
-- [ ] No commented-out code
-
-## Approval Criteria
-
-**APPROVE** - No CRITICAL or HIGH issues, minor improvements only
-**REQUEST CHANGES** - CRITICAL or HIGH issues present
-**COMMENT** - Only LOW/MEDIUM issues, no blocking concerns
-
-## Use with Other Skills
-
-**With Team:**
 ```
 /team "review recent auth changes and report findings"
-```
-Includes coordinated review execution across specialized agents.
-
-**With Ralph:**
-```
 /ralph code-review then fix all issues
-```
-Review code, get feedback, fix until approved.
-
-**With Ultrawork:**
-```
 /ultrawork review all files in src/
 ```
-Parallel code review across multiple files.
-
-## Best Practices
-
-- **Review early** - Catch issues before they compound
-- **Review often** - Small, frequent reviews better than huge ones
-- **Address CRITICAL/HIGH first** - Fix security and bugs immediately
-- **Consider context** - Some "issues" may be intentional trade-offs
-- **Learn from reviews** - Use feedback to improve coding practices

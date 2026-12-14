@@ -1,99 +1,55 @@
-Quiet design is harder than bold design. Subtlety needs precision. Reduce visual intensity in designs that are too loud, aggressive, or overstimulating without losing personality or making the result generic.
+Quiet design takes precision. Reduce visual intensity in designs that are too loud, aggressive, or overstimulating without losing personality or turning generic.
 
 ---
 
 ## Visitor mode
 
-Persuade + Experience: "quieter" means more restrained palette, more whitespace, more typographic air. Drama is reduced, not eliminated; the POV stays intact.
-
-Operate + Read: "quieter" means reducing visual noise. Fewer background accents, flatter cards, less color, less motion. The tool should disappear more completely into the task.
+- **Persuade + Experience:** "quieter" = more restrained palette, more whitespace, more typographic air. Drama is reduced, not eliminated; the POV stays.
+- **Operate + Read:** "quieter" = less visual noise: fewer background accents, flatter cards, less color, less motion. The tool disappears further into the task.
 
 ---
 
-## Assess Current State
+## Assess
 
-Analyze what makes the design feel too intense:
+1. **Intensity sources:** color saturation; contrast extremes; competing bold, heavy elements; excess motion; too many elements, patterns, decorations; everything large and loud with no hierarchy.
+2. **Context:** purpose (marketing vs tool vs reading), audience (some contexts need energy), what's working (keep good ideas), the core message.
 
-1. **Identify intensity sources**:
-   - **Color saturation**: Overly bright or saturated colors
-   - **Contrast extremes**: Too much high-contrast juxtaposition
-   - **Visual weight**: Too many bold, heavy elements competing
-   - **Animation excess**: Too much motion or overly dramatic effects
-   - **Complexity**: Too many visual elements, patterns, or decorations
-   - **Scale**: Everything is large and loud with no hierarchy
+If any of this is unclear from the codebase, don't guess: STOP and call the AskUserQuestion tool.
 
-2. **Understand the context**:
-   - What's the purpose? (Marketing vs tool vs reading experience)
-   - Who's the audience? (Some contexts need energy)
-   - What's working? (Don't throw away good ideas)
-   - What's the core message? (Preserve what matters)
+**CRITICAL**: "Quieter" means refined and easier on the eyes, not boring or generic. Luxury, not laziness. Quiet without intent collapses to generic, so plan first: color approach (desaturate, mute), hierarchy (very few elements stay bold, the rest recede), what to remove entirely, how restraint signals quality.
 
-If any of these are unclear from the codebase, do not guess. STOP and call the AskUserQuestion tool to clarify.
+## Refine
 
-**CRITICAL**: "Quieter" doesn't mean boring or generic. It means refined and easier on the eyes. Think luxury, not laziness.
+**Color**
+- Reduce saturation to ~70–85%; replace bright colors with muted tones; use fewer colors.
+- Let neutrals dominate; color as accent (10% rule); high contrast only where it matters most.
+- Use warm or cool tinted grays instead of pure gray (depth without loudness).
+- Never gray text on a colored background: use a darker shade of that color or transparency.
 
-## Plan Refinement
+**Visual weight**
+- Lower font weights (900 → 600, 700 → 500) and sizes where apt; build hierarchy from weight, size, and space rather than color and boldness.
+- More white space, less density; thinner, fainter, or removed borders and lines.
 
-Create a strategy to reduce intensity while maintaining impact:
+**Simplification**
+- Remove gradients, shadows, patterns, textures that serve no purpose; tame extreme radii and custom shapes; flatten layering; reduce or remove blurs, glows, stacked shadows.
 
-- **Color approach**: Desaturate or shift to more restrained tones?
-- **Hierarchy approach**: Which elements should stay bold (very few), which should recede?
-- **Simplification approach**: What can be removed entirely?
-- **Sophistication approach**: How can we signal quality through restraint?
+**Motion**
+- Shorter distances (10–20px instead of 40px) and gentler easing (ease-out-quart; never bounce or elastic); keep functional motion, drop flourishes; replace dramatic effects with gentle feedback; remove animations that serve no clear purpose.
 
-**IMPORTANT**: Subtlety requires precision. Quiet without intent collapses to generic.
-
-## Refine the Design
-
-Systematically reduce intensity across these dimensions:
-
-### Color Refinement
-- **Reduce saturation**: Shift from fully saturated to 70-85% saturation
-- **Soften palette**: Replace bright colors with muted tones
-- **Reduce color variety**: Use fewer colors more thoughtfully
-- **Neutral dominance**: Let neutrals do more work, use color as accent (10% rule)
-- **Gentler contrasts**: High contrast only where it matters most
-- **Tinted grays**: Use warm or cool tinted grays instead of pure gray. Adds depth without loudness
-- **Never gray on color**: If you have gray text on a colored background, use a darker shade of that color or transparency instead
-
-### Visual Weight Reduction
-- **Typography**: Reduce font weights (900 → 600, 700 → 500), decrease sizes where appropriate
-- **Hierarchy through subtlety**: Use weight, size, and space instead of color and boldness
-- **White space**: Increase breathing room, reduce density
-- **Borders & lines**: Reduce thickness, decrease opacity, or remove entirely
-
-### Simplification
-- **Remove decorative elements**: Gradients, shadows, patterns, textures that don't serve purpose
-- **Simplify shapes**: Reduce border radius extremes, simplify custom shapes
-- **Reduce layering**: Flatten visual hierarchy where possible
-- **Clean up effects**: Reduce or remove blur effects, glows, multiple shadows
-
-### Motion Reduction
-- **Reduce animation intensity**: Shorter distances (10-20px instead of 40px), gentler easing
-- **Remove decorative animations**: Keep functional motion, remove flourishes
-- **Subtle micro-interactions**: Replace dramatic effects with gentle feedback
-- **Refined easing**: Use ease-out-quart for smooth, understated motion. Never bounce or elastic
-- **Remove animations entirely** if they're not serving a clear purpose
-
-### Composition Refinement
-- **Reduce scale jumps**: Smaller contrast between sizes creates calmer feeling
-- **Align to grid**: Bring rogue elements back into systematic alignment
-- **Even out spacing**: Replace extreme spacing variations with consistent rhythm
+**Composition**
+- Smaller jumps between sizes; align rogue elements to the grid; replace extreme spacing variation with consistent rhythm.
 
 **NEVER**:
 - Make everything the same size/weight (hierarchy still matters)
 - Remove all color (quiet ≠ grayscale)
-- Eliminate all personality (maintain character through refinement)
-- Sacrifice usability for aesthetics (functional elements still need clear affordances)
-- Make everything small and light (some anchors needed)
+- Eliminate all personality
+- Sacrifice usability (functional elements keep clear affordances)
+- Make everything small and light (keep some anchors)
 
-## Verify Quality
+## Verify
 
-Ensure refinement maintains quality:
-
-- **Still functional**: Can users still accomplish tasks easily?
-- **Still distinctive**: Does it have character, or is it generic now?
-- **Better reading**: Is text easier to read for extended periods?
-- **Restrained, not absent**: Does the POV survive the cuts?
+Users can still accomplish tasks; the design still has character; extended reading is easier; the POV survives the cuts (restrained, not absent).
 
 When the result feels right, hand off to `/impeccable polish` for the final pass.
+
+<!-- Condensed by Xiegent. -->

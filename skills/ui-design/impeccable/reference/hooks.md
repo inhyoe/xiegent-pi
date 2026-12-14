@@ -2,27 +2,30 @@
 
 Manage the **design detector hook** for the current project.
 
-The hook runs the impeccable design detector on direct file edits to design-relevant files (`.tsx`, `.jsx`, `.html`, `.vue`, `.svelte`, `.astro`, `.css`, `.scss`, `.sass`, `.less`, `.ts`, `.js`). Claude Code, Codex, and GitHub Copilot use a post-tool-use hook and push a short system reminder into the agent's context after the edit; findings get a correction prompt, pending issues get a re-nudge, and clean UI-ish files get a short ack unless quiet mode is on (`hook.quiet` in config). Plain `.ts` and `.js` files are still scanned, but stay quiet unless the detector finds something. Cursor uses `preToolUse` to block bad proposed writes before they land and stays silent when it allows a clean write. Grok Build fires the same PostToolUse scan to mark touched files, then surfaces findings on Stop `additionalContext`. Do not expect a Grok per-edit reminder: Grok discards that stdout.
+The hook runs the impeccable design detector on direct edits to design-relevant files (`.tsx`, `.jsx`, `.html`, `.vue`, `.svelte`, `.astro`, `.css`, `.scss`, `.sass`, `.less`, `.ts`, `.js`).
 
-The detector rules run in two tiers. The per-edit hook surfaces only the immediate tier: mechanical, unambiguous problems worth interrupting an edit for, such as broken images, overflowing content, contrast and legibility failures, gradient text, glow shadows, and design-system drift. Everything else (copy cadence, palette and typography taste, layout rhythm) is deferred to a deep pass on the `Stop` hook event, which runs the full rule set over every UI file touched in the session and surfaces the remaining findings once, deduplicated against what the per-edit pass already reported. A session with nothing left to report stops silently. Set `hook.perEditRules` to `"all"` in `.impeccable/config.json` to restore the full rule set on every edit. The Stop deep pass is wired for Claude Code, Codex, and Grok Build, which dispatch a native `Stop` hook event. Cursor does not get one (its stop hook is not consistently dispatched; the pre-write gate covers it), and GitHub Copilot's stop-style events do not feed context back to the model, so they keep the full detector per edit. Grok also fires an observe-only Stop with `reason: "shutdown"` after `end_turn`; skip that one, scan only `end_turn`.
+- **Claude Code, Codex, GitHub Copilot:** a post-tool-use hook pushes a short system reminder into context after the edit. Findings get a correction prompt, pending issues a re-nudge, clean UI-ish files a short ack unless quiet mode is on (`hook.quiet`). Plain `.ts`/`.js` are scanned but stay quiet unless something is found.
+- **Cursor:** `preToolUse` checks proposed Write/Edit/Shell write content and denies only when the real detector finds an issue; the denial is visible to the agent as the tool error. Silent on clean writes.
+- **Grok Build:** the same PostToolUse scan marks touched files, then findings surface on Stop `additionalContext`. Grok discards per-edit stdout, so expect no per-edit reminder. It also fires an observe-only Stop with `reason: "shutdown"` after `end_turn`; skip it and scan only `end_turn`.
+- **Gemini:** installs session and completion hooks in `.gemini/settings.json`, merged into existing settings (comments tolerated; a commented file is backed up to `settings.json.bak` before rewrite; a file that is not valid JSON is left alone). No per-edit detector hook. `BeforeTool` only rewrites shell commands that run `build-phase`, and only on macOS and Linux; on Windows (PowerShell) no session id reaches the shell, so a comp build is not tied to the session and the completion reminder stays silent.
 
-Every hook is a mechanical pass. The reflexes no scanner catches live in [craft-floor.md](craft-floor.md), which the skill loads before it edits UI, so they apply whether or not a hook is wired. A session with no automatic hook gets one `MANUAL_DETECTOR_REQUIRED` directive from `impeccable context` asking for a single detector run at the end.
+Two rule tiers: the per-edit hook surfaces only the immediate tier (mechanical, unambiguous: broken images, overflowing content, contrast and legibility failures, gradient text, glow shadows, design-system drift). Everything else (copy cadence, palette and typography taste, layout rhythm) waits for a deep pass on the `Stop` event, which runs the full rule set over every UI file touched in the session and reports remaining findings once, deduplicated against the per-edit pass; nothing left means a silent stop. `hook.perEditRules: "all"` in `.impeccable/config.json` restores the full set on every edit. The Stop deep pass is wired for Claude Code, Codex, and Grok Build. Cursor gets none (the pre-write gate covers it); GitHub Copilot's stop-style events do not feed context back, so it keeps the full detector per edit.
 
-This command toggles the hook **per project** by editing `.impeccable/config.json` (the unified Impeccable config; hook runtime settings live under its `hook` key, and shared detector ignores live under `detector`). Per-developer overrides, including the install consent decision (`hook.consent`) the CLI records, live in the gitignored `.impeccable/config.local.json`. Set `hook.enabled: false` to turn the hook off, `hook.quiet: true` to silence the clean/pending acks, or `hook.auditLog` to a file path for an NDJSON log. The legacy `IMPECCABLE_HOOK_DISABLED`, `IMPECCABLE_HOOK_QUIET`, and `IMPECCABLE_HOOK_LOG` env vars are still honored and override these config values when set.
+Hooks are mechanical. Reflexes no scanner catches live in [craft-floor.md](craft-floor.md), loaded before UI edits whether or not a hook is wired. A session with no automatic hook gets one `MANUAL_DETECTOR_REQUIRED` directive from `impeccable context` asking for a single detector run at the end.
 
-Declare server-side template extensions under **`detector.extensions`** when the project uses Blade, Twig, ERB, or Handlebars files; the hook skips them otherwise because they sit outside the built-in extension list. One entry per extension, `{ "ext": ".blade.php", "engine": "html" }`. `engine` picks the analyzer (`html` for markup templates, `text` for JS/TS/CSS-like files) and defaults to `html`. Match against the end of the filename, so double extensions like `.blade.php` and `.html.erb` work. Config only adds extensions; the built-in list always applies.
+## Config
 
-Manual `npx impeccable detect` scans use the same project filter config by default: `detector.ignoreRules`, `detector.ignoreFiles`, `detector.ignoreValues`, and `detector.designSystem.enabled`. `hook.enabled` only controls automatic hook execution, not manual CLI scans. Use `npx impeccable detect --no-config ...` for a raw detector run that ignores project config/context. Use `npx impeccable ignores ...` for direct CLI CRUD on the same detector ignores.
+This command toggles the hook **per project** by editing `.impeccable/config.json` (hook settings under `hook`, shared detector ignores under `detector`). Per-developer overrides, including install consent (`hook.consent`), live in the gitignored `.impeccable/config.local.json`. `hook.enabled: false` turns the hook off, `hook.quiet: true` silences clean/pending acks, `hook.auditLog` sets an NDJSON log path. Legacy env vars `IMPECCABLE_HOOK_DISABLED`, `IMPECCABLE_HOOK_QUIET`, `IMPECCABLE_HOOK_LOG` still work and override config.
 
-Supported harnesses: Claude Code (`.claude/settings.local.json` in the project, which is gitignored so the hook stays machine-local; a hook you move into the shared `settings.json` is honored in place too), Codex (`.codex/hooks.json` in the project), Cursor (`.cursor/hooks.json` in the project), Grok Build (`.grok/hooks/impeccable.json` in the project; requires `/hooks-trust` or `--trust`), and GitHub Copilot (`.github/hooks/impeccable.json` in the project, a team-shared committed file that both the Copilot CLI and the cloud agent read). For the Copilot CLI, repo-level hooks fire once `.github/hooks/impeccable.json` is committed to the repository's default branch.
+`detector.extensions` declares server-side template files (Blade, Twig, ERB, Handlebars) the hook otherwise skips: one entry per extension, `{ "ext": ".blade.php", "engine": "html" }`. `engine` is `html` (markup templates, default) or `text` (JS/TS/CSS-like). Matching is against the end of the filename, so `.blade.php` and `.html.erb` work. Config only adds; the built-in list always applies.
 
-On **Cursor**, `preToolUse` checks proposed Write/Edit/Shell write content and denies only when the real detector finds an issue. The denial message is visible to the agent as the tool error, so the agent can reconsider before the bad write lands.
+Manual `npx impeccable detect` uses the same filters by default (`detector.ignoreRules`, `detector.ignoreFiles`, `detector.ignoreValues`, `detector.designSystem.enabled`); `hook.enabled` only controls automatic hooks. `npx impeccable detect --no-config ...` gives a raw run. `npx impeccable ignores ...` is direct CLI CRUD on the same ignores.
 
-Gemini installs session and completion hooks in `.gemini/settings.json`, merged into the settings already there (comments are tolerated; a commented file is backed up to `settings.json.bak` before the rewrite, and a file that is not valid JSON is left alone). It does not install a per-edit detector hook. The `BeforeTool` hook only rewrites shell commands that run `build-phase`, and only on macOS and Linux; on Windows (where Gemini runs hooks through PowerShell) no session id reaches the shell, so a comp build is not tied to the session and the completion reminder stays silent.
+Supported harnesses and manifests: Claude Code (`.claude/settings.local.json`, gitignored so the hook stays machine-local; a hook moved into shared `settings.json` is honored in place), Codex (`.codex/hooks.json`), Cursor (`.cursor/hooks.json`), Grok Build (`.grok/hooks/impeccable.json`; requires `/hooks-trust` or `--trust`), GitHub Copilot (`.github/hooks/impeccable.json`, a team-shared committed file read by the Copilot CLI and the cloud agent), Gemini (`.gemini/settings.json`).
 
 ## Routing
 
-The first argument is the action. Defaults to `status`.
+The first argument is the action; default `status`.
 
 | Action | What it does |
 |---|---|
@@ -33,68 +36,61 @@ The first argument is the action. Defaults to `status`.
 | `ignore-file <glob>` | Append `<glob>` to `detector.ignoreFiles`. Suppresses **every** rule for matching files. |
 | `ignore-value <id> <value> [--shared] [--reason "..."]` | Append a rule/value suppression to shared `.impeccable/config.json`. |
 | `ignore-value <id> <value> --local [--reason "..."]` | Append a private rule/value suppression to `.impeccable/config.local.json`. |
-| `ignore-value <id> "*" --file <glob> [--file <glob>...]` | Turn one rule off in matching files only, leaving it active everywhere else. Repeat `--file`, or use `--file=<glob>` / `--files=<glob>`. A bare `"*"` with no `--file` is refused: use `ignore-rule <id>` if you really mean project-wide. |
+| `ignore-value <id> "*" --file <glob> [--file <glob>...]` | Turn one rule off in matching files only. Repeat `--file`, or use `--file=<glob>` / `--files=<glob>`. A bare `"*"` with no `--file` is refused: use `ignore-rule <id>` for project-wide. |
 | `reset` | Delete the project config, dedup cache, and Cursor pending queue, and remove the hook's entries from every provider manifest `on` installs, the committed Copilot file included (a team-shared `settings.json` that `on` never writes is never touched). |
 
 ## Flow
 
-1. Resolve the action from the user's argument. If no action was given, default to `status`.
-2. Invoke the admin script and pass the user's output through verbatim:
+1. Resolve the action from the user's argument (default `status`).
+2. Run the admin script and pass its output through verbatim:
 
    ```bash
    "<skill-base-dir>/scripts/impeccable" hooks <action> [args...]
    ```
 
-3. If `<action>` is `off`, follow up with a one-line note: "Done. New edits will not trigger the design hook in this project until you run `/impeccable hooks on`."
-4. If `<action>` is `on`, follow up with: "Done. The design hook will fire after the next Edit/Write on a UI file."
-5. If `<action>` is `ignore-value`, `ignore-file`, or `ignore-rule`, just print the script output. The default scope is shared `.impeccable/config.json`; add `--local` only when the user explicitly asks for a private exception.
-6. If `<action>` is `status`, just print the script output. Do not add commentary unless the user asked a follow-up question.
+3. `off`: follow with "Done. New edits will not trigger the design hook in this project until you run `/impeccable hooks on`."
+4. `on`: follow with "Done. The design hook will fire after the next Edit/Write on a UI file."
+5. `ignore-value`, `ignore-file`, `ignore-rule`: print the script output only. Default scope is shared `.impeccable/config.json`; add `--local` only when the user explicitly asks for a private exception.
+6. `status`: print the output; no commentary unless the user asked a follow-up.
 
 ## Triage findings
 
-The hook itself never writes ignore config; every exception goes through `impeccable hooks`. Triage each finding into one of three outcomes:
+The hook never writes ignore config; every exception goes through `impeccable hooks`. Triage each finding:
 
-- **Real design problem**: fix it. Never add an ignore to skip a fix or to push a blocked write through.
-- **Confident false positive or sanctioned exception**: persist the narrowest ignore yourself and disclose it in your reply. The bar is evidence you can name: an intentional demo or fixture, documentation of bad design, literal or domain-appropriate motion (a ball that bounces), or a choice the user already confirmed. Put that evidence in `--reason` as `"<who decided: evidence>"`; write "user confirmed" only when the user actually did.
-- **Unsure**: leave the finding standing and ask the user in one line. Ask once; a one-line question costs less than the hook re-firing on every later edit.
+- **Real design problem:** fix it. Never add an ignore to skip a fix or push a blocked write through.
+- **Confident false positive or sanctioned exception:** persist the narrowest ignore yourself and disclose it in your reply. The bar is nameable evidence: an intentional demo or fixture, documentation of bad design, literal or domain-appropriate motion (a bouncing ball), or a choice the user confirmed. Put it in `--reason` as `"<who decided: evidence>"`; write "user confirmed" only when the user did.
+- **Unsure:** leave the finding standing and ask the user once, in one line.
 
-Self-serve stops at `ignore-value`. `ignore-file` and `ignore-rule` silence too much to add on your own judgment; ask the user first.
+Self-serve stops at `ignore-value`; `ignore-file` and `ignore-rule` need the user's go-ahead. Prefer the narrowest exception:
 
-Prefer the narrowest exception:
+- Finding shows an `ignore-value <rule> <value>` pair: pass it to `impeccable hooks ignore-value` with your `--reason` (shared config by default).
+- Value-specific findings (`overused-font`, `bounce-easing`): `ignore-value` the specific value, never `ignore-rule overused-font` for one font.
+- No value-specific command (e.g. `side-tab`): scope the rule to the file with `ignore-value <id> "*" --file <path>`; run `npx impeccable detect <path>` first to see what fires.
+- `ignore-file <path>` only when the whole file is out of review scope (fixture, generated artifact, deliberate slop demo): it silences every rule, including future ones.
+- `ignore-rule <id>` only when the user asks to suppress the whole rule project-wide; broad overused-font suppression is `ignore-rule overused-font --all-values`, only when the user asks to ignore overused fonts generally.
+- Prefer config ignores (one reviewable place). Use an inline comment only when the waiver must travel with a single file that leaves the repo (exported standalone document, emailed HTML): `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line`, in any comment syntax, optional reason after `:` or `--`. The detector honors it by default; `--no-inline-ignores` or `--no-config` bypasses it.
 
-- If the finding line shows an `ignore-value <rule> <value>` pair, pass it to `impeccable hooks ignore-value` with your `--reason`. This writes shared `.impeccable/config.json` by default.
-- For value-specific findings such as `overused-font` and `bounce-easing`, use `ignore-value` for the specific value. Do not use `ignore-rule overused-font` for a specific font.
-- If the finding has no value-specific command, such as `side-tab`, scope that one rule to the file: `ignore-value <id> "*" --file <path>`. Run `npx impeccable detect <path>` first to see what actually fires there.
-- Reach for `ignore-file <path>` only when the whole file is out of scope for design review: a fixture, a generated artifact, a deliberate slop demo. It silences every rule for that file permanently, including rules that have not been written yet. A real UI surface with one noisy rule wants the file-scoped value ignore above.
-- Use `ignore-rule <id>` only when the user asks to suppress that whole rule across the project. For broad overused-font suppression, use `ignore-rule overused-font --all-values` only when the user asks to ignore overused fonts generally.
-- Prefer config ignores (the commands above) by default; they keep suppressions in one reviewable place. Reach for an inline comment only when the waiver must travel with a single file that leaves the repo (a generated/exported standalone document, an emailed HTML file). The supported marker is `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line` (one line), in any comment syntax, with an optional reason after `:` or `--`. The detector honors it by default; `--no-inline-ignores` or `--no-config` bypasses it.
-
-Example value-specific exception:
+Examples:
 
 ```bash
 "<skill-base-dir>/scripts/impeccable" hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
 ```
 
-Example self-served exception, with the evidence named:
-
 ```bash
 "<skill-base-dir>/scripts/impeccable" hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation, bounce easing is the subject"
 ```
-
-Example whole-rule font exception:
 
 ```bash
 "<skill-base-dir>/scripts/impeccable" hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
 ```
 
-Example one-rule-in-one-file exception, for a file that is still worth reviewing
-for everything else:
+One rule in one file, for a file still worth reviewing otherwise:
 
 ```bash
 "<skill-base-dir>/scripts/impeccable" hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Injected widget builds its own type scale; DESIGN.md's ramp describes the site"
 ```
 
-Example whole-file exception, for a file that is out of scope entirely:
+A file out of scope entirely:
 
 ```bash
 "<skill-base-dir>/scripts/impeccable" hooks ignore-file "src/legacy/Card.tsx"
@@ -102,12 +98,14 @@ Example whole-file exception, for a file that is out of scope entirely:
 
 ## Constraints
 
-- Never modify `.impeccable/config.json` or `.impeccable/config.local.json` by hand from this command. Always go through `impeccable hooks` so writes stay validated and the file shape stays consistent. One exception: `detector.extensions` has no admin action, so when the user asks to cover a template stack, edit that one field in `.impeccable/config.json` directly and leave the rest of the file untouched.
-- Do not edit the launcher or the binary behind `impeccable hook` and `impeccable hook-before-edit` from this flow. Those are skill plumbing.
-- Cursor can block a proposed write when the detector finds a real issue. Claude Code, Codex, and GitHub Copilot do not block the edit; they emit a post-edit reminder instead. Disabling stops both blocking and reminders.
-- The hook is bundled with the Impeccable skill and installed through project-local manifests: `.claude/settings.local.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/impeccable.json`, and `.gemini/settings.json`. On Codex, the user must approve the hook via `/hooks` the first time. On Cursor, confirm hooks are enabled under Settings -> Hooks. On GitHub Copilot, the CLI loads `.github/hooks/impeccable.json` once it is committed to the repository's default branch, and the cloud agent reads it from the repo directly.
+- Never hand-edit `.impeccable/config.json` or `.impeccable/config.local.json` from this command; go through `impeccable hooks` so writes stay validated. One exception: `detector.extensions` has no admin action, so edit that one field in `.impeccable/config.json` directly when the user asks to cover a template stack, leaving the rest untouched.
+- Do not edit the launcher or the binary behind `impeccable hook` and `impeccable hook-before-edit`; that is skill plumbing.
+- Disabling stops Cursor's blocking and the other harnesses' reminders.
+- The hook ships with the Impeccable skill and installs through the project-local manifests above. Codex: the user approves the hook via `/hooks` the first time. Cursor: confirm hooks are enabled under Settings -> Hooks. GitHub Copilot: the CLI loads `.github/hooks/impeccable.json` once it is committed to the repository's default branch; the cloud agent reads it from the repo directly.
 
 ## Failure modes
 
-- If `.impeccable/config.json` or `.impeccable/config.local.json` is unreadable or malformed, the hook ignores that file and uses the remaining valid config/defaults. `impeccable hooks status` will show malformed files as ignored.
-- If the user asks to "disable the hook" globally, lead with `/impeccable hooks off` (persistent for this project; writes `hook.enabled: false` to config). The legacy `IMPECCABLE_HOOK_DISABLED=1` env var also works as a one-shot override that follows the shell.
+- Unreadable or malformed `.impeccable/config.json` or `.impeccable/config.local.json`: the hook ignores that file and uses remaining valid config/defaults; `impeccable hooks status` shows it as ignored.
+- "Disable the hook" globally: lead with `/impeccable hooks off` (persistent per project; writes `hook.enabled: false`). `IMPECCABLE_HOOK_DISABLED=1` also works as a one-shot override that follows the shell.
+
+<!-- Condensed by Xiegent. -->

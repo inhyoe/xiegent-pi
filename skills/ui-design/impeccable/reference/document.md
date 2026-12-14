@@ -1,10 +1,10 @@
-Generate a `DESIGN.md` file at the project root that captures the current visual design system, so AI agents generating new screens stay on-brand.
+Generate a `DESIGN.md` at the project root that captures the current visual design system, so AI agents generating new screens stay on-brand.
 
-DESIGN.md follows the [official DESIGN.md format spec](https://raw.githubusercontent.com/google-labs-code/design.md/main/docs/spec.md): optional YAML frontmatter carrying machine-readable design tokens, followed by up to eight markdown sections in a fixed order. **Tokens are normative; prose provides context for how to apply them.** Sections may be omitted when not relevant, but those present stay in the specified order. Use the canonical headings below so the file remains portable across DESIGN.md-aware tools.
+DESIGN.md follows the [official DESIGN.md format spec](https://raw.githubusercontent.com/google-labs-code/design.md/main/docs/spec.md): optional YAML frontmatter with machine-readable design tokens, then up to eight markdown sections in fixed order. **Tokens are normative; prose says how to apply them.** Omit irrelevant sections, keep present ones in order, and use the canonical headings so the file stays portable across DESIGN.md-aware tools.
 
 ## The frontmatter: token schema
 
-The YAML frontmatter is the machine-readable layer. It's what Stitch's linter validates and what the live panel renders tiles from. Keep it tight; every entry should correspond to a token the project actually uses.
+The YAML frontmatter is what Stitch's linter validates and what the live panel renders tiles from. Every entry must be a token the project actually uses.
 
 ```yaml
 ---
@@ -40,13 +40,12 @@ components:
 ---
 ```
 
-Rules that matter:
-
-- **Token refs** use `{path.to.token}` (e.g. `{colors.primary}`, `{rounded.md}`). Components may reference primitives; primitives may not reference each other.
-- **Colors accept any valid CSS color string.** Hex is the recommended default for portability, but preserve an incumbent `rgb()`, `hsl()`, `oklch()`, wide-gamut, or mixed-color value when it is the project's normative source. Never split the source of truth without explicit reason.
-- **Component sub-tokens** are limited to 8 props: `backgroundColor`, `textColor`, `typography`, `rounded`, `padding`, `size`, `height`, `width`. Shadows, motion, focus rings, backdrop-filter: none of those fit. Carry them in the sidecar (Step 4b).
-- **Scale keys are open-ended.** Use whatever names the project already uses (`oxblood-deep`, `surface-container-low`). Don't rename to Material defaults.
-- **Variants are naming convention, not schema.** `button-primary` / `button-primary-hover` / `button-primary-active` as sibling keys.
+- **Token refs** use `{path.to.token}` (`{colors.primary}`, `{rounded.md}`). Components may reference primitives; primitives may not reference each other.
+- **Colors** accept any valid CSS color string. Hex is the portable default, but keep an incumbent `rgb()`, `hsl()`, `oklch()`, wide-gamut, or mixed value when it is the project's normative source; never split the source of truth without explicit reason.
+- **Component sub-tokens** are limited to 8 props: `backgroundColor`, `textColor`, `typography`, `rounded`, `padding`, `size`, `height`, `width`. Shadows, motion, focus rings, backdrop-filter belong in the sidecar (Step 4b).
+- **Scale keys** are open-ended: use the project's own names (`oxblood-deep`, `surface-container-low`); do not rename to Material defaults.
+- **Variants** are naming convention: sibling keys `button-primary` / `button-primary-hover` / `button-primary-active`.
+- No top-level groups outside `colors`, `typography`, `rounded`, `spacing`, `components` (Stitch's schema rejects `motion:`, `breakpoints:`, `shadows:`); those go in the sidecar's `extensions`.
 
 ## The markdown body: eight sections (canonical order)
 
@@ -59,75 +58,75 @@ Rules that matter:
 7. `## Components`
 8. `## Do's and Don'ts`
 
-Omit irrelevant sections rather than filling them with invented rules. Put responsive layout in Layout, depth in Elevation & Depth, radius and form language in Shapes, and per-component behavior in Components. Unknown sections are preserved by the format, but new visual guidance should use the canonical structure whenever it fits.
+Responsive layout goes in Layout, depth in Elevation & Depth, radius and form language in Shapes, per-component behavior in Components, motion with the world or component it affects. Never rename a section ("Colors", not "Color Palette & Roles"): tooling parses exact headers. Unknown sections are preserved, but new guidance uses the canonical structure when it fits.
 
 ## When to run
 
 - New-work found a coherent incumbent visual system but no `DESIGN.md`.
-- The first implementation of a new world is complete and its provisional decisions need to be carbonized.
-- An existing `DESIGN.md` is stale (the design has drifted).
-- Before a large redesign, to capture the current state as a reference.
+- The first implementation of a new world is complete and its provisional decisions need carbonizing.
+- An existing `DESIGN.md` is stale (the design drifted).
+- Before a large redesign, to capture the current state.
 
-If a `DESIGN.md` already exists, **do not silently overwrite it**. Show the user the existing file first. STOP and call the AskUserQuestion tool to clarify. The choice is refresh, overwrite, or merge.
+If a `DESIGN.md` exists, never silently overwrite it: show it first, then STOP and call the AskUserQuestion tool. The choice is refresh, overwrite, or merge.
 
 ## Two paths
 
-- **Scan mode** (default): the project has design tokens, components, or rendered output. Extract, then confirm descriptive language. Use when there's code to analyze.
-- **Seed mode**: the project is pre-implementation. Ensure PRODUCT.md exists, then reuse new-work's visual-world workshop and write its directional DESIGN.md seed. Re-run in scan mode once there's code.
+- **Scan mode** (default): the project has design tokens, components, or rendered output. Extract, then confirm descriptive language.
+- **Seed mode**: pre-implementation. Ensure PRODUCT.md exists, reuse new-work's visual-world workshop, write its directional DESIGN.md seed; re-run in scan mode once there is code.
 
-Decide by scanning first (Scan mode Step 1). If the scan finds no tokens, no component files, and no rendered site, offer seed mode; don't silently switch. `/impeccable document --seed` requests new-work's world workshop, but it does not authorize replacing coherent code: when an incumbent system exists, offer scan mode or route an explicit identity-replacement request through new-work.
+Decide by scanning first (Scan Step 1). If it finds no tokens, no component files, and no rendered site, offer seed mode; do not switch silently. `/impeccable document --seed` requests new-work's world workshop but does not authorize replacing coherent code: with an incumbent system, offer scan mode or route an explicit identity-replacement request through new-work.
 
-## Scan mode (approach C: auto-extract, then confirm descriptive language)
+## Scan mode (auto-extract, then confirm descriptive language)
 
 ### Step 1: Find the design assets
 
-Search the codebase in priority order:
+Search in priority order:
 
-1. **CSS custom properties**: grep for `--color-`, `--font-`, `--spacing-`, `--radius-`, `--shadow-`, `--ease-`, `--duration-` declarations in CSS files (usually `src/styles/`, `public/css/`, `app/globals.css`, etc.). Record name, value, and the file it's defined in.
-2. **Tailwind config**: if `tailwind.config.{js,ts,mjs}` exists, read the `theme.extend` block for colors, fontFamily, spacing, borderRadius, boxShadow.
-3. **CSS-in-JS theme files**: styled-components, emotion, vanilla-extract, stitches; look for `theme.ts`, `tokens.ts`, or equivalent.
-4. **Design token files**: `tokens.json`, `design-tokens.json`, Style Dictionary output, W3C token community group format.
-5. **Component library**: scan the main button, card, input, navigation, dialog components. Note their variant APIs and default styles.
-6. **Global stylesheet**: the root CSS file usually has the base typography and color assignments.
-7. **Visible rendered output**: if browser automation tools are available, load the live site and sample computed styles from key elements (body, h1, a, button, .card). This catches values that tokens miss.
+1. **CSS custom properties**: grep for `--color-`, `--font-`, `--spacing-`, `--radius-`, `--shadow-`, `--ease-`, `--duration-` in CSS (usually `src/styles/`, `public/css/`, `app/globals.css`). Record name, value, file.
+2. **Tailwind config**: `tailwind.config.{js,ts,mjs}`, read `theme.extend` for colors, fontFamily, spacing, borderRadius, boxShadow.
+3. **CSS-in-JS themes**: styled-components, emotion, vanilla-extract, stitches (`theme.ts`, `tokens.ts`).
+4. **Token files**: `tokens.json`, `design-tokens.json`, Style Dictionary output, W3C token community group format.
+5. **Component library**: main button, card, input, navigation, dialog; variant APIs and default styles.
+6. **Global stylesheet**: base typography and color assignments.
+7. **Rendered output**: if browser automation is available, load the live site and sample computed styles (body, h1, a, button, .card) to catch what tokens miss.
 
-### Step 2: Auto-extract what can be auto-extracted
+### Step 2: Auto-extract
 
-Build a structured draft from the discovered tokens. For each token class:
+Build a structured draft per token class:
 
-- **Colors**: Group into Primary / Secondary / Tertiary / Neutral (the Material-derived roles Stitch uses). If the project only has one accent, express it as Primary + Neutral; omit Secondary and Tertiary rather than inventing them.
-- **Typography**: Map observed sizes and weights to the Material hierarchy (display / headline / title / body / label). Note font-family stacks and the scale ratio.
-- **Elevation**: Catalogue the shadow vocabulary. If the project is flat and uses tonal layering instead, that's a valid answer; state it explicitly.
-- **Components**: For each common component (button, card, input, chip, list item, tooltip, nav), extract shape (radius), color assignment, hover/focus treatment, internal padding.
-- **Layout + spacing**: Extract grid, container, breakpoint, rhythm, and density behavior into Layout.
-- **Shapes**: Extract radius, corner, border, clipping, and recurring form behavior into Shapes.
+- **Colors**: group Primary / Secondary / Tertiary / Neutral (Material-derived roles Stitch uses). One accent means Primary + Neutral; omit Secondary and Tertiary rather than inventing them.
+- **Typography**: map observed sizes and weights to display / headline / title / body / label; note font stacks and scale ratio.
+- **Elevation**: catalogue the shadow vocabulary. A flat, tonal-layering project is a valid answer; state it explicitly.
+- **Components**: for each common component (button, card, input, chip, list item, tooltip, nav) extract radius, color assignment, hover/focus treatment, internal padding.
+- **Layout + spacing**: grid, container, breakpoint, rhythm, density.
+- **Shapes**: radius, corner, border, clipping, recurring form behavior.
 
 ### Step 2b: Stage the frontmatter
 
-From the auto-extracted tokens, draft the YAML frontmatter now (you'll write it at the top of DESIGN.md in Step 4). This is the machine-readable layer: what the live panel and Stitch's linter consume.
+Draft the YAML frontmatter now (written at the top of DESIGN.md in Step 4).
 
-- **Colors**: one entry per extracted color. Key = descriptive slug (`oxblood-deep`, `editorial-magenta`, not `blue-800`). Value = whichever format the project treats as canonical (OKLCH or hex; see the frontmatter rules above). Don't split the source of truth: one format in the frontmatter, don't redefine the same token in prose with a different value.
-- **Typography**: one entry per role (`display`, `headline`, `title`, `body`, `label`). Typography is an object; include only the props that are real for the project (`fontFamily`, `fontSize`, `fontWeight`, `lineHeight`, `letterSpacing`, `fontFeature`, `fontVariation`).
-- **Rounded / Spacing**: whatever scale steps the project actually uses, keyed by whatever scale name the project uses (`sm` / `md` / `lg`, or `surface-sm`, or numeric steps).
-- **Components**: one entry per variant (`button-primary`, `button-primary-hover`, `button-ghost`). Reference primitives via `{colors.X}`, `{rounded.Y}`. If a variant needs a property Stitch's 8-prop set doesn't cover (shadow, focus ring, backdrop-filter), carry the full snippet in the sidecar instead.
+- **Colors**: one entry per extracted color; key = descriptive slug (`oxblood-deep`, `editorial-magenta`, not `blue-800`); value in the project's canonical format (OKLCH or hex). One format only; do not redefine a token in prose.
+- **Typography**: one entry per role (`display`, `headline`, `title`, `body`, `label`) with only real props (`fontFamily`, `fontSize`, `fontWeight`, `lineHeight`, `letterSpacing`, `fontFeature`, `fontVariation`).
+- **Rounded / Spacing**: only the steps the project uses, under its own scale names.
+- **Components**: one entry per variant (`button-primary`, `button-primary-hover`, `button-ghost`), referencing primitives via `{colors.X}`, `{rounded.Y}`. Properties outside the 8-prop set go in the sidecar.
 
-Skip anything the project doesn't have. Empty scale keys or fabricated tokens pollute the spec.
+Skip what the project lacks; empty keys and fabricated tokens pollute the spec.
 
 ### Step 3: Ask the user for qualitative language
 
-The following require creative input that cannot be auto-extracted. Ask them in two structured rounds of no more than three questions each (or the harness's lower limit), waiting between rounds:
+Ask in two structured rounds of at most three questions each (or the harness's lower limit), waiting between rounds:
 
-- **Creative North Star**: a single named metaphor for the whole system ("The Editorial Sanctuary", "The Golden State Curator", "The Lab Notebook"). Offer 2-3 options that honor PRODUCT.md's brand personality.
-- **Overview voice**: mood adjectives, aesthetic philosophy in 2-3 sentences, and any confirmed visual anti-reference.
-- **Color character** (for auto-extracted colors): descriptive names ("Deep Muted Teal-Navy", not "blue-800"). Suggest 2-3 options per key color based on hue/saturation.
-- **Elevation philosophy**: flat/layered/lifted. If shadows exist, is their role ambient or structural?
+- **Creative North Star**: one named metaphor for the system ("The Editorial Sanctuary", "The Golden State Curator", "The Lab Notebook"); offer 2-3 options honoring PRODUCT.md's brand personality.
+- **Overview voice**: mood adjectives, aesthetic philosophy in 2-3 sentences, any confirmed visual anti-reference.
+- **Color character**: descriptive names ("Deep Muted Teal-Navy", not "blue-800"); 2-3 options per key color from hue/saturation.
+- **Elevation philosophy**: flat / layered / lifted; if shadows exist, ambient or structural.
 - **Component philosophy**: the feel of buttons, cards, inputs in one phrase ("tactile and confident" vs. "refined and restrained").
 
-Carry a line from PRODUCT.md only when it is a durable brand commitment that actually constrains the visual system. Page strategy and surface concepts do not belong here.
+Carry a PRODUCT.md line only when it is a durable brand commitment that constrains the visual system; page strategy and surface concepts do not belong.
 
 ### Step 4: Write DESIGN.md
 
-The file opens with the YAML frontmatter staged in Step 2b (schema documented at the top of this reference), then the markdown body using the canonical structure below.
+Open with the frontmatter staged in Step 2b, then the body in this structure:
 
 ```markdown
 ---
@@ -236,7 +235,7 @@ For each component, lead with a short character line, then specify shape, color 
 
 ## Do's and Don'ts
 
-Concrete visual guardrails grounded in the incumbent implementation or the user's chosen world. Lead each with "Do" or "Don't" and include exact values only when established. Do not turn a task-specific concept or surface strategy into a system-wide prohibition.
+Concrete visual guardrails grounded in the incumbent implementation or the user's chosen world. Lead each with "Do" or "Don't"; exact values only when established. Do not turn a task-specific concept or surface strategy into a system-wide prohibition.
 
 ### Do:
 - **Do** [specific prescription with exact values / named rule].
@@ -250,9 +249,7 @@ Concrete visual guardrails grounded in the incumbent implementation or the user'
 
 ### Step 4b: Write .impeccable/design.json sidecar (extensions only)
 
-The frontmatter owns token primitives (colors, typography, rounded, spacing, components). The sidecar at `.impeccable/design.json` carries **what Stitch's schema can't hold**: tonal ramps per color, shadow/elevation tokens, motion tokens, breakpoints, full component HTML/CSS snippets (the panel renders these into a shadow DOM), and narrative (north star, rules, do's/don'ts). It extends the frontmatter, it doesn't duplicate it.
-
-Regenerate the sidecar whenever you regenerate root `DESIGN.md`. If the user only asks to refresh the sidecar (e.g., from the live panel's stale-hint), preserve `DESIGN.md` and write only `.impeccable/design.json`.
+The frontmatter owns token primitives. The sidecar at `.impeccable/design.json` carries what Stitch's schema cannot: tonal ramps, shadow/elevation tokens, motion tokens, breakpoints, full component HTML/CSS snippets (rendered by the panel into a shadow DOM), and narrative. It extends the frontmatter and never duplicates it. Regenerate it whenever you regenerate root `DESIGN.md`; if the user only asks to refresh the sidecar (e.g. from the live panel's stale-hint), preserve `DESIGN.md` and write only `.impeccable/design.json`.
 
 #### Schema
 
@@ -300,117 +297,100 @@ Regenerate the sidecar whenever you regenerate root `DESIGN.md`. If the user onl
 }
 ```
 
-**What changed from schemaVersion 1.** The old sidecar carried token primitive arrays (`tokens.colors[]`, `tokens.typography[]`, etc.). Those values now live in the frontmatter. The sidecar only carries metadata that can't live in the frontmatter (tonal ramps, canonical OKLCH when the hex is an approximation, display names, role hints), keyed by the frontmatter token name (`colorMeta.<token-name>`, `typographyMeta.<token-name>`). Components still carry full HTML/CSS because Stitch's 8-prop set can't hold them.
+Unlike schemaVersion 1, keep primitive values (`tokens.colors[]`, `tokens.typography[]`) in frontmatter, not the sidecar. `colorMeta` / `typographyMeta` are keyed by the frontmatter token name and hold only what the frontmatter cannot (tonal ramps, canonical OKLCH when the hex approximates, display names, role hints). Components carry full HTML/CSS because the 8-prop set cannot hold them.
 
 #### Component translation rules
 
-The `html` and `css` fields must be **self-contained, drop-in snippets** that render correctly when injected into a shadow DOM. The panel applies them directly: no post-processing, no framework runtime.
+`html` and `css` must be self-contained, drop-in snippets that render in a shadow DOM with no post-processing and no framework runtime.
 
-1. **Tailwind expansion.** If the source uses Tailwind (className="bg-primary text-white rounded-lg px-6 py-3"), expand every utility to literal CSS properties in the `css` string. Do **not** reference Tailwind classes; do **not** assume a Tailwind CSS bundle is loaded. Each component is self-contained.
-2. **Token resolution.** If the project exposes tokens as CSS custom properties on `:root` (e.g. `--color-primary`, `--radius-md`), reference them via `var(--color-primary)`; they inherit through the shadow DOM and stay live-bound. If tokens live only in JS theme objects (styled-components, CSS-in-JS), resolve to literal values at generation time.
-3. **Icons.** Inline as SVG. Do not reference Lucide/Heroicons packages, icon fonts, or `<img src="...">`. A typical icon is 16-24px; copy the SVG path data directly.
-4. **States.** Include `:hover`, `:focus-visible`, and (if meaningful) `:active` rules inline. A static default-only snapshot makes the panel feel dead. Hover + focus rules in the CSS make it feel alive.
-5. **Reset bloat.** Extract only the component's *distinctive* CSS (background, color, padding, border-radius, typography, transition). Skip universal resets (`box-sizing: border-box`, `line-height: inherit`, `-webkit-font-smoothing`). The panel already has a neutral canvas; don't re-ship resets.
-6. **Scoped class names.** Prefix every class with `ds-` (e.g. `ds-btn-primary`, `ds-input-search`) so component CSS doesn't collide with other components' CSS in the same shadow DOM.
+1. **Tailwind**: expand every utility to literal CSS in `css`; never reference Tailwind classes or assume a bundle is loaded.
+2. **Tokens**: if tokens are CSS custom properties on `:root` (`--color-primary`, `--radius-md`), use `var(--color-primary)` (inherits through the shadow DOM, stays live-bound). If they live only in JS theme objects, resolve to literal values at generation time.
+3. **Icons**: inline SVG (16-24px, copy the path data); no icon packages (Lucide/Heroicons), icon fonts, or `<img src="...">`.
+4. **States**: include `:hover`, `:focus-visible`, and `:active` when meaningful; a default-only snapshot makes the panel feel dead.
+5. **Resets**: only the component's distinctive CSS (background, color, padding, border-radius, typography, transition); skip universal resets (`box-sizing: border-box`, `line-height: inherit`, `-webkit-font-smoothing`).
+6. **Class names**: prefix every class `ds-` (`ds-btn-primary`, `ds-input-search`) to avoid collisions in the shared shadow DOM.
 
 #### What to include
 
-Aim for a tight set of **5-10 components** that best represent the visual system:
+A tight set of **5-10 components** that best represent the system:
 
-- **Canonical primitives (always include if the project has them):** button (each variant as a separate component entry), input/text field, navigation, chip/tag, card.
-- **Signature components (include if distinctive):** the recurring custom patterns that actually define the implemented system.
-- **Skip the rest.** Utility components, form building blocks, wrapper layouts: not worth documenting unless visually distinctive.
+- **Canonical primitives (always, if present):** button (each variant its own entry), input/text field, navigation, chip/tag, card.
+- **Signature components (if distinctive):** recurring custom patterns that define the implemented system.
+- Skip utility components, form building blocks, wrapper layouts unless visually distinctive.
 
-If the project has **no component library yet** (bare landing page, new project), synthesize canonical primitives from the tokens using best-practice defaults consistent with the DESIGN.md's rules. Every `.impeccable/design.json` has *something* to render, even on day zero.
+With **no component library yet** (bare landing page, new project), synthesize canonical primitives from the tokens with best-practice defaults consistent with DESIGN.md's rules, so the sidecar always has something to render.
 
 #### Tonal ramps
 
-For each color token, generate an 8-step `tonalRamp` array: dark to light, same hue and chroma, stepped lightness from ~15% to ~95%. The panel renders this as a strip under the swatch. If the project already defines a tonal scale (Material `surface-container-low` family, Tailwind-style `blue-50..blue-900`), use those values. Otherwise synthesize in OKLCH.
+For each color token, generate an 8-step `tonalRamp`, dark to light, same hue and chroma, lightness ~15% to ~95% (rendered as a strip under the swatch). Use the project's own scale if it has one (Material `surface-container-low` family, Tailwind `blue-50..blue-900`); otherwise synthesize in OKLCH.
 
 #### Narrative mapping
 
-Pull directly from the DESIGN.md you just wrote:
+Pull directly from the DESIGN.md just written, without rewording:
 
 - `narrative.northStar` → the `**Creative North Star: "..."**` line from Overview
 - `narrative.overview` → the philosophy paragraphs from Overview
-- `narrative.keyCharacteristics` → the bulleted `**Key Characteristics:**` list
+- `narrative.keyCharacteristics` → the `**Key Characteristics:**` bullets
 - `narrative.rules` → every `**The [Name] Rule.** [body]` across all sections, tagged with `section`
-- `narrative.dos` / `narrative.donts` → the bullet lists from Do's and Don'ts verbatim
-
-Do not reword. The panel shows these as secondary collapsible context; the same voice that's in the Markdown carries through.
+- `narrative.dos` / `narrative.donts` → the Do's and Don'ts bullets verbatim
 
 ### Step 5: Confirm and refine
 
-1. Show the user the full DESIGN.md you wrote. Briefly highlight the non-obvious creative choices (descriptive color names, atmosphere language, named rules).
-2. Mention that `.impeccable/design.json` was also written alongside; the live panel will now render this project's actual button/input/nav primitives instead of generic approximations.
-3. Offer to refine any section: "Want me to revise a section, add component patterns I missed, or adjust the atmosphere language?"
+1. Show the user the full DESIGN.md; highlight the non-obvious creative choices (descriptive color names, atmosphere language, named rules).
+2. Mention that `.impeccable/design.json` was written alongside; the live panel now renders the project's actual button/input/nav primitives instead of generic approximations.
+3. Offer to refine: "Want me to revise a section, add component patterns I missed, or adjust the atmosphere language?"
 
-Your own write is the freshest source; subsequent commands in this session don't need a reload.
+Your own write is the freshest source; later commands this session need no reload.
 
 ## Seed mode
 
-For projects with no visual system to extract yet. Produces a user-chosen visual-world scaffold, not a fabricated token spec.
+For projects with no visual system to extract yet: a user-chosen visual-world scaffold, not a fabricated token spec.
 
 ### Step 1: Route through new-work's workshop
 
-PRODUCT.md is the prerequisite. If it is missing, load [init.md](init.md) and complete its product interview first. Do not create a visual identity without durable product context.
+PRODUCT.md is the prerequisite. If missing, load [init.md](init.md) and complete its product interview first; never create a visual identity without durable product context.
 
-If PRODUCT.md exists, load [new-work.md](new-work.md) and resolve visual authority. Seed mode requires a concrete first surface: use the target the user named, or ask what they want to make first. Run new-work's **Create or replace the visual world** flow, then **Commit the world**, so the visual world and its first expression are chosen together. Stop after the directional DESIGN.md seed and surface brief; do not implement. A structured simulated user counts as the user and must get the same choice.
-
-If new-work already completed the workshop in this session, use its chosen direction directly. Do not ask again.
+With PRODUCT.md, load [new-work.md](new-work.md) and resolve visual authority. Seed mode needs a concrete first surface: the user's named target, or ask what they want to make first. Run new-work's **Create or replace the visual world** flow, then **Commit the world**, so the world and its first expression are chosen together. Stop after the directional DESIGN.md seed and surface brief; do not implement. A structured simulated user counts as the user and gets the same choice. If new-work already completed the workshop this session, use its chosen direction without asking again.
 
 ### Step 2: Write seed DESIGN.md
 
-Use the canonical section order from Scan mode. Populate the selected workshop direction and leave unresolved implementation facts as honest placeholders. The seed commits a world and its invariants; it does not pretend implementation tokens already exist.
-
-Lead the file with:
+Use the canonical section order from Scan mode, populate it from the selected direction, and leave unresolved implementation facts as honest placeholders: the seed commits a world and its invariants, not tokens that do not exist yet. Lead the file with:
 
 ```markdown
 <!-- SEED: established with the user before implementation; re-run /impeccable document once there's code to capture the actual tokens and components. -->
 ```
 
-Per-section guidance in seed mode:
+Per section:
 
-- **Overview**: the chosen design thesis, layout behavior, material character, imagery stance, motion grammar, and reusable signature. Keep the selected first-surface expression in its surface brief; do not promote its composition into the global world.
-- **Colors**: the selected palette strategy and roles. Include values only when the user, an existing asset, or new-work's exploration established them; otherwise mark them `[to be resolved during implementation]`.
-- **Typography**: the selected type character and role relationship. Include font names only when established; otherwise mark the pairing `[to be resolved during implementation]`.
-- **Layout**: the selected spatial grammar and responsive behavior, without pretending exact measurements are settled.
-- **Elevation & Depth**: the selected material and depth behavior, stated as an invariant rather than inferred from a generic preset.
-- **Shapes**: the selected form and corner language.
-- **Components**: omit entirely; no components exist yet.
-- **Do's and Don'ts**: record the durable guardrails confirmed during the world choice, not task-local refusals.
+- **Overview**: design thesis, layout behavior, material character, imagery stance, motion grammar, reusable signature. The first-surface expression stays in its surface brief.
+- **Colors**: selected palette strategy and roles. Values only when the user, an existing asset, or new-work's exploration established them; otherwise `[to be resolved during implementation]`.
+- **Typography**: selected type character and role relationship. Font names only when established; otherwise mark the pairing `[to be resolved during implementation]`.
+- **Layout**: selected spatial grammar and responsive behavior, no pretend measurements.
+- **Elevation & Depth**: selected material and depth behavior as an invariant, not a generic preset.
+- **Shapes**: selected form and corner language.
+- **Components**: omit entirely; none exist yet.
+- **Do's and Don'ts**: durable guardrails confirmed during the world choice, not task-local refusals.
 
-Seed mode writes a minimal frontmatter with `name` and `description` only; no colors, typography, rounded, spacing, or components yet. Real tokens land on the next Scan-mode run. Skip the `.impeccable/design.json` sidecar in seed mode for the same reason: nothing to render.
+Frontmatter is `name` and `description` only (no colors, typography, rounded, spacing, components); real tokens land on the next Scan-mode run. Skip the `.impeccable/design.json` sidecar: nothing to render.
 
 ### Step 3: Confirm
 
-1. Show the seed DESIGN.md. Call out that it is a seed (the marker is the literal commitment).
+1. Show the seed DESIGN.md and call out that it is a seed (the marker is the literal commitment).
 2. Tell the user: "Re-run `/impeccable document` once you have some code. That pass will extract real tokens and generate the sidecar."
-
-Your own write is the freshest source; no reload needed.
 
 ## Style guidelines
 
-- **Frontmatter first, prose second.** Tokens go in the YAML frontmatter; prose contextualizes them. Don't redefine a token value in two places; the frontmatter is normative.
-- **Carry only durable product constraints.** A binding logo, identity asset, accessibility need, or brand commitment from PRODUCT.md may constrain DESIGN.md. Surface strategy stays in its surface brief.
-- **Match the spec.** Use its eight canonical sections in order and omit any that are irrelevant. Put motion guidance with the world or component it affects rather than creating a token group the schema does not support.
-- **Descriptive > technical**: "Gently curved edges (8px radius)" > "rounded-lg". Include the technical value in parens, lead with the description.
-- **Functional > decorative**: for each token, explain WHERE and WHY it's used, not just WHAT it is.
-- **Exact values in parens**: hex codes, px/rem values, font weights; always the number in parens alongside the description.
-- **Use Named Rules**: `**The [Name] Rule.** [short doctrine]`. These are memorable, citable, and much stickier for AI consumers than bullet lists. Stitch's own outputs use them heavily ("The No-Line Rule", "The Ghost Border Fallback"). Aim for 1-3 per section.
-- **Be decisive where evidence is decisive.** Use hard language for actual invariants and softer language for provisional guidance.
-- **Use concrete audit tests only when they are grounded in the observed system or a confirmed user decision.** A one-sentence test beats a paragraph of principle.
-- **Reference PRODUCT.md selectively.** Product truth explains why the world fits; it does not supply page composition or a visual don't-list by default.
-- **Group colors by role**, not by hex-order or hue-order. Primary / Secondary / Tertiary / Neutral is the spec ordering.
+- **Frontmatter first, prose second.** Tokens in the YAML; prose contextualizes. Never reassert a frontmatter value in prose with a different value (the prose may name a color and describe its role).
+- **Carry only durable product constraints** (binding logo, identity asset, accessibility need, brand commitment from PRODUCT.md). Surface strategy stays in its brief; DESIGN.md is strictly visual and does not duplicate PRODUCT.md.
+- **Descriptive > technical**: "Gently curved edges (8px radius)" > "rounded-lg". Lead with the description, put the exact number in parens (hex codes, px/rem values, font weights). Explain WHERE and WHY each token is used, not just what it is.
+- **Named Rules**: `**The [Name] Rule.** [short doctrine]`, 1-3 per section; memorable, citable, and much stickier for AI consumers than bullets (Stitch uses "The No-Line Rule", "The Ghost Border Fallback").
+- **Be decisive where evidence is decisive**: hard language for invariants, softer for provisional guidance. Add concrete audit tests only when grounded in the observed system or a confirmed user decision; one sentence beats a paragraph of principle.
+- **Group colors by role** (Primary / Secondary / Tertiary / Neutral), not hex or hue order.
 
 ## Pitfalls
 
-- Don't paste raw CSS class names. Translate to descriptive language.
-- Don't extract every token. Stop at what's actually reused; one-offs pollute the system.
-- Don't invent components that don't exist. If the project only has buttons and cards, only document those.
-- Don't overwrite an existing DESIGN.md without asking.
-- Don't duplicate content from PRODUCT.md. DESIGN.md is strictly visual.
-- Don't replace canonical sections with near-synonyms. Put layout and responsive behavior in `Layout`; put motion with the affected world or component.
-- Don't rename sections even slightly. "Colors" not "Color Palette & Roles". "Typography" not "Typography Rules". Tooling parsing depends on exact headers.
-- Don't duplicate token values between frontmatter and prose. If a color is in `colors.primary` as hex, the prose can name it and describe its role but should not reassert a different hex. The frontmatter is normative.
-- Don't invent frontmatter token groups outside Stitch's schema (no `motion:`, `breakpoints:`, `shadows:` at the top level). Stitch's Zod schema only accepts `colors`, `typography`, `rounded`, `spacing`, `components`. Anything else belongs in the sidecar's `extensions`.
+- Translate raw CSS class names into descriptive language.
+- Stop at what is actually reused; one-offs pollute the system.
+- Document only components that exist.
+
+<!-- Condensed by Xiegent. -->

@@ -1,69 +1,43 @@
 # Extract Flow
 
-Identify reusable patterns, components, and design tokens, then extract and consolidate them into the design system for systematic reuse.
+Find reusable patterns, components, and design tokens, and consolidate them into the design system.
 
-## Step 1: Discover the Design System
+## Step 1: Discover the design system
 
-Find the design system, component library, or shared UI directory. Understand its structure: component organization, naming conventions, design token structure, import/export conventions.
+Find the design system, component library, or shared UI directory; learn its organization, naming, token structure, and import/export conventions.
 
-**CRITICAL**: If no design system exists, do not create one yet. STOP and call the AskUserQuestion tool to clarify. Understand the preferred location and structure first.
+**CRITICAL**: If none exists, do not create one. STOP and call the AskUserQuestion tool to learn the preferred location and structure.
 
-## Step 2: Identify Patterns
+## Step 2: Identify patterns
 
-Look for extraction opportunities in the target area:
+In the target area look for: repeated components (3+ uses of buttons, cards, inputs); hard-coded colors, spacing, typography, shadows that should be tokens; inconsistent implementations of one concept; repeated composition patterns (form rows, toolbar groups, empty states); repeated font-size + weight + line-height; repeated easing, duration, keyframes.
 
-- **Repeated components**: Similar UI patterns used 3+ times (buttons, cards, inputs)
-- **Hard-coded values**: Colors, spacing, typography, shadows that should be tokens
-- **Inconsistent variations**: Multiple implementations of the same concept
-- **Composition patterns**: Layout or interaction patterns that repeat (form rows, toolbar groups, empty states)
-- **Type styles**: Repeated font-size + weight + line-height combinations
-- **Animation patterns**: Repeated easing, duration, or keyframe combinations
+Extract only what is used 3+ times with the same intent; premature abstraction is worse than duplication.
 
-Assess value: only extract things used 3+ times with the same intent. Premature abstraction is worse than duplication.
+## Step 3: Plan
 
-## Step 3: Plan Extraction
+List components to extract, tokens to create, variants needed, names matching existing patterns, and the migration path for current uses. Design systems grow incrementally: extract what is clearly reusable now, not what might be someday.
 
-Create a systematic plan:
+## Step 4: Extract and enrich
 
-- **Components to extract**: Which UI elements become reusable components?
-- **Tokens to create**: Which hard-coded values become design tokens?
-- **Variants to support**: What variations does each component need?
-- **Naming conventions**: Component names, token names, prop names that match existing patterns
-- **Migration path**: How to refactor existing uses to consume the new shared versions
-
-**IMPORTANT**: Design systems grow incrementally. Extract what is clearly reusable now, not everything that might someday be reusable.
-
-## Step 4: Extract & Enrich
-
-Build improved, reusable versions:
-
-- **Components**: Clear props API with sensible defaults, proper variants for different use cases, accessibility built in (ARIA, keyboard navigation, focus management), documentation and usage examples
-- **Design tokens**: Clear naming (primitive vs semantic), proper hierarchy and organization, documentation of when to use each token
-- **Patterns**: When to use this pattern, code examples, variations and combinations
+- **Components:** clear props API with sensible defaults, variants, built-in accessibility (ARIA, keyboard, focus), docs and usage examples.
+- **Tokens:** clear naming (primitive vs semantic), hierarchy, when to use each.
+- **Patterns:** when to use, code examples, variations.
 
 ## Step 5: Migrate
 
-Replace existing uses with the new shared versions:
-
-- **Find all instances**: Search for the patterns you extracted
-- **Replace systematically**: Update each use to consume the shared version
-- **Test thoroughly**: Ensure visual and functional parity
-- **Delete dead code**: Remove the old implementations
+Find every instance, replace each with the shared version, test for visual and functional parity, delete the old implementations.
 
 ## Step 6: Document
 
-Update design system documentation:
-
-- Add new components to the component library
-- Document token usage and values
-- Add examples and guidelines
-- Update any Storybook or component catalog
+Add components to the library, document token usage and values, add examples and guidelines, update any Storybook or catalog.
 
 **NEVER**:
-- Extract one-off, context-specific implementations without generalization
+- Extract one-off, context-specific implementations without generalizing
 - Create components so generic they are useless
-- Extract without considering existing design system conventions
-- Skip proper TypeScript types or prop documentation
-- Create tokens for every single value (tokens should have semantic meaning)
-- Extract things that differ in intent (two buttons that look similar but serve different purposes should stay separate)
+- Ignore existing design system conventions
+- Skip TypeScript types or prop documentation
+- Create tokens for every value (tokens need semantic meaning)
+- Merge things that differ in intent (two similar-looking buttons with different purposes stay separate)
 
+<!-- Condensed by Xiegent. -->

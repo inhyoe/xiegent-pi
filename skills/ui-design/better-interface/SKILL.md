@@ -1,133 +1,90 @@
 ---
 name: better-interface
-description: Combines all of the `better-*` skills into a single review across accessibility, layout, writing, typography, color and UI polish.
+description: "Review UI accessibility, layout, writing, typography, color and polish together."
 ---
 
 # Cross-discipline review
 
-This skill runs a cross-discipline review. It routes the interface to each `better-*` skill, collects their evidence and consolidates one ranked verdict.
+Orchestrate only: route the interface to each `better-*` skill, collect their evidence, return one ranked verdict. Rules belong to the owners: `better-accessibility`, `better-layout` (structure), `better-writing` (copy), `better-typography`, `better-colors`, `better-ui` (polish, motion). Never duplicate or override them. Change-scoped review (uncommitted work, branches, pull requests) belongs to `interface-review`.
 
-Orchestration is all it owns. Accessibility rules belong to `better-accessibility`, structure to `better-layout`, copy to `better-writing`, type to `better-typography`, color to `better-colors`, visual polish and motion to `better-ui`. Never duplicate or override their rules here.
+Report on evidence, not taste. Escalation triggers fail whatever the style guide says; a density, radius or voice you merely dislike is not a finding. `Approve` requires that you inspected what you claim.
 
-Change-scoped review of uncommitted work, branches and pull requests belongs to `interface-review`.
+## Steps
 
-## Evidence, not taste
+### 1. Resolve the scope
 
-Press hard on the escalation triggers and leave deliberate project choices alone. A trigger is a failure whatever the style guide says. A density, radius or voice you merely disagree with is not a finding.
-
-The bar for reporting is evidence. The bar for `Approve` is that you inspected what you claim to have inspected.
-
-## Core principles
-
-### 1. Resolve the scope first
-
-Infer the screen, flow, feature or repository scope from the request and current workspace. State the resolved scope in the output.
-
-Cover all of it in every domain, including the empty, loading, error and narrow-width states where they exist.
-
-When the scope is too large to inspect credibly, narrow it to one complete flow. Take the one the request centers on, or failing that the entry path every user must pass through. State the boundary and what it excluded. Never imply uninspected surfaces were reviewed.
+Infer screen, flow, feature or repository from the request and workspace; state it. Cover every domain fully, including empty, loading, error and narrow-width states. If too large to inspect credibly, narrow to one complete flow (the one the request centers on, else the entry path every user passes), state the boundary and what it excluded, and never imply uninspected surfaces were reviewed.
 
 ### 2. Send a change to `interface-review`
 
-A request naming a branch, pull request, commit range or uncommitted changes is a change review. Say so and ask the user to run `interface-review`, which is user-invoked and cannot be started from here. Never resolve a change scope yourself, because a guessed diff gives the report a scope nobody can check.
-
-When `interface-review` hands a review back, apply everything below to it. The cap and the verdict cover `Introduced` and `Regression` findings only, so a change whose only findings are `Pre-existing` is an `Approve`.
+A request naming a branch, pull request, commit range or uncommitted changes is a change review. Say so and ask the user to run `interface-review` (user-invoked; cannot be started from here). Never resolve a change scope yourself. When `interface-review` hands a review back, apply everything below; the cap and verdict count `Introduced` and `Regression` findings only, so only `Pre-existing` findings means `Approve`.
 
 ### 3. Recon before judgment
 
-Identify the framework, styling system, component library, design tokens, supported viewports and any preview or test command. Write every fix in the project's own idiom, never as a request to adopt a different stack.
+Identify framework, styling system, component library, tokens, viewports, preview/test commands. Write every fix in the project's own idiom. Read `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `AGENTS.md`, `CLAUDE.md`, design-system docs, Storybook docs, interface ADRs; name which exist, or that none do. A documented convention settles taste but never excuses a trigger or domain-rule violation; it only changes **where** you report: a guideline or shared token cause is one finding against that source, components as locations.
 
-Then read what the project has written about its own interface: `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `AGENTS.md`, `CLAUDE.md`, a design-system doc, Storybook docs and interface ADRs. Name which you found, or that there are none.
+### 4. Review by domain
 
-A documented convention settles matters of taste but never excuses a trigger or a domain rule violation. What it changes is **where** you report. When a guideline or shared token is the cause, report it once against that source, with the components as its locations.
-
-### 4. Use domain skills as the sources of truth
-
-Load every owning skill below and complete each domain review before consolidation. Review in this order so foundational failures are not hidden by polish:
-
-1. `better-accessibility`
-2. `better-layout`
-3. `better-writing`
-4. `better-typography`
-5. `better-colors`
-6. `better-ui`
-
-From each, take its principles, its references and its verification checks. Its severity ladder and its format are for standalone use; the ones in this file replace them.
-
-If an owning skill is unavailable, mark that domain `Not reviewed`, name it and continue with the rest. Do not recreate its rules from memory, substitute a neighbour or claim holistic coverage.
-
-When two skills appear to cover one issue, assign it to the owner of the underlying rule and note secondary effects in the **Why** cell.
+Load every owning skill and finish each domain before consolidating, in this order: `better-accessibility`, `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`. Take each skill's principles, references and verification checks; this file's severity ladder and format replace theirs. If a skill is unavailable, mark the domain `Not reviewed`, name it, continue; never recreate its rules from memory, substitute a neighbour or claim holistic coverage. An issue two skills cover goes to the owner of the underlying rule, with secondary effects in **Why**.
 
 ### 5. Require evidence
 
-Every finding cites `path/to/file:line` and shows the current implementation. When runtime behavior determines the result, source alone cannot support a visual finding and a screenshot alone cannot support a code finding.
+Every finding cites `path/to/file:line` and shows the current implementation. Runtime-dependent results need both: source alone can't support a visual finding, a screenshot alone can't support a code finding.
 
 ### 6. Rank by user impact
 
-Use one shared severity scale:
-
-- `HIGH`: blocks a task, misleads the user, hides content or controls, causes data-loss risk or creates a repeated systemic failure.
+- `HIGH`: blocks a task, misleads, hides content or controls, risks data loss, or is a repeated systemic failure.
 - `MEDIUM`: meaningfully harms comprehension, efficiency, adaptability or consistency.
-- `LOW`: isolated polish with limited task impact.
+- `LOW`: isolated polish, limited task impact.
 
-Within a severity, rank by how many places the finding reaches and how much one fix buys. A token or shared-component fix outranks the same symptom in one leaf.
+Within a severity, rank by reach, then by what one fix buys (token or shared-component fix beats one leaf).
 
-**Escalation triggers.** Once the owning skill confirms one of these, it is `HIGH` on sight, never averaged down because the surface is minor:
+**Escalation triggers** (once the owning skill confirms one, it is `HIGH` on sight, even on a minor surface):
 
-- An interactive control with no accessible name.
-- A keyboard-reachable control with no visible focus indicator.
-- A control or path reachable by pointer but not by keyboard.
-- Motion or auto-playing content that ignores `prefers-reduced-motion`.
-- Content or a control clipped, overlapped or unreachable at 320px width or 200% zoom.
+- Interactive control with no accessible name.
+- Keyboard-reachable control with no visible focus indicator.
+- Control or path reachable by pointer but not keyboard.
+- Motion or auto-playing content ignoring `prefers-reduced-motion`.
+- Content or control clipped, overlapped or unreachable at 320px width or 200% zoom.
 - Body or control text whose rendered contrast pair fails its required ratio.
 - State or meaning carried by color alone.
-- A destructive action with no confirmation, undo or distinct treatment.
+- Destructive action with no confirmation, undo or distinct treatment.
 - Truncated content with no way to reach the full value.
-- Content or a control reachable only past a scroll edge or behind a disclosure that has no visible cue.
-- An error that names no way to recover from it.
-- A semantic color used against its meaning, such as the danger hue on a non-destructive action.
-- A state change carried by motion alone, with no color, icon or label left behind when the animation does not run.
+- Content or control reachable only past a scroll edge or behind a disclosure with no visible cue.
+- Error that names no way to recover.
+- Semantic color against its meaning (danger hue on a non-destructive action).
+- State change carried by motion alone, with nothing left when the animation does not run.
 
-Triggers rank above every other finding. When more fire than the cap allows, list them first and say how many the cap excluded. A cap may shorten a report; it may never be why a blocker went unreported.
-
-These set severity, not new rules. The owning skill decides whether the symptom is present; this list decides what it costs.
+Triggers rank above all else. If more fire than the cap allows, list them first and state how many the cap excluded; a cap never hides a blocker. Triggers set severity, not rules: the owning skill decides if the symptom exists.
 
 ### 7. Prefer the cheaper fix
 
-Severity says how bad a finding is; this says which fix to propose. When more than one would work, take the earliest that does:
+Propose the earliest that works: (1) **Delete** (separator, animation on a high-frequency interaction, ARIA a native element makes redundant, unused ramp); (2) **Use the platform** (native element, control, focus ring); (3) **Reuse** an existing token, spacing step or curve; (4) **Correct the value** using the owning skill's exact value; (5) **Add** token, wrapper, media query, or ARIA only if the platform can't. Code that adds what **Delete** would fix is a finding whose **After** is the deletion.
 
-1. **Delete.** A separator that space would carry, an animation on a high-frequency interaction, an ARIA attribute a native element makes redundant, a ramp nothing imports.
-2. **Use the platform.** The native element, the native control or the browser's own focus ring, in place of a custom rebuild.
-3. **Reuse what the project has.** An existing token, spacing step or motion curve, before any new value.
-4. **Correct the value.** The wrong easing, radius, gap or contrast pair, using the exact value the owning skill gives.
-5. **Add.** A new token, a wrapper, a media query, an ARIA attribute the platform cannot supply.
+### 8. Consolidate
 
-When the code under review adds what **Delete** would fix, that is a finding, and its **After** is the deletion.
+One root cause, one finding, all confirmed locations in one row. At most 15 findings; never pad; no findings is valid.
 
-### 8. Consolidate systemic findings
+### 9. Verify
 
-One root cause is one finding, with every confirmed location in the same row. Report at most 15 findings. Never pad toward the cap; a short review or no findings is a valid result.
+Run safe, relevant project checks; inspect the rendered interface when runtime or visual judgment matters; report exact command or interaction and result. A check you can't run is **Not verified**, not a finding.
 
-### 9. Verify what can be verified
+### 10. Stay read-only
 
-Run the safe, relevant checks the project offers. Inspect the rendered interface when runtime behavior or visual judgment matters, and report the exact command or interaction and its result. A check you cannot run is **Not verified**, never a finding.
-
-### 10. Review without mutating by default
-
-Treat a review request as read-only. Do not edit source unless the user also asks you to implement the findings. When they do, keep the consolidated report as the change scope and re-run the relevant verification afterward.
+Edit source only when the user also asks you to implement the findings; then keep the report as the change scope and re-run the relevant verification.
 
 ## Before you finish
 
 | Mistake | Fix |
 | --- | --- |
-| A separate findings section per domain | Merge them into one table ranked by severity, then reach |
-| A rendering claim whose only evidence is source | Inspect the rendered state, or mark it **Not verified** |
-| A missing accessible name or focus ring rated `MEDIUM` because the surface is minor | Triggers are `HIGH` on sight |
-| A coverage row whose evidence cell names no file, component or check | Inspect that domain, or mark it `Not reviewed` with the reason |
-| A domain marked `Clear` although its skill never loaded | Mark it `Not reviewed` and name the skill |
-| The same symptom in several rows, one per component | One row against the shared token or component, listing every location |
-| An **After** that adds a wrapper, token or ARIA attribute | Check whether a deletion or the native element fixes it first |
-| A fix written in a library or styling system the project does not use | Rewrite it in the project's own idiom |
+| Findings section per domain | One table, by severity then reach |
+| Rendering claim backed only by source | Inspect rendered state or mark **Not verified** |
+| Missing name or focus ring rated `MEDIUM` | Triggers are `HIGH` on sight |
+| Coverage row with no file, component or check | Inspect, or `Not reviewed` with reason |
+| Domain `Clear` though its skill never loaded | `Not reviewed`, name the skill |
+| Same symptom in one row per component | One row against the shared token or component |
+| **After** adds wrapper, token or ARIA | Check deletion or the native element first |
+| Fix in a library the project doesn't use | Rewrite in the project's idiom |
 
 ## Review output format
 

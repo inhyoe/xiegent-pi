@@ -4,56 +4,44 @@ Discover what should be made and how it should work, then return a confirmed des
 
 ## Phase 1: Discovery interview
 
-Do not write code or choose visual direction yet.
+No code and no visual direction yet.
 
-### Cadence
+**Cadence:** use the structured question tool when available, otherwise ask and stop. Two or three related questions per round, then wait; one round by default, a second only when answers expose a material gap. No questionnaire dumps, repeated settled facts, or menus for obvious facts: assert the likely reading and invite correction. A sparse prompt needs at least one answer round; a precise prompt may need only a compact confirmation.
 
-- Use the structured question tool when available; otherwise ask and stop.
-- Ask two or three related questions per round, then wait. One round is the default; add a second only when the answers expose a material gap.
-- Do not dump a questionnaire, repeat settled facts, or turn obvious facts into menus. Assert the likely reading and invite correction.
-- A sparse prompt requires at least one answer round. A precise prompt may need only a compact confirmation.
-
-### Round 1: purpose, people, and outcome
-
-Choose the two or three questions that most change the result:
-
+**Round 1: purpose, people, outcome** (the two or three questions that most change the result):
 - What is this surface or feature for, and what problem must it solve?
-- Who specifically reaches it, in what situation and state of mind?
-- What is the primary thing they must understand or do? What would success look like?
-- What is uniquely true here that a neighboring product or generic template could not claim?
+- Who reaches it, in what situation and state of mind?
+- What must they understand or do; what is success?
+- What is uniquely true here that a neighboring product or generic template couldn't claim?
 
-### Round 2: material, behavior, and boundaries
+**Round 2: material, behavior, boundaries** (only for material unresolved decisions):
+- What real content, evidence, data, and assets must it carry; what are realistic minimum, typical, and maximum ranges?
+- Which states and transitions matter: first-run, empty, loading, error, success, permissions, overflow, expert use?
+- What fidelity, breadth, interactivity: exploration, production-ready screen, full flow, broader surface?
+- What must stay untouched; what would feel wrong even if polished?
+- Which platform, framework, performance, accessibility, localization, or delivery constraints bind?
 
-Run only for material unresolved decisions:
-
-- What real content, evidence, data, and assets must the experience carry? What are realistic minimum, typical, and maximum ranges?
-- Which states and transitions matter: first-run, empty, loading, error, success, permissions, overflow, or expert use?
-- What is the intended fidelity, breadth, and interactivity: exploration, production-ready screen, full flow, or broader surface?
-- What must remain untouched? What would make the result feel wrong even if it looked polished?
-- Which platform, framework, performance, accessibility, localization, or delivery constraints are binding?
-
-Never ask for CSS values or canned aesthetic lanes. New-work owns visual-world and concept choices.
+Never ask for CSS values or canned aesthetic lanes; new-work owns visual-world and concept choices.
 
 ## Phase 2: Resolve the design direction
 
-For new surfaces, brand expansion, or replacement, follow [new-work.md](new-work.md) through visual authority, any world workshop, and concept choice. Reuse discovery, then return before its contract, persistence, or implementation. Inside an established world, use its concept process only when composition or interaction remains materially open.
+For new surfaces, brand expansion, or replacement, follow [new-work.md](new-work.md) through visual authority, any world workshop, and concept choice; reuse discovery and return before its contract, persistence, or implementation. Inside an established world, use its concept process only when composition or interaction is still materially open.
 
 ## Phase 3: Write the brief
 
-Write the smallest useful brief:
-
-1. **Job and audience:** who arrives, their context, need, and visitor mode.
-2. **Outcome and proof:** primary task/action, success, real evidence, and product-specific truth.
-3. **Selected direction:** visual authority, structural/interaction thesis, sequence, focal moment, and implementation consequence.
-4. **Scope and boundaries:** fidelity, breadth, interactivity, named target, what remains untouched, and explicit anti-goals.
+The smallest useful brief:
+1. **Job and audience:** who arrives, context, need, visitor mode.
+2. **Outcome and proof:** primary task/action, success, real evidence, product-specific truth.
+3. **Selected direction:** visual authority, structural/interaction thesis, sequence, focal moment, implementation consequence.
+4. **Scope and boundaries:** fidelity, breadth, interactivity, named target, what stays untouched, anti-goals.
 5. **States and ranges:** realistic content/data ranges and material states.
-6. **Interaction and layout:** hierarchy, topology, responsiveness, affordances, feedback, and transitions; intent, not CSS.
-7. **Constraints and open decisions:** platform, delivery, accessibility, localization, reusable components, and choices a builder must not invent.
+6. **Interaction and layout:** hierarchy, topology, responsiveness, affordances, feedback, transitions; intent, not CSS.
+7. **Constraints and open decisions:** platform, delivery, accessibility, localization, reusable components, choices a builder must not invent.
 
-Use three to five bullets when the task is settled; use the full structure only for ambiguous, multi-screen, or standalone planning. Do not restate the conversation.
+Settled tasks: three to five bullets; full structure only for ambiguous, multi-screen, or standalone planning.
 
 ## Confirm and stop
 
-Present the brief for explicit confirmation or one correction round, then stop: shape never writes code or a direction contract.
+Present the brief for explicit confirmation or one correction round, then stop: shape never writes code or a direction contract. With no human or structured answer mechanism, mark assumptions plainly, return the brief, and stop.
 
-When no human or structured answer mechanism exists, mark assumptions plainly, return the brief, and stop.
+<!-- Condensed by Xiegent. -->
