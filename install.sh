@@ -57,6 +57,7 @@ done
 for src in "$REPO/skills"/*/; do
 	name="$(basename "$src")"
 	if [ -e "$AGENT/skills/$name" ]; then echo "WARNING $AGENT/skills/$name also exists; remove it"; fi
+	if [ -e "$HOME/.agents/skills/$name" ]; then echo "WARNING $HOME/.agents/skills/$name also exists; pi keeps that copy and skips this package's (an identical copy is excluded automatically at session start)"; fi
 done
 shopt -u nullglob
 
