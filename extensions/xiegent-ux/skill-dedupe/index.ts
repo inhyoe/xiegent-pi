@@ -90,9 +90,69 @@ function canonical(p: string): string {
 	}
 }
 
-/** Adds `-<rel>` to this package's entry. Returns the rels added; [] when nothing was (or could safely be) written. */
+/**
+ * Top-level `skills` of settings.json: pi applies it to the auto-discovered user skill folders (package-manager.js
+ * addAutoDiscoveredResources -> isEnabledByOverrides). undefined when it cannot be judged (unreadable, not an array).
+ */
+function topLevelSkills(agentDir: string): unknown[] | undefined {
+	const file = path.join(agentDir, "settings.json");
+	if (!fs.existsSync(file)) return [];
+	try {
+		const settings: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+		const skills = isRecord(settings) ? settings.skills : undefined;
+		return skills === undefined ? [] : Array.isArray(skills) ? skills : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const posix = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+
+/**
+ * Whether a top-level `skills` override may switch this user copy off (`!`, `+`, `-` entries; a plain entry only adds
+ * paths). `baseDir` is the folder pi matches against: the agent dir, or `<home>/.agents`. A glob counts as "may".
+ * shortcut: judged conservatively (any glob, `~` or unknown entry means disabled), so an exotic pattern can only
+ * suppress a dedupe, never cause one; upgrade to a real glob match if that costs users a needed dedupe.
+ */
+function mayBeDisabled(overrides: unknown[] | undefined, file: string, baseDir: string): boolean {
+	if (overrides === undefined) return true;
+	const dir = path.dirname(file);
+	const exact = [dir, file, path.relative(baseDir, dir), path.relative(baseDir, file), path.basename(dir), "SKILL.md"].map(posix);
+	return overrides.some((entry) => {
+		if (typeof entry !== "string") return true;
+		if (!/^[!+-]/.test(entry)) return false;
+		const body = posix(entry.slice(1).trim().replace(/^\.[\\/]/, ""));
+		return /[*?[\]{}()!~]/.test(body) || exact.includes(body);
+	});
+}
+
+/**
+ * Adds `-<rel>` to this package's entry. Returns the rels added; [] when nothing was (or could safely be) written.
+ * Holds pi's settings lock (proper-lockfile's `<settings.json>.lock` directory, settings-manager.js acquireLockSyncWithRetry)
+ * from the read to the rename, so a pi save in between is never overwritten. A lock someone else holds is left alone and
+ * nothing is written; the next start tries again.
+ */
 function excludeInSettings(agentDir: string, homedir: string, root: string, rels: string[]): string[] {
-	if (rels.length === 0) return [];
+	const settingsFile = path.join(agentDir, "settings.json");
+	if (rels.length === 0 || !fs.existsSync(settingsFile)) return [];
+	const lock = `${settingsFile}.lock`;
+	try {
+		fs.mkdirSync(lock);
+	} catch {
+		return [];
+	}
+	try {
+		return rewriteSettings(agentDir, homedir, root, rels);
+	} finally {
+		try {
+			fs.rmdirSync(lock);
+		} catch {
+			/* nothing else can be done about a lock we cannot remove */
+		}
+	}
+}
+
+function rewriteSettings(agentDir: string, homedir: string, root: string, rels: string[]): string[] {
 	let real: string;
 	let original: Buffer;
 	let mode: number;
@@ -171,16 +231,20 @@ export function skillDedupeExtension(opts: SkillDedupeOptions = {}) {
 				const homedir = opts.homedir ?? os.homedir();
 				const agentDir = opts.agentDir ?? getAgentDir();
 				const root = opts.packageRoot ?? PACKAGE_DIR;
-				const userDirs = [path.join(homedir, ".agents", "skills"), path.join(agentDir, "skills")];
+				// pi matches top-level `skills` overrides against these base folders.
+				const userBases = [path.join(homedir, ".agents"), agentDir];
+				const overrides = topLevelSkills(agentDir);
 				const identical: PackageSkill[] = [];
 				const differing: string[] = [];
 				for (const skill of packageSkills(root)) {
 					let same = false;
 					const others: string[] = [];
-					for (const dir of userDirs) {
-						const file = path.join(dir, skill.name, "SKILL.md");
+					for (const base of userBases) {
+						const file = path.join(base, "skills", skill.name, "SKILL.md");
 						const text = readRaw(file);
 						if (text === undefined || skillName(text) !== skill.name) continue;
+						// A disabled user copy loads nowhere: it is no duplicate (excluding the package copy too would drop the skill).
+						if (mayBeDisabled(overrides, file, base)) continue;
 						if (text.replace(/\r\n/g, "\n") === skill.text.replace(/\r\n/g, "\n")) same = true;
 						else others.push(file);
 					}

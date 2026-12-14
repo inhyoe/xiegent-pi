@@ -246,3 +246,52 @@ test("XIEGENT_SKILL_DEDUPE=off and child sessions do nothing", async () => {
 	assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
 	assert.equal((await startSession(fx, { XIEGENT_SKILL_DEDUPE: "on" })).length, 1, "positive control: the same setup writes when not switched off");
 });
+
+test("a user copy that top-level skills patterns disable is no duplicate: pi really disables it, and nothing is excluded or announced", async () => {
+	for (const [pattern, disabled] of [["-skills/alpha-skill", true], ["-skills/alpha-skill/SKILL.md", true], ["!skills/alpha-skill", true], ["!alpha-*", true], ["-skills/other", false]]) {
+		const fx = fixture();
+		const userFile = path.join(fx.userDir("agent"), "alpha-skill", "SKILL.md");
+		writeFile(userFile, skillText("alpha-skill"));
+		fx.writeSettings({ skills: [pattern], packages: [fx.pkgSource] });
+		const before = fs.readFileSync(fx.settings, "utf8");
+		const manager = new DefaultPackageManager({ cwd: fx.home, agentDir: fx.agentDir, settingsManager: SettingsManager.inMemory(fx.readSettings()) });
+		const { skills } = await manager.resolve();
+		assert.equal(skills.find((s) => s.path === userFile)?.enabled, !disabled, `pi: ${pattern}`);
+		const notices = await startSession(fx);
+		if (disabled) {
+			assert.deepEqual(notices, [], pattern);
+			assert.equal(fs.readFileSync(fx.settings, "utf8"), before, pattern);
+		} else {
+			assert.equal(notices.length, 1, `positive control: ${pattern} leaves the user copy enabled, so the package copy is excluded`);
+			assert.deepEqual(fx.readSettings().packages, [{ source: fx.pkgSource, skills: ["-skills/alpha-skill"] }]);
+		}
+	}
+});
+
+test("a differing user copy that top-level skills patterns disable is not announced either; a top-level skills that is not an array is not judged", async () => {
+	const fx = fixture();
+	writeFile(path.join(fx.userDir("agent"), "alpha-skill", "SKILL.md"), skillText("alpha-skill", "my own version"));
+	fx.writeSettings({ skills: ["-skills/alpha-skill"], packages: [fx.pkgSource] });
+	assert.deepEqual(await startSession(fx), []);
+	const odd = fixture();
+	writeFile(path.join(odd.userDir("agent"), "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+	odd.writeSettings({ skills: "-skills/alpha-skill", packages: [odd.pkgSource] });
+	const before = fs.readFileSync(odd.settings, "utf8");
+	assert.deepEqual(await startSession(odd), []);
+	assert.equal(fs.readFileSync(odd.settings, "utf8"), before);
+});
+
+test("a settings lock held by another process stops the write and is left alone; the next start writes and releases its own", async () => {
+	const fx = fixture();
+	writeFile(path.join(fx.userDir("agents"), "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+	fx.writeSettings({ packages: [fx.pkgSource] });
+	const before = fs.readFileSync(fx.settings, "utf8");
+	const lock = `${fx.settings}.lock`;
+	fs.mkdirSync(lock);
+	assert.deepEqual(await startSession(fx), []);
+	assert.equal(fs.readFileSync(fx.settings, "utf8"), before);
+	assert.ok(fs.existsSync(lock), "the other holder's lock is not removed");
+	fs.rmdirSync(lock);
+	assert.equal((await startSession(fx)).length, 1, "positive control: without the lock the same setup writes");
+	assert.deepEqual(fs.readdirSync(fx.agentDir), ["settings.json"], "our own lock is released");
+});
