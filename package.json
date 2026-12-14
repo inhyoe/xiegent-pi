@@ -11,7 +11,7 @@
   },
   "scripts": {
     "test": "node --test --import ./tests/hermetic-env.mjs tests/*.test.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental",
     "lint": "oxlint",
     "deadcode": "knip",
     "parity:check": "node scripts/parity-check.mjs --platform pi",
