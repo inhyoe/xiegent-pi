@@ -2,7 +2,7 @@
   "name": "xiegent",
   "version": "0.1.0",
   "private": true,
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "Apache-2.0",
   "description": "Xiegent for pi: background sub-agents, the dev-team harness, secret redaction, the Jev classifier, long-term memory, and HTML visuals",
   "keywords": ["pi-package"],
   "type": "module",
