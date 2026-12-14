@@ -655,6 +655,7 @@ test("R3-3: untrusted branch names (straddling secret, control chars, markup, 40
 	const block = injected?.message?.content ?? "";
 	assert.ok(block.startsWith("<xiegent-git-drift>"), block.slice(0, 80));
 	assert.ok(block.endsWith("</xiegent-git-drift>"), block.slice(-80));
+	assert.ok(block.endsWith("Archive stale ones with the user command /worktrees archive <name>.\n</xiegent-git-drift>"), block);
 	assert.ok(Buffer.byteLength(block, "utf8") <= MAX_DRIFT_BLOCK_BYTES, `bytes=${Buffer.byteLength(block, "utf8")}`);
 	assert.ok(block.includes("&lt;script&gt;&amp;"), block);
 	assert.match(block, /^- \d+ more worktrees?$/m, block);

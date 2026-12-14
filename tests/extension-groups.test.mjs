@@ -221,6 +221,7 @@ for (const [groupName, subs] of Object.entries(GROUPS)) {
 		}
 		assert.deepEqual(names(together.tools), names(separate.tools));
 		assert.deepEqual(names(together.commands), names(separate.commands));
+		if (groupName === "xiegent-ux/index.ts") assert.equal(names(together.commands).filter((name) => name === "worktrees").length, 1);
 		assert.deepEqual(names(together.providers), names(separate.providers));
 		assert.deepEqual(countsByEvent(together.handlers), countsByEvent(separate.handlers));
 		if (groupName === "xiegent-review/index.ts") {

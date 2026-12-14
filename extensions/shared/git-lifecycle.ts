@@ -426,7 +426,7 @@ function resolvedPathForCompare(resolved: string, platform: string): string {
 	return out;
 }
 
-function isInsideOrEqual(childCanon: string, parentCanon: string): boolean {
+export function isInsideOrEqual(childCanon: string, parentCanon: string): boolean {
 	if (childCanon === parentCanon) return true;
 	const prefix = parentCanon.endsWith("/") ? parentCanon : `${parentCanon}/`;
 	return childCanon.startsWith(prefix);
@@ -492,7 +492,7 @@ async function runExec(
 	}
 }
 
-async function runMutatingGit(
+export async function runMutatingGit(
 	state: GitLifecycleSharedState,
 	exec: ExecRunner,
 	args: readonly string[],
@@ -1401,7 +1401,7 @@ function collectHandoff(into: { paths: string[]; branches: string[] }): void {
 	}
 }
 
-function collectActive(
+export function collectActive(
 	state: GitLifecycleSharedState,
 	F: typeof fs,
 	commonGitDir: string,
@@ -1434,7 +1434,7 @@ function collectActive(
 	return { ok: true, active: { pathsCanon, branches, cwdsCanon } };
 }
 
-function isActiveFor(active: ActiveSet, wtCanon: string, branch: string, protectCwdsCanon: readonly string[]): boolean {
+export function isActiveFor(active: ActiveSet, wtCanon: string, branch: string, protectCwdsCanon: readonly string[]): boolean {
 	for (const c of protectCwdsCanon) if (isInsideOrEqual(c, wtCanon)) return true;
 	for (const c of active.cwdsCanon) if (isInsideOrEqual(c, wtCanon)) return true;
 	for (const p of active.pathsCanon) if (isInsideOrEqual(p, wtCanon)) return true;
@@ -1445,7 +1445,7 @@ function isActiveFor(active: ActiveSet, wtCanon: string, branch: string, protect
 // git output parsing and worktree probes
 // ---------------------------------------------------------------------------
 
-interface WorktreeEntry {
+export interface WorktreeEntry {
 	path: string;
 	head?: string;
 	branch?: string;
@@ -1454,7 +1454,7 @@ interface WorktreeEntry {
 	bare: boolean;
 }
 
-function parseWorktreeListZ(stdout: string): WorktreeEntry[] {
+export function parseWorktreeListZ(stdout: string): WorktreeEntry[] {
 	const entries: WorktreeEntry[] = [];
 	let cur: WorktreeEntry | undefined;
 	for (const tok of stdout.split("\0")) {
@@ -1473,7 +1473,7 @@ function parseWorktreeListZ(stdout: string): WorktreeEntry[] {
 	return entries;
 }
 
-function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNodeModules = false): number {
+export function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNodeModules = false): number {
 	let count = 0;
 	const toks = stdout.split("\0");
 	for (let i = 0; i < toks.length; i++) {
@@ -1491,7 +1491,7 @@ function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNodeModule
 
 type NmState = "absent" | "link" | "real" | "error";
 
-function nodeModulesState(F: typeof fs, wtPath: string): NmState {
+export function nodeModulesState(F: typeof fs, wtPath: string): NmState {
 	try {
 		return F.lstatSync(path.join(wtPath, "node_modules")).isSymbolicLink() ? "link" : "real";
 	} catch (e) {
@@ -2039,6 +2039,7 @@ function composeDriftSnapshot(p: {
 				.slice(0, shown)
 				.map((it) => `- ${sanitizeDriftField(it.name, 32)} (${sanitizeDriftField(it.branch, 40)}): ${it.reasons.join(", ")}`),
 			...(omitted > 0 ? [`- ${plural(omitted, "more worktree")}`] : []),
+			...(p.dirtyWt > 0 ? ["Archive stale ones with the user command /worktrees archive <name>."] : []),
 			"</xiegent-git-drift>",
 		];
 		block = lines.join("\n");

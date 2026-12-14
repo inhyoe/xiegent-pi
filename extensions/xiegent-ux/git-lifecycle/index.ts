@@ -33,8 +33,10 @@ import {
 } from "../../shared/git-lifecycle.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { isEligiblePrompt } from "../clarify/index.ts";
+import { registerWorktrees } from "./worktrees.ts";
 
 export interface GitLifecycleUxOptions {
+	home?: string;
 	exec?: ExecRunner;
 	fsOps?: GitLifecycleFsOps;
 	now?: () => number;
@@ -97,6 +99,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 		state.driftInjected ??= false;
 		state.sessionReaped ??= false;
 		state.inFlightMutatingGit ??= 0;
+		registerWorktrees(pi, opts, state);
 		const exec = opts.exec ?? defaultExecRunner;
 		const F: typeof fs = opts.fsOps ? ({ ...fs, ...opts.fsOps } as typeof fs) : fs;
 		const canonical = (p: string): string => canonicalPathForCompare(p, process.platform, F);
