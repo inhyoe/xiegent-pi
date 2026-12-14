@@ -68,6 +68,29 @@ test("failureLine: counts the streak and reports the oldest failure and the newe
 	assert.match(out, /Tell the user\.$/);
 });
 
+// --- One run may log two lines (tidy's validation reject: the proposals line, then the failure line), both with one `t`.
+
+const rejectPair = (t, error) => [
+	line({ t, trigger: "cap", proposals: [{ scope: "project", target: "rules:all", action: "replace", reason: "r" }], applied: 0, error }),
+	line({ t, trigger: "cap", proposals: [], applied: 0, error }),
+];
+
+test("failureLine: the two lines of one run (same t) count as one failure", () => {
+	const text = [ok("2026-12-14T08:50:44.066Z"), ...rejectPair("2026-12-14T16:39:43.321Z", "tidy: proposal 7: boom")].join("\n");
+	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${text}\n`, truncated: false });
+	assert.match(out, /^xiegent-memory: tidy failed 1 time\(s\) in a row since 2026-12-14T16:39:43\.321Z \(last 2026-12-14T16:39:43\.321Z\)/);
+});
+
+test("failureLine: two runs of two lines each count twice, and lines without a t never merge", () => {
+	const text = [...rejectPair("2026-12-13T16:12:29.021Z", "first"), ...rejectPair("2026-12-14T16:39:43.321Z", "second")].join("\n");
+	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${text}\n`, truncated: false });
+	assert.match(out, /tidy failed 2 time\(s\) in a row since 2026-12-13T16:12:29\.021Z \(last 2026-12-14T16:39:43\.321Z\)/);
+	assert.equal(errOf(out), "second");
+
+	const noTime = [line({ trigger: "cap", applied: 0, error: "a" }), line({ trigger: "cap", applied: 0, error: "b" })].join("\n");
+	assert.match(failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${noTime}\n`, truncated: false }), /tidy failed 2 time\(s\) in a row/);
+});
+
 test("failureLine: a last line without its newline (concurrent append) is skipped", () => {
 	const text = `${[fail("2026-11-05T14:03:03.109Z", "a"), fail("2026-11-06T14:03:03.109Z", "b")].join("\n")}\n{"t":"2026-11-0`;
 	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text, truncated: false });

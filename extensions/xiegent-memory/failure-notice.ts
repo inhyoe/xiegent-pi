@@ -3,7 +3,8 @@
  *
  * Both runners append one JSON line per run to a log next to the memory repo:
  * `{"t": ISO time, "trigger": ..., "proposals": [...], "applied": n, "error"?: string}`.
- * A run failed when its line carries a non-blank `error`. The notice for a log
+ * A run failed when its line carries a non-blank `error`. A tidy run whose proposals fail validation logs two
+ * such lines with one `t` (the proposals, then the failure): adjacent failures with the same `t` count once. The notice for a log
  * whose newest line is a failure is surfaced once per session: a warning notify
  * for the user, and one line appended to the lead's `<memory>` section on the
  * first turn only (later turns reuse the cached prompt byte-identically).
@@ -112,6 +113,7 @@ function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): Fail
 	let newestErr = "";
 	let oldest: Record<string, unknown> | undefined;
 	let count = 0;
+	let countedT: unknown; // `t` of the failure line counted last
 	let successSeen = false;
 	for (let i = lines.length - 1; i >= 0; i--) {
 		const rawLine = lines[i];
@@ -133,7 +135,10 @@ function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): Fail
 				newestErr = err;
 			}
 			oldest = obj;
-			count++;
+			// One run, two lines: the same non-empty `t` as the line just counted is the same failure. A line without a `t` never merges.
+			const t = obj.t;
+			if (!(typeof t === "string" && t !== "" && t === countedT)) count++;
+			countedT = t;
 			continue;
 		}
 		successSeen = true;
