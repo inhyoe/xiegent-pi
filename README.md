@@ -186,16 +186,16 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 ## 라이선스 (License)
 
-이 저장소는 [PolyForm Noncommercial License 1.0.0](LICENSE)(SPDX: `PolyForm-Noncommercial-1.0.0`)으로 공개합니다. 쉽게 말하면 이렇습니다.
+이 저장소는 [Apache License 2.0](LICENSE)(SPDX: `Apache-2.0`)으로 공개합니다. 저작권 표시는 [LICENSE](LICENSE)의 `Copyright (c) 2026 inhyoe (https://github.com/inhyoe)`입니다. 쉽게 말하면 이렇습니다.
 
-- **되는 것**: 상업적 목적이 아닌 사용, 수정, 공유. 개인 학습·연구·실험·취미 프로젝트가 여기에 듭니다. 자선단체, 교육기관, 공공 연구기관, 공공 안전·보건 기관, 환경 보호 단체, 정부 기관의 사용도 비상업적 목적으로 인정합니다.
-- **안 되는 것**: 저작권자의 허락 없이 상업적으로 쓰는 것. 상업적 사용이 필요하면 먼저 저작권자([inhyoe](https://github.com/inhyoe))에게 별도로 허락을 받아야 합니다.
-- 복사본을 다른 사람에게 줄 때는 [LICENSE](LICENSE)(또는 그 URL)와 `Required Notice:` 줄을 함께 줘야 합니다.
+- **되는 것**: 사용, 수정, 배포. 개인·단체·회사의 상업적 사용도 포함합니다.
+- **지켜야 하는 것**: 복사본에는 [LICENSE](LICENSE)를 함께 둡니다. 파일을 고쳤으면 그 사실을 알리고, 기존의 저작권·특허·상표·출처 고지([NOTICE.md](NOTICE.md) 포함)는 그대로 둡니다.
+- **상표**: 저작권자([inhyoe](https://github.com/inhyoe))의 이름이나 표장을, 작품의 출처를 설명하는 범위를 넘어 보증이나 홍보에 쓰지 않습니다.
 - 이 설명은 요약일 뿐이고, 정확한 조건은 [LICENSE](LICENSE) 본문이 정합니다.
 
 ### 서드파티 자료
 
-다른 프로젝트에서 가져온 자료는 원래 라이선스를 그대로 따르며, 위 라이선스로 바꾸지 않았습니다. 파일별 목록은 [NOTICE.md](NOTICE.md)에 있습니다. MIT 전문은 NOTICE.md(ponytail, mattpocock/skills)와 일부 스킬 폴더의 `LICENSE.md`에 있고, 나머지는 각 원본 저장소의 라이선스를 따릅니다.
+다른 프로젝트에서 가져온 자료는 원래 라이선스를 그대로 따르며, 이 저장소의 Apache-2.0으로 바꾸지 않았습니다. 파일별 목록은 [NOTICE.md](NOTICE.md)에 있습니다. MIT 전문은 NOTICE.md(ponytail, mattpocock/skills)와 일부 스킬 폴더의 `LICENSE.md`에 있고, 나머지는 각 원본 저장소의 라이선스를 따릅니다.
 
 - **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent)에서 가져온 에이전트 프롬프트(`explore`, `librarian`), `plans/retired/*`, `xiegent-task`·`visualize`의 설계. SUL-1.0은 재배포를 무료·비상업적 사용으로 제한합니다.
 - **Apache-2.0**: [anthropics/skills](https://github.com/anthropics/skills), [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)

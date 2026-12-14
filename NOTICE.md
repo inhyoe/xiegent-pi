@@ -25,7 +25,7 @@
 | `skills/ui-design/frontend-design/` | [anthropics/skills](https://github.com/anthropics/skills) `skills/frontend-design` @ `41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f`, verbatim (SKILL.md blob identical) | Apache-2.0 (`skills/ui-design/frontend-design/LICENSE.txt`) |
 | `skills/ui-design/impeccable/` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) tag `skill-v4.5.2` @ `d631a8827f99414d2b6daba4ef08b7f8701751d7` (`version: 4.5.2`, `scripts/VERSION`: `0.1.14`), adapted: `scripts/data/font-index.json` 줄바꿈 포맷(데이터 동일); Copyright 2025 Paul Bakaus | Apache-2.0 (`skills/ui-design/impeccable/LICENSE`) |
 
-SUL-1.0 limits redistribution to free, non-commercial use. SUL-1.0 parts stay under SUL-1.0; LICENSE does not relicense them.
+SUL-1.0 limits redistribution to free, non-commercial use. SUL-1.0 parts stay under SUL-1.0; the Apache License 2.0 in LICENSE does not relicense them.
 
 ## DietrichGebert/ponytail (v5.3.3, 7801d061243d7b753bad0e0b3c057cd250b11755)
 
