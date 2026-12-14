@@ -47,22 +47,24 @@ async function snapshot(wt: WorktreeEntry & { head: string }, F: typeof fs, dir:
 	if (link === "error") throw new Error("Cannot inspect node_modules.");
 	const index = path.join(dir, "index");
 	const actual = (await git(wt.path, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).toString().trimEnd();
-	// A single patch applied with --index cannot restore two different versions of the same file.
-	const staged = new Set(paths(await git(wt.path, ["diff", "--cached", "--name-only", "--no-renames", "-z", wt.head, "--"])));
-	const unstaged = paths(await git(wt.path, ["diff", "--name-only", "--no-renames", "-z"]));
 	if (paths(await git(wt.path, ["ls-files", "-v", "-z"])).some((entry) => /^[a-zS] /.test(entry)))
 		throw new Error("Cannot archive an index with assume-unchanged or skip-worktree entries.");
-	if (unstaged.some((p) => staged.has(p))) throw new Error("A file has different staged and unstaged changes; reconcile them first.");
 	F.copyFileSync(actual, index);
 	if (link === "link" && (await git(wt.path, ["ls-files", "--", "node_modules"], index)).length)
 		throw new Error("Cannot archive a tracked node_modules link.");
 	if ((await git(wt.path, ["ls-files", "--unmerged", "-z"], index)).length) throw new Error("Cannot archive an unmerged index.");
 	// Include ignored files in the convenience patch too, except the dependency link.
 	await git(wt.path, ["-c", "core.splitIndex=false", "add", "-A", "--force", ...(link === "link" ? excludingDependencies : ["--", "."])], index);
+	const diff = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"];
+	const names = [...diff, "--name-only", "-z", wt.head, "--"];
+	let files = paths(await git(wt.path, names, index)).length;
+	if (!files) {
+		// The working files may match HEAD even when the real index has staged changes.
+		F.copyFileSync(actual, index);
+		files = paths(await git(wt.path, names, index)).length;
+	}
 	if (paths(await git(wt.path, ["ls-files", "--stage", "-z"], index)).some((entry) => entry.startsWith("160000 ")))
 		throw new Error("Cannot archive a submodule or embedded Git repository.");
-	const diff = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"];
-	const files = paths(await git(wt.path, [...diff, "--name-only", "-z", wt.head, "--"], index)).length;
 	// shortcut: patches larger than the Git output buffer fail closed; stream if larger backups are needed.
 	const patch = await git(wt.path, [...diff, "--binary", "--full-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", wt.head, "--"], index);
 	if (!files || !patch.length) throw new Error("No uncommitted changes to archive.");
@@ -122,6 +124,7 @@ export function registerWorktrees(
 			const lock = acquireLifecycleLock({ commonGitDir, role: "reaper", now: opts.now, pidAlive: opts.pidAlive, fsOps: opts.fsOps });
 			let gitDir: string;
 			let savedGitDir: string;
+			let archiveRef: string;
 			try {
 				if (!lock) throw new Error("Another Git lifecycle operation is running.");
 				const current = await list(ctx.cwd);
@@ -140,9 +143,18 @@ export function registerWorktrees(
 					throw new Error("Cannot verify this worktree's Git registration.");
 				// Move only this registration outside Git's worktrees directory; retain its index for exact restoration.
 				const metadata = path.join(commonGitDir, "xiegent-archived-worktrees");
-				savedGitDir = path.join(metadata, `${path.basename(gitDir)}-${stamp}`);
+				const archiveId = `${path.basename(gitDir)}-${stamp}`;
+				savedGitDir = path.join(metadata, archiveId);
 				F.mkdirSync(metadata, { recursive: true, mode: 0o700 });
 				if ([folder, savedGitDir].some((p) => F.lstatSync(p, { throwIfNoEntry: false }))) throw new Error("Archive destination already exists.");
+				// Keep staged objects reachable after unregistering, without writing to the original index.
+				const index = path.join(temp, "index");
+				F.copyFileSync(path.join(gitDir, "index"), index);
+				const tree = (await git(wt.path, ["write-tree"], index)).toString().trim();
+				const commit = (await git(wt.path, ["-c", "user.name=xiegent", "-c", "user.email=xiegent@localhost", "-c", "commit.gpgsign=false",
+					"commit-tree", tree, "-p", head, "-m", "xiegent worktree archive"])).toString().trim();
+				archiveRef = `refs/xiegent-archive/${archiveId}`;
+				await git(wt.path, ["update-ref", archiveRef, commit, ""]);
 				verify();
 				protectActive();
 
@@ -182,9 +194,10 @@ export function registerWorktrees(
 			}
 			if (state.sessionId === sessionId) await refreshDrift(ctx, ctx.cwd);
 			const orca = isInsideOrEqual(target, canonical(path.join(home, "orca", "workspaces"))) ? "\nAlso clean up the workspace record in Orca." : "";
-			const restore = `mv -- ${quote(folder)} ${quote(wt.path)} &&\nmv -- ${quote(savedGitDir)} ${quote(gitDir)}`;
+			const restore = `mv -- ${quote(folder)} ${quote(wt.path)} &&\nmkdir -p -- ${quote(path.dirname(gitDir))} &&\nmv -- ${quote(savedGitDir)} ${quote(gitDir)}`;
+			const readTree = `git -C ${quote(wt.path)} read-tree ${quote(archiveRef)}`;
 			const apply = `git worktree add -- ${quote(wt.path)} ${quote(branch)}\ngit -C ${quote(wt.path)} apply --index -- ${quote(backup)}`;
-			ctx.ui.notify(`Archived original: ${folder}\nGit registration backup: ${savedGitDir}\nRestore both moves in Git Bash only if both original paths are free and the branch is not checked out elsewhere (recreate the dependency link if needed):\n${restore}\nConvenience patch from before confirmation, which may omit raw file changes: ${backup}\nPatch-only alternative from this repository:\n${apply}${orca}`, "info");
+			ctx.ui.notify(`Archived original: ${folder}\nGit registration backup: ${savedGitDir}\nRestore both moves in Git Bash only if both original paths are free and the branch is not checked out elsewhere (recreate the dependency link if needed):\n${restore}\nIndex archive ref: ${archiveRef}\nTo rebuild the staged index after restoring the worktree, only if its saved index is unusable:\n${readTree}\nConvenience patch from before confirmation, which may omit raw file changes or staged/unstaged distinctions: ${backup}\nPatch-only alternative from this repository:\n${apply}${orca}`, "info");
 		} finally {
 			F.rmSync(temp, { recursive: true, force: true });
 		}

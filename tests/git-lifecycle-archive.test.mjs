@@ -145,6 +145,67 @@ test("/worktrees archive saves a restorable binary patch and only removes the co
 	assert.deepEqual(fs.readFileSync(path.join(fx.wt, "new.bin")), fx.binary);
 });
 
+test("archive restores the staged version separately from the working file after Git GC", async () => {
+	const fx = fixture();
+	const file = path.join(fx.wt, "tracked.txt");
+	fs.unlinkSync(path.join(fx.wt, "new.bin"));
+	fs.writeFileSync(file, "staged A\n");
+	git(fx.wt, "add", "tracked.txt");
+	// The worktree matches HEAD; only the staged version differs.
+	fs.writeFileSync(file, "before\n");
+	const blob = git(fx.wt, "rev-parse", ":tracked.txt");
+	const head = git(fx.wt, "rev-parse", "HEAD");
+	const ui = wire(fx);
+	await ui.archive();
+	const notice = ui.notices.join("\n");
+	assert.ok(!fs.existsSync(fx.wt), notice);
+
+	const gitDir = path.join(fx.repo, ".git");
+	const past = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+	fs.utimesSync(path.join(gitDir, "objects", blob.slice(0, 2), blob.slice(2)), past, past);
+	git(fx.repo, "gc", "--prune=now");
+	const registrations = path.join(gitDir, "worktrees");
+	// Some Git versions leave the empty registration parent behind.
+	if (fs.existsSync(registrations)) fs.rmdirSync(registrations);
+
+	const restore = [...notice.matchAll(/^(mv --|mkdir -p --) (.*)$/gm)];
+	assert.deepEqual(restore.map(([, cmd]) => cmd), ["mv --", "mkdir -p --", "mv --"], notice);
+	for (const [, cmd, args] of restore) {
+		const [from, to] = [...args.matchAll(/'((?:[^']|'\\'')*)'/g)].map(([, value]) => value.replaceAll("'\\''", "'"));
+		if (cmd === "mkdir -p --") fs.mkdirSync(from, { recursive: true });
+		else fs.renameSync(from, to);
+	}
+	assert.ok(git(fx.wt, "write-tree"));
+	assert.equal(git(fx.wt, "show", ":tracked.txt"), "staged A");
+	assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+	const ref = notice.match(/^Index archive ref: (refs\/xiegent-archive\/.+)$/m)?.[1];
+	assert.ok(ref, notice);
+	assert.equal(git(fx.wt, "rev-parse", `${ref}^`), head);
+	assert.match(notice, /git -C .* read-tree /);
+	git(fx.wt, "reset", "--mixed", "HEAD");
+	git(fx.wt, "read-tree", ref);
+	assert.equal(git(fx.wt, "show", ":tracked.txt"), "staged A");
+});
+
+test("archive leaves the worktree and registration in place if the index becomes unmerged", async () => {
+	const fx = fixture();
+	git(fx.wt, "commit", "-qam", "linked edit");
+	fs.writeFileSync(path.join(fx.repo, "tracked.txt"), "main edit\n");
+	git(fx.repo, "commit", "-qam", "main edit");
+	const registered = git(fx.repo, "worktree", "list", "--porcelain");
+	const ui = wire(fx, { confirm: () => {
+		assert.throws(() => git(fx.wt, "merge", "--no-edit", "main"));
+		assert.ok(git(fx.wt, "ls-files", "--unmerged"));
+		return true;
+	} });
+	await ui.archive();
+	assert.equal(ui.confirmations.length, 1);
+	assert.match(ui.notices[0], /unmerged/i);
+	assert.ok(fs.lstatSync(fx.link).isSymbolicLink());
+	assert.equal(git(fx.repo, "worktree", "list", "--porcelain"), registered);
+	assert.ok(git(fx.wt, "ls-files", "--unmerged"));
+});
+
 test("archive rejects missing, ambiguous and path-like names and protects main, cwd and live leases", async () => {
 	const fx = fixture();
 	const ui = wire(fx);
