@@ -128,6 +128,32 @@ test("validateTidyProposals: one archive plus a shrinking replace pass", () => {
 	assert.deepEqual(v, { ok: true });
 });
 
+// --- An `old` mismatch says how often it was found, now and before the batch, so a log line alone tells the cause.
+
+test("validateTidyProposals: an old the rules do not contain reports found 0", () => {
+	const proposals = [{ scope: "global", target: "rules:all", action: "replace", old: "not there", text: "x", reason: "merge" }];
+	const v = validateTidyProposals(proposals, { rulesTextByScope: rulesTextByScope(["aaa bbb", "ccc"]) }, CFG);
+	assert.equal(v.ok, false);
+	assert.equal(v.error, 'tidy: proposal 0: "old" must occur exactly once (found 0, 0 before this batch)');
+});
+
+test("validateTidyProposals: an old that occurs twice reports found 2", () => {
+	const proposals = [{ scope: "global", target: "rules:all", action: "replace", old: "zzq", text: "x", reason: "merge" }];
+	const v = validateTidyProposals(proposals, { rulesTextByScope: rulesTextByScope(["zzq one", "zzq two"]) }, CFG);
+	assert.equal(v.ok, false);
+	assert.equal(v.error, 'tidy: proposal 0: "old" must occur exactly once (found 2, 2 before this batch)');
+});
+
+test("validateTidyProposals: an old an earlier proposal of the batch already rewrote reports 1 before this batch", () => {
+	const proposals = [
+		{ scope: "global", target: "rules:all", action: "replace", old: "aaa bbb", text: "a", reason: "merge" },
+		{ scope: "global", target: "rules:all", action: "replace", old: "aaa bbb", text: "b", reason: "merge again" },
+	];
+	const v = validateTidyProposals(proposals, { rulesTextByScope: rulesTextByScope(["aaa bbb", "ccc"]) }, CFG);
+	assert.equal(v.ok, false);
+	assert.equal(v.error, 'tidy: proposal 1: "old" must occur exactly once (found 0, 1 before this batch)');
+});
+
 test("validateTidyProposals: a replace condensing four rule lines into one exceeds the removal ratio", () => {
 	const proposals = [
 		{

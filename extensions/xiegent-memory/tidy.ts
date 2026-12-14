@@ -156,8 +156,13 @@ export function validateTidyProposals(
 		} else {
 			const old = p.old ?? "";
 			if (!old) return { ok: false, error: `tidy: proposal ${i}: needs "old"` };
-			if (countOccurrences(cur, old) !== 1) {
-				return { ok: false, error: `tidy: proposal ${i}: "old" must occur exactly once` };
+			const found = countOccurrences(cur, old);
+			if (found !== 1) {
+				// Both counts go into the message, the only trace of a rejected batch (the log keeps no `old`):
+				// 0 now but 1 before means an earlier proposal of this batch already rewrote that text.
+				const orig = before.rulesTextByScope.get(p.scope);
+				const beforeBatch = orig === undefined ? found : countOccurrences(orig, old);
+				return { ok: false, error: `tidy: proposal ${i}: "old" must occur exactly once (found ${found}, ${beforeBatch} before this batch)` };
 			}
 			if (p.action === "replace") {
 				if (!p.text) return { ok: false, error: `tidy: proposal ${i}: replace needs "text"` };
