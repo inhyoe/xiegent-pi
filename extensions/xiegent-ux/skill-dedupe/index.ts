@@ -139,7 +139,14 @@ function mayBeDisabled(overrides: unknown[] | undefined, file: string, baseDir: 
 	const entries = overrides as string[];
 	const dir = path.dirname(file);
 	// A case-insensitive read can succeed with the skill name even when pi discovers a differently cased folder.
-	if (entries.length > 0 && !fs.readdirSync(path.dirname(dir)).includes(path.basename(dir))) return true;
+	if (entries.length > 0) {
+		try {
+			if (!fs.readdirSync(path.dirname(dir)).includes(path.basename(dir))) return true;
+		} catch {
+			// The folder's spelling is unknown. Keep this package copy and continue checking the others.
+			return true;
+		}
+	}
 	const piExact = [path.relative(baseDir, file), file, path.relative(baseDir, dir), dir].map((p) => p.split(path.sep).join("/"));
 	const exactly = (entry: string) => {
 		const pattern = exactPattern(entry);

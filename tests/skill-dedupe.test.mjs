@@ -3,6 +3,7 @@
 // real extension factory with a fake pi; home, agent dir and package root are temp dirs injected as options.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -357,6 +358,34 @@ test("a `!` glob that a `+` exact path re-enables does not hide the duplicate: j
 		}
 	}
 });
+
+for (const phase of ["initial scan", "locked recheck"]) {
+	test(`a directory listing failure during ${phase} skips only the affected copy`, async () => {
+		const fx = fixture();
+		const restricted = fx.userDir("agents");
+		writeFile(path.join(restricted, "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+		writeFile(path.join(fx.userDir("agent"), "beta-skill", "SKILL.md"), skillText("beta-skill"));
+		fx.writeSettings({ packages: [fx.pkgSource], skills: ["-skills/unrelated"] });
+		// A known file is readable even when the parent cannot be listed. chmod cannot emulate this on Windows.
+		let denied = phase === "initial scan";
+		const list = fs.readdirSync;
+		fs.readdirSync = (dir, ...args) => {
+			if (denied && dir === restricted) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+			return list(dir, ...args);
+		};
+		syncBuiltinESMExports();
+		try {
+			const notices = await startSession(fx, {}, () => { denied = true; });
+			assert.deepEqual(fx.readSettings().packages, [{ source: fx.pkgSource, skills: ["-skills/beta-skill"] }]);
+			assert.equal(notices.length, 1);
+			assert.match(notices[0].text, /beta-skill/);
+			assert.doesNotMatch(notices[0].text, /alpha-skill/);
+		} finally {
+			fs.readdirSync = list;
+			syncBuiltinESMExports();
+		}
+	});
+}
 
 test("override matching respects the discovered folder's case even on a case-insensitive filesystem", async () => {
 	for (const skills of [["!**/.agents/skills/**", "+skills/alpha-skill/SKILL.md"], ["-skills/Alpha-Skill"]]) {
