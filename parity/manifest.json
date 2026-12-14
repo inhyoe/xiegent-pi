@@ -697,13 +697,6 @@
       "sha256": "4595c5fd71aed440148d049642a1850db233e1b3d64bd1d138a15a3437233009"
     },
     {
-      "id": "skill-to-questionnaire",
-      "kind": "same",
-      "pi": "skills/to-questionnaire",
-      "agy": "skills/to-questionnaire",
-      "sha256": "e77cb05ab9b434b35019f65d76ff9867077cb44ba77cca6659fb50f4b40312e0"
-    },
-    {
       "id": "skill-visualize",
       "kind": "same",
       "pi": "skills/visualize",
@@ -774,13 +767,6 @@
       "reason": "D21 adapted skill: pi has the click/confirm-dialog flow, agy calls its colab_gpu_* MCP tools (F13); the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
     },
     {
-      "id": "skill-promote",
-      "kind": "platform-only",
-      "platform": "pi",
-      "path": "skills/promote",
-      "reason": "The opt-in product promotion skill was added to pi after the agy archive."
-    },
-    {
       "id": "skill-code-review",
       "kind": "platform-only",
       "platform": "pi",
@@ -814,6 +800,27 @@
       "platform": "pi",
       "path": "skills/codebase-design",
       "reason": "Publicly shipped pi skill migrated from overlay after the agy archive (share-env-public R2)."
+    },
+    {
+      "id": "skill-domain-modeling",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/domain-modeling",
+      "reason": "Imported mattpocock/skills domain-modeling into the pi package."
+    },
+    {
+      "id": "skill-doubt-driven-development",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/doubt-driven-development",
+      "reason": "Imported addyosmani/agent-skills doubt-driven-development with pi reviewer tasks."
+    },
+    {
+      "id": "skill-wayfinder",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "skills/wayfinder",
+      "reason": "Imported mattpocock/skills wayfinder with local Markdown decision tickets."
     },
     {
       "id": "skill-improve-codebase-architecture",

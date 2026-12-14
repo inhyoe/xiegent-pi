@@ -16,6 +16,8 @@ const EXPECTED_SKILLS = [
 	"device-qa",
 	"dev-team",
 	"diagnosing-bugs",
+	"domain-modeling",
+	"doubt-driven-development",
 	"focus-lens",
 	"guard-runtime-input-review",
 	"pr",
@@ -23,8 +25,8 @@ const EXPECTED_SKILLS = [
 	"retro",
 	"source-driven-development",
 	"tdd",
-	"to-questionnaire",
 	"visualize",
+	"wayfinder",
 	"writing-for-agents",
 	"xiegent-setup",
 ];
