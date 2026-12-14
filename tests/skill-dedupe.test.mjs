@@ -31,9 +31,9 @@ function fixture() {
 }
 
 /** Runs one session_start of a fresh extension instance and returns what the UI was told. */
-async function startSession(fx, env = {}) {
+async function startSession(fx, env = {}, beforeSettingsLock = undefined) {
 	const handlers = [];
-	skillDedupeExtension({ homedir: fx.home, agentDir: fx.agentDir, packageRoot: fx.pkg, env })({ on: (event, handler) => void (event === "session_start" && handlers.push(handler)) });
+	skillDedupeExtension({ homedir: fx.home, agentDir: fx.agentDir, packageRoot: fx.pkg, env, beforeSettingsLock })({ on: (event, handler) => void (event === "session_start" && handlers.push(handler)) });
 	assert.equal(handlers.length, 1, "exactly one session_start handler");
 	const notices = [];
 	await handlers[0]({ type: "session_start", reason: "startup" }, { ui: { notify: (text, level) => void notices.push({ text, level }) } });
@@ -294,4 +294,21 @@ test("a settings lock held by another process stops the write and is left alone;
 	fs.rmdirSync(lock);
 	assert.equal((await startSession(fx)).length, 1, "positive control: without the lock the same setup writes");
 	assert.deepEqual(fs.readdirSync(fx.agentDir), ["settings.json"], "our own lock is released");
+});
+
+test("a user copy another pi switches off after the first read is judged again under the lock: no filter is added, their save stays", async () => {
+	const setup = () => {
+		const fx = fixture();
+		writeFile(path.join(fx.userDir("agent"), "alpha-skill", "SKILL.md"), skillText("alpha-skill"));
+		fx.writeSettings({ packages: [fx.pkgSource] });
+		return fx;
+	};
+	const fx = setup();
+	const disabled = { skills: ["-skills/alpha-skill"], packages: [fx.pkgSource] };
+	assert.deepEqual(await startSession(fx, {}, () => fx.writeSettings(disabled)), []);
+	assert.deepEqual(fx.readSettings(), disabled, "the other pi's settings are untouched");
+	assert.deepEqual(fs.readdirSync(fx.agentDir).filter((f) => f !== "skills"), ["settings.json"], "lock released, no temp file");
+	const control = setup();
+	assert.equal((await startSession(control, {}, () => control.writeSettings({ theme: "dark", packages: [control.pkgSource] }))).length, 1, "positive control: an unrelated save in the same window still gets the exclusion");
+	assert.deepEqual(control.readSettings(), { theme: "dark", packages: [{ source: control.pkgSource, skills: ["-skills/alpha-skill"] }] });
 });

@@ -28,6 +28,14 @@ export interface SkillDedupeOptions {
 	homedir?: string;
 	agentDir?: string;
 	packageRoot?: string;
+	/** Test seam: runs right before the settings lock is taken (a window in which another pi may save settings). */
+	beforeSettingsLock?: () => void;
+}
+
+/** A package skill whose identical user copies were enabled when last looked at. */
+interface Candidate {
+	rel: string;
+	copies: { file: string; base: string }[];
 }
 
 interface PackageSkill {
@@ -130,11 +138,13 @@ function mayBeDisabled(overrides: unknown[] | undefined, file: string, baseDir: 
  * Adds `-<rel>` to this package's entry. Returns the rels added; [] when nothing was (or could safely be) written.
  * Holds pi's settings lock (proper-lockfile's `<settings.json>.lock` directory, settings-manager.js acquireLockSyncWithRetry)
  * from the read to the rename, so a pi save in between is never overwritten. A lock someone else holds is left alone and
- * nothing is written; the next start tries again.
+ * nothing is written; the next start tries again. Whether a user copy is still enabled is judged again on the settings
+ * read under the lock, so a candidate another pi just switched off (top-level `skills`) is not excluded.
  */
-function excludeInSettings(agentDir: string, homedir: string, root: string, rels: string[]): string[] {
+function excludeInSettings(agentDir: string, homedir: string, root: string, candidates: Candidate[], beforeLock?: () => void): string[] {
 	const settingsFile = path.join(agentDir, "settings.json");
-	if (rels.length === 0 || !fs.existsSync(settingsFile)) return [];
+	if (candidates.length === 0 || !fs.existsSync(settingsFile)) return [];
+	beforeLock?.();
 	const lock = `${settingsFile}.lock`;
 	try {
 		fs.mkdirSync(lock);
@@ -142,7 +152,7 @@ function excludeInSettings(agentDir: string, homedir: string, root: string, rels
 		return [];
 	}
 	try {
-		return rewriteSettings(agentDir, homedir, root, rels);
+		return rewriteSettings(agentDir, homedir, root, candidates);
 	} finally {
 		try {
 			fs.rmdirSync(lock);
@@ -152,7 +162,7 @@ function excludeInSettings(agentDir: string, homedir: string, root: string, rels
 	}
 }
 
-function rewriteSettings(agentDir: string, homedir: string, root: string, rels: string[]): string[] {
+function rewriteSettings(agentDir: string, homedir: string, root: string, candidates: Candidate[]): string[] {
 	let real: string;
 	let original: Buffer;
 	let mode: number;
@@ -175,6 +185,9 @@ function rewriteSettings(agentDir: string, homedir: string, root: string, rels: 
 		return [];
 	}
 	if (!isRecord(settings) || !Array.isArray(settings.packages)) return [];
+	const overrides = settings.skills === undefined ? [] : Array.isArray(settings.skills) ? settings.skills : undefined;
+	const rels = candidates.filter((c) => c.copies.some(({ file, base }) => !mayBeDisabled(overrides, file, base))).map((c) => c.rel);
+	if (rels.length === 0) return [];
 	const rootKey = canonical(root);
 	const index = settings.packages.findIndex((e: unknown) => {
 		const source = isRecord(e) ? e.source : e;
@@ -234,10 +247,10 @@ export function skillDedupeExtension(opts: SkillDedupeOptions = {}) {
 				// pi matches top-level `skills` overrides against these base folders.
 				const userBases = [path.join(homedir, ".agents"), agentDir];
 				const overrides = topLevelSkills(agentDir);
-				const identical: PackageSkill[] = [];
+				const identical: { skill: PackageSkill; copies: Candidate["copies"] }[] = [];
 				const differing: string[] = [];
 				for (const skill of packageSkills(root)) {
-					let same = false;
+					const copies: Candidate["copies"] = [];
 					const others: string[] = [];
 					for (const base of userBases) {
 						const file = path.join(base, "skills", skill.name, "SKILL.md");
@@ -245,14 +258,14 @@ export function skillDedupeExtension(opts: SkillDedupeOptions = {}) {
 						if (text === undefined || skillName(text) !== skill.name) continue;
 						// A disabled user copy loads nowhere: it is no duplicate (excluding the package copy too would drop the skill).
 						if (mayBeDisabled(overrides, file, base)) continue;
-						if (text.replace(/\r\n/g, "\n") === skill.text.replace(/\r\n/g, "\n")) same = true;
+						if (text.replace(/\r\n/g, "\n") === skill.text.replace(/\r\n/g, "\n")) copies.push({ file, base });
 						else others.push(file);
 					}
 					if (others.length > 0) differing.push(`${skill.name}: ${skill.file} ↔ ${others.join(", ")}`);
-					else if (same) identical.push(skill);
+					else if (copies.length > 0) identical.push({ skill, copies });
 				}
-				const added = new Set(excludeInSettings(agentDir, homedir, root, identical.map((s) => s.rel)));
-				const names = identical.filter((s) => added.has(s.rel)).map((s) => s.name);
+				const added = new Set(excludeInSettings(agentDir, homedir, root, identical.map(({ skill, copies }) => ({ rel: skill.rel, copies })), opts.beforeSettingsLock));
+				const names = identical.filter(({ skill }) => added.has(skill.rel)).map(({ skill }) => skill.name);
 				if (names.length > 0) ctx.ui.notify(`xiegent: 사용자 폴더에 같은 스킬이 있어 패키지 쪽 ${names.length}개를 settings.json에서 제외했습니다(${names.join(", ")}) — 다음 시작부터 적용됩니다. 끄기: ${OFF_FLAG}=off`, "info");
 				const warning = differing.length > 0 ? `xiegent: 이름이 같지만 내용이 다른 스킬이 있어 자동 제외하지 않았습니다 — 하나를 지우거나 합치세요\n${differing.join("\n")}` : "";
 				if (warning && !announced.has(warning)) {
