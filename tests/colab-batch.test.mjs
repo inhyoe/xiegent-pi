@@ -268,7 +268,9 @@ test("Scenario 9-2(b) & broken input (2): both failing does not advance lastRunD
 	assert.equal(offlineRes.ran, false);
 	assert.equal(offlineRes.reason, "offline");
 	const stateFile = path.join(path.dirname(memHome), "colab-batch-state.json");
-	assert.equal(fs.existsSync(stateFile), false);
+	const offlineState = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+	assert.equal(offlineState.lastRunDate, undefined);
+	assert.equal(offlineState.retroRetry.length, 1);
 
 	// 2. Retry same day when only /v1/judge succeeds (embeddings still fails) -> retro preserved
 	const partialRes = await runDailyColabBatch({
@@ -474,8 +476,8 @@ test("broken input (5): caps (200 notes, 30 sessions, 200 duplicates, 10 retro) 
 				judgeCalls += 1;
 				const m = /session-(\d+)/.exec(req.state?.text ?? "");
 				const id = m ? Number(m[1]) : 0;
-				// 15 sessions in newest 30 (id 17..31) >= 0.65 (cap 10 -> 5 dropped)
-				const p = id >= 17 ? 0.7 + (id - 17) * 0.015 : 0.2;
+				// 15 sessions in oldest 30 (id 15..29) >= 0.65 (cap 10 -> 5 dropped)
+				const p = id >= 15 ? 0.7 + (id - 15) * 0.015 : 0.2;
 				return { ok: true, body: { answers: { retro: { type: "noul", noul: p } } } };
 			},
 		},

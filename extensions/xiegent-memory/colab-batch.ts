@@ -202,6 +202,10 @@ export interface ColabBatchProposalsFile {
 export interface ColabBatchState {
 	lastRunDate?: string;
 	lastProcessedAt?: number;
+	/** Boundary within a timestamp when a capped batch did not reach the next timestamp. */
+	lastProcessedKey?: string;
+	/** Failed session keys. Matched against discovered files only, never opened as paths from the state file. */
+	retroRetry?: string[];
 }
 
 export interface ColabBatchClient {
@@ -296,6 +300,10 @@ function loadBatchState(stateFile: string): ColabBatchState {
 				typeof rec.lastProcessedAt === "number" && Number.isFinite(rec.lastProcessedAt)
 					? rec.lastProcessedAt
 					: undefined,
+			lastProcessedKey: typeof rec.lastProcessedKey === "string" ? rec.lastProcessedKey : undefined,
+			retroRetry: Array.isArray(rec.retroRetry)
+				? [...new Set(rec.retroRetry.filter((k): k is string => typeof k === "string" && k.length > 0))].slice(0, MAX_BATCH_SESSIONS)
+				: undefined,
 		};
 	} catch {
 		return {};
@@ -609,40 +617,56 @@ function loadAllNotes(memoryHome: string, cwd: string): LoadedNote[] {
 	return out;
 }
 
-function listRecentSessionFiles(root: string, sinceMs: number): Array<{ file: string; mtimeMs: number }> {
-	let top: fs.Dirent[];
-	try {
-		top = fs.readdirSync(root, { withFileTypes: true });
-	} catch {
-		return [];
-	}
-	const candidates: Array<{ file: string; mtimeMs: number }> = [];
-	const collect = (dir: string): void => {
-		let names: string[];
-		try {
-			names = fs.readdirSync(dir);
-		} catch {
-			return;
-		}
+type RetroSessionFile = { file: string; key: string; mtimeMs: number };
+
+function listRecentSessionFiles(
+	root: string, sinceMs: number, sinceKey: string | undefined, upperMs: number, retry: ReadonlySet<string>,
+): { candidates: RetroSessionFile[]; present: Set<string>; complete: boolean } {
+	const candidates: RetroSessionFile[] = [];
+	const present = new Set<string>();
+	let complete = true;
+	const unreadable = (error: unknown): void => {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
+	};
+	const collect = (dir: string, names: string[]): void => {
 		for (const name of names) {
 			if (!name.endsWith(".jsonl")) continue;
 			const file = path.join(dir, name);
+			const key = path.relative(root, file).split(path.sep).join("/");
+			present.add(key);
 			try {
 				const st = fs.statSync(file);
-				if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
-				if (st.mtimeMs <= sinceMs) continue;
-				candidates.push({ file, mtimeMs: st.mtimeMs });
-			} catch {
-				continue;
+				if (!st.isFile() || st.size > MAX_FILE_BYTES) {
+					present.delete(key);
+					continue;
+				}
+				if (!Number.isFinite(st.mtimeMs)) { complete = false; continue; }
+				if (st.mtimeMs > upperMs) continue; // never move the watermark into the future
+				if (!retry.has(key) && !(st.mtimeMs > sinceMs || (st.mtimeMs === sinceMs && sinceKey !== undefined && key > sinceKey))) continue;
+				candidates.push({ file, key, mtimeMs: st.mtimeMs });
+			} catch (error) {
+				unreadable(error);
 			}
 		}
 	};
-	collect(root);
-	for (const entry of top) {
-		if (entry.isDirectory()) collect(path.join(root, entry.name));
+	try {
+		const top = fs.readdirSync(root, { withFileTypes: true });
+		collect(root, top.filter((e) => !e.isDirectory()).map((e) => e.name));
+		for (const entry of top) {
+			if (!entry.isDirectory()) continue;
+			const dir = path.join(root, entry.name);
+			try {
+				collect(dir, fs.readdirSync(dir));
+			} catch (error) {
+				unreadable(error);
+			}
+		}
+	} catch (error) {
+		unreadable(error);
 	}
-	candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-	return candidates.slice(0, MAX_BATCH_SESSIONS);
+	// Process the oldest disjoint batch first, using the path as a stable tie break.
+	candidates.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+	return { candidates, present, complete };
 }
 
 function textParts(content: unknown): string {
@@ -657,12 +681,12 @@ function textParts(content: unknown): string {
 	return out.join("\n");
 }
 
-function readSessionUserText(file: string): { sessionId?: string; maskedMessages: string[] } {
+function readSessionUserText(file: string): { sessionId?: string; maskedMessages: string[] } | undefined {
 	let raw: string;
 	try {
 		raw = fs.readFileSync(file, "utf8");
 	} catch {
-		return { maskedMessages: [] };
+		return undefined;
 	}
 	const lines = raw.split(/\r?\n/);
 	let sessionId: string | undefined;
@@ -940,14 +964,19 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 
 		// (b) Retro candidate extraction via /v1/judge
 		const fallbackSince = nowMs - DAY_MS;
-		const sinceMs =
-			typeof state.lastProcessedAt === "number" &&
-			Number.isFinite(state.lastProcessedAt) &&
-			state.lastProcessedAt <= nowMs
-				? state.lastProcessedAt
-				: fallbackSince;
-
-		const recentSessions = listRecentSessionFiles(opts.sessionsRoot, sinceMs);
+		const savedSince = state.lastProcessedAt;
+		const validSince = savedSince !== undefined && Number.isFinite(savedSince) && savedSince <= nowMs;
+		const sinceMs = validSince ? savedSince : fallbackSince;
+		const sinceKey = validSince ? state.lastProcessedKey : undefined;
+		const retry = new Set(state.retroRetry);
+		const found = listRecentSessionFiles(opts.sessionsRoot, sinceMs, sinceKey, nowMs, retry);
+		if (found.complete) for (const key of retry) if (!found.present.has(key)) retry.delete(key);
+		const retryFiles = found.candidates.filter((item) => retry.has(item.key));
+		const freshFiles = found.candidates.filter((item) => !retry.has(item.key));
+		// Reserve space in the failed queue before accepting new items. It stays bounded
+		// even when the tunnel is unavailable and can never displace an unprocessed session.
+		const picked = freshFiles.slice(0, MAX_BATCH_SESSIONS - retry.size);
+		const recentSessions = [...retryFiles, ...picked];
 		let retroAttempted = false;
 		let retroSuccessCount = 0;
 		const newRetro: RetroProposal[] = [];
@@ -955,9 +984,11 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 		for (const item of recentSessions) {
 			const fileName = path.basename(item.file);
 			const sessionDate = sessionDateFrom(item.file, item.mtimeMs);
-			const { sessionId, maskedMessages } = readSessionUserText(item.file);
-			if (maskedMessages.length === 0) continue;
-			if (hasExistingRetroNote(allNotes, fileName, sessionDate, sessionId)) continue;
+			const read = readSessionUserText(item.file);
+			if (!read) { retry.add(item.key); retroAttempted = true; continue; }
+			const { sessionId, maskedMessages } = read;
+			retry.delete(item.key);
+			if (maskedMessages.length === 0 || hasExistingRetroNote(allNotes, fileName, sessionDate, sessionId)) continue;
 
 			const joined = maskedMessages.join("\n\n");
 			const bounded =
@@ -988,12 +1019,13 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 					clientOpts,
 				);
 			} catch {
+				retry.add(item.key);
 				continue;
 			}
-			if (!res.ok) continue;
+			if (!res.ok) { retry.add(item.key); continue; }
 			const answers = res.body.answers as Record<string, { type?: unknown; noul?: unknown }> | undefined;
 			const p = answers?.[RETRO_QUESTION_ID]?.noul;
-			if (typeof p !== "number" || !Number.isFinite(p)) continue;
+			if (typeof p !== "number" || !Number.isFinite(p)) { retry.add(item.key); continue; }
 
 			retroSuccessCount += 1;
 			if (p >= retroThreshold) {
@@ -1009,12 +1041,21 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 			}
 		}
 
-		const retroOk = !retroAttempted || retroSuccessCount > 0;
+		const capped = picked.length < freshFiles.length;
+		const edge = picked.at(-1);
+		const nextState: ColabBatchState = {
+			lastProcessedAt: !found.complete ? sinceMs : capped ? edge?.mtimeMs ?? sinceMs : nowMs,
+			lastProcessedKey: !found.complete ? sinceKey : capped ? edge?.key ?? sinceKey : undefined,
+			...(retry.size > 0 ? { retroRetry: [...retry] } : {}),
+		};
+		const retroOk = found.complete && !capped && retry.size === 0;
 		const anyAttempted = embeddingsAttempted || retroAttempted;
-		const anySucceeded = (embeddingsAttempted && embeddingsOk) || (retroAttempted && retroOk);
+		const anySucceeded = (embeddingsAttempted && embeddingsOk) || retroSuccessCount > 0;
 
 		if (anyAttempted && !anySucceeded) {
-			// Both stages (or the only attempted stage) failed: do not update lastRunDate so same-day retry works.
+			// Save retry/frontier state without claiming today's run. A complete outage can be
+			// retried the same day and cannot lose the original input when tomorrow's lookback moves.
+			if (retroAttempted) atomicWriteJson(stateFile, { ...nextState, lastRunDate: state.lastRunDate });
 			return {
 				ran: false,
 				reason: "offline",
@@ -1035,7 +1076,7 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 		// The top-k cut runs on every pair of this run before the dismissed filter: cut after it, a
 		// pair that lost to a dismissed one would move up into the top k and come back after a clear.
 		const dupsForMerge = (embeddingsOk ? keepTopPairsPerNote(newDups) : []).filter((d) => !dismissed.has(`dup:${d.key}`));
-		const retroForMerge = (retroOk ? newRetro : []).filter((r) => !dismissed.has(`retro:${r.key}`));
+		const retroForMerge = newRetro.filter((r) => !dismissed.has(`retro:${r.key}`));
 		const { merged, addedDuplicates, newDuplicateGroups, grownDuplicateGroups, addedRetro } = mergeAndCapProposals(
 			existing,
 			dupsForMerge,
@@ -1052,11 +1093,7 @@ export async function runDailyColabBatch(opts: ColabBatchOptions): Promise<Colab
 			atomicWriteJson(proposalsFile, merged);
 		}
 
-		const nextState: ColabBatchState = {
-			lastRunDate: today,
-			lastProcessedAt: retroOk ? nowMs : state.lastProcessedAt ?? sinceMs,
-		};
-		atomicWriteJson(stateFile, nextState);
+		atomicWriteJson(stateFile, { ...nextState, lastRunDate: today });
 
 		return {
 			ran: true,

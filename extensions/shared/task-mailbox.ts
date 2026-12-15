@@ -33,10 +33,17 @@ export interface MailboxReport {
 	at: number;
 }
 
-/** What a parent drainNew caller already saw: seen question ids and seen report file names. */
-export interface MailboxCursor {
+interface MailboxAcknowledgments {
 	questions: string[];
 	reports: string[];
+	/** A file is remembered only after its immutable question id is known to match the filename. */
+	questionFiles?: string[];
+}
+
+/** What a parent drainNew caller already saw, including cleanup of earlier retry mailboxes. */
+export interface MailboxCursor extends MailboxAcknowledgments {
+	directory?: string;
+	previousAttempts?: [directory: string, acknowledged: MailboxAcknowledgments][];
 }
 
 /** drainNew options: omit the cursor (or pass emptyCursor()) for the first call. */
@@ -258,29 +265,46 @@ export function takeInstructions(dir: string): string[] {
  * questions by time, reports by sequence), plus the updated cursor. Corrupt files are skipped.
  */
 export function drainNew(dir: string, cursor?: MailboxCursor): MailboxDrain {
-	const seenQ = new Set(cursor?.questions ?? []);
-	const seenR = new Set(cursor?.reports ?? []);
+	const directory = path.resolve(dir);
+	const previous = new Map(cursor?.previousAttempts);
+	const acknowledged = cursor?.directory === undefined || cursor.directory === directory ? cursor : previous.get(directory);
+	if (cursor?.directory !== undefined && cursor.directory !== directory) {
+		const { questions, reports, questionFiles } = cursor;
+		previous.set(cursor.directory, { questions, reports, questionFiles });
+	}
+	previous.delete(directory);
+	const seenQ = new Set(acknowledged?.questions);
+	const seenR = new Set(acknowledged?.reports);
+	const seenQuestionFiles = new Set(acknowledged?.questionFiles);
 	const questions: MailboxQuestion[] = [];
 	for (const name of listJson(path.join(dir, QUESTIONS))) {
+		if (seenQuestionFiles.has(name)) continue;
 		const q = asQuestion(readJsonFile(path.join(dir, QUESTIONS, name)));
-		if (!q) continue;
+		if (!q) continue; // incomplete/corrupt content may be repaired later
 		const seen = seenQ.has(q.id);
 		seenQ.add(q.id);
-		if (isExpired(dir, q.id)) continue;
-		if (!seen) questions.push(q);
+		if (name === `${q.id}.json`) seenQuestionFiles.add(name);
+		if (!seen && !isExpired(dir, q.id)) questions.push(q);
 	}
 	const reports: MailboxReport[] = [];
 	for (const name of listJson(path.join(dir, REPORTS))) {
+		if (seenR.has(name)) continue;
 		const r = asReport(readJsonFile(path.join(dir, REPORTS, name)));
 		if (!r) continue;
-		if (!seenR.has(name)) reports.push(r);
+		reports.push(r);
 		seenR.add(name);
 	}
 	questions.sort(byQuestionOrder);
 	return {
 		questions,
 		reports,
-		cursor: { questions: [...seenQ].sort(), reports: [...seenR].sort() },
+		cursor: {
+			directory,
+			questions: [...seenQ].sort(),
+			reports: [...seenR].sort(),
+			questionFiles: [...seenQuestionFiles],
+			...(previous.size > 0 ? { previousAttempts: [...previous] } : {}),
+		},
 	};
 }
 
