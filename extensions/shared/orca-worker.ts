@@ -46,7 +46,7 @@ export const ORCA_WORKER_MARKER = "[xiegent-orca-worker]";
 const FIRST_PROMPT_PROP = "firstPromptSeen";
 
 export const ORCA_WORKER_DELEGATION_BLOCK_REASON =
-	"[xiegent-orca-worker] You are running as a single Orca worker: delegation (`task` / `Agent` / `SubagentWorkflow`) is blocked. Implement, inspect, and verify directly yourself, then finish by reporting via `orca orchestration send --type worker_done`. (When worker mode came from the prompt and env has no Orca dispatch id, a human can run `/lead-mode` to leave it. `XIEGENT_ORCA_WORKER_ALLOW_DELEGATION=on` allows delegation in either case.)";
+	"[xiegent-orca-worker] You are running as a single Orca worker: delegation (`task` / `Agent` / `SubagentWorkflow`) is blocked. Implement, inspect, and verify directly yourself, then finish by reporting via `orca orchestration send --type worker_done`. (Humans: `/lead-mode` is for prompt-only workers with no Orca dispatch id or other worker env signal. With `ORCA_TERMINAL_HANDLE=structworker_<id>`, neither `/lead-mode` nor `XIEGENT_ORCA_WORKER=off` exits worker mode. A human who intended to lead can start a new lead session outside the worker shell without `ORCA_TERMINAL_HANDLE` or other worker signals. Only the coordinator should set `XIEGENT_ORCA_WORKER_ALLOW_DELEGATION=on` for delegation.)";
 
 export const ORCA_WORKER_DELEGATION_TOOLS: ReadonlySet<string> = new Set([
 	"task",
