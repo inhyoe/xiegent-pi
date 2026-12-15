@@ -176,7 +176,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect.ts",
       "agy": "core/memory/reflect.ts",
-      "sha256": "98176a1e7441595482ce55131dc5124dc50059cbd150812734d603294966c8d8"
+      "sha256": "abeef2ad1a86025724ad09825d9b65e02d4218d9f91fd79f24cf5e78c24250b9"
     },
     {
       "id": "core-memory-remote-guard",
