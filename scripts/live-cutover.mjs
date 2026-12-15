@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Backs up, and puts back, what a live cutover of xiegent changes on one PC
-// (docs/specs/2026-11-29-agy-pi-split.md 12.2-4, D12, D13, D27, task 15). The same bytes live in
-// xiegent-pi and xiegent-agy (parity/manifest.json, kind `same`). Only node built-ins: the backup
+// (docs/specs/2026-11-29-agy-pi-split.md 12.2-4, D12, D13, D27, task 15). Only node built-ins: the backup
 // carries a copy of this file, and the restore runs from that copy.
 //
 //   node scripts/live-cutover.mjs backup --dest <new folder> [--scope pi,agy,claude] [--home <dir>]
@@ -39,6 +38,8 @@
 // - Every write goes to a temp file next to the target and is renamed over it, retried while Windows
 //   reports the target busy; a target that stays locked is written in place as the last try. A write that
 //   fails is reported, its temp file removed, and the run ends with exit 1 after doing the rest.
+// - A busy link moves aside intact to <name>.restore-link. If interrupted there, check that link manually
+//   and move it out of the way before rerunning. Never guess the type of a dangling Windows link.
 // - --dry-run writes nothing (no backup folder, no lock, no temp file) and prints only paths: what would be
 //   copied, written, linked or removed. No run prints file contents or values; .claude.json and settings
 //   files can hold account data.
@@ -404,6 +405,7 @@ function rmQuiet(p) {
 		fs.rmSync(p, { force: true });
 	} catch {
 		try {
+			if (!lstatOrUndefined(p)?.isFile()) return; // never chmod through a temp link
 			fs.chmodSync(p, 0o666);
 			fs.rmSync(p, { force: true });
 		} catch {
@@ -425,8 +427,44 @@ function tmpNameFor(dst) {
 	return path.join(path.dirname(dst), `.${path.basename(dst)}.restore-${process.pid}-${crypto.randomBytes(4).toString("hex")}.tmp`);
 }
 
-function isLink(p) {
-	return !!lstatOrUndefined(p)?.isSymbolicLink();
+const savedLinkFor = (dst) => `${dst}.restore-link`;
+const savedLinkConflict = (saved) => `check and move aside ${saved} first; it may hold the original link from an interrupted restore`;
+
+/**
+ * Windows cannot rename over a junction. Move the link itself, not its target: lstat and the target text
+ * cannot tell us how to recreate a dangling reparse point. A failed rollback keeps the original for recovery.
+ */
+function replaceBusyLink(tmp, dst, original) {
+	const saved = savedLinkFor(dst);
+	if (lstatOrUndefined(saved)) throw new Error(savedLinkConflict(saved));
+	const matches = () => {
+		const st = fs.lstatSync(saved, { bigint: true });
+		return st.isSymbolicLink() && st.dev === original.dev && st.ino === original.ino;
+	};
+	fs.renameSync(dst, saved);
+	let installed = false;
+	try {
+		if (!matches()) throw new Error("link changed during restore");
+		if (lstatOrUndefined(dst)) throw new Error("destination changed during restore");
+		fs.renameSync(tmp, dst);
+		installed = true;
+		if (!matches()) throw new Error("parked link changed during restore");
+		fs.unlinkSync(saved);
+	} catch (e) {
+		let restored = false;
+		if (!installed) {
+			try {
+				if (matches() && !lstatOrUndefined(dst)) {
+					fs.renameSync(saved, dst);
+					restored = true;
+				}
+			} catch {
+				/* leave the original parked and report its location */
+			}
+		}
+		if (!restored) Object.assign(e, { savedLink: saved, installed });
+		throw e;
+	}
 }
 
 /** fs.symlinkSync's type: a folder link with an absolute target is a junction on Windows (no privilege needed). */
@@ -437,7 +475,6 @@ function symlinkType(target, linkType) {
 
 /**
  * Renames `tmp` over `dst`, retrying while Windows says busy. A read-only target is not retried (it stays so).
- * Windows cannot rename over a folder link (a junction); a link only points somewhere, so it is removed first.
  */
 function renameRetry(tmp, dst) {
 	for (let i = 0; ; i++) {
@@ -445,27 +482,15 @@ function renameRetry(tmp, dst) {
 			fs.renameSync(tmp, dst);
 			return;
 		} catch (e) {
-			if (e && LOCKISH.has(e.code) && isLink(dst)) {
-				const old = fs.readlinkSync(dst);
-				const oldType = linkTypeOf(dst);
-				fs.rmSync(dst, { force: true });
-				try {
-					fs.renameSync(tmp, dst);
-					return;
-				} catch (e2) {
-					let restored = false;
-					const types = oldType !== "unknown" ? [symlinkType(old, oldType)] : process.platform === "win32" && path.isAbsolute(old) ? ["junction", "file"] : ["file"];
-					for (const t of types) {
-						try {
-							fs.symlinkSync(old, dst, t);
-							restored = true;
-							break;
-						} catch {
-							/* try the next link type, or report the removal below */
-						}
+			if (e && LOCKISH.has(e.code)) {
+				const st = fs.lstatSync(dst, { bigint: true, throwIfNoEntry: false });
+				if (st?.isSymbolicLink()) {
+					try {
+						return replaceBusyLink(tmp, dst, st);
+					} catch (failure) {
+						// Never fall back to an in-place write over a new occupant of a link path.
+						throw Object.assign(failure, { linkSwap: true });
 					}
-					if (!restored) e2.removedLinkTarget = old;
-					throw e2;
 				}
 			}
 			const retry = i < RETRIES && e && LOCKISH.has(e.code) && !(process.platform === "win32" && isReadOnlyFile(dst));
@@ -482,7 +507,7 @@ function writeFailure(dst, e) {
 /**
  * Puts the bytes of `from` (a backup file) at `dst`. The regular file that is there is saved as
  * `<dst>.bak.<time>` first when `saveAside`; that copy is removed again when nothing was written.
- * Returns { how: "renamed" | "in place", bak }. Throws with nothing left behind but `dst` as it was.
+ * Returns { how: "renamed" | "in place", bak }. A savedLink error identifies an incomplete link swap.
  */
 function writeFileFrom(dst, from, { saveAside = false } = {}) {
 	fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -508,8 +533,7 @@ function writeFileFrom(dst, from, { saveAside = false } = {}) {
 		return { how: "renamed", bak };
 	} catch (e) {
 		rmQuiet(tmp);
-		const st = lstatOrUndefined(dst);
-		if (LOCKISH.has(e.code) && st && st.isFile()) {
+		if (!e.linkSwap && LOCKISH.has(e.code) && lstatOrUndefined(dst)?.isFile()) {
 			try {
 				fs.copyFileSync(from, dst);
 				return { how: "in place", bak };
@@ -539,7 +563,7 @@ function writeTextOver(dst, text) {
 		return "renamed";
 	} catch (e) {
 		rmQuiet(tmp);
-		if (LOCKISH.has(e.code) && lstatOrUndefined(dst)?.isFile()) {
+		if (!e.linkSwap && LOCKISH.has(e.code) && lstatOrUndefined(dst)?.isFile()) {
 			fs.writeFileSync(dst, text);
 			return "in place";
 		}
@@ -547,7 +571,7 @@ function writeTextOver(dst, text) {
 	}
 }
 
-/** Makes `dst` a link to `target`: a temp link next to it, renamed over. Throws with nothing left behind. */
+/** Makes `dst` a link to `target`: a temp link next to it, renamed over. A failed rollback keeps the old link. */
 function linkOver(dst, target, linkType, symlink, { saveAside = false } = {}) {
 	fs.mkdirSync(path.dirname(dst), { recursive: true });
 	const tmp = tmpNameFor(dst);
@@ -939,6 +963,7 @@ function planReplace(it, conflicts) {
 		planDir(it, st, conflicts);
 		return;
 	}
+	if (lstatOrUndefined(savedLinkFor(abs))) conflicts.push(savedLinkConflict(savedLinkFor(abs)));
 	if (e.kind === "file") {
 		if (!st) it.actions.push({ op: "write", verb: "create", path: abs, from: e.backupPath, detail: "missing => file from backup" });
 		else if (st.isFile()) {
@@ -993,6 +1018,7 @@ function planDir(it, st, conflicts) {
 	for (const [rel, info] of items) {
 		const p = under(abs, rel);
 		const cur = live.get(caseKey(rel));
+		if (info.type !== "dir" && live.has(caseKey(savedLinkFor(rel)))) conflicts.push(savedLinkConflict(savedLinkFor(p)));
 		if (info.type === "dir") {
 			if (!cur) mkdirs.push({ op: "mkdir", verb: "create folder", path: p });
 			else if (cur.type === "dir") unchanged++;
@@ -1488,7 +1514,9 @@ export function restore(opts, deps = {}) {
 		} catch (e) {
 			const hint = a.op === "link" && e.linkCreate ? ` ${DEV_MODE_HINT}` : "";
 			const why = e && e.why === "json" ? e.message : writeFailure(a.path, e);
-			const state = e && e.removedLinkTarget !== undefined ? `the link -> ${e.removedLinkTarget} was removed` : "it was left as it was";
+			const state = e?.savedLink
+				? `${e.installed ? "replacement installed" : "could not roll back"}; check the original link saved at ${e.savedLink}`
+				: "it was left as it was";
 			problem(`ERROR could not ${a.verb} ${a.path} (${why}); ${state}.${hint}`);
 			return false;
 		}
