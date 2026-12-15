@@ -82,6 +82,14 @@ test("failureLine: the two lines of one run (same t) count as one failure", () =
 	assert.match(out, /^xiegent-memory: tidy failed 1 time\(s\) in a row since 2026-12-14T16:39:43\.321Z \(last 2026-12-14T16:39:43\.321Z\)/);
 });
 
+test("failureLine: only tidy combines a proposals error and a matching empty error", () => {
+	const text = rejectPair("2026-12-14T16:39:43.321Z", "timeout").join("\n") + "\n";
+	const tail = { text, truncated: false };
+	assert.match(failureLine("tidy", "log.jsonl", tail), /tidy failed 1 time\(s\)/);
+	assert.match(failureLine("reflection", "log.jsonl", tail), /reflection failed 2 time\(s\)/);
+	assert.match(failureLine("wiki ingest", "log.jsonl", tail), /wiki ingest failed 2 time\(s\)/);
+});
+
 test("failureLine: separate runs that share a t and an error (a fixed clock) are not merged", () => {
 	const t = "2026-12-06T01:00:00.000Z";
 	const same = [fail(t, "boom same failure"), fail(t, "boom same failure"), fail(t, "boom same failure")].join("\n");

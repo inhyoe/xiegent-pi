@@ -148,7 +148,7 @@ function failureEntry(label: FailureLogLabel, file: string, tail: LogTail): Fail
 				newestErr = err;
 			}
 			oldest = obj;
-			if (!isRejectPair(obj, newer)) count++;
+			if (label !== "tidy" || !isRejectPair(obj, newer)) count++;
 			newer = obj;
 			continue;
 		}
