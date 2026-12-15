@@ -264,3 +264,95 @@ test("/rewind lists turns with changed-file counts, and prompts before restoring
 	assert.equal(read(file), "after\n", "a declined confirmation restores nothing");
 	assert.match(s.last(), /cancelled/);
 });
+
+// The extension uses named fs imports. Publish spies for one operation only.
+async function traceScan(overrides, run) {
+	const { syncBuiltinESMExports } = await import("node:module");
+	const saved = {};
+	for (const [name, observe] of Object.entries(overrides)) {
+		saved[name] = fs[name];
+		fs[name] = (...args) => {
+			const result = saved[name](...args);
+			observe(result, ...args);
+			return result;
+		};
+	}
+	syncBuiltinESMExports();
+	try {
+		await run();
+	} finally {
+		Object.assign(fs, saved);
+		syncBuiltinESMExports();
+	}
+}
+
+test("child session starts do not walk the lead's retention directory", async () => {
+	const { cwd, root } = sandbox();
+	for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(root, String(i)), { recursive: true });
+	process.env.PI_TASK_DEPTH = "1";
+	let lists = 0;
+	let stats = 0;
+	await traceScan({
+		readdirSync: (_, file) => { if (file === root) lists++; },
+		statSync: (_, file) => { if (path.dirname(file) === root) stats++; },
+	}, async () => {
+		for (let i = 0; i < 10; i++) await session(xiegentCheckpoint, { cwd }).fire("session_start");
+	});
+	assert.deepEqual({ lists, stats }, { lists: 0, stats: 0 });
+});
+
+test("a new prompt reads only a turn tail; /rewind still counts distinct changed files", async () => {
+	const s = session(xiegentCheckpoint, sandbox());
+	await s.fire("session_start");
+	const store = process.env[STORE_ENV];
+	const turns = path.join(store, "turns.jsonl");
+	const backups = path.join(store, "backups.jsonl");
+	const rows = Array.from({ length: 200 }, (_, i) => ({ turn: i + 1, time: new Date().toISOString(), prompt: `turn${i + 1}` }));
+	write(turns, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+	write(backups, rows.flatMap(({ turn }) => Array.from({ length: 10 }, (_, i) =>
+		JSON.stringify({ turn, path: String(i % 9), existed: true, size: 1 }))).join("\n") + "\n");
+	let fullRows = 0;
+	let tailBytes = 0;
+	await traceScan({
+		readFileSync: (data, file) => { if (file === turns || file === backups) fullRows += String(data).trim().split("\n").length; },
+		readSync: (n) => { tailBytes += n; },
+	}, () => prompt(s, "next"));
+	assert.equal(process.env[TURN_ENV], "201");
+	assert.equal(fullRows, 0);
+	assert.ok(tailBytes > 0 && tailBytes <= 4096, `read ${tailBytes} bytes`);
+	await s.commands.rewind.handler("", s.ctx);
+	assert.match(s.last(), /200\. .* 9 files — turn200/);
+	assert.match(s.last(), /201\. .* 0 files — next/);
+});
+
+test("torn, blank and unterminated tails never swallow the following prompt", async () => {
+	const s = session(xiegentCheckpoint, sandbox());
+	await s.fire("session_start");
+	const file = path.join(process.env[STORE_ENV], "turns.jsonl");
+	const row = JSON.stringify({ turn: 42, time: new Date().toISOString(), prompt: "가".repeat(60) });
+	for (const suffix of ["", "\n\n{", "\r\ninvalid\r\n", "\n{\"turn\":43,\"prompt\":\"" + "a".repeat(4070)]) {
+		write(file, row + suffix);
+		await prompt(s, "resumed");
+		assert.equal(process.env[TURN_ENV], "43");
+		await prompt(s, "again");
+		assert.equal(process.env[TURN_ENV], "44");
+		await s.commands.rewind.handler("", s.ctx);
+		assert.match(s.last(), /43\. .* — resumed/);
+		assert.match(s.last(), /44\. .* — again/);
+	}
+});
+
+test("a damaged suffix beyond the recovery bound refuses to reuse a turn", async () => {
+	const s = session(xiegentCheckpoint, sandbox());
+	await s.fire("session_start");
+	await prompt(s, "first");
+	const file = path.join(process.env[STORE_ENV], "turns.jsonl");
+	fs.appendFileSync(file, "{".repeat(70_000));
+	const length = fs.statSync(file).size;
+	let bytes = 0;
+	await traceScan({ readSync: (n) => { bytes += n; } }, () => prompt(s, "cannot safely number"));
+	assert.equal(bytes, 65_536);
+	assert.equal(fs.statSync(file).size, length);
+	assert.equal(process.env[TURN_ENV], undefined);
+	assert.match(s.last(), /could not record this turn/);
+});
