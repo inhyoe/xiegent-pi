@@ -19,6 +19,9 @@ export interface ConvMessage {
 	isError?: boolean;
 }
 
+/** A ready conversation or a synchronous snapshot shared within one agent_settled event. */
+export type SettledMessages = ConvMessage[] | (() => ConvMessage[]);
+
 export interface ReflectionInput {
 	/** Masked conversation since the last Reflection, at most 64 KB (the newest part is kept). */
 	conversation: string;
@@ -165,7 +168,7 @@ function logProposals(proposals: Proposal[], mask: (text: string) => string): Re
 
 export interface Reflector {
 	onToolCall(): void;
-	onSettled(messages: ConvMessage[]): void;
+	onSettled(messages: SettledMessages): void;
 	onBeforeCompact(messages: ConvMessage[]): void;
 	reflectNow(messages: ConvMessage[]): Promise<string>;
 	shutdown(): void;
@@ -344,10 +347,10 @@ export function createReflector(
 		onToolCall(): void {
 			toolCalls += 1;
 		},
-		onSettled(messages: ConvMessage[]): void {
+		onSettled(messages: SettledMessages): void {
 			if (shut || isRunning) return;
 			if (toolCalls < opts.everyToolCalls) return;
-			void execute(messages, "settled").catch(() => {});
+			void execute(typeof messages === "function" ? messages() : messages, "settled").catch(() => {});
 		},
 		onBeforeCompact(messages: ConvMessage[]): void {
 			if (shut || isRunning) return;

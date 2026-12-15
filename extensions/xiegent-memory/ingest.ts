@@ -13,7 +13,7 @@
 import { rank, type RankDoc } from "./bm25.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 import type { IngestInput, IngestPageInput } from "./ingest-run.ts";
-import type { ConvMessage } from "./reflect.ts";
+import type { ConvMessage, SettledMessages } from "./reflect.ts";
 import {
 	MissingExistingPageError,
 	type Hashes,
@@ -86,7 +86,7 @@ export interface IngestOptions {
 
 export interface Ingester {
 	onToolCall(): void;
-	onSettled(messages: ConvMessage[], sessionId: string): void;
+	onSettled(messages: SettledMessages, sessionId: string): void;
 	onBeforeCompact(messages: ConvMessage[], sessionId: string): void;
 	ingestNow(messages: ConvMessage[], sessionId: string): Promise<void>;
 	shutdown(): void;
@@ -557,10 +557,10 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 		onToolCall(): void {
 			toolCalls += 1;
 		},
-		onSettled(messages: ConvMessage[], sessionId: string): void {
+		onSettled(messages: SettledMessages, sessionId: string): void {
 			if (shut || isRunning) return;
 			if (toolCalls < opts.everyToolCalls) return;
-			void runCycle(messages.slice(), sessionId, "settled").catch(() => {});
+			void runCycle(typeof messages === "function" ? messages() : messages.slice(), sessionId, "settled").catch(() => {});
 		},
 		onBeforeCompact(messages: ConvMessage[], sessionId: string): void {
 			if (shut) return;
