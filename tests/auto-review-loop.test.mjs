@@ -420,6 +420,7 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	const { spawnFn, spawns } = createFakeSpawn(({ rec, args }) => {
 		const promptIdx = args.indexOf("--append-system-prompt");
 		const sys = promptIdx >= 0 ? fs.readFileSync(args[promptIdx + 1], "utf8") : "";
+		rec.systemPrompt = sys;
 		if (sys.includes("Judge the work independently") || rec.prompts[0].includes("[Effective Requirement Contract]")) {
 			rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 		} else {
@@ -466,6 +467,10 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	}
 	const reviewerSpawns = spawns.filter((s) => s.prompts[0]?.includes("[Effective Requirement Contract]"));
 	assert.equal(reviewerSpawns.length, 3, "backend, frontend, and planner spawned paired reviewer");
+	for (const [i, reviewer] of reviewerSpawns.entries()) {
+		assert.deepEqual(reviewer.systemPrompt.match(/<(?:change|spec|plan)_review>/g), [i === 2 ? "<spec_review>" : "<change_review>"]);
+		assert.match(reviewer.systemPrompt, /Automatic panel review overrides/);
+	}
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -1298,6 +1303,60 @@ function withShippedSkills(t, ...names) {
 		t.after(() => fs.unlinkSync(file));
 	}
 }
+
+test("mode-specific reviewer: keep common policy, verdict and tools; never infer from prose", async t => {
+	resetSharedGlobals();
+	const clock = createFakeClock(), prompts = [], tools = [];
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		prompts.push(fs.readFileSync(args[args.indexOf("--append-system-prompt") + 1], "utf8"));
+		tools.push(args[args.indexOf("--tools") + 1]);
+		rec.emitTextAndSettle(prompts.length % 2 ? "PASS\nCriteria: a.ts:1 verified" : "FAIL\nFindings: a.ts:1 wrong result for 0");
+	});
+	const modes = ["spec", "plan", "change"];
+	const run = async (inst, review_mode) => {
+		const item = { description: "review", subagent_type: "reviewer", review_mode, prompt: "Read the words spec review, plan review and change review." };
+		const result = await inst.tools.task.execute("review", item, undefined, undefined, inst.ctx);
+		const note = await taskNotification(inst, clock, result);
+		assert.ok(note.content.includes(prompts.length % 2 ? "PASS\nCriteria" : "FAIL\nFindings"));
+		assert.equal(tools.at(-1), tools[0]);
+		return prompts.at(-1);
+	};
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const full = await run(inst, undefined);
+	assert.equal(await run(inst, "spec+plan"), full);
+	for (const mode of modes) {
+		let expected = full;
+		for (const other of modes) {
+			if (other === mode) continue;
+			const start = expected.indexOf(`<${other}_review>\n`), end = expected.indexOf(`</${other}_review>\n\n`);
+			assert.ok(start >= 0 && end > start);
+			expected = expected.slice(0, start) + expected.slice(end + `</${other}_review>\n\n`.length);
+		}
+		const prompt = await run(inst, mode);
+		assert.ok(prompt === expected, `${mode}: remove only the other two sections, keep shared policies verbatim`);
+		t.diagnostic(`${mode}: ${Buffer.byteLength(full) - Buffer.byteLength(prompt)} fewer UTF-8 bytes`);
+	}
+});
+
+test("mode-specific reviewer: preserve same-named user override including all three sections", async t => {
+	resetSharedGlobals();
+	const file = path.join(agentDir, "agents", "reviewer.md");
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, fs.readFileSync(new URL("../extensions/xiegent-task/agents/reviewer.md", import.meta.url), "utf8") + "\nCustom policy.\n");
+	t.after(() => fs.unlinkSync(file));
+	const clock = createFakeClock();
+	let prompt;
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		prompt = fs.readFileSync(args[args.indexOf("--append-system-prompt") + 1], "utf8");
+		rec.emitTextAndSettle("PASS\nCriteria: a.ts:1 verified");
+	});
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const result = await inst.tools.task.execute("override", { description: "review", prompt: "Review this", subagent_type: "reviewer", review_mode: "spec" }, undefined, undefined, inst.ctx);
+	await taskNotification(inst, clock, result);
+	assert.match(prompt, /<spec_review>[\s\S]*<plan_review>[\s\S]*<change_review>[\s\S]*Custom policy/);
+});
 
 function panelFixture() {
 	const dir = fs.mkdtempSync(path.join(tmpRoot, "panel-agent-"));

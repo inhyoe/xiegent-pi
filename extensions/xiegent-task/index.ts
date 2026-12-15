@@ -258,6 +258,7 @@ interface SplitGuardConfig {
 	maxPromptChars?: number;
 }
 interface AgentDef {
+	builtinReviewer?: true;
 	name: string;
 	description: string;
 	tools: string[];
@@ -518,15 +519,30 @@ export function parseAgentFile(file: string): AgentDef | undefined {
 /** Built-in agents first; same-named files in ~/.pi/agent/agents override them. */
 function loadAgents(): Map<string, AgentDef> {
 	const agents = new Map<string, AgentDef>();
-	for (const dir of [builtinAgentsDir(), USER_AGENTS_DIR]) {
+	const builtin = builtinAgentsDir();
+	for (const dir of [builtin, USER_AGENTS_DIR]) {
 		if (!fs.existsSync(dir)) continue;
 		for (const f of fs.readdirSync(dir)) {
 			if (!f.endsWith(".md")) continue;
 			const def = parseAgentFile(path.join(dir, f));
-			if (def) agents.set(def.name, def);
+			if (def) {
+				if (dir === builtin && f === "reviewer.md" && def.name === "reviewer") def.builtinReviewer = true;
+				agents.set(def.name, def);
+			}
 		}
 	}
 	return agents;
+}
+
+/** Only an explicit mode selects a section. Keep overrides and unfamiliar layouts verbatim. */
+function roleBody(agent: AgentDef, mode?: string): string {
+	const body = agent.prompt;
+	if (!agent.builtinReviewer || (mode !== "spec" && mode !== "plan" && mode !== "change")) return body;
+	const sections = [...body.matchAll(/^<(spec|plan|change)_review>\n[\s\S]+?^<\/\1_review>\n\n/gm)];
+	if (sections.map(m => m[1]).join(",") !== "spec,plan,change") return body;
+	let result = body;
+	for (const [section, kind] of sections) if (kind !== mode) result = result.replace(section, "");
+	return result;
 }
 
 // ---------------------------------------------------------------- child state & runner (./child-run.ts)
@@ -1747,7 +1763,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// too; when the table has none it falls back to a plain reviewer in a fresh session.
 			const ctx = callCtx ?? { cwd: loop.cwd };
 			const build = async (verifierOf?: string): Promise<ChildSpec> => {
-				const item: Item = { description: label, prompt, subagent_type: "reviewer", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}), ...(verifierOf && implTask?.state.model ? { reviewer_model: verifierOf } : {}) };
+				const item: Item = { description: label, prompt, subagent_type: "reviewer", review_mode: loop.implTarget === "agent:planner" ? "spec" : "change", cwd: loop.cwd, ...(implTask?.state.model ? { impl_model: implTask.state.model } : {}), ...(verifierOf && implTask?.state.model ? { reviewer_model: verifierOf } : {}) };
 				// Requirement 5: the agy candidates the pick would try first check their /usage now (a silent first pick finds them), so
 				// the logged route, the first model and the end reason name what really runs; each agy candidate still checks again at run time.
 				const opts = { lastResort: true, independentPeer: !!peerOf };
@@ -2601,7 +2617,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		name === "multimodal" && !agyInstalled && /agy/i.test(c.description) ? "Read and summarize PDFs, images and videos; never changes files. Pass the files to read in mustRead." : c.description;
 	const categoryLines = Object.entries(categories).map(([name, c]) => `- ${name}${c.tools?.length ? ` [${c.tools.join(", ")}]` : ""} (${name === "multimodal" && !agyInstalled && isAgyModel(c.model) ? "pi fallback" : modelLabel(c)}): ${categoryDescription(name, c)}`);
 
-	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; unsplittable?: string; single_reason?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
+	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; unsplittable?: string; single_reason?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; review_mode?: string; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
 	/** A worktree made for one item, before the child starts (see ./worktree.ts). `id` is the task id its branch is named after. */
 	type WorktreeSetup = { id: string; info: WorktreeInfo; dirty: boolean; warnings: string[] };
 
@@ -3125,7 +3141,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const role = {
 				...base,
 				target: `agent:${a.name}`,
-				systemPrompt: withMemory(joinPrompt(a.rules, TEAM_RULES({ bash: a.tools.includes("bash"), gitWrite: a.gitWrite }), a.prompt), a.name),
+				systemPrompt: withMemory(joinPrompt(a.rules, TEAM_RULES({ bash: a.tools.includes("bash"), gitWrite: a.gitWrite }), roleBody(a, item.review_mode)), a.name),
 				memVersion: memVersionOf(a.name),
 				tools: tools.length ? tools : ["read", "grep", "find", "ls"],
 				...(grantEdit ? { editLimit: "small" as const } : {}),
@@ -3645,6 +3661,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		),
 		hard: Type.Optional(Type.Boolean({ description: "true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
 		impl_model: Type.Optional(Type.String({ description: "Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
+		review_mode: Type.Optional(Type.String({ description: "Reviewer: change, spec or plan. Omit for mixed or unknown scope." })),
 		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
 		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 		mustRead: Type.Optional(
@@ -3718,6 +3735,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			hard: ItemSchema.hard,
 			impl_model: ItemSchema.impl_model,
 			reviewer_model: ItemSchema.reviewer_model,
+			review_mode: ItemSchema.review_mode,
 			thinking: ItemSchema.thinking,
 			mustRead: ItemSchema.mustRead,
 			checks: ItemSchema.checks,
@@ -3754,7 +3772,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// A batch inherits the call-level worktree flag per item; an item's explicit false overrides it.
 			const items: Item[] = params.tasks?.length
 				? params.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? params.worktree }))
-				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, unsplittable: params.unsplittable, single_reason: params.single_reason, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
+				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, unsplittable: params.unsplittable, single_reason: params.single_reason, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
 			// Resume planning comes first: it throws the tool's own errors (unknown key, missing session file,
 			// still running) and replaces the item's role/files/cwd with the recorded ones, so the guards
 			// and the scope rules below see what the child will actually run with.
@@ -4201,7 +4219,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Same items and same pre-guards as an immediate call: what cannot start now cannot be scheduled.
 		const items: Item[] = call.tasks?.length
 			? call.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? call.worktree }))
-			: [{ description: call.description ?? "task", prompt: call.prompt ?? "", subagent_type: call.subagent_type, category: call.category, files: call.files, scope: call.scope, unsplittable: call.unsplittable, single_reason: call.single_reason, hard: call.hard, impl_model: call.impl_model, reviewer_model: call.reviewer_model, thinking: call.thinking, mustRead: call.mustRead, cwd: call.cwd, worktree: call.worktree, checks: call.checks }];
+			: [{ description: call.description ?? "task", prompt: call.prompt ?? "", subagent_type: call.subagent_type, category: call.category, files: call.files, scope: call.scope, unsplittable: call.unsplittable, single_reason: call.single_reason, hard: call.hard, impl_model: call.impl_model, reviewer_model: call.reviewer_model, review_mode: call.review_mode, thinking: call.thinking, mustRead: call.mustRead, cwd: call.cwd, worktree: call.worktree, checks: call.checks }];
 		// Checks are validated at registration too (roles, format, cwd boundary, resolution), exactly
 		// like a direct call; the firing re-enters execute and validates them all again there.
 		await validateChecksCall(items, call.cwd, callCtx.cwd);
