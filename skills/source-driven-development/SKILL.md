@@ -1,6 +1,6 @@
 ---
 name: source-driven-development
-description: "Verify framework/library patterns against current official docs before implementation."
+description: "Build with frameworks or libraries, or verify framework/library patterns against current official docs before implementation."
 ---
 
 # Source-Driven Development

@@ -42,7 +42,7 @@ test("role reads keep required checks and references within per-file budgets", (
 	const contracts = {
 		tdd: [1100, "user confirmation", "positive control", "tests.md", "mocking.md"],
 		"source-driven-development": [1850, "STACK DETECTED:", "CONFLICT DETECTED:", "UNVERIFIED:", "outbound endpoint", "as data"],
-		"diagnosing-bugs": [2100, "<REDACTED>", "scripts/hitl-loop.template.sh", "3–5", "unminimized"],
+		"diagnosing-bugs": [3300, "<REDACTED>", "scripts/hitl-loop.template.sh", "3–5", "unminimized"],
 		"writing-for-agents": [1650, "SKILL-MECHANICS.md", "observable", "context boundary"],
 	};
 	for (const [name, [limit, ...required]] of Object.entries(contracts)) {

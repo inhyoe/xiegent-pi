@@ -518,7 +518,7 @@
       "kind": "same",
       "pi": "config/APPEND_SYSTEM.md",
       "agy": "config/APPEND_SYSTEM.md",
-      "sha256": "79592e8994a0a6f39e9d4726de4589eb54b230d42f1c7bfae8fdf4667b213f0e"
+      "sha256": "36054485b0084a161d11cb4c83479ae5863cad0943c2a1faaf799ddb0283adf2"
     },
     {
       "id": "config-completion-gate",
@@ -659,7 +659,7 @@
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "0ea5bee04cbe8f90a1138c6515e17dffae92378c38ced3a20c2f69272ca360f1"
+      "sha256": "1a2babe8d16dc4fd7cd72dbec3dd7061de9b64d35a4ab3cf6a5cf53712a9301e"
     },
     {
       "id": "skill-focus-lens",
@@ -687,7 +687,7 @@
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "7b3c78af564f7c67771340129fceb4b895cf4bb967acf41040eb8b32533c01dd"
+      "sha256": "eeae260f7fd507e28a135743713662fb71a5befa4a9ab81ccb1df6139990a9d1"
     },
     {
       "id": "skill-tdd",
