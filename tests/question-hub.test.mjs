@@ -9,12 +9,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../extensions/shared/orca-worker.ts";
+import { notifyExtension } from "../extensions/xiegent-ux/notify/index.ts";
 import { questionHubExtension } from "../extensions/xiegent-ux/question-hub/index.ts";
 import {
 	MAX_BODY_BYTES,
 	QUESTION_HUB_CONFIG_FILE,
 	RECENT_HASH_TTL_MS,
-	buildAskUserBlockReason,
 	buildSendArgs,
 	buildSubject,
 	extractDecisionRequest,
@@ -30,6 +30,7 @@ import {
 	resolveAgentDir,
 	resolveOrcaSendBin,
 	resolveQuestionBot,
+	resolveQuestionHubSettings,
 	sanitizeAndCapText,
 	sendQuestionToOrca,
 	validateBotName,
@@ -61,18 +62,20 @@ function runtimeFakeGithubToken() {
 
 function fakePi() {
 	const handlers = new Map();
+	const commands = new Map();
 	const api = {
 		on: (event, fn) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
 		},
 		registerTool: () => {},
-		registerCommand: () => {},
+		registerCommand: (name, spec) => commands.set(name, spec),
 		registerProvider: () => {},
 		registerMessageRenderer: () => {},
 	};
 	return {
 		api,
 		handlers,
+		commands,
 		fire: (event, payload, ctx) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
 	};
 }
@@ -84,6 +87,14 @@ function branchCtx(cwd, messages) {
 			getBranch: () => messages.map((message) => ({ type: "message", message })),
 		},
 	};
+}
+
+// Mock the documented host run boundary with only messages generated in this run.
+function finish(t, event, ctx) {
+	const messages = ctx.sessionManager.getBranch().map(e => e.message);
+	const anchor = messages.findLastIndex(m => m.role === "user");
+	t.fire("agent_end", { messages: messages.slice(anchor + 1) }, ctx);
+	t.fire("agent_settled", event, ctx);
 }
 
 /** 실행 중 console.error와 process.stderr.write 호출이 0회인지 감시한다. */
@@ -163,6 +174,18 @@ describe("question-hub pure helpers: bot config and validation", () => {
 		assert.equal(resolveQuestionBot({}, emptyDir), undefined);
 		fs.writeFileSync(path.join(emptyDir, QUESTION_HUB_CONFIG_FILE), JSON.stringify({ bot: "off" }));
 		assert.equal(resolveQuestionBot({}, emptyDir), undefined);
+	});
+
+	test("scope follows explicit environment override or file; invalid scope does not silently broaden relay", () => {
+		const dir = mkTmp("xg-qhub-scope-");
+		const config = path.join(dir, QUESTION_HUB_CONFIG_FILE);
+		fs.writeFileSync(config, '{"bot":"configured","scope":"decisions"}');
+		assert.deepEqual(resolveQuestionHubSettings({}, dir), { bot: "configured", scope: "decisions" });
+		assert.deepEqual(resolveQuestionHubSettings({ XIEGENT_ORCA_QUESTION_BOT: "override", XIEGENT_ORCA_QUESTION_SCOPE: "all" }, dir),
+			{ bot: "override", scope: "all" });
+		assert.equal(resolveQuestionHubSettings({ XIEGENT_ORCA_QUESTION_SCOPE: "typo" }, dir), undefined);
+		fs.writeFileSync(config, '{"bot":"configured","scope":null}');
+		assert.equal(resolveQuestionHubSettings({}, dir), undefined);
 	});
 
 	test("resolveAgentDir honors PI_CODING_AGENT_DIR and falls back to <home>/.pi/agent", () => {
@@ -408,14 +431,131 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 			parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{"messageId":"","message":{"id":"msg_real_4"}}}'),
 			{ ok: true, messageId: "msg_real_4" },
 		);
-		// result에 id가 없을 때만 요청 봉투 id로 폴백, 아무것도 없으면 "sent"
-		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{}}'), { ok: true, messageId: "req-envelope-1" });
-		assert.deepEqual(parseOrcaSendOutput('{"ok":true,"result":null}'), { ok: true, messageId: "sent" });
+		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{}}'), { ok: false, reason: "missing-message-id" });
+		assert.deepEqual(parseOrcaSendOutput('{"ok":true,"result":null}'), { ok: false, reason: "missing-message-id" });
 		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":false,"result":{"id":"msg_x"}}').ok, false);
 	});
 });
 
 describe("questionHubExtension factory entry point", () => {
+	test("a capped first decision does not silently truncate and mark a distinct second decision delivered", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		t.fire("before_agent_start", { prompt: "보고 건 둘" }, ctx);
+		t.fire("agent_end", { messages: [{ role: "assistant", content: `결정 요청: ${"가".repeat(MAX_BODY_BYTES)}\n결정 요청: 별개의 다음 결정` }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 2);
+		assert.ok(t.calls.every(call => Buffer.byteLength(call.body) <= MAX_BODY_BYTES));
+		assert.match(t.calls[1].body, /별개의 다음 결정/);
+	});
+
+	test("slow CLI relay does not delay native ask or block a distinct decision; in-flight copies do not multiply", async () => {
+		let ack;
+		let sends = 0;
+		const t = setupActive({ exec: () => {
+			sends++;
+			return sends === 1 ? new Promise(resolve => { ack = resolve; }) : '{"ok":true,"messageId":"new-2"}';
+		} });
+		const notices = [];
+		notifyExtension({
+			env: { ORCA_PANE_KEY: "pane", ORCA_TERMINAL_HANDLE: "terminal" },
+			platform: "linux", orcaInstalled: () => true,
+			write: text => notices.push(text), writeStatus: text => notices.push(text),
+		})(t.api);
+		const ctx = branchCtx(t.projectDir, []);
+		const event = { toolName: "ask_user", toolCallId: "A", input: { question: "보고서 형식 A?" } };
+		t.fire("before_agent_start", { prompt: "피드백 정리" }, ctx);
+		// Pi stops on the first blocking tool-call result. Both actual factories must run before an acknowledgement.
+		for (const handler of t.handlers.get("tool_call")) {
+			const result = handler(event, ctx);
+			assert.equal(result, undefined);
+		}
+		assert.equal(sends, 1);
+		assert.equal(notices.length, 2, "OS and Orca notices happen before a remote receipt");
+		t.fire("tool_call", event, ctx);
+		assert.equal(sends, 1);
+		t.fire("agent_end", { messages: [{ role: "assistant", content: "결정 요청: 보고서 형식 A?\n결정 요청: 공유 범위 B?" }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(sends, 2, "suppress only the in-flight copy of A, not B");
+		ack('{"ok":true,"messageId":"first-1"}');
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual(fs.readdirSync(t.tmpRoot), [], "pending send cleans its file on completion");
+	});
+
+	test("decisions scope leaves routine questions local and reports the status of the active setting", async () => {
+		const t = setupActive({ env: { XIEGENT_ORCA_QUESTION_SCOPE: "decisions" } });
+		const ctx = branchCtx(t.projectDir, []);
+		const statuses = [];
+		await t.commands.get("question-hub-status").handler("", { ui: { notify: note => statuses.push(note) } });
+		assert.match(statuses[0], /결정 요청만/);
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "보고서는 표로 할까요?" } }, ctx);
+		assert.equal(t.calls.length, 0);
+		t.fire("agent_end", { messages: [{ role: "assistant", content: "결정 요청: 게시 전 검토 범위" }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 1);
+	});
+
+	test("adding the opt-in file in an idle existing session makes status request reload, but never starts forwarding itself", async () => {
+		const t = setupActive({ env: { XIEGENT_ORCA_QUESTION_BOT: undefined } });
+		assert.equal(t.handlers.size, 0);
+		fs.writeFileSync(path.join(t.agentDir, QUESTION_HUB_CONFIG_FILE), '{"bot":"lead","scope":"decisions"}');
+		const statuses = [];
+		await t.commands.get("question-hub-status").handler("", { ui: { notify: note => statuses.push(note) } });
+		assert.match(statuses[0], /\/reload/);
+		assert.equal(t.calls.length, 0);
+	});
+
+	test("an Orca relay never blocks the native question and only an actual message id is a receipt", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		const results = t.fire("tool_call", { toolName: "ask_user", input: { question: "어느 보고서 형식?", options: ["표", "목록"] } }, ctx);
+		assert.equal(t.calls.length, 1);
+		assert.ok(results.every(result => result?.block !== true), "a queued copy cannot replace the native question");
+		assert.equal(parseOrcaSendOutput('{"id":"req-only","ok":true,"result":{}}').ok, false);
+		assert.equal(parseOrcaSendOutput('{"ok":true}').ok, false);
+	});
+
+	test("a distinct settled decision is delivered after a mirrored question in the same run", () => {
+		const t = setupActive();
+		const messages = [
+			{ role: "user", content: "보고서 형식을 정리해 줘" },
+			{ role: "assistant", content: "결정 요청: 실제 공유 여부를 결정해 주세요." },
+		];
+		const ctx = branchCtx(t.projectDir, messages);
+		t.fire("before_agent_start", { prompt: messages[0].content }, ctx);
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "보고서는 표로 할까요?" } }, ctx);
+		t.fire("agent_end", { messages }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 2);
+		assert.match(t.calls[1].body, /실제 공유 여부/);
+	});
+
+	test("recent exact ask_user mail echoes are skipped, but changed selections still relay", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		const event = { toolName: "ask_user", input: { question: "포함할 표를 고르세요.", options: ["A", "B"], multiSelect: true } };
+		t.fire("before_agent_start", { prompt: "표를 정리해 줘" }, ctx);
+		t.fire("tool_call", event, ctx);
+		assert.match(t.calls[0].body, /복수 선택/);
+		t.fire("before_agent_start", { prompt: "You have new orchestration messages from bot:lead" }, ctx);
+		t.fire("tool_call", event, ctx);
+		assert.equal(t.calls.length, 1);
+		t.fire("tool_call", { ...event, input: { ...event.input, options: ["B", "C"] } }, ctx);
+		assert.equal(t.calls.length, 2, "same prompt with different choices is a different question");
+	});
+
+	test("a markdown decision heading is recognized without reading an old run", () => {
+		assert.equal(extractDecisionRequest("### 결정 요청:\n- 보고서 공유 대상"), "- 보고서 공유 대상");
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, [
+			{ role: "user", content: "첫 요청" },
+			{ role: "assistant", content: "결정 요청: 이전 결정" },
+		]);
+		t.fire("before_agent_start", { messageType: "custom" }, ctx);
+		t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", content: "" }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 0);
+	});
 	function setupActive(overrides = {}) {
 		const agentDir = mkTmp("xg-qhub-ext-agent-");
 		const tmpRoot = mkTmp("xg-qhub-ext-tmp-");
@@ -504,7 +644,7 @@ describe("questionHubExtension factory entry point", () => {
 		});
 	});
 
-	test("path 1 (ask_user): forwards structured body, blocks tool_call with exact reason, suppresses duplicate agent_settled", () => {
+	test("path 1 (ask_user): mirrors the question without blocking native UI and suppresses the same settled question", () => {
 		assertNoStderr(() => {
 			const t = setupActive();
 			const ctx = branchCtx(t.projectDir, [
@@ -525,14 +665,14 @@ describe("questionHubExtension factory entry point", () => {
 			);
 
 			assert.equal(t.calls.length, 1);
-			assert.equal(result?.block, true);
-			assert.equal(result?.reason, buildAskUserBlockReason("lead", "msg_1"));
+			assert.equal(result, undefined);
+			assert.match(t.calls[0].body, /Pi 화면에서 답하세요/);
 			assert.match(t.calls[0].body, new RegExp(`- 프로젝트: ${path.basename(t.projectDir)}`));
 			assert.match(t.calls[0].body, /- 발신 터미널: term_demo123/);
 			assert.match(t.calls[0].body, /- 출처: ask_user/);
 			assert.match(t.calls[0].body, /운영 배포를 진행할까요\?/);
 			assert.match(t.calls[0].body, /1\. 진행 \(추천\) — 즉시 배포/);
-			assert.match(t.calls[0].body, /스테이징 검증을 끝냈습니다\./);
+			assert.doesNotMatch(t.calls[0].body, /스테이징 검증을 끝냈습니다|작업 경로:/);
 			assert.deepEqual(fs.readdirSync(t.tmpRoot), [], "temp dir cleaned up");
 
 			// 같은 턴의 agent_settled에 `결정 요청:`이 들어 있어도 중복 발송 0회
@@ -540,7 +680,7 @@ describe("questionHubExtension factory entry point", () => {
 				{ role: "user", content: "배포 준비해줘" },
 				{ role: "assistant", content: "질문을 Orca로 전달했습니다.\n결정 요청: 운영 배포를 진행할까요?" },
 			]);
-			t.fire("agent_settled", {}, settledCtx);
+			finish(t, {}, settledCtx);
 			assert.equal(t.calls.length, 1, "same turn agent_settled must not duplicate send");
 		});
 	});
@@ -620,8 +760,8 @@ describe("questionHubExtension factory entry point", () => {
 			const reply = "작업 검토를 마쳤습니다.\n**결정 요청:** 릴리스 태그를 v1.2.0으로 올릴까요?";
 
 			t.fire("before_agent_start", { prompt: "릴리스 준비해줘" }, branchCtx(t.projectDir, []));
-			t.fire(
-				"agent_settled",
+			finish(
+				t,
 				{},
 				branchCtx(t.projectDir, [
 					{ role: "user", content: "릴리스 준비해줘" },
@@ -636,8 +776,8 @@ describe("questionHubExtension factory entry point", () => {
 			t.advanceMs(60_000);
 			const mailPrompt = "You have 1 new orchestration message from bot:lead\n\n확인 중";
 			t.fire("before_agent_start", { prompt: mailPrompt }, branchCtx(t.projectDir, []));
-			t.fire(
-				"agent_settled",
+			finish(
+				t,
 				{},
 				branchCtx(t.projectDir, [
 					{ role: "user", content: mailPrompt },
@@ -649,8 +789,8 @@ describe("questionHubExtension factory entry point", () => {
 			// 5분 경과 후에는 같은 질문도 다시 보낼 수 있다
 			t.advanceMs(RECENT_HASH_TTL_MS + 1000);
 			t.fire("before_agent_start", { prompt: mailPrompt }, branchCtx(t.projectDir, []));
-			t.fire(
-				"agent_settled",
+			finish(
+				t,
 				{},
 				branchCtx(t.projectDir, [
 					{ role: "user", content: mailPrompt },
@@ -668,7 +808,7 @@ describe("questionHubExtension factory entry point", () => {
 			const turn = (prompt, assistant, settled) => {
 				t.fire("before_agent_start", { prompt }, branchCtx(t.projectDir, messages));
 				messages.push({ role: "user", content: prompt }, assistant);
-				t.fire("agent_settled", settled, branchCtx(t.projectDir, [...messages]));
+				finish(t, settled, branchCtx(t.projectDir, [...messages]));
 			};
 
 			turn("PR 정리해 줘", { role: "assistant", content: [{ type: "text", text: "정리했습니다.\n결정 요청: PR #5 병합 여부" }] }, { aborted: false });
@@ -700,8 +840,8 @@ describe("questionHubExtension factory entry point", () => {
 					throw new Error("send boom");
 				},
 			});
-			t.fire(
-				"agent_settled",
+			finish(
+				t,
 				{},
 				branchCtx(t.projectDir, [
 					{ role: "user", content: "진행해줘" },
@@ -716,8 +856,7 @@ describe("questionHubExtension factory entry point", () => {
 			cwd: path.join(os.tmpdir(), "demo-project"),
 			terminalHandle: "term_xyz",
 			source: "ask_user",
-			questionText: "진행할까요?",
-			summary: "배경 ".repeat(1500),
+			questionText: "진행할까요? " + "배경 ".repeat(1500),
 		});
 		assert.match(body, /- 프로젝트: demo-project/);
 		assert.match(body, /- 발신 터미널: term_xyz/);
