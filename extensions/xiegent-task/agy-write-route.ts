@@ -92,6 +92,7 @@ export async function planAgyWrite(opts: {
 	root?: string;
 	runGit?: RunGit;
 }): Promise<AgyWritePlan> {
+	if (!opts.spec.files?.length) return { ok: false, reason: "agy-no-write-scope" };
 	if (!agyTableIdOf(opts.models, opts.allow, opts.spec.model ?? "")) return { ok: false, reason: "agy-write-not-enabled" };
 	let top: string;
 	try {
@@ -100,7 +101,7 @@ export async function planAgyWrite(opts: {
 	} catch {
 		return { ok: false, reason: "cannot read repository root folder" };
 	}
-	const files = repoRelativeFiles(opts.spec.files ?? [], top);
+	const files = repoRelativeFiles(opts.spec.files, top);
 	if (!files?.length) return { ok: false, reason: "files is empty or outside repository" };
 	const taskId = `${validAgyTaskId(opts.taskId) && opts.taskId.length <= 100 ? opts.taskId : "task"}-${randomBytes(4).toString("hex")}`;
 	return { ok: true, target: { source: top, files, taskId, ...(opts.root ? { root: opts.root } : {}), ...(opts.runGit ? { runGit: opts.runGit } : {}) } };

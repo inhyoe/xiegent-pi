@@ -3038,11 +3038,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const policy = testDeps?.agyWritePolicy;
 		const write = newChild && scoped
 			? agyWriteDecision(t.table.models, policy?.deps ?? { resolveBin: () => resolveAgyBin({ env: baseEnv }) }, policy?.list)
-			: { allow: [], reason: "no write scope" };
+			: { allow: null, reason: "no write scope" };
 		const r = pickRoleModel({ table: t.table, role, hard, check, agyWriteAllow: write.allow, advanceTurn: newChild && hardTurnHold === 0 });
-		// The route line comes first; the one-time reason line explains its agy-write-not-enabled skips after it.
+		// The route line comes first; the one-time reason line explains the skipped agy write after it.
 		logRoute(r.line);
-		if (write.reason && (scoped || r.skipped.some(s => s.reason === "agy-write-not-enabled"))) logAgyWriteDisabled(write.reason, logRoute);
+		if (write.reason && (scoped || r.skipped.some(s => s.reason === "agy-no-write-scope"))) logAgyWriteDisabled(write.reason, logRoute);
 		return r.ok ? r : undefined;
 	};
 	/**
