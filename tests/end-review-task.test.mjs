@@ -130,6 +130,8 @@ const mockStream = () => {
 function createFakeSpawn(onPrompt) {
 	let pid = 70_000;
 	const spawnFn = (command, args, spawnOpts) => {
+		const systemAt = args.indexOf("--append-system-prompt");
+		const systemText = systemAt === -1 ? "" : fs.readFileSync(args[systemAt + 1], "utf8");
 		const proc = new EventEmitter();
 		proc.pid = ++pid;
 		proc.exitCode = null;
@@ -138,6 +140,9 @@ function createFakeSpawn(onPrompt) {
 		const stdin = new EventEmitter();
 		stdin.destroyed = false;
 		const rec = {
+			systemText,
+			scopeLine: /^Reviewed change snapshot: [0-9a-f]{64}$/m.exec(systemText)?.[0],
+			tools: args[args.indexOf("--tools") + 1]?.split(",") ?? [],
 			emitLine: (obj) => { if (proc.exitCode === null) stdout.push(`${JSON.stringify(obj)}\n`); },
 			emitTextAndSettle: (text) => {
 				rec.emitLine({ type: "turn_start" });
@@ -231,21 +236,24 @@ function makeRepo(name = "repo") {
 }
 
 /** The fake child writes a unique line into README.md of its cwd when the prompt holds WRITE; HOLD keeps it running; the reviewer text follows VERDICT:. */
+function reviewPass(rec) {
+	return "PASS\nVerified README.md:1" + (rec.scopeLine ? "\n" + rec.scopeLine : "");
+}
 function childBehaviour(held = []) {
 	let n = 0;
 	return createFakeSpawn(({ message, cwd, rec }) => {
 		if (message.includes("WRITE")) fs.appendFileSync(path.join(cwd, "README.md"), `change ${++n}\n`);
 		if (message.includes("HOLD")) { held.push(rec); return; }
 		const verdict = /VERDICT:(PASS|FAIL|MAYBE)/.exec(message)?.[1];
-		if (verdict === "PASS") rec.emitTextAndSettle("PASS\nVerified README.md:1");
+		if (verdict === "PASS") rec.emitTextAndSettle(message.includes("OMIT_SCOPE") ? "PASS\nVerified README.md:1" : reviewPass(rec));
 		else if (verdict === "FAIL") rec.emitTextAndSettle("FAIL\nREADME.md:1 is wrong");
 		else if (verdict === "MAYBE") rec.emitTextAndSettle("It looks fine to me, no verdict line.");
 		else rec.emitTextAndSettle("Done: finished\nVerified: ok\nOpen: none");
 	});
 }
 
-async function startTask(inst, role, prompt, cwd) {
-	const res = await inst.tools.task.execute("call", { description: `${role} job`, prompt, subagent_type: role, cwd }, undefined, undefined, inst.ctx);
+async function startTask(inst, role, prompt, cwd, opts = {}) {
+	const res = await inst.tools.task.execute("call", { description: `${role} job`, prompt, subagent_type: role, cwd, ...opts }, undefined, undefined, inst.ctx);
 	return res.details.background[0];
 }
 const noteOf = (inst, id) => inst.sent.find((m) => m.content.includes(`<task-notification task_id="${id}"`))?.content;
@@ -267,7 +275,7 @@ test("a backend task that changed the repository marks it pending, two tasks rec
 	await finish(inst, clock, b);
 	const pending = pendingAt(repo);
 	assert.deepEqual(pending?.taskIds.sort(), [a, b].sort());
-	assert.match(noteA, new RegExp(`\\nend-review: pending for ${repo.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} — when all implementation is done, run one reviewer over the whole diff before committing\\.\\n</task-notification>`));
+	assert.match(noteA, new RegExp(`\\nend-review: pending for ${repo.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} — when all implementation is done, run one reviewer with final_review: true over the whole diff before committing\\.\\n</task-notification>`));
 	assert.deepEqual(taskInfoFor(a), { target: "agent:backend", cwd: repo }, "the gate can tell which task a task_send reaches");
 	await inst.shutdown();
 });
@@ -334,6 +342,22 @@ test("a cancelled task that already changed files marks the repository", async (
 	await inst.shutdown();
 });
 
+test("an ordinary spec or plan PASS does not clear pending implementation review", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const cwd = makeRepo();
+	const impl = await startTask(inst, "backend", "WRITE toy implementation", cwd);
+	await finish(inst, clock, impl);
+	for (const area of ["design specification", "test plan"]) {
+		await clock.advance(1000);
+		const id = await startTask(inst, "reviewer", `Review only the ${area}. VERDICT:PASS`, cwd);
+		assert.match(await finish(inst, clock, id), /PASS/);
+		assert.deepEqual(pendingAt(cwd)?.taskIds, [impl]);
+	}
+	await inst.shutdown();
+});
+
 test("a reviewer PASS that started after the change clears the mark; FAIL, a missing verdict and an earlier start do not; a new task marks again", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
@@ -346,25 +370,25 @@ test("a reviewer PASS that started after the change clears the mark; FAIL, a mis
 
 	for (const verdict of ["FAIL", "MAYBE"]) {
 		await clock.advance(1000);
-		const r = await startTask(inst, "reviewer", `review the whole diff VERDICT:${verdict}`, repo);
+		const r = await startTask(inst, "reviewer", "review the whole diff VERDICT:" + verdict, repo, { final_review: true });
 		await finish(inst, clock, r);
 		assert.ok(pendingAt(repo), `${verdict} keeps the mark`);
 	}
 
 	// A reviewer that started before the last implementer finished does not count, even with PASS.
 	await clock.advance(1000);
-	const early = await startTask(inst, "reviewer", "review early HOLD", repo);
+	const early = await startTask(inst, "reviewer", "review early HOLD", repo, { final_review: true });
 	await until(() => held.length > 0, "the early reviewer to start");
 	await clock.advance(1000);
 	const late = await startTask(inst, "backend", "WRITE late change", repo);
 	await finish(inst, clock, late);
 	assert.deepEqual(pendingAt(repo).taskIds.sort(), [impl, late].sort());
 	await clock.advance(1000);
-	held[0].emitTextAndSettle("PASS\nVerified README.md:1");
+	held[0].emitTextAndSettle(reviewPass(held[0]));
 	await finish(inst, clock, early);
 	assert.deepEqual(pendingAt(repo)?.taskIds.sort(), [impl, late].sort(), "the early reviewer's PASS left the mark");
 	await clock.advance(1000);
-	const stale = await startTask(inst, "reviewer", "review again VERDICT:PASS", repo);
+	const stale = await startTask(inst, "reviewer", "review again VERDICT:PASS", repo, { final_review: true });
 	await finish(inst, clock, stale);
 	assert.equal(pendingAt(repo), undefined, "a PASS started after the last change clears it");
 
@@ -392,10 +416,43 @@ test("a worktree implementer and a reviewer in the main checkout share one mark;
 	const second = await createInstance(clock, childBehaviour().spawnFn);
 	assert.deepEqual(pendingAt(repo)?.taskIds, [impl], "the mark survives the reload");
 	await clock.advance(1000);
-	const reviewer = await startTask(second, "reviewer", "review everything VERDICT:PASS", repo);
+	const reviewer = await startTask(second, "reviewer", "review everything VERDICT:PASS", repo, { final_review: true });
 	await finish(second, clock, reviewer);
 	assert.equal(pendingAt(wt), undefined, "a PASS in the main checkout clears the worktree's mark");
 	await second.shutdown();
+});
+
+test("final review is explicit, read-only, and needs an attested unchanged scope", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const repo = makeRepo();
+	const impl = await startTask(inst, "backend", "WRITE feature", repo);
+	await finish(inst, clock, impl);
+
+	await assert.rejects(startTask(inst, "reviewer", "review part", repo, { final_review: true, files: ["README.md"] }), /whole repository change/);
+	await assert.rejects(startTask(inst, "planner", "write a plan", repo, { final_review: true }), /one fresh reviewer/);
+	await clock.advance(1000);
+	const unconfirmed = await startTask(inst, "reviewer", "OMIT_SCOPE VERDICT:PASS", repo, { final_review: true });
+	assert.match(await finish(inst, clock, unconfirmed), /end-review: still pending/);
+	assert.ok(pendingAt(repo));
+
+	const reviewing = await startTask(inst, "reviewer", "Review the whole change HOLD", repo, { final_review: true });
+	await until(() => held.length === 1, "final review starts");
+	assert.ok(held[0].scopeLine, "snapshot evidence comes from the harness, not the brief");
+	assert.ok(held[0].tools.includes("bash"));
+	assert.ok(!held[0].tools.includes("edit") && !held[0].tools.includes("write"));
+	// Alter the staging state without adding to the worktree; it must also be pinned.
+	git(repo, "add", "--", "README.md");
+	held[0].emitTextAndSettle(reviewPass(held[0]));
+	assert.match(await finish(inst, clock, reviewing), /end-review: still pending/);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [impl]);
+
+	const fresh = await startTask(inst, "reviewer", "review updated changes VERDICT:PASS", repo, { final_review: true });
+	await finish(inst, clock, fresh);
+	assert.equal(pendingAt(repo), undefined);
+	await inst.shutdown();
 });
 
 test("a backend task started before /reload and finished after it marks the repository", async () => {
