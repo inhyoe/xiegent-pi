@@ -547,10 +547,16 @@ test("start: a corrupt index.json is renamed aside, an empty index is used, and 
 		fs.mkdirSync(root, { recursive: true });
 		const garbage = Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x22, 0x80, 0x01, 0x02]); // bytes that are not JSON
 		fs.writeFileSync(path.join(root, "index.json"), garbage);
+		const previous = path.join(root, "2026-01-01T00-00-00_task-previous.jsonl");
+		const transcript = '{"type":"session","id":"task-previous"}\n';
+		fs.writeFileSync(previous, transcript);
+		const stale = new Date(Date.now() - (RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000);
+		fs.utimesSync(previous, stale, stale);
 		const t = await instance(PARENT, work);
 		const aside = () => fs.readdirSync(root).filter((n) => /^index\.json\.corrupt-\d+$/.test(n));
 		assert.equal(aside().length, 1, `the unreadable index is moved aside at start: ${fs.readdirSync(root).join(", ")}`);
 		assert.deepEqual(fs.readFileSync(path.join(root, aside()[0])), garbage, "the moved file keeps the original bytes");
+		assert.equal(fs.readFileSync(previous, "utf8"), transcript, "the first startup cannot prove an old file is unreferenced");
 		assert.ok(!fs.existsSync(path.join(root, "index.json")) || Object.keys(JSON.parse(fs.readFileSync(path.join(root, "index.json"), "utf8"))).length === 0, "an empty index replaces it");
 
 		const res = await t.run(item());
@@ -559,6 +565,8 @@ test("start: a corrupt index.json is renamed aside, an empty index is used, and 
 		const index = JSON.parse(fs.readFileSync(path.join(root, "index.json"), "utf8"));
 		assert.deepEqual(Object.keys(index), [`${id}@1a2b3c4d`], "the new task is the only entry of the fresh index");
 		assert.equal(aside().length, 1, "the fresh, valid index is not moved aside again");
+		await instance(PARENT, work);
+		assert.equal(fs.readFileSync(previous, "utf8"), transcript, "a new index is not proof the old transcript is unused");
 	});
 });
 

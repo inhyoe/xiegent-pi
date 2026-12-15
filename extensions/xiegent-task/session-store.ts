@@ -9,9 +9,9 @@
  * Writes go through a temp file + rename, so two lead sessions writing at the same time never leave a
  * half-written index. The read-modify-write around them runs under `<root>/index.json.lock`, so a writer
  * that started while another one was writing still keeps that writer's entry instead of dropping it. A
- * corrupt index is moved aside and an empty one is used, so resume can never crash a session. Entries
- * whose conversation has been idle for RETENTION_DAYS, and their session files, are deleted on
- * extension start; a resume (`touch`) and a session file written by a running child both count as use.
+ * corrupt index is moved aside under the lock and an empty one is used. A backup with unknown references
+ * suspends retention until it is resolved. Otherwise, entries whose conversation has been idle for
+ * RETENTION_DAYS, and their files, are deleted on startup; resume and child writes both count as use.
  *
  * No pi imports: tests import this module directly.
  */
@@ -24,6 +24,7 @@ import type { WorktreeInfo } from "./worktree.ts";
 export const RETENTION_DAYS = 14;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 export const INDEX_NAME = "index.json";
+const CORRUPT_INDEX_PREFIX = `${INDEX_NAME}.corrupt-`;
 
 export function defaultSessionRoot(home: string = os.homedir()): string {
 	return path.join(home, ".xiegent", "task-sessions");
@@ -104,32 +105,51 @@ function isRecord(v: unknown): v is TaskSessionRecord {
 	return !!r && typeof r === "object" && !Array.isArray(r) && typeof r.sessionId === "string" && r.sessionId.length > 0;
 }
 
-/** Reads the index. A corrupt file is renamed to index.json.corrupt-<ts> and an empty index is used. */
-function loadIndex(dir: string, warn?: (message: string) => void): SessionIndex {
-	let raw: string;
+/** The original bytes cannot be used as an index, unlike a partial object whose valid records still work. */
+class CorruptIndexError extends Error {}
+
+/** Reads do not mutate the store. A mutation needs a complete index or a confirmed absence. */
+function loadIndex(dir: string, strict = false): SessionIndex {
+	const out: SessionIndex = Object.create(null);
+	let raw: Buffer;
 	try {
-		raw = fs.readFileSync(indexFile(dir), "utf8");
-	} catch {
-		return {}; // no index yet: nothing to resume
-	}
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not a JSON object");
-		const out: SessionIndex = {};
-		for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-			if (isRecord(value)) out[key] = value;
-		}
+		raw = fs.readFileSync(indexFile(dir));
+	} catch (e) {
+		if (strict && (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 		return out;
-	} catch {
-		const aside = `${indexFile(dir)}.corrupt-${Date.now()}`;
-		try {
-			fs.renameSync(indexFile(dir), aside);
-			warn?.(`task session index was unreadable; moved it to ${aside} and started a new one`);
-		} catch (e) {
-			warn?.(`task session index is unreadable and could not be moved aside: ${e instanceof Error ? e.message : String(e)}`);
-		}
-		return {};
 	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+	} catch {
+		// Do not use replacement characters in a session id after invalid UTF-8.
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		if (strict) throw new CorruptIndexError();
+		return out;
+	}
+	for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+		if (isRecord(value)) out[key] = value;
+		else if (strict) throw new Error("invalid session record");
+	}
+	return out;
+}
+
+/** Quarantines the exact bytes, under both locks. Never replace an earlier backup. */
+function quarantineIndex(dir: string, warn?: (message: string) => void): boolean {
+	let stamp = Date.now();
+	let aside = path.join(dir, `${CORRUPT_INDEX_PREFIX}${stamp}`);
+	try {
+		while (fs.lstatSync(aside, { throwIfNoEntry: false })) {
+			aside = path.join(dir, `${CORRUPT_INDEX_PREFIX}${++stamp}`);
+		}
+		fs.renameSync(indexFile(dir), aside);
+	} catch (e) {
+		warn?.(`task session index is unreadable and could not be moved aside: ${e instanceof Error ? e.message : String(e)}`);
+		return false;
+	}
+	warn?.(`task session index was unreadable; moved it to ${aside} to start a new index. Retention is paused until the backup is resolved.`);
+	return true;
 }
 
 /** Temp file + rename: a reader (or a second writer) sees the old index or the new one, never a half-written file.
@@ -524,7 +544,7 @@ const lastUsedOf = (record: TaskSessionRecord): number => {
 export function createSessionStore(opts: { dir: string; now?: () => number; warn?: (message: string) => void; lockHooks?: LockHooks }): SessionStore {
 	const dir = opts.dir;
 	const now = opts.now ?? (() => Date.now());
-	const read = (): SessionIndex => loadIndex(dir, opts.warn);
+	const read = (): SessionIndex => loadIndex(dir);
 	/** True when index.json really holds `index` now: a caller must never report an entry that is not on disk.
 	 * `guard` refuses the commit when this writer lost the lock, which surfaces as `{ locked: false }`. */
 	const write = (index: SessionIndex, guard?: LockGuard): boolean => {
@@ -548,23 +568,32 @@ export function createSessionStore(opts: { dir: string; now?: () => number; warn
 		}
 		return undefined;
 	};
-	const mtimeOf = (p: string): number => {
-		try {
-			return fs.statSync(p).mtimeMs;
-		} catch {
-			return Number.NaN; // no file to keep alive
-		}
-	};
-	/** Read-modify-write of index.json under the lock; `{ locked: false }` means nothing was written. */
-	const update = <T>(fn: (index: SessionIndex, guard: LockGuard) => T): { locked: true; value: T } | { locked: false } =>
-		withIndexLock(dir, opts.warn, (guard) => fn(read(), guard), opts.lockHooks);
+	/** Read-modify-write under the lock. Never turn an unreadable or partial index into an empty one. */
+	const update = (fn: (index: SessionIndex, guard: LockGuard) => boolean) =>
+		withIndexLock(dir, opts.warn, (guard) => {
+			let index: SessionIndex;
+			try {
+				index = loadIndex(dir, true);
+			} catch (e) {
+				if (!(e instanceof CorruptIndexError)) {
+					opts.warn?.(`task session index is incomplete or unreadable; nothing was written in ${dir}`);
+					return false;
+				}
+				let recovered = false;
+				guard.commit(() => { recovered = quarantineIndex(dir, opts.warn); });
+				if (!recovered) return false;
+				index = Object.create(null);
+			}
+			return fn(index, guard);
+		}, opts.lockHooks);
 	return {
 		dir,
 		get: (key) => read()[String(key ?? "")],
 		put: (key, record) => {
 			if (!isRecord(record)) return false;
-			if (!fileFor(record.sessionId)) return false; // nothing to resume yet: do not index it
 			const written = update((index, guard) => {
+				// A concurrent sweep may have removed it before we acquired the index lock.
+				if (!fileFor(record.sessionId)) return false;
 				index[String(key ?? "")] = record;
 				return write(index, guard);
 			});
@@ -598,62 +627,69 @@ export function createSessionStore(opts: { dir: string; now?: () => number; warn
 		fileFor,
 		prune: (nowMs) => {
 			const at = nowMs ?? now();
-			// Locked like the other writers: the dropped records read here are exactly the ones written back,
-			// so a record a peer added meanwhile is not erased by this sweep.
-			const swept = update((index, guard) => {
-				const kept: SessionIndex = {};
-				const dropped: TaskSessionRecord[] = [];
-				for (const [key, record] of Object.entries(index)) {
-					const lastUsed = lastUsedOf(record);
-					// A future stamp (clock skew) is kept: it is not old by any reading.
-					if (!Number.isFinite(lastUsed) || at - lastUsed > RETENTION_MS) {
-						// The entry may be old while its conversation is fresh: a running child keeps writing its
-						// session file, and that resume must not lose the file under it. Same reading as the orphan sweep.
-						const file = fileFor(record.sessionId);
-						const fileFresh = file !== undefined && at - mtimeOf(file) <= RETENTION_MS;
-						if (!fileFresh) {
-							dropped.push(record);
-							continue;
-						}
-					}
-					kept[key] = record;
-				}
-				// Nothing may be deleted on disk when the smaller index did not reach index.json: those records are still live.
-				if (dropped.length > 0 && !write(kept, guard)) return undefined;
-				return { dropped, live: Object.values(kept).map((r) => r.sessionId) };
-			});
-			if (!swept.locked || !swept.value) return { entries: 0, files: 0 };
-			const { dropped, live } = swept.value;
-			let files = 0;
-			const del = (p: string): void => {
+			const result = { entries: 0, files: 0 };
+			if (!Number.isFinite(at)) return result;
+			const expiredFile = (file: string): boolean => {
 				try {
-					fs.unlinkSync(p);
-					files++;
-				} catch {
-					/* already gone */
+					const st = fs.lstatSync(file);
+					return st.isFile() && at - st.mtimeMs > RETENTION_MS;
+				} catch (e) {
+					// Unknown metadata is not evidence that a conversation can be deleted.
+					return (e as NodeJS.ErrnoException).code === "ENOENT";
 				}
 			};
-			for (const record of dropped) {
-				const p = fileFor(record.sessionId);
-				if (p) del(p);
-			}
-			// Session files left without an entry (e.g. after a corrupt index) are swept by age, so a
-			// lost index cannot leave conversations on disk forever.
-			try {
-				for (const name of fs.readdirSync(dir)) {
-					if (!name.endsWith(".jsonl")) continue;
-					if (live.some((id) => matchesSessionFile(id)(name))) continue;
-					const p = path.join(dir, name);
+			withIndexLock(dir, opts.warn, (guard) => {
+				// Plan the destructive part after proving ownership. Keep both locks until after unlink:
+				// another store must not add/touch a reference between the committed index and file deletion.
+				guard.commit(() => {
+					let index: SessionIndex;
+					let names: string[];
 					try {
-						if (at - fs.statSync(p).mtimeMs > RETENTION_MS) del(p);
-					} catch {
-						/* unreadable or already gone */
+						index = loadIndex(dir, true);
+						names = fs.readdirSync(dir);
+					} catch (e) {
+						if (e instanceof CorruptIndexError) quarantineIndex(dir, opts.warn);
+						else opts.warn?.(`could not read the session index or directory; skipped retention cleanup in ${dir}`);
+						return;
 					}
-				}
-			} catch {
-				/* no dir: nothing to sweep */
-			}
-			return { entries: dropped.length, files };
+					// A later lead may already have written a new valid index. Old files are still not
+					// proven unused while a quarantined index could hold their only references.
+					if (names.some((name) => name.startsWith(CORRUPT_INDEX_PREFIX))) {
+						opts.warn?.(`task session retention is paused while a quarantined index remains in ${dir}`);
+						return;
+					}
+					names = names.filter((name) => name.endsWith(".jsonl"));
+					const kept: SessionIndex = Object.create(null);
+					let dropped = 0;
+					for (const [key, record] of Object.entries(index)) {
+						const lastUsed = lastUsedOf(record);
+						const matches = matchesSessionFile(record.sessionId);
+						if ((!Number.isFinite(lastUsed) || at - lastUsed > RETENTION_MS)
+							&& !names.some((name) => matches(name) && !expiredFile(path.join(dir, name)))) {
+							dropped++;
+						} else {
+							kept[key] = record;
+						}
+					}
+					// Already inside guard.commit. If the rename fails, delete no file.
+					if (dropped && !write(kept)) return;
+					result.entries = dropped;
+					const live = [...new Set(Object.values(kept).map((r) => r.sessionId))].map(matchesSessionFile);
+					for (const name of names) {
+						if (live.some((isLive) => isLive(name))) continue;
+						const p = path.join(dir, name);
+						// A child writes its JSONL outside the index lock, so re-check age at unlink.
+						if (!expiredFile(p)) continue;
+						try {
+							fs.unlinkSync(p);
+							result.files++;
+						} catch {
+							/* gone already, unreadable or in use; leave it for a later sweep */
+						}
+					}
+				});
+			}, opts.lockHooks);
+			return result;
 		},
 	};
 }
