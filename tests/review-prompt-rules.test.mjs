@@ -120,3 +120,14 @@ test("delegation-brief skill: long context goes to a file passed with mustRead, 
 	assert.ok(line.includes("(로그·사양·이전 보고)") && line.includes("`mustRead`"), line);
 	assert.equal(brief.split("긴 맥락(로그·사양·이전 보고)").length - 1, 1, "the rule is written once");
 });
+
+test("delegation-brief: implementation criteria and unrun evidence live in the existing fields", () => {
+	const brief = read("skills/delegation-brief/SKILL.md");
+	const guidance = section(brief, "## 칸마다 쓰는 것");
+	const field = (label) => guidance.split("\n").find((line) => line.startsWith("- `[" + label + "]`")) ?? "";
+	assert.match(field("깨질 입력"), /링크.*경합.*비밀.*비신뢰/);
+	assert.match(field("시험"), /원문.*기준.*실제 진입점.*단언.*증거/);
+	assert.match(field("시험"), /NOT RUN.*명령.*사유/);
+	assert.match(field("실행 환경"), /Windows.*경로.*대소문자/);
+	assert.doesNotMatch(brief, /64\s*\/\s*118/, "measurement belongs in the research notes");
+});
