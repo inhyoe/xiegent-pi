@@ -832,6 +832,19 @@ test("wiring NEGATIVE: getBranch failure fails open", () => {
 	assert.equal(h2.tool_call[0](bashCall("gh run watch 1"), emptyCtx), undefined, "no evidence is fail-open");
 });
 
+test("[#177] only foreground bash consults the branch; polling is blocked before that lookup", () => {
+	const toolCall = wireDefault().handlers.tool_call[0];
+	let reads = 0;
+	const ctx = { sessionManager: { getBranch: () => (++reads, [asst([t(LONG), call("c1")])]) } };
+	for (let i = 0; i < 200; i++) assert.equal(toolCall({ toolName: "read", input: { path: "a.ts" } }, ctx), undefined);
+	assert.equal(reads, 0);
+	assert.equal(toolCall({ toolName: "bg_run", input: { command: "sleep 31" } }, ctx), undefined);
+	assert.equal(toolCall(bashCall("sleep 31"), ctx)?.block, true);
+	assert.equal(reads, 0);
+	assert.equal(toolCall({ ...bashCall("npm test", { timeout: 60 }), toolCallId: "c1" }, ctx), undefined);
+	assert.equal(reads, 1);
+});
+
 test("wiring: non-bash passes, short bash passes", () => {
 	const { handlers } = wireWarnOnly();
 	const toolCall = handlers.tool_call[0];
