@@ -15,6 +15,7 @@ import { tmpDir } from "./tmp.mjs";
 
 import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, cutHead, cutTail, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
 import { RPC_GROUPS_KEY, emptyUsage, killRpcTree, taskkillArgs } from "../extensions/xiegent-task/child-run.ts";
+import { briefGuardViolations, parallelGuardViolation } from "../extensions/xiegent-task/pre-guards.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { markVerify } from "../extensions/xiegent-task/verify.ts";
 import { expireQuestion, pendingQuestions, postQuestion, postReport } from "../extensions/shared/task-mailbox.ts";
@@ -410,6 +411,35 @@ function initGitRepo(dir) {
 	}
 	fs.cpSync(baseGitRepoTemplate, dir, { recursive: true });
 }
+
+test("native code-review example reaches a registered reviewer and returns its verdict", async t => {
+	resetSharedGlobals();
+	const skill = fs.readFileSync(new URL("../skills/code-review/SKILL.md", import.meta.url), "utf8");
+	const example = skill.split("## Optional")[0];
+	const item = JSON.parse(example.match(/```json\s+([\s\S]+?)```/)?.[1] ?? "null");
+	assert.equal(item?.subagent_type, "reviewer");
+	assert.deepEqual(briefGuardViolations([item]), []);
+	assert.equal(parallelGuardViolation([item]), undefined);
+	assert.doesNotMatch(example, /spawn_sub_agent|oh-my-codex|ToolSearch|mcp__/);
+	assert.match(example, /not independent approval/i);
+	const clock = createFakeClock();
+	const answers = ["PASS\nCriteria: src/a.ts:1 verified", "FAIL\nFindings: src/a.ts:1 wrong result for empty input"];
+	const { spawnFn, spawns } = createFakeSpawn(({ rec, args }) => {
+		assert.match(fs.readFileSync(args[args.indexOf("--append-system-prompt") + 1], "utf8"), /Judge the work independently of its author/);
+		rec.emitTextAndSettle(answers[spawns.length - 1]);
+	});
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	for (const answer of answers) {
+		const res = await inst.tools.task.execute("review", item, undefined, undefined, inst.ctx);
+		await clock.advance(1000);
+		const note = inst.sent.find(m => m.content.includes(`task_id="${res.details.background[0]}"`));
+		assert.ok(note?.content.includes(answer), note?.content);
+		assert.equal(parseReviewVerdict(answer), answer.startsWith("PASS") ? "pass" : "fail");
+	}
+	assert.equal(spawns.length, 2);
+	assert.equal(parseReviewVerdict("APPROVE"), "invalid");
+});
 
 // ---------------------------------------------------------------- Requirement 1
 
