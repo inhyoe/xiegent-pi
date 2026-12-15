@@ -89,6 +89,8 @@ export interface AutoReviewLoopRecord {
 	leadAdditions: string[];
 	leadAnswerCount?: number;
 	allowedFiles?: string[];
+	/** From the original lead task and shipped role table only, never the implementer's report or diff. */
+	reviewerSkillNames?: string[];
 	scope?: string;
 	checks?: string[];
 	treeFingerprint?: string;
@@ -274,6 +276,7 @@ export type NewLoopFields = Pick<
 	| "worktree"
 	| "effectiveContract"
 	| "allowedFiles"
+	| "reviewerSkillNames"
 	| "scope"
 	| "checks"
 	| "startFingerprint"
@@ -293,6 +296,7 @@ export function openLoop(f: NewLoopFields, startedAt: number): AutoReviewLoopRec
 		effectiveContract: f.effectiveContract,
 		leadAdditions: [],
 		allowedFiles: f.allowedFiles,
+		reviewerSkillNames: f.reviewerSkillNames,
 		scope: f.scope,
 		checks: f.checks,
 		startFingerprint: f.startFingerprint,

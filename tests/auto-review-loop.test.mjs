@@ -420,6 +420,7 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	const { spawnFn, spawns } = createFakeSpawn(({ rec, args }) => {
 		const promptIdx = args.indexOf("--append-system-prompt");
 		const sys = promptIdx >= 0 ? fs.readFileSync(args[promptIdx + 1], "utf8") : "";
+		rec.systemPrompt = sys;
 		if (sys.includes("Judge the work independently") || rec.prompts[0].includes("[Effective Requirement Contract]")) {
 			rec.emitTextAndSettle("PASS\nVerified src/a.ts:1");
 		} else {
@@ -446,7 +447,7 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 			"call",
 			{
 				description: `task-${role}`,
-				prompt: `do ${role} work`,
+				prompt: role === "planner" ? "Write the plan in plans/next.md; this task is not a design spec." : `do ${role} work`,
 				subagent_type: role,
 				...(isCheck ? { checks: ["npm test"] } : {}),
 			},
@@ -466,6 +467,14 @@ test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 
 	}
 	const reviewerSpawns = spawns.filter((s) => s.prompts[0]?.includes("[Effective Requirement Contract]"));
 	assert.equal(reviewerSpawns.length, 3, "backend, frontend, and planner spawned paired reviewer");
+	for (const [i, reviewer] of reviewerSpawns.entries()) {
+		assert.deepEqual(
+			reviewer.systemPrompt.match(/<(?:change|spec|plan)_review>/g),
+			i === 2 ? ["<spec_review>", "<plan_review>", "<change_review>"] : ["<change_review>"],
+			"planner is not a trusted review mode; an automatic plan reviewer must retain the plan checklist",
+		);
+		assert.match(reviewer.systemPrompt, /Automatic panel review overrides/);
+	}
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
@@ -1279,19 +1288,157 @@ for (const scenario of ["D4 single-company", "D4 outside table", "D6 no verifier
 	} finally {await inst.fire("session_shutdown",{reason:"exit"});process.env.PI_CODING_AGENT_DIR=agentDir;delete globalThis[READONLY_STATE_KEY];}
 });
 
-test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async () => {
+async function taskNotification(inst, clock, res) {
+	const note = () => inst.sent.find(m => m.content.includes(`task_id="${res.details.background[0]}"`));
+	for (let i = 0; !note() && i < 100; i++) {
+		await clock.advance(1000);
+		if (!note()) await realSleep(5);
+	}
+	assert.ok(note(), "task notification");
+	return note();
+}
+
+function withShippedSkills(t, ...names) {
+	const config = path.join(stubRoot, "config", "xiegent-task.json");
+	const files = names.map(name => path.join(stubRoot, "skills", name, "SKILL.md"));
+	for (const file of [config, ...files]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.copyFileSync(new URL("../" + path.relative(stubRoot, file).replaceAll("\\", "/"), import.meta.url), file);
+		t.after(() => fs.unlinkSync(file));
+	}
+}
+
+test("mode-specific reviewer: keep common policy, verdict and tools; never infer from prose", async t => {
 	resetSharedGlobals();
-	publishReadOnly(false);
+	const clock = createFakeClock(), prompts = [], tools = [];
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		prompts.push(fs.readFileSync(args[args.indexOf("--append-system-prompt") + 1], "utf8"));
+		tools.push(args[args.indexOf("--tools") + 1]);
+		rec.emitTextAndSettle(prompts.length % 2 ? "PASS\nCriteria: a.ts:1 verified" : "FAIL\nFindings: a.ts:1 wrong result for 0");
+	});
+	const modes = ["spec", "plan", "change"];
+	const run = async (inst, review_mode) => {
+		const item = { description: "review", subagent_type: "reviewer", review_mode, prompt: "Read the words spec review, plan review and change review." };
+		const result = await inst.tools.task.execute("review", item, undefined, undefined, inst.ctx);
+		const note = await taskNotification(inst, clock, result);
+		assert.ok(note.content.includes(prompts.length % 2 ? "PASS\nCriteria" : "FAIL\nFindings"));
+		assert.equal(tools.at(-1), tools[0]);
+		return prompts.at(-1);
+	};
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const full = await run(inst, undefined);
+	assert.equal(await run(inst, "spec+plan"), full);
+	for (const mode of modes) {
+		let expected = full;
+		for (const other of modes) {
+			if (other === mode) continue;
+			const start = expected.indexOf(`<${other}_review>\n`), end = expected.indexOf(`</${other}_review>\n\n`);
+			assert.ok(start >= 0 && end > start);
+			expected = expected.slice(0, start) + expected.slice(end + `</${other}_review>\n\n`.length);
+		}
+		const prompt = await run(inst, mode);
+		assert.ok(prompt === expected, `${mode}: remove only the other two sections, keep shared policies verbatim`);
+		t.diagnostic(`${mode}: ${Buffer.byteLength(full) - Buffer.byteLength(prompt)} fewer UTF-8 bytes`);
+	}
+});
+
+test("mode-specific reviewer: preserve same-named user override including all three sections", async t => {
+	resetSharedGlobals();
+	const file = path.join(agentDir, "agents", "reviewer.md");
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, fs.readFileSync(new URL("../extensions/xiegent-task/agents/reviewer.md", import.meta.url), "utf8") + "\nCustom policy.\n");
+	t.after(() => fs.unlinkSync(file));
+	const clock = createFakeClock();
+	let prompt;
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		prompt = fs.readFileSync(args[args.indexOf("--append-system-prompt") + 1], "utf8");
+		rec.emitTextAndSettle("PASS\nCriteria: a.ts:1 verified");
+	});
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const result = await inst.tools.task.execute("override", { description: "review", prompt: "Review this", subagent_type: "reviewer", review_mode: "spec" }, undefined, undefined, inst.ctx);
+	await taskNotification(inst, clock, result);
+	assert.match(prompt, /<spec_review>[\s\S]*<plan_review>[\s\S]*<change_review>[\s\S]*Custom policy/);
+});
+
+function panelFixture() {
 	const dir = fs.mkdtempSync(path.join(tmpRoot, "panel-agent-"));
 	const A = "anthropic/claude-opus-5-5", B = "openai/gpt-6.2-astra", impl = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 	const table = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-2026-12-11.json", import.meta.url), "utf8"));
 	table.models["gpt-6.2-astra"].pi = { ref: B, canEdit: true };
 	const tablePath = path.join(dir, "role-model-table.json");
-	const routes = [];
 	table.roles.verifier.other = ["gpt-6.2-astra"];
 	fs.writeFileSync(tablePath, JSON.stringify(table));
 	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: impl } }, retries: 0, parallelGuard: false, splitGuard: false }));
 	process.env.PI_CODING_AGENT_DIR = dir;
+	return { A, B, impl, tablePath };
+}
+
+for (const [label, request, expected] of [
+	["lead text", { prompt: "Review skills/tdd/SKILL.md and extensions/xiegent-guard/index.ts" }, ["writing-for-agents", "guard-runtime-input-review"]],
+	["file list", { prompt: "Review the change", files: ["agents/reviewer.md"] }, ["writing-for-agents"]],
+	["explicit reads", { prompt: "Review the change", mustRead: ["extensions/xiegent-guard/index.ts"] }, ["guard-runtime-input-review"]],
+	["irrelevant paths", { prompt: "Review subagents/a.ts and extensions/xiegent-guard-old/index.ts" }, []],
+]) test(`review skill parity: direct, automatic and peer use only ${label}`, async t => {
+	resetSharedGlobals();
+	withShippedSkills(t, "tdd", "writing-for-agents", "guard-runtime-input-review");
+	const { impl, tablePath } = panelFixture();
+	t.after(() => { process.env.PI_CODING_AGENT_DIR = agentDir; });
+	const clock = createFakeClock(), fp = flippingFingerprint(), reviews = [];
+	const relay = "skills/tdd/SKILL.md extensions/xiegent-guard/index.ts";
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		const ref = args[args.indexOf("--model") + 1];
+		if (ref === impl) fp.change();
+		else reviews.push(rec);
+		const text = ref === impl ? `Done: ${relay}\nVerified: passed\nOpen: none` : "PASS\na.ts:4 verified";
+		rec.emitLine({ type: "message_end", message: { ...assistantMsg(text), provider: ref.split("/")[0], model: ref.slice(ref.indexOf("/") + 1) } });
+		rec.emitLine({ type: "agent_settled" });
+	});
+	const inst = await createInstance({
+		modelRegistry: { find: (provider, id) => ({ provider, id }), hasConfiguredAuth: () => true, isUsingOAuth: () => true },
+		computeTreeFingerprint: fp.computeTreeFingerprint, runGitSummary: async () => relay,
+		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env: {}, shippedConfigPath: path.resolve("config/xiegent-task.json") } },
+	});
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	for (const role of ["reviewer", "backend"]) {
+		const result = await inst.tools.task.execute(role, { description: role, ...request, subagent_type: role, ...(role === "reviewer" ? { impl_model: impl } : {}) }, undefined, undefined, inst.ctx);
+		await taskNotification(inst, clock, result);
+	}
+	assert.equal(reviews.length, 3);
+	for (const [i, rec] of reviews.entries()) {
+		const reads = JSON.parse(rec.env.PI_TASK_MUST_READ ?? "[]");
+		assert.deepEqual(reads.map(file => path.basename(path.dirname(file))), expected, `review ${i} reads`);
+		assert.deepEqual(JSON.parse(rec.env.PI_TASK_MUST_REPORT ?? "[]"), expected, `review ${i} reports`);
+		for (const name of expected) {
+			assert.equal(rec.prompts[0].split(`The ${name} skill is attached`).length, 2);
+			const body = fs.readFileSync(path.join(stubRoot, "skills", name, "SKILL.md"), "utf8").trim();
+			assert.equal(rec.prompts[0].split(body).length, 2, "inline once");
+		}
+	}
+	assert.match(inst.sent.at(-1).content, /auto_review="pass"/);
+});
+
+test("review skill parity: a broken packaged read escalates instead of waiting for a reviewer", async t => {
+	resetSharedGlobals();
+	withShippedSkills(t, "writing-for-agents");
+	fs.writeFileSync(path.join(stubRoot, "skills", "writing-for-agents", "SKILL.md"), "invalid\0read");
+	const clock = createFakeClock();
+	const { spawnFn, spawns } = createFakeSpawn(({ rec }) => rec.emitTextAndSettle("Done: implemented\nVerified: passed\nOpen: none"));
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const res = await inst.tools.task.execute("backend", { description: "feature", prompt: "change AGENTS.md", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+	const note = await taskNotification(inst, clock, res);
+	assert.equal(spawns.length, 1);
+	assert.match(note.content, /auto_review="escalated"/);
+});
+
+test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async t => {
+	resetSharedGlobals();
+	publishReadOnly(false);
+	withShippedSkills(t, "writing-for-agents");
+	const { A, B, impl, tablePath } = panelFixture();
+	const routes = [];
 	const clock = createFakeClock(), fp = flippingFingerprint(), starts = [], followups = [], narrow = Promise.withResolvers();
 	const settle = (rec, text) => {
 		const ref = rec.args[rec.args.indexOf("--model") + 1];
@@ -1313,7 +1460,7 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 	});
 	const inst = await createInstance({ modelRegistry:{find:(provider,id)=>({provider,id}),hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}, computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env:{}, shippedConfigPath:path.resolve("config/xiegent-task.json"), log:l=>routes.push(l) } } });
 	try {
-		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y in AGENTS.md", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 		await clock.advance(500);
 		await until(() => starts.length === 3 || inst.sent.some(m => m.content.includes("<task-notification")), 4000, "A and B");
 		assert.equal(starts.length, 3, JSON.stringify(routes));
@@ -1340,6 +1487,8 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		assert.ok(arg(followups[0].rec,"--tools").split(",").includes("edit"));
 		assert.equal(followups[1].rec.pid,b.pid);
 		for (const { message } of followups) { assert.ok(message.includes("[막음] a.ts:2 lost byte")); assert.ok(message.includes("[막음] b.ts:3 wrong size")); assert.ok(!message.includes("b.ts:5 rename")); }
+		assert.match(followups[0].message, /The writing-for-agents skill is attached/, "fresh repair session");
+		assert.doesNotMatch(followups[1].message, /writing-for-agents/, "no double attachment on resume");
 		assert.match(followups[1].message, /Narrow read-only/);
 		const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
 		assert.match(note, /auto_review="pass"/);
