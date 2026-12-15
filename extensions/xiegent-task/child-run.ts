@@ -25,12 +25,12 @@ import {
 import { DupCounter } from "./dup.ts";
 import { capThinking as capSharedThinking } from "./pre-guards.ts";
 
-/**
- * The thinking level a child may run at: never max (quality-first spec, Requirement 5; user decision 2026-12-05). The
- * shared cap (pre-guards.ts, kept the same as Xiegent-Agy's core/task/pre-guards.ts by parity/manifest.json) lowers
- * GPT, Sonnet and Mythos to xhigh and Gemini to high; a max it leaves (Opus, Fable, DeepSeek, unknown) becomes xhigh.
- */
+// Pi's native Google catalogs opt these models into xhigh. The shared agy policy still caps Gemini at high.
+const NATIVE_GEMINI_XHIGH = /^google(?:-ai-ultra|-vertex)?\/gemini-4-(?:neon|hydrogen)$/i;
+
+/** Never send max to a child, and never raise a lower request. */
 export function capThinking(model: string | undefined, thinking: string | undefined): string | undefined {
+	if ((thinking === "xhigh" || thinking === "max") && model && NATIVE_GEMINI_XHIGH.test(model)) return "xhigh";
 	const capped = capSharedThinking(model, thinking);
 	return capped === "max" ? "xhigh" : capped;
 }

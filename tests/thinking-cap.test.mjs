@@ -1,6 +1,6 @@
 // Thinking cap (extensions/xiegent-task/pre-guards.ts): every child tops out at xhigh, so a "max" level is lowered
 // to xhigh for any model (unknown included) on every path (role default, explicit per-task level, inherited level,
-// and the difficulty router). Gemini models top out at high, so "max"/"xhigh" become high.
+// and the difficulty router). Native Gemini 4 Neon and Hydrogen support xhigh; other Gemini models keep the high cap.
 // User decision 2026-12-05: "thinking의 경우엔 절대 max이상을 쓰지 않도록 해".
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -246,7 +246,27 @@ test("difficulty router: a max decision reaches a Sonnet child and a non-GPT/Son
 	}
 });
 
-test("gemini models are capped at high: max and xhigh become high, high and below stay", () => {
+test("native Gemini 4 Neon and Hydrogen accept xhigh without raising lower requests", async () => {
+	for (const id of ["gemini-4-neon", "gemini-4-hydrogen"]) {
+		const model = `google-ai-ultra/${id}`;
+		const t = await instance({ agents: { backend: { model, thinking: "xhigh" } } });
+		for (const [requested, expected] of [[undefined, "xhigh"], ["max", "xhigh"], ["high", "high"], ["medium", "medium"]]) {
+			const before = spawns().length;
+			const res = await t.run(oneTask({ thinking: requested }));
+			assert.deepEqual(spawns().slice(before), [{ model, thinking: expected }]);
+			assert.equal(res.details.children[0].thinking, expected);
+		}
+		for (const provider of ["google", "google-vertex"]) {
+			assert.equal(capThinking(`${provider}/${id}`, "xhigh"), "xhigh");
+		}
+	}
+});
+
+test("other Gemini models and non-native paths keep the high cap", () => {
+	for (const model of ["google-ai-ultra/gemini-4-carbon", "google-ai-ultra/gemini-3.5-flash-lite", "google/gemini-4-neon-preview", "agy/gemini-4-hydrogen"]) {
+		assert.equal(capThinking(model, "xhigh"), "high", model);
+		assert.equal(capThinking(model, "max"), "high", model);
+	}
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "max"), "high");
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "xhigh"), "high");
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "high"), "high");
