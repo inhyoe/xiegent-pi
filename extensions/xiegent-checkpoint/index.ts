@@ -53,14 +53,16 @@ export function renderList(turns: (TurnRecord & { changed: number })[]): string 
 /** The report of one restore: what went back, what was deleted, what was left alone and why. */
 export function renderRestore(plan: RestorePlan, result: RestoreResult): string {
 	const count = (n: number, what: string): string => (n ? `${n} ${what}` : "");
-	const summary = [count(result.restored.length, "restored"), count(result.deleted.length, "deleted"), count(plan.skipped.length, "skipped"), count(result.failed.length, "failed")];
-	const rows = plan.restore.slice(0, PATHS_IN_REPORT).map((r) => {
+	const allSkipped = [...result.skipped, ...plan.skipped];
+	const skippedNow = new Set(result.skipped.map((s) => s.path));
+	const summary = [count(result.restored.length, "restored"), count(result.deleted.length, "deleted"), count(allSkipped.length, "skipped"), count(result.failed.length, "failed")];
+	const rows = plan.restore.filter((r) => !skippedNow.has(r.path)).slice(0, PATHS_IN_REPORT).map((r) => {
 		const failed = result.failed.find((f) => f.path === r.path);
 		if (failed) return `  ! ${r.path} failed — ${failed.error}`;
 		if (result.deleted.includes(r.path)) return `  - ${r.path} deleted (it did not exist at turn ${r.turn})`;
 		return `  ~ ${r.path} restored (turn ${r.turn})`;
 	});
-	const skipped = plan.skipped.slice(0, PATHS_IN_REPORT).map((s) => `  ? ${s.path} skipped — ${s.reason}`);
+	const skipped = allSkipped.slice(0, PATHS_IN_REPORT).map((s) => `  ? ${s.path} skipped — ${s.reason}`);
 	return [`rewind: ${summary.filter(Boolean).join(", ") || "nothing to do"}`, ...rows, ...skipped, BASH_NOTICE].join("\n");
 }
 

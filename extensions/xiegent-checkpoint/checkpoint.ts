@@ -36,13 +36,14 @@ export interface BackupRecord {
 }
 /** What `/rewind` would put back, plus the paths it refuses to touch and why. */
 export interface RestorePlan {
-	restore: { path: string; turn: number; existed: boolean }[];
+	restore: { path: string; turn: number; existed: boolean; expectedSha256: string }[];
 	skipped: { path: string; reason: string }[];
 }
-/** The paths a restore wrote, deleted, or failed on. */
+/** What the approved restore actually wrote, deleted, skipped, or failed on. */
 export interface RestoreResult {
 	restored: string[];
 	deleted: string[];
+	skipped: RestorePlan["skipped"];
 	failed: { path: string; error: string }[];
 }
 
@@ -177,19 +178,27 @@ export function planRestore(store: string, fromTurn: number): RestorePlan {
 		if (b.skipped) plan.skipped.push({ path: file, reason: b.backupFailed ? "backup failed" : "larger than 5MB" });
 		else if (expected === undefined) plan.skipped.push({ path: file, reason: "the tool's result was never recorded" });
 		else if (fileSha(file) !== expected) plan.skipped.push({ path: file, reason: "changed outside tools since" });
-		else plan.restore.push({ path: file, turn: b.turn, existed: b.existed });
+		else plan.restore.push({ path: file, turn: b.turn, existed: b.existed, expectedSha256: expected });
 	}
 	return plan;
 }
 
-/** Puts every planned path back, deleting the ones that did not exist yet. */
+/** Puts approved paths back only if their current bytes still match the approved plan. */
 export function applyRestore(store: string, plan: RestorePlan): RestoreResult {
-	const result: RestoreResult = { restored: [], deleted: [], failed: [] };
+	const result: RestoreResult = { restored: [], deleted: [], skipped: [], failed: [] };
 	for (const entry of plan.restore) {
 		try {
-			const copy = path.join(store, String(entry.turn), pathKey(entry.path));
-			if (entry.existed) {
-				fs.writeFileSync(entry.path, fs.readFileSync(copy));
+			const original = entry.existed ? fs.readFileSync(path.join(store, String(entry.turn), pathKey(entry.path))) : undefined;
+			// Approval may take time. Recheck the pinned bytes after reading the backup, just before
+			// changing this path. The check and mutation are separate filesystem operations, not atomic.
+			const current = fileSha(entry.path);
+			if (current === undefined || current !== entry.expectedSha256) {
+				const reason = current === undefined ? "could not verify current contents" : "changed after the restore was planned";
+				result.skipped.push({ path: entry.path, reason });
+				continue;
+			}
+			if (original !== undefined) {
+				fs.writeFileSync(entry.path, original);
 				result.restored.push(entry.path);
 			} else {
 				fs.unlinkSync(entry.path);

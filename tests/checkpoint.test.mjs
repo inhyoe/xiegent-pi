@@ -1,15 +1,14 @@
 // Tests for extensions/xiegent-checkpoint: the extension keeps the original bytes of a file the
 // edit/write tools are about to change, per user turn, and /rewind puts them back.
-// Every case drives the REAL extension factory through a fake pi (so a regression in wiring fails
-// behaviourally) against real temp directories: a temp cwd for the project, a temp $HOME so the
-// store lands under `<home>/.pi/agent/xiegent-checkpoints` instead of the real home.
+// Cases drive the real extension factory through a fake pi so wiring regressions fail behaviourally.
+// Files are either in a disposable project and home or entirely in memory.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import xiegentCheckpoint, { BASH_NOTICE } from "../extensions/xiegent-checkpoint/index.ts";
-import { STORE_ENV, TURN_ENV, MAX_BYTES, checkpointRoot, cleanupStores, pathKey, planRestore } from "../extensions/xiegent-checkpoint/checkpoint.ts";
+import { STORE_ENV, TURN_ENV, MAX_BYTES, checkpointRoot, cleanupStores, pathKey, planRestore, recordAfter } from "../extensions/xiegent-checkpoint/checkpoint.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, [STORE_ENV]: process.env[STORE_ENV], [TURN_ENV]: process.env[TURN_ENV], PI_TASK_DEPTH: process.env.PI_TASK_DEPTH, XIEGENT_CHECKPOINT: process.env.XIEGENT_CHECKPOINT };
@@ -62,7 +61,7 @@ function session(extension, { cwd, confirm = true }) {
 			notify: (text, level) => notices.push({ text: String(text), level }),
 			confirm: async (title, body) => {
 				confirms.push({ title: String(title), body: String(body) });
-				return confirm;
+				return typeof confirm === "function" ? confirm() : confirm;
 			},
 		},
 	};
@@ -196,6 +195,131 @@ test("a file changed outside the tools after the edit is skipped, not overwritte
 	assert.match(s.last(), /no file the tools changed at or after that turn can be restored/);
 	assert.match(s.last(), /b\.txt skipped — changed outside tools since/);
 	assert.ok(s.last().includes(BASH_NOTICE));
+});
+
+/** Rewind works on a Map, so even a regression cannot write or delete real files. */
+function pendingRewind(t) {
+	const cwd = path.resolve("checkpoint-mock", "project");
+	const store = path.resolve("checkpoint-mock", "store");
+	const turn = path.join(store, "turns.jsonl");
+	const backups = path.join(store, "backups.jsonl");
+	const files = new Map([[turn, Buffer.from('{"turn":1,"time":"2026-01-01","prompt":"change files"}\n')]]);
+	const writes = [];
+	const beforeRead = new Map();
+	const set = (file, body) => files.set(file, Buffer.from(body));
+	const append = (file, body) => set(file, (files.get(file)?.toString() ?? "") + body);
+	function recordToolResult(file, body) {
+		set(file, body);
+		recordAfter(store, file);
+	}
+	t.mock.method(fs, "readFileSync", (file, encoding) => {
+		beforeRead.get(file)?.();
+		if (!files.has(file)) throw Object.assign(new Error("not found"), { code: "ENOENT" });
+		const body = files.get(file);
+		return encoding ? body.toString(encoding) : body;
+	});
+	t.mock.method(fs, "appendFileSync", append);
+	t.mock.method(fs, "writeFileSync", (file, body) => { writes.push(file); set(file, body); });
+	t.mock.method(fs, "unlinkSync", (file) => { writes.push(file); files.delete(file); });
+	syncBuiltinESMExports();
+	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+	process.env[STORE_ENV] = store;
+	process.env.PI_TASK_DEPTH = "0";
+	delete process.env.XIEGENT_CHECKPOINT;
+	let approve;
+	const answer = new Promise((resolve) => { approve = () => resolve(true); });
+	const s = session(xiegentCheckpoint, { cwd, confirm: () => answer });
+	return {
+		...s, writes, beforeRead, approve, set, recordToolResult,
+		start: () => s.commands.rewind.handler("1", s.ctx),
+		file: (name) => path.join(cwd, name),
+		read: (file) => files.get(file)?.toString(),
+		checkpoint(file, current, original) {
+			const copy = path.join(store, "1", pathKey(file));
+			if (original !== undefined) set(copy, original);
+			append(backups, JSON.stringify({ turn: 1, path: file, existed: original !== undefined, size: original?.length ?? 0 }) + "\n");
+			recordToolResult(file, current);
+			return copy;
+		},
+	};
+}
+
+test("rewind skips an external save made while awaiting confirmation and still restores unchanged files", async (t) => {
+	const s = pendingRewind(t);
+	const edited = s.file("edited.txt");
+	const unchanged = s.file("unchanged.txt");
+	s.checkpoint(edited, "from tool", "original");
+	s.checkpoint(unchanged, "tool edited this too", "before");
+	const pending = s.start();
+	assert.equal(s.confirms.length, 1);
+	s.set(edited, "external save");
+	s.approve();
+	await pending;
+	assert.equal(s.read(edited), "external save");
+	assert.equal(s.read(unchanged), "before");
+	assert.deepEqual(s.writes, [unchanged]);
+	assert.match(s.last(), /1 restored, 1 skipped/);
+	assert.match(s.last(), /edited\.txt skipped — changed after the restore was planned/);
+});
+
+test("rewind does not delete a new file adopted by another editor while awaiting confirmation", async (t) => {
+	const s = pendingRewind(t);
+	const created = s.file("new.txt");
+	s.checkpoint(created, "from tool");
+	const pending = s.start();
+	assert.match(s.confirms[0].body, /- .*new\.txt/);
+	s.set(created, "now my draft");
+	s.approve();
+	await pending;
+	assert.equal(s.read(created), "now my draft");
+	assert.deepEqual(s.writes, []);
+	assert.match(s.last(), /new\.txt skipped/);
+	assert.doesNotMatch(s.last(), /deleted/);
+});
+
+test("approval is only for the files and tool results originally presented", async (t) => {
+	const s = pendingRewind(t);
+	const approved = s.file("approved.txt");
+	const later = s.file("later.txt");
+	s.checkpoint(approved, "before confirm", "original");
+	const pending = s.start();
+	assert.match(s.confirms[0].body, /~ .*approved\.txt/);
+	assert.doesNotMatch(s.confirms[0].body, /later\.txt/);
+	// A new tool result arrived for the same path, plus a checkpoint for a second path.
+	s.recordToolResult(approved, "a later tool's edit");
+	s.checkpoint(later, "created during dialog");
+	s.approve();
+	await pending;
+	assert.equal(s.read(approved), "a later tool's edit");
+	assert.equal(s.read(later), "created during dialog");
+	assert.deepEqual(s.writes, []);
+});
+
+test("rewind skips a path if it cannot re-read it after confirmation", async (t) => {
+	const s = pendingRewind(t);
+	const file = s.file("unreadable.txt");
+	s.checkpoint(file, "from tool", "original");
+	const pending = s.start();
+	assert.equal(s.confirms.length, 1);
+	s.beforeRead.set(file, () => { throw Object.assign(new Error("transient read failure"), { code: "EIO" }); });
+	s.approve();
+	await pending;
+	assert.equal(s.read(file), "from tool");
+	assert.deepEqual(s.writes, []);
+	assert.match(s.last(), /unreadable\.txt skipped — could not verify current contents/);
+});
+
+test("rewind verifies the target after loading the backup bytes", async (t) => {
+	const s = pendingRewind(t);
+	const file = s.file("late-save.txt");
+	const copy = s.checkpoint(file, "from tool", "original");
+	s.beforeRead.set(copy, () => s.set(file, "saved while reading backup"));
+	const pending = s.start();
+	assert.equal(s.confirms.length, 1);
+	s.approve();
+	await pending;
+	assert.equal(s.read(file), "saved while reading backup");
+	assert.deepEqual(s.writes, []);
 });
 
 test("rewind 2 restores the turn-2 original of a file edited in turns 2 and 3", async () => {
