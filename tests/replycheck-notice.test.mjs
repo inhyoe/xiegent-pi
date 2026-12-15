@@ -97,6 +97,25 @@ test("an English tool result gets the notice appended after the original content
 	assert.equal(content[content.length - 1].type, "text");
 });
 
+test("Replycheck notices preserve structured tool output verbatim, without adding absent fields", () => {
+	for (const [raw, longResponse] of [[ENGLISH, false], [KOREAN, true]]) {
+		for (const structuredContent of [{ count: 2 }, false, 0, null, undefined]) {
+			const handlers = wire({});
+			const prompt = ctxFor("요약해 줘");
+			if (longResponse) {
+				emit(handlers, "message_end", { message: { role: "assistant", content: [text(KOREAN)], durationMs: 120_001 } }, prompt);
+			}
+			const event = toolResult([text(raw)]);
+			if (structuredContent !== undefined) event.structuredContent = structuredContent;
+			const result = emit(handlers, "tool_result", event, prompt);
+			assert.ok(result?.content.length > event.content.length, "notice added");
+			// The Pi SDK drops structuredContent on content replacements unless it is returned too.
+			assert.equal(result.structuredContent, structuredContent);
+			assert.equal(Object.hasOwn(result, "structuredContent"), structuredContent !== undefined);
+		}
+	}
+});
+
 test("a second English result in the same turn gets no second notice", () => {
 	const handlers = wire({});
 	emit(handlers, "turn_start", { type: "turn_start" }, undefined);
