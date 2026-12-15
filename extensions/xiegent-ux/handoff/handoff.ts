@@ -529,7 +529,32 @@ interface RenderKnobs {
 	emptyOthers: boolean;
 }
 
-function render(c: Collected, k: RenderKnobs): string {
+interface RenderRow {
+	full: string;
+	short?: string;
+}
+
+interface RenderRows {
+	prompts: RenderRow[];
+	decisions: RenderRow[];
+}
+
+function renderPrompt(p: PromptItem, i: number, shrunk: boolean): string {
+	const { text, tail } = shrinkForRender(p.text, shrunk);
+	const prefix =
+		p.source === "interactive" ? "" : p.source === "telegram" ? TELEGRAM_SOURCE_PREFIX : UNKNOWN_SOURCE_PREFIX;
+	const suffix = tail || p.incomplete === true ? SHRUNK_TAIL : "";
+	return `${i + 1}. ${prefix}${quoted(sanitizeStateText(text, PROMPT_STORAGE_MAX_CP))}${suffix}`;
+}
+
+function renderDecision(d: DecisionItem, shrunk: boolean): string {
+	const q = shrinkForRender(d.question, shrunk);
+	const a = shrinkForRender(d.answer, shrunk);
+	const suffix = q.tail || a.tail || d.incomplete === true ? SHRUNK_TAIL : "";
+	return `- Q ${quoted(sanitizeStateText(q.text, DECISION_STORAGE_MAX_CP))} A ${quoted(sanitizeStateText(a.text, DECISION_STORAGE_MAX_CP))}${suffix}`;
+}
+
+function render(c: Collected, k: RenderKnobs, rows: RenderRows): string {
 	const shrunkAny = k.shrunkPrompts > 0 || k.shrunkDecisions > 0;
 	const lines: string[] = [];
 	lines.push(STATE_NOTICE.trimEnd());
@@ -544,36 +569,13 @@ function render(c: Collected, k: RenderKnobs): string {
 	lines.push(SECTION_PROMPTS);
 	lines.push(PROMPTS_RULE);
 	if (c.promptsCarryBad) lines.push(CARRY_UNAVAILABLE);
-	if (c.prompts.length === 0) lines.push(EMPTY_MARKER);
-	else {
-		c.prompts.forEach((p, i) => {
-			const shrunk = i < k.shrunkPrompts;
-			const { text, tail } = shrinkForRender(p.text, shrunk);
-			const prefix =
-				p.source === "interactive"
-					? ""
-					: p.source === "telegram"
-						? TELEGRAM_SOURCE_PREFIX
-						: UNKNOWN_SOURCE_PREFIX;
-			const suffix = tail || p.incomplete === true ? SHRUNK_TAIL : "";
-			lines.push(`${i + 1}. ${prefix}${quoted(sanitizeStateText(text, PROMPT_STORAGE_MAX_CP))}${suffix}`);
-		});
-	}
+	if (rows.prompts.length === 0) lines.push(EMPTY_MARKER);
+	else rows.prompts.forEach((row, i) => lines.push(i < k.shrunkPrompts ? row.short ?? row.full : row.full));
 
 	lines.push(SECTION_DECISIONS);
 	if (c.decisionsCarryBad) lines.push(CARRY_UNAVAILABLE);
-	if (c.decisions.length === 0) lines.push(EMPTY_MARKER);
-	else {
-		c.decisions.forEach((d, i) => {
-			const shrunk = i < k.shrunkDecisions;
-			const q = shrinkForRender(d.question, shrunk);
-			const a = shrinkForRender(d.answer, shrunk);
-			const suffix = q.tail || a.tail || d.incomplete === true ? SHRUNK_TAIL : "";
-			lines.push(
-				`- Q ${quoted(sanitizeStateText(q.text, DECISION_STORAGE_MAX_CP))} A ${quoted(sanitizeStateText(a.text, DECISION_STORAGE_MAX_CP))}${suffix}`,
-			);
-		});
-	}
+	if (rows.decisions.length === 0) lines.push(EMPTY_MARKER);
+	else rows.decisions.forEach((row, i) => lines.push(i < k.shrunkDecisions ? row.short ?? row.full : row.full));
 
 	lines.push(SECTION_REPORTS);
 	const reports = k.emptyOthers ? [] : k.reports;
@@ -639,8 +641,23 @@ function render(c: Collected, k: RenderKnobs): string {
 	return STATE_OPEN + lines.join("\n") + STATE_CLOSE;
 }
 
+interface RenderSize {
+	bytes: number;
+	codePoints: number;
+}
+
+function measure(text: string): RenderSize {
+	let codePoints = 0;
+	for (const _ch of text) codePoints++;
+	return { bytes: Buffer.byteLength(text, "utf8"), codePoints };
+}
+
+function fitsSize(size: RenderSize): boolean {
+	return size.bytes <= SUMMARY_MAX_BYTES && size.codePoints <= SUMMARY_MAX_CP;
+}
+
 function fits(summary: string): boolean {
-	return Buffer.byteLength(summary, "utf8") <= SUMMARY_MAX_BYTES && Array.from(summary).length <= SUMMARY_MAX_CP;
+	return Buffer.byteLength(summary, "utf8") <= SUMMARY_MAX_BYTES && !codePointCountExceeds(summary, SUMMARY_MAX_CP);
 }
 
 export function buildStructuredSummary(input: BuildInput): BuildResult {
@@ -654,37 +671,60 @@ export function buildStructuredSummary(input: BuildInput): BuildResult {
 		shrunkDecisions: 0,
 		emptyOthers: false,
 	};
-	let summary = render(c, knobs);
+	const rows: RenderRows = {
+		prompts: c.prompts.map((p, i) => ({ full: renderPrompt(p, i, false) })),
+		decisions: c.decisions.map((d) => ({ full: renderDecision(d, false) })),
+	};
+	let summary = render(c, knobs, rows);
 	// 1. changed files, from the back
 	while (!fits(summary) && knobs.filesShown > 0) {
 		knobs.filesShown--;
-		summary = render(c, knobs);
+		summary = render(c, knobs, rows);
 	}
 	// 2. recent lead reports, oldest first
 	while (!fits(summary) && knobs.reports.length > 0) {
 		knobs.reports = knobs.reports.slice(1);
-		summary = render(c, knobs);
+		summary = render(c, knobs, rows);
 	}
 	// 3. open todos, from the back
 	while (!fits(summary) && knobs.todoShown > 0) {
 		knobs.todoShown--;
-		summary = render(c, knobs);
+		summary = render(c, knobs, rows);
 	}
-	// 4. shrink prompt/decision item lengths, oldest first; items are never dropped
-	while (!fits(summary) && knobs.shrunkPrompts < c.prompts.length) {
-		knobs.shrunkPrompts++;
-		summary = render(c, knobs);
-	}
-	while (!fits(summary) && knobs.shrunkDecisions < c.decisions.length) {
-		knobs.shrunkDecisions++;
-		summary = render(c, knobs);
+	// 4. Shrink oldest prompts, then oldest decisions, without dropping any item.
+	// The rest of the summary is unchanged. Count each line's exact delta and
+	// join once rather than re-sanitizing/serializing the history for every item.
+	if (!fits(summary) && (rows.prompts.length > 0 || rows.decisions.length > 0)) {
+		const size = measure(summary);
+		if (!c.baseIncomplete) {
+			const marker = measure(STATE_INCOMPLETE.trimEnd() + "\n");
+			size.bytes += marker.bytes;
+			size.codePoints += marker.codePoints;
+		}
+		const shrink = (row: RenderRow, short: string): void => {
+			row.short = short;
+			const full = measure(row.full);
+			const next = measure(short);
+			size.bytes += next.bytes - full.bytes;
+			size.codePoints += next.codePoints - full.codePoints;
+		};
+		// Adding the marker alone cannot make an over-budget summary fit.
+		while (!fitsSize(size) && knobs.shrunkPrompts < rows.prompts.length) {
+			const i = knobs.shrunkPrompts++;
+			shrink(rows.prompts[i], renderPrompt(c.prompts[i], i, true));
+		}
+		while (!fitsSize(size) && knobs.shrunkDecisions < rows.decisions.length) {
+			const i = knobs.shrunkDecisions++;
+			shrink(rows.decisions[i], renderDecision(c.decisions[i], true));
+		}
+		summary = render(c, knobs, rows);
 	}
 	const incomplete =
 		c.baseIncomplete || knobs.shrunkPrompts > 0 || knobs.shrunkDecisions > 0;
 	if (fits(summary)) return { summary, details, incomplete, overflow: false };
 	// Last resort outside the prompt/decision sections: empty the other sections.
 	knobs.emptyOthers = true;
-	summary = render(c, knobs);
+	summary = render(c, knobs, rows);
 	if (fits(summary)) return { summary, details, incomplete, overflow: false };
 	// §11.8-2: prompts/decisions alone exceed the cap — do not force-cut them.
 	return { summary: undefined, details, incomplete: true, overflow: true };
