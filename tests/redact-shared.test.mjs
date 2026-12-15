@@ -4,7 +4,7 @@
 // real-looking key (and no mask placeholder) literally.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { redact, redactDeep, redactText } from "../extensions/shared/redact.ts";
+import { hasContextCredential, redact, redactDeep, redactText } from "../extensions/shared/redact.ts";
 import xiegentRedact, { redact as redactViaExtension } from "../extensions/xiegent-review/redact/index.ts";
 
 const mark = (kind) => "[" + "REDAC" + "TED:" + kind + "]";
@@ -50,6 +50,18 @@ for (const [label, input, secret, kind] of cases) {
 		assert.equal(redactText(input), out.text);
 	});
 }
+
+test("context credential detection shares the masking rules and is repeatable", () => {
+	const note = "TOKEN usage: low\nSECRET handling: done\nAPI_KEY rotation: soon\n".repeat(40);
+	assert.equal(hasContextCredential(note), false);
+	for (const [label, input, , kind] of cases) {
+		const expected = kind === "password" || kind === "secret";
+		for (let i = 0; i < 2; i++) {
+			assert.equal(hasContextCredential(note + input), expected, label);
+		}
+		assert.equal(redact(note + input).count, 1, label);
+	}
+});
 
 const [header, , footer] = pem.split("\n");
 const lowerHeader = header.replace("BEGIN ", "BEGIN rsa ");
