@@ -229,6 +229,31 @@ test("a worktree the child left changes in is kept, and the notification names p
 	await inst.stop();
 });
 
+test("worktree start stays at its recorded base when the parent changes during the lease", async () => {
+	const { root, g } = repo("head-moved-during-lease");
+	const base = g("rev-parse", "HEAD");
+	let moved = false;
+	const made = await createWorktree({
+		cwd: root, taskId: "t-base-moved",
+		exec: (...args) => {
+			// The first lease lookup happens after createWorktree resolved the base.
+			if (!moved) {
+				moved = true;
+				fs.writeFileSync(path.join(root, "other-worker.txt"), "independent change\n");
+				g("add", "--", "other-worker.txt");
+				g("commit", "-qm", "advance the parent's HEAD");
+			}
+			return defaultExecRunner(...args);
+		},
+	});
+	assert.equal(made.ok, true, made.ok ? "" : made.error);
+	assert.ok(moved, "the fixture really moved HEAD during the lease");
+	assert.notEqual(g("rev-parse", "HEAD"), base);
+	assert.equal(made.info.base, base);
+	assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { cwd: made.info.path, encoding: "utf8" }).trim(), base);
+	assert.deepEqual(await inspectWorktree(made.info), { ok: true, changed: 0, commits: 0 });
+});
+
 test("committed work is counted as changed and kept", async () => {
 	const { root } = repo("committed");
 	const made = await createWorktree({ cwd: root, taskId: "t77" });
