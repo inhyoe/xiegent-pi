@@ -68,6 +68,53 @@ test("failureLine: counts the streak and reports the oldest failure and the newe
 	assert.match(out, /Tell the user\.$/);
 });
 
+// --- One tidy run whose proposals fail validation logs two lines: the proposals with the error, then the failure with
+// `proposals: []`, both with one `t` and one `error`. Only that pair counts once; other lines sharing a `t` stay separate.
+
+const rejectPair = (t, error) => [
+	line({ t, trigger: "cap", proposals: [{ scope: "project", target: "rules:all", action: "replace", reason: "r" }], applied: 0, error }),
+	line({ t, trigger: "cap", proposals: [], applied: 0, error }),
+];
+
+test("failureLine: the two lines of one run (same t) count as one failure", () => {
+	const text = [ok("2026-12-14T08:50:44.066Z"), ...rejectPair("2026-12-14T16:39:43.321Z", "tidy: proposal 7: boom")].join("\n");
+	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${text}\n`, truncated: false });
+	assert.match(out, /^xiegent-memory: tidy failed 1 time\(s\) in a row since 2026-12-14T16:39:43\.321Z \(last 2026-12-14T16:39:43\.321Z\)/);
+});
+
+test("failureLine: only tidy combines a proposals error and a matching empty error", () => {
+	const text = rejectPair("2026-12-14T16:39:43.321Z", "timeout").join("\n") + "\n";
+	const tail = { text, truncated: false };
+	assert.match(failureLine("tidy", "log.jsonl", tail), /tidy failed 1 time\(s\)/);
+	assert.match(failureLine("reflection", "log.jsonl", tail), /reflection failed 2 time\(s\)/);
+	assert.match(failureLine("wiki ingest", "log.jsonl", tail), /wiki ingest failed 2 time\(s\)/);
+});
+
+test("failureLine: separate runs that share a t and an error (a fixed clock) are not merged", () => {
+	const t = "2026-12-06T01:00:00.000Z";
+	const same = [fail(t, "boom same failure"), fail(t, "boom same failure"), fail(t, "boom same failure")].join("\n");
+	assert.match(failureLine("wiki ingest", "/tmp/wiki-log.jsonl", { text: `${same}\n`, truncated: false }), /wiki ingest failed 3 time\(s\) in a row/);
+
+	// The pair needs the proposals line first and one error: reversed order or two different errors are two failures.
+	const [withProposals, bare] = rejectPair(t, "boom");
+	assert.match(failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${bare}\n${withProposals}\n`, truncated: false }), /tidy failed 2 time\(s\) in a row/);
+	const otherError = line({ t, trigger: "cap", proposals: [], applied: 0, error: "another" });
+	assert.match(failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${withProposals}\n${otherError}\n`, truncated: false }), /tidy failed 2 time\(s\) in a row/);
+});
+
+test("failureLine: two runs of two lines each count twice, and lines without a t never merge", () => {
+	const text = [...rejectPair("2026-12-13T16:12:29.021Z", "first"), ...rejectPair("2026-12-14T16:39:43.321Z", "second")].join("\n");
+	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${text}\n`, truncated: false });
+	assert.match(out, /tidy failed 2 time\(s\) in a row since 2026-12-13T16:12:29\.021Z \(last 2026-12-14T16:39:43\.321Z\)/);
+	assert.equal(errOf(out), "second");
+
+	const noTime = [
+		line({ trigger: "cap", proposals: [{ scope: "project", target: "rules:all", action: "replace", reason: "r" }], applied: 0, error: "a" }),
+		line({ trigger: "cap", proposals: [], applied: 0, error: "a" }),
+	].join("\n");
+	assert.match(failureLine("tidy", "/tmp/tidy-log.jsonl", { text: `${noTime}\n`, truncated: false }), /tidy failed 2 time\(s\) in a row/);
+});
+
 test("failureLine: a last line without its newline (concurrent append) is skipped", () => {
 	const text = `${[fail("2026-11-05T14:03:03.109Z", "a"), fail("2026-11-06T14:03:03.109Z", "b")].join("\n")}\n{"t":"2026-11-0`;
 	const out = failureLine("tidy", "/tmp/tidy-log.jsonl", { text, truncated: false });
