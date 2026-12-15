@@ -219,6 +219,7 @@ test("stores older than 7 days are deleted at startup, newer ones kept", async (
 	}
 	const old = new Date(Date.now() - 8 * 86_400_000);
 	fs.utimesSync(stale, old, old);
+	fs.utimesSync(path.join(stale, "backups.jsonl"), old, old);
 
 	assert.equal(cleanupStores(root), 1);
 	assert.equal(fs.existsSync(stale), false, "the 8-day-old store is gone");
