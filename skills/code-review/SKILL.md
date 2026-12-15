@@ -3,107 +3,34 @@ name: code-review
 description: "Review code comprehensively."
 ---
 
-# Code Review Skill
+# Code review
 
-Use when the user asks for a code review or quality assessment, before merging a PR, or after a major feature.
+Use for a requested review, a major feature or a pre-merge quality check.
 
-## Steps
+## Default: Xiegent task
 
-1. Run `git diff` to find the changed files. Scope is those files or the whole PR.
-2. Delegate to the `code-reviewer` agent (Opus):
+1. Establish the exact range with `git status` and `git diff` (for a PR use its base and head). Check the task and acceptance criteria. For a report only, confirm read-only mode first: a writable reviewer can fix blockers. Never change permissions for a review.
+2. Send a fresh `task` with `subagent_type: "reviewer"`. Replace this example's facts, scope, paths, criteria and `impl_model` with verified values; omit the model if unknown. Do not tell the reviewer your verdict or design rationale.
 
-```
-spawn_sub_agent(
-  subagent_type="oh-my-codex:code-reviewer",
-  model="opus",
-  prompt="CODE REVIEW TASK
-
-Review code changes for quality, security, and maintainability.
-
-Scope: [git diff or specific files]
-
-Review Checklist:
-- Security vulnerabilities (OWASP Top 10)
-- Code quality (complexity, duplication)
-- Performance issues (N+1, inefficient algorithms)
-- Best practices (naming, documentation, error handling)
-- Maintainability (coupling, testability)
-
-Output: Code review report with:
-- Files reviewed count
-- Issues by severity (CRITICAL, HIGH, MEDIUM, LOW)
-- Specific file:line locations
-- Fix recommendations
-- Approval recommendation (APPROVE / REQUEST CHANGES / COMMENT)"
-)
+```json
+{
+  "description": "Review empty-input handling",
+  "subagent_type": "reviewer",
+  "impl_model": "anthropic/claude-opus-5-5",
+  "single_reason": "One behavior change and its regression test need one independent verdict.",
+  "prompt": "[목적] 사용자 요청: 빈 입력 처리 변경을 검토해 줘.\n[확인된 사실] /repo/src/a.ts:1에 입력 처리 함수가 있다. 아래 사실은 리드가 확인했다. 다시 찾지 말고 그대로 쓴다. 코드와 달라 보이면 고치지 말고 보고에 적는다.\n[범위] 현재 cwd /repo, 별도 worktree 없음. 미커밋 변경 /repo/src/a.ts와 /repo/tests/a.test.ts만 검토.\n[승인 기준] 빈 입력은 0을 반환하고 기존 정상 입력 결과는 바뀌지 않는다. 두 경우를 검증한다.\n[예산] 10분, 탐색 5회, 초과 시 중지하고 미확인 사항 보고.\n[종료 조건] 두 기준을 판정한 뒤 종료. 추가 개선과 CI 대기 금지.\n[출력 계약] 첫 줄 PASS 또는 FAIL. 기준별 증거, 차단 결함별 path:line과 재현 입력 또는 실패 출력, 수정 제안, 실행한 검사와 결과, 비차단 사항은 Notes."
+}
 ```
 
-3. The agent checks the Checklist below and gives every issue a severity, a file:line, and a concrete fix.
-4. Review independently first. See Codex consultation for optional cross-checks; verify outside findings.
+3. Read the returned report or, in the background, wait for the task notification and use `task_output` with its `task_id`. Verify reviewer independence from the actual route. A missing reviewer, an unverified or same-company route, a self-check or an invalid verdict is **not independent approval**. Report the gap and request independent review; never substitute an approval.
+4. Preserve the first-line **PASS** (no remaining blockers) or **FAIL** (unresolved blocker). Check the cited evidence, fixes and reruns. A FAIL goes back for resolution and narrow re-review. PASS is not permission to merge or deploy.
 
-## Severity and verdict
+## Checklist and report
 
-- **CRITICAL**: security vulnerability; must fix before merge.
-- **HIGH**: bug or major code smell; should fix before merge.
-- **MEDIUM**: minor; fix when possible.
-- **LOW**: style or suggestion.
+Check correctness and regressions, input validation, secret handling, authorization, error handling, complexity, duplication, unnecessary work, maintainability and test coverage. Check intent: choices or assumptions the author made for the user, behavior claims against current code rather than memory or notes, and one path the tests do not reach; report the choices and the untested path under their own headings even when they are not defects. For each finding give severity, path:line, evidence, impact and a concrete fix. Distinguish fixes applied from suggestions. Report files reviewed and checks run, including anything blocked.
 
-**APPROVE**: no CRITICAL or HIGH. **REQUEST CHANGES**: any CRITICAL or HIGH. **COMMENT**: only LOW/MEDIUM, nothing blocking.
+A human-facing recommendation never replaces the native verdict. Unresolved blockers (CRITICAL security/data loss or HIGH behavioral defects) mean REQUEST CHANGES. With a verified independent PASS, use COMMENT for only MEDIUM or LOW non-blocking notes and APPROVE for no findings.
 
-## Checklist
+## Optional external adapter
 
-- **Security**: no hardcoded secrets; inputs sanitized; SQL/NoSQL injection and XSS prevented; CSRF protection on state-changing operations; authentication/authorization enforced.
-- **Quality**: functions < 50 lines (guideline); cyclomatic complexity < 10; nesting ≤ 4 levels; no duplicate logic; clear names.
-- **Performance**: no N+1 queries; caching where it applies; no O(n²) where O(n) works; no needless re-renders (React/Vue).
-- **Practices**: error handling; logging at appropriate levels; docs for public APIs; tests for critical paths; no commented-out code.
-- **Intent**: choices or assumptions the author made for the user; behavior claims checked against current code, not memory or notes; one path the tests do not reach. Report the choices and the untested path under their own headings even when they are not defects.
-
-## Output format
-
-```
-CODE REVIEW REPORT
-==================
-
-Files Reviewed: 8
-Total Issues: 15
-
-CRITICAL (0)
------------
-(none)
-
-HIGH (3)
---------
-1. src/api/auth.ts:42
-   Issue: User input not sanitized before SQL query
-   Risk: SQL injection vulnerability
-   Fix: Use parameterized queries or ORM
-
-MEDIUM (7)
-----------
-...
-
-LOW (5)
--------
-...
-
-RECOMMENDATION: REQUEST CHANGES
-
-Critical security issues must be addressed before merge.
-```
-
-## Codex consultation (preferred)
-
-The agent SHOULD consult Codex for cross-validation, and never blocks when tools are missing.
-
-- **Consult** for security-sensitive changes, complex architecture, unfamiliar code or languages, high-stakes production code.
-- **Skip** for simple refactoring, well-understood patterns, time-critical reviews, small isolated changes.
-- **Tools**: before the first MCP tool use, call `ToolSearch("mcp")`, then use `mcp__x__ask_codex` with `agent_role: "code-reviewer"`. If no MCP tools turn up, fall back to the `code-reviewer` agent.
-- Codex calls can take up to 1 hour; weigh the review timeline.
-
-## With other skills
-
-```
-/team "review recent auth changes and report findings"
-/ralph code-review then fix all issues
-/ultrawork review all files in src/
-```
+Only if installed and authorized, use a separate reviewer adapter for extra verification of high-risk or unfamiliar changes. Follow that adapter's documented interface and share only authorized material. Check its findings independently against the diff. If absent, use the default workflow alone.
