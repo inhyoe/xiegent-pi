@@ -37,22 +37,26 @@ function outputRule(language: UiLanguage): string {
 	return "Use " + languageNames[language] + " for user-facing replies and deliverables unless the user explicitly requests another language for that specific output; keep agent-to-agent instructions and reports in English.";
 }
 
-// Check only for a likely legacy mandate. Do not follow arbitrary links, log text or put it in the prompt.
+// Check only for a likely legacy mandate. Never log the text or put it in the prompt.
+// A link is followed once to a regular file and read under the same limits as a plain file:
+// a private overlay or a dotfiles checkout links these files, and a link alone is not a conflict.
 function hasConflict(agentDir: string, language: UiLanguage): boolean {
 	const conflict = language === "en"
 		? /(?:answer|reply|respond|user-facing text)[^\n.]{0,48}\bin Korean\b|(?:한국어|한글)로\s*(?:대답|답변|응답)/i
 		: /(?:answer|reply|respond|user-facing text)[^\n.]{0,48}\bin English\b|영어로\s*(?:대답|답변|응답)/i;
 	for (const file of [path.join(agentDir, "APPEND_SYSTEM.md"), path.join(os.homedir(), "CLAUDE.md")]) {
 		try {
-			const info = fs.lstatSync(file, { throwIfNoEntry: false });
-			if (!info) continue;
-			if (info.isSymbolicLink()) {
+			const link = fs.lstatSync(file, { throwIfNoEntry: false });
+			if (!link) continue;
+			let target = file, info = link;
+			if (link.isSymbolicLink()) {
 				const managed = fileURLToPath(new URL("../../../config/APPEND_SYSTEM.md", import.meta.url));
-				if (fs.realpathSync(file) !== fs.realpathSync(managed)) return true;
-				continue;
+				target = fs.realpathSync(file);
+				if (target === fs.realpathSync(managed)) continue;
+				info = fs.lstatSync(target);
 			}
 			if (!info.isFile() || info.nlink !== 1 || info.size > 128 * 1024) return true;
-			const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+			const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
 			try {
 				const actual = fs.fstatSync(fd);
 				if (!actual.isFile() || actual.dev !== info.dev || actual.ino !== info.ino || actual.size !== info.size) return true;

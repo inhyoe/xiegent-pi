@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, test } from "node:test";
-import { tmpHome } from "./tmp.mjs";
+import { tmpDir, tmpHome } from "./tmp.mjs";
 import {
 	getUiLanguage, readUiLanguage, readUiSettings, saveUiLanguage, startUiSession, uiAgentDir, UI_SETTINGS_FILE,
 } from "../extensions/shared/ui-language.ts";
@@ -289,6 +289,34 @@ test("R3: legacy personal prompts are diagnosed privately, never edited or echoe
 	run.start("new", "three");
 	assert.equal(run.notices.length, 2, "the neutral defaults do not conflict");
 	assert.deepEqual(run.sent, []);
+});
+
+test("R3: a linked personal prompt is judged by what it says, not by being a link", { skip: process.platform === "win32" }, () => {
+	fs.writeFileSync(file, data("en"));
+	const store = tmpDir("xg-linked-prompt-");
+	const neutral = path.join(store, "neutral.md"), korean = path.join(store, "korean.md");
+	fs.writeFileSync(neutral, "Keep answers short. private-text");
+	fs.writeFileSync(korean, "Always answer the user in Korean. private-text");
+	const claude = path.join(home, "CLAUDE.md"), append = path.join(dir, "APPEND_SYSTEM.md");
+	fs.symlinkSync(neutral, claude);
+	fs.symlinkSync(neutral, append);
+	const run = wire();
+	run.start();
+	assert.deepEqual(run.notices, [], "an overlay or dotfiles link to a neutral prompt is not a conflict");
+	fs.rmSync(append);
+	fs.symlinkSync(korean, append);
+	run.start("new", "two");
+	assert.deepEqual(run.notices, [{ level: "warning", text: languageMessages.en.conflict }]);
+	fs.rmSync(append);
+	fs.symlinkSync(path.join(store, "missing.md"), append);
+	run.start("new", "three");
+	assert.equal(run.notices.length, 2, "a link that cannot be read is still reported");
+	fs.rmSync(append);
+	fs.symlinkSync(store, append);
+	run.start("new", "four");
+	assert.equal(run.notices.length, 3, "a link to something other than a regular file is still reported");
+	assert.doesNotMatch(JSON.stringify(run.notices), /private-text/);
+	assert.equal(fs.readFileSync(korean, "utf8"), "Always answer the user in Korean. private-text");
 });
 
 test("R3: no lead section for task children or supervised Orca workers, even with a stale section", () => {
