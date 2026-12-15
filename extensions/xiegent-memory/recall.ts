@@ -123,7 +123,17 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 	let cachedDocs: RankDoc[] = [];
 	let cachedById = new Map<string, RecallNote>();
 
+	function windowBudget(now: number): number {
+		const cutoff = now - windowMs;
+		let inWindow = 0;
+		for (const t of announcedAt) {
+			if (t > cutoff && t <= now) inWindow += 1;
+		}
+		return Math.min(perQuery, perWindow - inWindow);
+	}
+
 	async function runQuery(query: string, ctx: string): Promise<void> {
+		if (windowBudget(deps.now()) <= 0) return;
 		let notes: RecallNote[];
 		try {
 			notes = deps.listNotes();
@@ -215,12 +225,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 			}
 			if (passing.length === 0) return;
 			const now = deps.now();
-			const cutoff = now - windowMs;
-			let inWindow = 0;
-			for (const t of announcedAt) {
-				if (t > cutoff && t <= now) inWindow += 1;
-			}
-			const budget = Math.min(perQuery, perWindow - inWindow);
+			const budget = windowBudget(now); // overlapping queries may have spent the remaining lines
 			if (budget <= 0) return;
 			const chosen = passing.slice(0, budget);
 			if (chosen.length === 0) return;

@@ -732,3 +732,40 @@ test("capped tool calls still feed the recent-calls context of the next request"
 	const lastContext = fake.calls.judge[fake.calls.judge.length - 1].context;
 	assert.equal(lastContext, "user prompt: req2\nrecent calls:\nedit src/capped.ts");
 });
+
+test("a full window skips listings, ranking and judging until the oldest lines expire", async () => {
+	const notes = Array.from({ length: 60 }, (_, i) => note(`n${i}.md`, `D${i}`, "body"));
+	const fake = makeFake({
+		notes,
+		rank: (docs, query, k) => docs.slice(Number(query) * k, (Number(query) + 1) * k),
+		judge: () => 1,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	for (let i = 0; i < 20; i++) {
+		fake.setNow(i * 10_000);
+		await r.onPrompt(String(i));
+	}
+	const counts = () => [fake.calls.listNotes, fake.calls.rank.length, fake.calls.judge.length, fake.calls.notify.flat().length];
+	assert.deepEqual(counts(), [2, 2, 6, 4]);
+	fake.setNow(599_999);
+	await r.onToolCall("edit", { path: "2" });
+	assert.deepEqual(counts(), [2, 2, 6, 4]);
+	fake.setNow(600_000); // exactly the first batch expires
+	await r.onPrompt("2");
+	assert.deepEqual(counts(), [3, 3, 9, 6]);
+	assert.match(fake.calls.judge.at(-1).context, /edit 2/);
+});
+
+test("overlapping worker queries recheck the last window slot when they finish", async () => {
+	const gate = deferred();
+	const { notes, fake, hit } = makeRequestFake(2, () => gate.promise);
+	hit("a.ts", notes[0]);
+	hit("b.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, perWindow: 1, toolThrottleMs: 0 });
+	const a = r.onToolCall("edit", { path: "a.ts" });
+	const b = r.onToolCall("edit", { path: "b.ts" });
+	assert.equal(fake.calls.judge.length, 2);
+	gate.resolve(1);
+	await Promise.all([a, b]);
+	assert.equal(fake.calls.notify.flat().length, 1);
+});
