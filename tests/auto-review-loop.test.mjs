@@ -1279,19 +1279,103 @@ for (const scenario of ["D4 single-company", "D4 outside table", "D6 no verifier
 	} finally {await inst.fire("session_shutdown",{reason:"exit"});process.env.PI_CODING_AGENT_DIR=agentDir;delete globalThis[READONLY_STATE_KEY];}
 });
 
-test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async () => {
-	resetSharedGlobals();
-	publishReadOnly(false);
+async function taskNotification(inst, clock, res) {
+	const note = () => inst.sent.find(m => m.content.includes(`task_id="${res.details.background[0]}"`));
+	for (let i = 0; !note() && i < 100; i++) {
+		await clock.advance(1000);
+		if (!note()) await realSleep(5);
+	}
+	assert.ok(note(), "task notification");
+	return note();
+}
+
+function withShippedSkills(t, ...names) {
+	const config = path.join(stubRoot, "config", "xiegent-task.json");
+	const files = names.map(name => path.join(stubRoot, "skills", name, "SKILL.md"));
+	for (const file of [config, ...files]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.copyFileSync(new URL("../" + path.relative(stubRoot, file).replaceAll("\\", "/"), import.meta.url), file);
+		t.after(() => fs.unlinkSync(file));
+	}
+}
+
+function panelFixture() {
 	const dir = fs.mkdtempSync(path.join(tmpRoot, "panel-agent-"));
 	const A = "anthropic/claude-opus-5-5", B = "openai/gpt-6.2-astra", impl = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 	const table = JSON.parse(fs.readFileSync(new URL("./fixtures/role-model-table.before-2026-12-11.json", import.meta.url), "utf8"));
 	table.models["gpt-6.2-astra"].pi = { ref: B, canEdit: true };
 	const tablePath = path.join(dir, "role-model-table.json");
-	const routes = [];
 	table.roles.verifier.other = ["gpt-6.2-astra"];
 	fs.writeFileSync(tablePath, JSON.stringify(table));
 	fs.writeFileSync(path.join(dir, "xiegent-task.json"), JSON.stringify({ agents: { backend: { model: impl } }, retries: 0, parallelGuard: false, splitGuard: false }));
 	process.env.PI_CODING_AGENT_DIR = dir;
+	return { A, B, impl, tablePath };
+}
+
+for (const [label, request, expected] of [
+	["lead text", { prompt: "Review skills/tdd/SKILL.md and extensions/xiegent-guard/index.ts" }, ["writing-for-agents", "guard-runtime-input-review"]],
+	["file list", { prompt: "Review the change", files: ["agents/reviewer.md"] }, ["writing-for-agents"]],
+	["explicit reads", { prompt: "Review the change", mustRead: ["extensions/xiegent-guard/index.ts"] }, ["guard-runtime-input-review"]],
+	["irrelevant paths", { prompt: "Review subagents/a.ts and extensions/xiegent-guard-old/index.ts" }, []],
+]) test(`review skill parity: direct, automatic and peer use only ${label}`, async t => {
+	resetSharedGlobals();
+	withShippedSkills(t, "tdd", "writing-for-agents", "guard-runtime-input-review");
+	const { impl, tablePath } = panelFixture();
+	t.after(() => { process.env.PI_CODING_AGENT_DIR = agentDir; });
+	const clock = createFakeClock(), fp = flippingFingerprint(), reviews = [];
+	const relay = "skills/tdd/SKILL.md extensions/xiegent-guard/index.ts";
+	const { spawnFn } = createFakeSpawn(({ rec, args }) => {
+		const ref = args[args.indexOf("--model") + 1];
+		if (ref === impl) fp.change();
+		else reviews.push(rec);
+		const text = ref === impl ? `Done: ${relay}\nVerified: passed\nOpen: none` : "PASS\na.ts:4 verified";
+		rec.emitLine({ type: "message_end", message: { ...assistantMsg(text), provider: ref.split("/")[0], model: ref.slice(ref.indexOf("/") + 1) } });
+		rec.emitLine({ type: "agent_settled" });
+	});
+	const inst = await createInstance({
+		modelRegistry: { find: (provider, id) => ({ provider, id }), hasConfiguredAuth: () => true, isUsingOAuth: () => true },
+		computeTreeFingerprint: fp.computeTreeFingerprint, runGitSummary: async () => relay,
+		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env: {}, shippedConfigPath: path.resolve("config/xiegent-task.json") } },
+	});
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	for (const role of ["reviewer", "backend"]) {
+		const result = await inst.tools.task.execute(role, { description: role, ...request, subagent_type: role, ...(role === "reviewer" ? { impl_model: impl } : {}) }, undefined, undefined, inst.ctx);
+		await taskNotification(inst, clock, result);
+	}
+	assert.equal(reviews.length, 3);
+	for (const [i, rec] of reviews.entries()) {
+		const reads = JSON.parse(rec.env.PI_TASK_MUST_READ ?? "[]");
+		assert.deepEqual(reads.map(file => path.basename(path.dirname(file))), expected, `review ${i} reads`);
+		assert.deepEqual(JSON.parse(rec.env.PI_TASK_MUST_REPORT ?? "[]"), expected, `review ${i} reports`);
+		for (const name of expected) {
+			assert.equal(rec.prompts[0].split(`The ${name} skill is attached`).length, 2);
+			const body = fs.readFileSync(path.join(stubRoot, "skills", name, "SKILL.md"), "utf8").trim();
+			assert.equal(rec.prompts[0].split(body).length, 2, "inline once");
+		}
+	}
+	assert.match(inst.sent.at(-1).content, /auto_review="pass"/);
+});
+
+test("review skill parity: a broken packaged read escalates instead of waiting for a reviewer", async t => {
+	resetSharedGlobals();
+	withShippedSkills(t, "writing-for-agents");
+	fs.writeFileSync(path.join(stubRoot, "skills", "writing-for-agents", "SKILL.md"), "invalid\0read");
+	const clock = createFakeClock();
+	const { spawnFn, spawns } = createFakeSpawn(({ rec }) => rec.emitTextAndSettle("Done: implemented\nVerified: passed\nOpen: none"));
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	const res = await inst.tools.task.execute("backend", { description: "feature", prompt: "change AGENTS.md", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+	const note = await taskNotification(inst, clock, res);
+	assert.equal(spawns.length, 1);
+	assert.match(note.content, /auto_review="escalated"/);
+});
+
+test("independent companies judge concurrently, A fixes their blockers and the same read-only B receives only a narrow re-check", { timeout: 10000 }, async t => {
+	resetSharedGlobals();
+	publishReadOnly(false);
+	withShippedSkills(t, "writing-for-agents");
+	const { A, B, impl, tablePath } = panelFixture();
+	const routes = [];
 	const clock = createFakeClock(), fp = flippingFingerprint(), starts = [], followups = [], narrow = Promise.withResolvers();
 	const settle = (rec, text) => {
 		const ref = rec.args[rec.args.indexOf("--model") + 1];
@@ -1313,7 +1397,7 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 	});
 	const inst = await createInstance({ modelRegistry:{find:(provider,id)=>({provider,id}),hasConfiguredAuth:()=>true,isUsingOAuth:()=>true}, computeTreeFingerprint: fp.computeTreeFingerprint, deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn, roleRouting: { tablePath, env:{}, shippedConfigPath:path.resolve("config/xiegent-task.json"), log:l=>routes.push(l) } } });
 	try {
-		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+		const started = await inst.tools.task.execute("panel", { description: "panel", prompt: "implement feature Y in AGENTS.md", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 		await clock.advance(500);
 		await until(() => starts.length === 3 || inst.sent.some(m => m.content.includes("<task-notification")), 4000, "A and B");
 		assert.equal(starts.length, 3, JSON.stringify(routes));
@@ -1340,6 +1424,8 @@ test("independent companies judge concurrently, A fixes their blockers and the s
 		assert.ok(arg(followups[0].rec,"--tools").split(",").includes("edit"));
 		assert.equal(followups[1].rec.pid,b.pid);
 		for (const { message } of followups) { assert.ok(message.includes("[막음] a.ts:2 lost byte")); assert.ok(message.includes("[막음] b.ts:3 wrong size")); assert.ok(!message.includes("b.ts:5 rename")); }
+		assert.match(followups[0].message, /The writing-for-agents skill is attached/, "fresh repair session");
+		assert.doesNotMatch(followups[1].message, /writing-for-agents/, "no double attachment on resume");
 		assert.match(followups[1].message, /Narrow read-only/);
 		const note = inst.sent.find(m => m.content.includes("<task-notification"))?.content ?? "";
 		assert.match(note, /auto_review="pass"/);

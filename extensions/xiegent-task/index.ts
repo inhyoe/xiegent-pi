@@ -354,13 +354,13 @@ const MUST_READ_PROMPT_MAX_LINES = 1500;
  * a longer word (`agents/` does not match `subagents/`), with backslashes and case ignored. A missing or broken table,
  * or no usable entry for the role, falls back to the old backend/frontend tdd rule.
  */
-function roleSkillNames(item: { subagent_type?: string; files?: string[]; mustRead?: string[]; prompt: string }, readTable: () => string): string[] {
+function roleSkillNames(item: { subagent_type?: string; files?: string[]; mustRead?: string[]; prompt: string }): string[] {
 	const role = item.subagent_type;
 	if (!role) return [];
 	const fallback = role === "backend" || role === "frontend" ? ["tdd"] : [];
 	let table: unknown;
 	try {
-		table = JSON.parse(readTable())?.roleSkills;
+		table = JSON.parse(fs.readFileSync(shippedTaskConfigPath(), "utf8"))?.roleSkills;
 	} catch {
 		return fallback;
 	}
@@ -1703,6 +1703,34 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		return skips;
 	};
+	const roleSkillFile = (name: string) => ({ name, file: `${xiegentSkillsDir()}/${name}/SKILL.md` });
+	/** One prompt format for direct and paired roles. Checks stay last; the lead has agreed the TDD seams. */
+	const includeRoleReads = (spec: ChildSpec, skills: ReturnType<typeof roleSkillFile>[], checks?: string[]): ChildSpec => {
+		const reads = spec.mustRead ?? [];
+		const piInlineReads = inlineMustReadBlock(spec, reads, baseEnv, testDeps?.platform ?? process.platform);
+		const lines = skills.filter(x => reads.includes(path.resolve(x.file))).map(({ name, file }) => name === "tdd"
+			? `The tdd skill is attached (${file}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.`
+			: `The ${name} skill is attached (${file}).`);
+		let prompt = spec.prompt;
+		if (lines.length) prompt += `\n\n<skills>\n${lines.join("\n")}\n</skills>`;
+		if (checks?.length) prompt += `\n\n${checksPromptBlock(checks)}`;
+		return !piInlineReads && prompt === spec.prompt ? spec : { ...spec, prompt, piInlineReads };
+	};
+	/** A fresh reviewer gets only matching packaged skills, not arbitrary reads from the relayed text.
+	 * Keep slot.revSpec undecorated so live and restored follow-ups never re-send them. */
+	const freshReviewer = (loop: AutoReviewLoopRecord, spec: ChildSpec): ChildSpec | undefined => {
+		const skills = (loop.reviewerSkillNames ?? []).map(roleSkillFile).filter(s => fs.existsSync(s.file));
+		if (!skills.length) return spec;
+		const mustRead = skills.map(s => path.resolve(s.file));
+		const mustReport = skills.map(s => s.name);
+		try {
+			return includeRoleReads({ ...spec, mustRead, mustReport }, skills);
+		} catch (e) {
+			// The review is asynchronous: report the same invalid file as a direct call, not an idle timeout.
+			logRoute(redactText(`auto-review: ${(e as Error).message}`));
+			return undefined;
+		}
+	};
 	/** The auto reviewer's spec; undefined when no upper model can review the implementation (never the configured Sonnet). */
 	const buildReviewerSpec = async (loop: AutoReviewLoopRecord, prompt: string, peerOf?: string): Promise<ChildSpec | undefined> => {
 		const implTask = tasks.get(loop.implId);
@@ -1867,14 +1895,15 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const baseSpec = planned ? await planned : await buildReviewerSpec(loop, prompt, peerOf);
 			// The /usage answers took time: a loop cancelled meanwhile registers no reviewer.
 			if (isStaleLoop(loop, g)) return false;
-			if (!baseSpec) {
+			const prepared = baseSpec && freshReviewer(loop, baseSpec);
+			if (!prepared) {
 				if (opts?.peer) return false;
 				// No reviewer can run: end the loop now with the reason, so the result is delivered instead of waiting 45 minutes.
 				await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
 				return false;
 			}
 			const revSessionId = sessionStore ? newSessionId() : undefined;
-			const spec: ChildSpec = revSessionId && sessionStore ? { ...baseSpec, session: { dir: sessionStore.dir, id: revSessionId } } : baseSpec;
+			const spec: ChildSpec = revSessionId && sessionStore ? { ...prepared, session: { dir: sessionStore.dir, id: revSessionId } } : prepared;
 			let finish!: () => void;
 			const done = new Promise<void>((r) => { finish = r; });
 			const revState = newState(spec);
@@ -1963,6 +1992,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			});
 			nextPrompt = `${reviewWorktree ? remapText(fullBase, reviewWorktree) : fullBase}\n\n${prompt}`;
 		}
+		const prepared = rec && file && sessionStore ? base : freshReviewer(loop, { ...base, prompt: nextPrompt });
+		if (!prepared) {
+			await loopLifecycle.finalize(loop, { status: "escalated", round: loop.round, reason: "no-reviewer" });
+			return false;
+		}
 		if (revTask.state.status === "cancelled") revTask.state.status = "error";
 		const barrierTarget = { cwd: revTask.state.cwd, worktree: revTask.state.worktree ?? loop.worktree };
 		if (requiresLinkedWorktreeBarrier(barrierTarget)) {
@@ -1990,7 +2024,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			});
 		} else {
 			const freshId = sessionStore ? newSessionId() : undefined;
-			nextSpec = freshId && sessionStore ? { ...base, prompt: nextPrompt, session: { dir: sessionStore.dir, id: freshId } } : { ...base, prompt: nextPrompt };
+			nextSpec = freshId && sessionStore ? { ...prepared, session: { dir: sessionStore.dir, id: freshId } } : prepared;
 			if (freshId && sessionStore) {
 				const newKey = freeKey(slot.revId, freshId);
 				revTask.state.resumeKey = newKey;
@@ -3754,8 +3788,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					list.map((s, j) => {
 						const item = worktreeItems[i];
 						// A resume keeps its planned reads. Match the original item's own prompt, not scope/peer/worktree text.
-						const skills = plans[i].resume ? [] : roleSkillNames(runItems[i], () => fs.readFileSync(path.join(packageRoot, "config", "xiegent-task.json"), "utf8"))
-							.map((name) => ({ name, file: `${xiegentSkillsDir()}/${name}/SKILL.md` }));
+						const skills = plans[i].resume ? [] : roleSkillNames(runItems[i]).map(roleSkillFile);
 						const skillFiles = skills.map((x) => x.file);
 						const skillPaths = new Map(skillFiles.map((f) => [realNative(path.resolve(f)), path.resolve(f)]));
 						// Reads come from the lead's own text (ownPrompt, set by withScopes before it appended the <scope>
@@ -3777,20 +3810,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 								: specWithReads;
 						const attached = attachSession(specForSession, item, plans[i]);
 						const contractPrompt = attached.spec.prompt;
-						// The skills block goes on the prompt the way the checks block does (checks stays last when both
-						// apply), and only when the file actually attached: the skill asks its reader to confirm seams
-						// with the user, so the block also states the lead's [시험] field already agreed them.
-						let prompt = attached.spec.prompt;
-						// A child that can end without editing never meets the first-edit read rule, so its required reads come as text first.
-						const inlineReads = inlineMustReadBlock(attached.spec, env.mustRead, baseEnv, testDeps?.platform ?? process.platform);
-						const attachedSkills = skills.filter((x) => env.mustRead.includes(path.resolve(x.file))).map(({ name, file }) => name === "tdd"
-							? `The tdd skill is attached (${file}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.`
-							: `The ${name} skill is attached (${file}).`);
-						if (attachedSkills.length) prompt = `${prompt}\n\n<skills>\n${attachedSkills.join("\n")}\n</skills>`;
-						if (item.checks?.length) prompt = `${prompt}\n\n${checksPromptBlock(item.checks)}`;
-						const spec = !inlineReads && prompt === attached.spec.prompt ? attached.spec : { ...attached.spec, prompt, piInlineReads: inlineReads };
+						const spec = includeRoleReads(attached.spec, skills, item.checks);
 						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
-						return { firstFiles: item.files?.length ? item.files : plans[i].base?.files, spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
+						return { skillSource: runItems[i], firstFiles: item.files?.length ? item.files : plans[i].base?.files, spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
 				.flat();
@@ -3846,6 +3868,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 								worktree: t.state.worktree,
 								effectiveContract: r.contractPrompt,
 								allowedFiles: r.spec.files,
+								reviewerSkillNames: roleSkillNames({ ...r.skillSource, subagent_type: "reviewer" }),
 								scope: r.scope,
 								checks: t.checks,
 								startFingerprint: startFingerprints.get(idx),
