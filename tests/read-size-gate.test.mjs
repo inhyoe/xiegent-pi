@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -83,6 +84,40 @@ test("range over 300 lines is blocked, ranges within 300 are allowed", () => {
 		assert.equal(read({ path: f, offset: 1, limit: 2000 }, dir)?.block, true);
 		assert.equal(read({ path: f, offset: 100, limit: 300 }, dir), undefined);
 		assert.equal(read({ path: f, offset: 700 }, dir), undefined);
+	});
+});
+
+test("an explicitly bounded read avoids a synchronous preflight scan but covers only its successful range", () => {
+	run((dir) => {
+		const f = writeLines(path.join(dir, "bounded.txt"), 800);
+		process.env.PI_TASK_MUST_READ = JSON.stringify([f]);
+		const originalRead = fs.readFileSync;
+		let scans = 0;
+		fs.readFileSync = (file, ...args) => {
+			if (file === f) scans += 1;
+			return originalRead(file, ...args);
+		};
+		syncBuiltinESMExports();
+		try {
+			const range = { path: f, offset: 100, limit: 300 };
+			assert.equal(read(range, dir), undefined);
+			assert.equal(scans, 0, "the known read range does not need the whole file before starting");
+			toolResult("read", range, dir);
+			assert.equal(scans, 1, "a successful read still validates the current line count for coverage");
+			const edit = toolCall("edit", { path: path.join(dir, "destination.txt") }, dir);
+			assert.match(edit?.reason, /lines read: 300 of 800/);
+		} finally {
+			fs.readFileSync = originalRead;
+			syncBuiltinESMExports();
+		}
+	});
+});
+
+test("the line-count decision is identical for UTF-8 with CRLF and no final newline", () => {
+	run((dir) => {
+		const f = path.join(dir, "utf8.txt");
+		fs.writeFileSync(f, "한글と絵文字🎉\r\n".repeat(300) + "last line");
+		assert.deepEqual(read({ path: f }, dir), { block: true, reason: BLOCK_301 });
 	});
 });
 

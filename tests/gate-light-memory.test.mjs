@@ -215,7 +215,8 @@ test("R9 시드 실패 중 저장 0회, 복구한 heavy 항목은 로컬 light�
 	assert.equal(await g.turn(IMPLEMENT), undefined, "첫 로컬 판정은 light로 수락됨");
 	assert.equal(branch.length, 2, "실패 중 저장하면 기존 heavy 항목을 가린다");
 	planRequired(await g.turn(OK));
-	assert.deepEqual(g.seen, [IMPLEMENT, OK], "복원한 heavy의 후속은 결합 평가 없이 막는다");
+	assert.deepEqual(g.seen, [IMPLEMENT], "복원한 heavy의 후속은 난이도 평가 없이 막는다");
+	assert.deepEqual(g.questions.at(-1), ["work", OK]);
 	planRequired(await g.turn(IMPLEMENT));
 	assert.equal(g.seen.at(-1), [HEAVY, OK, IMPLEMENT].join("\n---\n"));
 	assert.equal(calls, 2);

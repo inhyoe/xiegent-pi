@@ -202,6 +202,23 @@ test("an answer without tier probabilities keeps the default model and marks the
 	assert.equal(s.model, "p/default");
 });
 
+test("an answer that reports other tier probabilities but omits P(hard) keeps the default model", async () => {
+	const t = await instance(jevResult({ tier: "ordinary", probs: { ordinary: 0.7 }, score: 2, risky: 0.05 }));
+	const res = await t.run(single());
+	assert.equal(t.classifyCalls.length, 1);
+	const [child] = res.details.children;
+	assert.equal(child.model, "p/default");
+	assert.equal(child.route, "jev unavailable");
+});
+
+test("a genuinely reported P(hard) of zero still picks the simple route", async () => {
+	const t = await instance(jevResult({ tier: "ordinary", probs: { ordinary: 1, hard: 0 }, score: 2, risky: 0.05 }));
+	const res = await t.run(single());
+	const [child] = res.details.children;
+	assert.equal(child.model, "p/simple");
+	assert.equal(child.route, "simple 1.00");
+});
+
 test("no route and no thinking need means no Jev call", async () => {
 	const saved = process.env.XIEGENT_DIFFICULTY;
 	process.env.XIEGENT_DIFFICULTY = "off";

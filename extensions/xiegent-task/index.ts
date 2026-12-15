@@ -2628,9 +2628,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				spec = applyThinkingOverride(spec, capThinking(isAgyModel(spec.model) ? undefined : spec.model, level));
 			}
 			if (spec.routeSimple?.length) {
-				if (decision.tierProbs == null) {
-					// No tier probabilities: keep the default model and mark the route unavailable
-					// (routeModel would report `complex 1.00`, implying a confident hard verdict).
+				if (decision.tierProbs == null || !decision.hardReported) {
+					// A missing P(hard) is not a real zero; keep the default and report no model verdict.
 					const out: ChildSpec = { ...spec };
 					(out as any).__route = "jev unavailable";
 					return out;

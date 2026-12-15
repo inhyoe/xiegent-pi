@@ -222,7 +222,8 @@ test("R3 계획 전 판정은 기한·세대가 맞을 때만 기억을 갱신�
 		const result = await g.edit();
 		if (accepted) {
 			blocked(result);
-			assert.equal(g.ratings.length, count + 1); // Known heavy: no combined rating.
+			assert.equal(g.ratings.length, count); // Known heavy: neither standalone nor combined rating is used.
+			assert.equal(g.questions.at(-1), "work");
 		} else {
 			assert.equal(result, undefined);
 			assert.ok(g.ratings.slice(count).some((text) => text.includes(heavy)));

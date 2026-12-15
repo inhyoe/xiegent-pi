@@ -42,10 +42,12 @@ function comparablePath(abs: string): string {
 /** Line counts by absolute path, re-read only when the file's mtime changes. */
 const lineCache = new Map<string, { mtimeMs: number; total: number }>();
 
-function countLines(text: string): number {
-	if (text.length === 0) return 0;
-	const parts = text.split("\n");
-	return text.endsWith("\n") ? parts.length - 1 : parts.length;
+function countLines(bytes: Buffer): number {
+	// LF is a single byte in UTF-8; the previous UTF-8 split counted the same LF boundaries,
+	// including CRLF rows and one last unterminated nonempty line.
+	let total = bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a ? 1 : 0;
+	for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0x0a) total += 1;
+	return total;
 }
 
 function totalLines(abs: string): number | undefined {
@@ -61,7 +63,7 @@ function totalLines(abs: string): number | undefined {
 	if (hit && hit.mtimeMs === mtimeMs) return hit.total;
 	let total: number;
 	try {
-		total = countLines(fs.readFileSync(abs, "utf8"));
+		total = countLines(fs.readFileSync(abs));
 	} catch {
 		return undefined;
 	}
@@ -245,6 +247,11 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 				if (!isChild()) return undefined;
 				const p = event?.input?.path;
 				if (typeof p !== "string" || p === "") return undefined;
+				const { limit, offset } = event.input ?? {};
+				// A valid explicit bound already proves that readRange cannot exceed the cap. The
+				// successful tool_result still records actual coverage using the current file's size.
+				if (Number.isInteger(limit) && limit >= 1 && limit <= READ_SIZE_MAX_LINES &&
+					(offset === undefined || (Number.isSafeInteger(offset) && offset >= 1 && offset <= Number.MAX_SAFE_INTEGER - READ_SIZE_MAX_LINES))) return undefined;
 				const cwd: string = ctx?.cwd ?? process.cwd();
 				const abs = path.resolve(cwd, expandHome(p));
 				if (NON_TEXT_EXTS.has(path.extname(abs).slice(1).toLowerCase())) return undefined;
