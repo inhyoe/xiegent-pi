@@ -482,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/web-search.ts",
       "agy": "core/task/web-search.ts",
-      "sha256": "4eb82fb79286f6524d221787d3dc85642b35979752cae8e635ee3e4c177a8e80"
+      "sha256": "d8f1238a3eb58494cbc698ab358a62c261e2e84e2fecc10bea607b36fecb92c8"
     },
     {
       "id": "core-ux-env-sync-sync",

@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { stripInvisible } from "../shared/invisible.ts";
 import { redactText } from "../shared/redact.ts";
+import { utf8Prefix } from "./utf8.ts";
 
 export const TOOL_NAME = "keenable_search";
 export const API_BASE = "https://api.keenable.ai/v1";
@@ -143,10 +144,14 @@ function cleanText(s: unknown, secrets: string[]): string {
 	return t;
 }
 
+// The field limits are UTF-16 units, not the UTF-8 budget of the complete result.
+function clipField(text: string, units: number): string {
+	return text.slice(0, units).replace(/[\ud800-\udbff]$/, "");
+}
+
 function capBytes(s: string, max: number): string {
-	if (Buffer.byteLength(s, "utf8") <= max) return s;
-	let cut = s.slice(0, max);
-	while (Buffer.byteLength(cut, "utf8") > max) cut = cut.slice(0, -1);
+	const cut = utf8Prefix(s, max);
+	if (cut === s) return s;
 	return `${cut}\n${PREFIX}result truncated at ${max} bytes.`;
 }
 
@@ -212,7 +217,7 @@ export function formatResults(json: unknown, nonce: string, secrets: string[] = 
 	const lines: string[] = [];
 	results.forEach((r, i) => {
 		const rec = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-		const date = typeof rec.published_at === "string" ? ` (${cleanText(rec.published_at, secrets).slice(0, 10)})` : "";
+		const date = typeof rec.published_at === "string" ? ` (${clipField(cleanText(rec.published_at, secrets), 10)})` : "";
 		lines.push(`${i + 1}. ${cleanText(rec.title, secrets)}${date}`, cleanText(rec.url, secrets), cleanText(rec.snippet, secrets), "");
 	});
 	const body = capBytes(lines.join("\n").trim(), MAX_BYTES);
@@ -226,10 +231,9 @@ export function formatExaResults(json: unknown, nonce: string, secrets: string[]
 	const lines: string[] = [];
 	results.forEach((r, i) => {
 		const rec = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-		const date = typeof rec.publishedDate === "string" ? ` (${cleanText(rec.publishedDate, secrets).slice(0, 10)})` : "";
-		const snippet = Array.isArray(rec.highlights)
-			? cleanText(rec.highlights.filter((h) => typeof h === "string").join(" "), secrets).slice(0, SNIPPET_MAX)
-			: cleanText(rec.text, secrets).slice(0, SNIPPET_MAX);
+		const date = typeof rec.publishedDate === "string" ? ` (${clipField(cleanText(rec.publishedDate, secrets), 10)})` : "";
+		const source = Array.isArray(rec.highlights) ? rec.highlights.filter((h) => typeof h === "string").join(" ") : rec.text;
+		const snippet = clipField(cleanText(source, secrets), SNIPPET_MAX);
 		lines.push(`${i + 1}. ${cleanText(rec.title, secrets)}${date}`, cleanText(rec.url, secrets), snippet, "");
 	});
 	const body = capBytes(lines.join("\n").trim(), MAX_BYTES);
