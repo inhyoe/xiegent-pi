@@ -4258,14 +4258,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	pi.registerTool({
 		name: "task_output",
 		label: "Task Output",
-		description: "Check the status or read the result of a background task. Results are also delivered automatically as a <task-notification>; do not poll.",
+		description: "Check a background task or read its retained report. To continue a truncated page, copy its next cursor. Completion is automatic; do not poll.",
 		parameters: Type.Object({
 			task_id: Type.String(),
+			cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
 		}),
 		async execute(_id, params) {
 			// A schedule job id (j1, j2...) shows the job instead of a task; task ids are t-prefixed.
-			if (/^j\d+$/.test(String(params.task_id))) return { content: [{ type: "text", text: scheduler.describe(params.task_id) }], details: undefined };
-			return { content: [{ type: "text", text: tasks.output(params.task_id) }], details: undefined };
+			if (/^j\d+$/.test(String(params.task_id))) {
+				if (params.cursor !== undefined) throw new Error("A schedule job has no task_output cursor.");
+				return { content: [{ type: "text", text: scheduler.describe(params.task_id) }], details: undefined };
+			}
+			return { content: [{ type: "text", text: tasks.output(params.task_id, params.cursor) }], details: undefined };
 		},
 	});
 

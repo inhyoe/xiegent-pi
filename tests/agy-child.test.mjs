@@ -33,7 +33,7 @@ import {
 	runAgyChild,
 	sanitizeAgyText,
 } from "../extensions/xiegent-task/agy-child.ts";
-import { createChildState, createSlots } from "../extensions/xiegent-task/child-run.ts";
+import { createChildState, createSlots, OUTPUT_CAP } from "../extensions/xiegent-task/child-run.ts";
 import { usageLine } from "../extensions/xiegent-task/render.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -349,6 +349,13 @@ test("3-1 result.status SUCCESS면 보고는 result.response이고 토큰은 res
 	assert.equal(state.usage.output, 350, "output + thinking tokens");
 	assert.equal(state.usage.cacheRead, 800);
 	assert.equal(state.usage.turns, 1);
+});
+
+test("mask an ordinary agy report before applying its retention cap", async () => {
+	const response = "x".repeat(OUTPUT_CAP - 12) + " sk-" + "Q".repeat(35) + "y".repeat(200);
+	const { state } = await runFake(fakeAgy({ kind: "success", response }));
+	assert.equal(state.status, "completed");
+	assert.ok(!state.output.includes("sk-QQQ"));
 });
 
 test("3-3 SUCCESS가 아니거나, result 없이 끝나거나, 깨진 JSON만 있으면 실패이고 error와 stderr 발췌를 남긴다", async () => {

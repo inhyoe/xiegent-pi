@@ -7,7 +7,9 @@
  * through hooks, so this module has no @earendil-works runtime imports and tests can drive it
  * directly with fake hooks.
  */
-import { type ChildState, cap, isDone } from "./child-run.ts";
+import { redactText } from "../shared/redact.ts";
+import { type ChildState, OUTPUT_CAP, isDone } from "./child-run.ts";
+import { utf8Prefix } from "./utf8.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatGitStatusBlock, trimNotificationBody } from "./task-notify.ts";
 import { idleFor, timingLines, usageLine } from "./render.ts";
@@ -133,6 +135,29 @@ export interface RegistryHooks {
 	clearTimer?: (h: unknown) => void;
 }
 
+// Mask and neutralize the complete report, never a fragment of a credential or tag.
+// Only this presentation copy is paged. Nothing is removed from the child's state.
+const reportText = (s: ChildState) => leadText(redactText(annotateQaOutput(s.target, s.output)));
+
+/** The cursor is scoped to a task run and indexes the rendered string, not a file or raw transcript. */
+function reportPage(t: BgTask, cursor?: string): { body: string; whole: boolean } {
+	const text = reportText(t.state);
+	const key = `${t.id}:${t.run ?? 0}:`;
+	let start = 0;
+	if (cursor !== undefined) {
+		start = typeof cursor === "string" ? Number(cursor.slice(key.length)) : NaN;
+		if (cursor !== key + start || !Number.isSafeInteger(start) || start <= 0 || start >= text.length || /[\udc00-\udfff]/.test(text[start])) {
+			throw new Error("Invalid or stale task_output cursor; read this task again without a cursor.");
+		}
+	}
+	const rest = text.slice(start);
+	if (rest.length <= OUTPUT_CAP && Buffer.byteLength(rest) <= OUTPUT_CAP) return { body: rest, whole: !start };
+	const marker = (end: number) => `\n\n[truncated: next task_output(task_id="${t.id}", cursor="${key}${end}")]`;
+	// Reserve the longest possible marker so the page fits even if a code point straddles the cut.
+	const chunk = utf8Prefix(rest, OUTPUT_CAP - Buffer.byteLength(marker(text.length)));
+	return { body: chunk + marker(start + chunk.length), whole: false };
+}
+
 export interface TaskRegistry {
 	get(id: string): BgTask | undefined;
 	list(): BgTask[];
@@ -172,7 +197,7 @@ export interface TaskRegistry {
 	/** session_shutdown: on /reload parks the tasks and joins the rest map to the handoff; otherwise aborts running children. */
 	stash(reason: string, rests: Map<string, number>): void;
 	/** The task_output result text; throws for an unknown id, like the tool did. */
-	output(id: string): string;
+	output(id: string, cursor?: string): string;
 	/** The task_cancel result: found=false when no task matched, else the cancelled ids. */
 	cancel(id: string): { found: boolean; cancelled: string[] };
 	/** The /tasks rows. */
@@ -256,7 +281,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		if (t.customNotification) return t.customNotification;
 		const s = t.state;
 		// Trim only the notification: the redacted (and QA-annotated) output itself stays whole for task_output.
-		const raw = annotateQaOutput(s.target, s.output);
+		const raw = reportText(s);
 		const body = leadText(s.status === "completed" ? trimNotificationBody(raw, t.id) : `ERROR: ${s.error}\n\n${trimNotificationBody(raw, t.id)}`);
 		const { target, has, collected, result } = checksOf(t);
 		const attr = target ? ` checks="${checksAttrValue(result, has, collected)}"` : "";
@@ -651,7 +676,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		 * not marked delivered until then, because the batched completion notification is the only other
 		 * carrier of that line and the flush drops a delivery that is already marked delivered.
 		 */
-		output: (id) => {
+		output: (id, cursor) => {
 			const t = bg.get(id);
 			if (!t) throw new Error(`No background task ${id}. Known: ${[...bg.keys()].join(", ") || "none"}`);
 			const s = t.state;
@@ -662,24 +687,26 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			const { target, has, collected, result } = checksOf(t);
 			const summaryLine = target ? `\n${formatChecksSummary(result, has, collected)}` : "";
 			const failBlock = target && collected ? formatChecksFailureBlock(result) : undefined;
-			const body = () => leadText(cap(annotateQaOutput(s.target, s.output)));
 			const err = () => (s.error ? `ERROR: ${leadText(s.error)}\n` : "");
 			if (!isDone(s)) {
+				if (cursor !== undefined) throw new Error("A task_output cursor requires a finished task.");
 				const last = [...s.items].reverse().find((i) => i.type === "tool");
 				const idle = idleFor(s);
 				// Final-string neutralization (in addition to per-field): timingLine can carry a slow
 				// tool's child-chosen args, and this whole result goes to the lead as one string.
 				return leadText(`${head}\n${usageLine(s)}${timingLine}${summaryLine}${last?.type === "tool" ? `\nlast tool: ${leadText(last.name)}` : ""}${idle ? `\n${idle} (no output from the child since then)` : ""}`);
 			}
+			const { body, whole } = reportPage(t, cursor);
 			const wt = s.worktree && t.worktreeCollected === (t.run ?? 0) && t.worktreeBlock ? `\n${leadText(t.worktreeBlock)}` : "";
 			const checksPending = target && has && !collected && s.status !== "cancelled";
 			if ((s.worktree && !wt && s.status !== "cancelled") || checksPending || t.holdDelivery || Boolean(phase)) {
 				// Not collected yet (or still owned by an active auto-review loop): the notification still owes
 				// delivery, so leave delivered alone.
-				return leadText(`${head}\n${usageLine(s)}${timingLine}${summaryLine}\n${err()}\n${body()}`);
+				return leadText(`${head}\n${usageLine(s)}${timingLine}${summaryLine}\n${err()}\n${body}`);
 			}
-			t.delivered = true;
-			return leadText(`${head}\n${usageLine(s)}${timingLine}${summaryLine}\n${err()}\n${body()}${failBlock ? `\n\n${failBlock}` : ""}${wt}`);
+			// A page is not the whole report. The pending notification still owes the lead its tail.
+			if (whole) t.delivered = true;
+			return leadText(`${head}\n${usageLine(s)}${timingLine}${summaryLine}\n${err()}\n${body}${failBlock ? `\n\n${failBlock}` : ""}${wt}`);
 		},
 
 		cancel: (id) => {

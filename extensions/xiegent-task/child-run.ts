@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { TASK_CODEGRAPH_ENV, taskDepth } from "../shared/task-env.ts";
 import { createMailbox } from "../shared/task-mailbox.ts";
 import { redactDeep, redactText } from "../shared/redact.ts";
+import { utf8Prefix } from "./utf8.ts";
 import { armChildFullLoad, childExtensionArgs, UNKNOWN_BUILTIN_STDERR } from "./child-extensions.ts";
 import { MAX_FORMAT_CORRECTIONS, matchesFormat } from "./child-guards.ts";
 import {
@@ -328,9 +329,8 @@ export function timeoutText(ms: number): string {
 }
 
 export function cap(text: string, limit = OUTPUT_CAP): string {
-	if (Buffer.byteLength(text, "utf8") <= limit) return text;
-	let cut = text.slice(0, limit);
-	while (Buffer.byteLength(cut, "utf8") > limit) cut = cut.slice(0, -1);
+	const cut = utf8Prefix(text, limit);
+	if (cut === text) return text;
 	return `${cut}\n\n[truncated: output exceeded ${limit} bytes]`;
 }
 

@@ -870,7 +870,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			let report = answer;
 			if (denied.length) report += `\n\n${AGY_DENIED_HEADING}:\n${redactText(denied.join("\n")).slice(0, AGY_DENIED_MAX)}`;
 			// Redact the whole report before capping it, so a secret across the cut is masked as a whole.
-			output = review ? cap(redactText(report)) : redactText(cap(report));
+			output = cap(redactText(report));
 			noVerdict = review && (!hasVerdictLine(answer) || (output !== answer && !hasVerdictLine(output)));
 		}
 		if (success && !writeDenied && !conversationMismatch && !noVerdict) {
