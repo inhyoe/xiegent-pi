@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 
 import { createChildState, runChild } from "../extensions/xiegent-task/child-run.ts";
 import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
-import { GRACE_MESSAGE, createGraceScheduler, createTaskRegistry, graceDelayMs, graceLeadMs } from "../extensions/xiegent-task/task-registry.ts";
+import { GRACE_MESSAGE, createGraceScheduler, createTaskRegistry, filterTaskStatus, graceDelayMs, graceLeadMs } from "../extensions/xiegent-task/task-registry.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 const NOW = 1_700_000_000_000;
@@ -140,6 +140,48 @@ test("statusBlock stays under 15 lines with many tasks", () => {
 	assert.ok(block.split("\n").length <= 15, block);
 	assert.match(block, /\+8 earlier task\(s\) not shown/);
 	assert.match(block, /"job 19"/, "the newest tasks are shown");
+});
+
+const snapshot = content => ({ role: "custom", customType: "xiegent-task:status", display: false, content });
+
+test("context only omits superseded hidden snapshots; preserve order, evidence and persisted history", () => {
+	const old = snapshot("old");
+	const latest = snapshot("current");
+	const same = { ...latest };
+	const keep = [
+		{ ...old, role: "user" }, { ...old, display: true }, { ...old, customType: "xiegent-task:status-detail" },
+		{ role: "custom", customType: "xiegent-task", display: false, content: "<task-notification>" },
+		{ role: "assistant", content: [] }, { role: "toolResult", content: [] },
+	];
+	const tail = { role: "user", content: "current" };
+	const history = Object.freeze([old, ...keep, same, latest, tail].map(Object.freeze));
+	assert.equal(filterTaskStatus(keep, undefined), undefined, "no rewrite on a clean request");
+	assert.equal(filterTaskStatus([latest, tail], "current"), undefined, "keep a sole live snapshot without a copy");
+	const filtered = filterTaskStatus(history, "current");
+	assert.deepEqual(filtered, [...keep, latest, tail]);
+	assert.equal(filtered.at(-2), latest, "retain the last equal snapshot in its original position");
+	assert.deepEqual(filterTaskStatus(history, undefined), [...keep, tail], "no live block: omit even the last stale snapshot");
+	assert.deepEqual(filterTaskStatus([old, tail], "current"), [tail], "missing live snapshot: do not promote stale status");
+	assert.equal(filterTaskStatus(filtered, "current"), undefined, "idempotent across tool continuations");
+	assert.equal(history.length, keep.length + 4);
+});
+
+test("status payload stays at one registry block across 20 requests, including the 12/13 task boundary", () => {
+	for (const count of [1, 8, 12, 13, 50]) {
+		const { reg } = fakeRegistry();
+		for (let i = 0; i < count; i++) addTask(reg, `job ${i}`, { status: "running", startedAt: NOW });
+		const history = [];
+		for (let turn = 0; turn < 20; turn++) {
+			const block = reg.statusBlock(NOW + turn * 60_000);
+			const latest = snapshot(block);
+			history.push({ role: "user", content: `request ${turn}` }, latest);
+			const request = filterTaskStatus(history, block) ?? history;
+			assert.equal(request.length, turn + 2);
+			assert.equal(request.at(-1), latest);
+			assert.equal(block.includes("earlier task(s) not shown"), count > 12);
+			assert.equal(history.length, (turn + 1) * 2);
+		}
+	}
 });
 
 // ---- pre-timeout grace steer (task-registry.ts) ----
@@ -496,6 +538,13 @@ const injectedStatus = async (t) => {
 	return results.map((r) => r?.message).find((m) => m?.customType === "xiegent-task:status");
 };
 
+// Like the host, transform a cloned request in handler order, not persisted session history.
+async function requestContext(t, history) {
+	let messages = structuredClone(history);
+	for (const handler of t.handlers.context ?? []) messages = (await handler({ messages }, t.ctx))?.messages ?? messages;
+	return messages;
+}
+
 function directGrace(id) {
 	const timers = fakeTimers();
 	const grace = createGraceScheduler({
@@ -575,6 +624,12 @@ test("factory: before_agent_start injects live task status for the lead, and not
 		await until(() => notifications(t.sent, id).length === 1, 15000, "completion notification");
 		const done = await injectedStatus(t);
 		assert.match(done.content, /completed idle-open, result delivered/, done.content);
+		const notice = { role: "custom", ...notifications(t.sent, id)[0] };
+		const history = [{ role: "custom", ...running }, notice, { role: "custom", ...done }];
+		assert.deepEqual(await requestContext(t, history), history.slice(1), "keep latest idle-open block and real notification");
+		await t.tools.task_close.execute("call", { task_id: id });
+		assert.equal(await injectedStatus(t), undefined);
+		assert.deepEqual(await requestContext(t, history), [notice], "closed: previous snapshots are no longer current");
 	} finally {
 		await shutdown(t);
 	}

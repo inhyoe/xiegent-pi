@@ -16,6 +16,30 @@ import { CHECK_KEY, type ChecksResult, abortChecksFor, checksAttrValue, formatCh
 import { autoReviewPhaseLabel, getAutoReviewState, sanitizeRelay } from "./auto-review.ts";
 import { formatReviewerTaskRow } from "./session-view.ts";
 
+export const TASK_STATUS_TYPE = "xiegent-task:status";
+type StatusLike = { role: string; customType?: unknown; display?: unknown; content?: unknown };
+const isTaskStatus = (m: StatusLike) => m.role === "custom" && m.customType === TASK_STATUS_TYPE && m.display === false;
+
+/**
+ * Hidden status snapshots are still model input. Keep just this run's registry block at
+ * its original position, never modifying history or touching actual task notifications.
+ * The host clones messages, so match the emitted text, not the object's identity.
+ * A clean request needs no allocation; dropping an old block may invalidate its cached suffix.
+ */
+export function filterTaskStatus<T extends StatusLike>(messages: readonly T[], current: string | undefined): T[] | undefined {
+	let keep = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (!isTaskStatus(message)) continue;
+		if (keep === -1 && current !== undefined && message.content === current) {
+			keep = i;
+			continue;
+		}
+		return messages.filter((m, j) => j === keep || !isTaskStatus(m));
+	}
+	return undefined;
+}
+
 export interface BgTask {
 	id: string;
 	state: ChildState;

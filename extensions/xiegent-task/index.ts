@@ -68,7 +68,7 @@ import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildSta
 import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
-import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
+import { HANDOFF_KEY, TASK_STATUS_TYPE, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, filterTaskStatus, pendingWakeCount } from "./task-registry.ts";
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
 import { registerWakeSource } from "../shared/wake-state.ts";
 import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSessionId, qualifyKey, resumeKey } from "./session-store.ts";
@@ -2274,8 +2274,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 	};
 
+	let statusForRun: string | undefined;
 	const csearchStartedCwds = new Set<string>();
 	pi.on("session_start", (event, ctx) => {
+		statusForRun = undefined;
 		sessionCwd = ctx.cwd;
 		getCodegraphSlot().stopped = false;
 		void maybeInitCodegraphIndex({
@@ -2440,10 +2442,15 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// call finished tasks "still running". Inject the registry's live status at every run start so
 	// the lead reads current state, not notification timing. Omitted when there are no tasks.
 	pi.on("before_agent_start", (event) => {
+		statusForRun = undefined;
 		if (syncOrcaWorkerFromPrompt((event as { prompt?: unknown } | undefined)?.prompt, baseEnv)) return undefined;
-		const block = tasks.statusBlock(Date.now());
-		if (!block) return;
-		return { message: { customType: "xiegent-task:status", content: block, display: false } };
+		statusForRun = tasks.statusBlock(Date.now());
+		if (!statusForRun) return;
+		return { message: { customType: TASK_STATUS_TYPE, content: statusForRun, display: false } };
+	});
+	pi.on("context", (event) => {
+		const messages = filterTaskStatus(event.messages, statusForRun);
+		if (messages) return { messages };
 	});
 	// Main session only (child sessions return before these registrations): arm the idle closer
 	// around every lead turn. Each call is guarded so this runs before the parallel idle-closer
