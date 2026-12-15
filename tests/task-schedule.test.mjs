@@ -66,6 +66,52 @@ test("parse: ISO 8601 timestamp, past and over 30 days rejected", () => {
 	assert.match(err(new Date(NOW + MAX_AHEAD_MS + DAY).toISOString()), /more than 30 days ahead/);
 });
 
+test("parse: invalid ISO calendar days and unschedulable cron days are rejected", () => {
+	const now = new Date(2027, 1, 27).getTime();
+	assert.match(err("2027-02-29T09:00:00", now), /calendar/i);
+	assert.match(err("0 9 31 2 *", now), /calendar/i);
+	assert.ok(parseSchedule("0 9 31 2 1", now).ok, "a restricted weekday can still match by cron OR rules");
+	assert.ok(parseSchedule("2028-02-29T09:00:00", new Date(2028, 1, 27).getTime()).ok);
+});
+
+test("parse: numerically unrepresentable relative and interval schedules are rejected", () => {
+	const tooLong = "99999999999999999999999d";
+	assert.match(err("+" + tooLong), /out of range/);
+	assert.match(err(tooLong), /out of range/);
+});
+
+test("next fire: a Gregorian century skip does not lose an otherwise valid leap-day schedule", () => {
+	const beforeSkip = new Date(2096, 1, 29, 12).getTime();
+	const expected = new Date(2104, 1, 29, 9).getTime();
+	assert.equal(nextFireAt(ok("0 9 29 2 *", beforeSkip), beforeSkip), expected);
+});
+
+test("scheduler: wall-clock rollback re-arms instead of firing an absolute or cron job early", async () => {
+	for (const text of [new Date(NOW + 5 * MIN).toISOString(), "5 10 * * *"]) {
+		let now = NOW;
+		const timers = [];
+		let fired = 0;
+		const scheduler = createScheduler({
+			now: () => now,
+			setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+			clearTimer: () => {},
+		});
+		const job = scheduler.add(text, async () => { fired++; return ["t1"]; });
+		assert.equal(timers[0].ms, 5 * MIN);
+		// The monotonic timer fired after five minutes, but the wall clock fell back three.
+		now = NOW + 2 * MIN;
+		timers[0].fn();
+		assert.equal(fired, 0);
+		assert.equal(job.runs, 0);
+		assert.equal(timers[1].ms, 3 * MIN);
+		now = NOW + 5 * MIN;
+		timers[1].fn();
+		await Promise.resolve();
+		assert.equal(fired, 1);
+		assert.equal(job.runs, 1);
+	}
+});
+
 test("parse: cron accepts *, numbers, lists, ranges and steps", () => {
 	const spec = ok("*/15 9-17 * * 1-5");
 	assert.equal(spec.kind, "cron");

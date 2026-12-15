@@ -8,6 +8,7 @@ import { ChildProcess, execFile, execFileSync, spawn } from "node:child_process"
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { TASK_CODEGRAPH_ENV, taskDepth } from "../shared/task-env.ts";
 import { createMailbox } from "../shared/task-mailbox.ts";
 import { redactDeep, redactText } from "../shared/redact.ts";
@@ -23,6 +24,7 @@ import {
 	csearchMcpToolEntries,
 } from "./csearch-mcp.ts";
 import { DupCounter } from "./dup.ts";
+import { NARRATION_COPY_SIGNATURE, assistantReportText } from "./narration.ts";
 import { capThinking as capSharedThinking } from "./pre-guards.ts";
 
 const NATIVE_GEMINI_XHIGH = /^(google(?:-ai-ultra|-vertex)?)\/gemini-4-(?:neon|hydrogen)$/i;
@@ -1288,6 +1290,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			});
 		}
 		let buf = "";
+		const stdoutDecoder = new StringDecoder("utf8");
+		const stderrDecoder = new StringDecoder("utf8");
 			const onLine = (line: string) => {
 				if (managed && (!active || !readyReceived || killedBy !== undefined)) return;
 				if (!line.trim()) return;
@@ -1359,11 +1363,22 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 				errorMessage = msg.errorMessage;
 				const thinking = (msg.content ?? []).filter((p: any) => p.type === "thinking").map((p: any) => p.thinking ?? "").join("\n").trim();
 				if (thinking) lastThinking = thinking;
-				for (const part of msg.content ?? []) {
-					if (part.type === "text" && part.text.trim()) {
-						rawOutput = part.text;
-						state.output = redactText(part.text);
-						state.items.push({ type: "text", text: state.output });
+				const parts = msg.content ?? [];
+				const report = assistantReportText(parts);
+				if (report) {
+					rawOutput = report;
+					state.output = redactText(report);
+				}
+				let showedReport = false;
+				for (const part of parts) {
+					if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+						if (part.textSignature === NARRATION_COPY_SIGNATURE) {
+							// Display progress, but never use it as the verdict or final report.
+							state.items.push({ type: "text", text: redactText(part.text) });
+						} else if (!showedReport) {
+							state.items.push({ type: "text", text: state.output });
+							showedReport = true;
+						}
 					} else if (part.type === "toolCall") {
 						u.toolCalls++;
 						state.items.push({ type: "tool", name: redactText(String(part.name)), args: maskSecrets(part.arguments ?? {}) as Record<string, unknown> });
@@ -1374,14 +1389,14 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			};
 			thisProc.stdout!.on("data", (d) => {
 				if (!current()) return;
-				buf += d.toString();
+				buf += typeof d === "string" ? d : stdoutDecoder.write(d);
 				const lines = buf.split("\n");
 				buf = lines.pop() ?? "";
 				for (const l of lines) onLine(l);
 			});
 			thisProc.stderr!.on("data", (d) => {
 				if (!current()) return;
-				stderr = appendStderr(stderr, d.toString());
+				stderr = appendStderr(stderr, typeof d === "string" ? d : stderrDecoder.write(d));
 			});
 		thisProc.on("error", (e) => {
 			if (!current()) return;
@@ -1398,6 +1413,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			if (proc?.pid) rpcGroupPids().delete(proc.pid);
 			if (runTimer !== undefined) clearT(runTimer);
 			runTimer = undefined;
+			buf += stdoutDecoder.end();
+			stderr = appendStderr(stderr, stderrDecoder.end());
 			if (buf.trim()) onLine(buf);
 			// EOF is not agent_settled: an intermediate tool turn may already have produced text.
 			if (active) finishRun(managed ? 1 : exitCode);

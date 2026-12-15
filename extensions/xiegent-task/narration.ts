@@ -52,6 +52,18 @@ function isCopy(block: unknown): boolean {
 	return isRecord(block) && block.type === "text" && block.textSignature === NARRATION_COPY_SIGNATURE;
 }
 
+/** Final report text is shared by the child's format guard and the lead's RPC result. */
+export function assistantReportText(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (isRecord(block) && block.type === "text" && !isCopy(block) && typeof block.text === "string" && block.text.trim()) {
+			parts.push(block.text);
+		}
+	}
+	return parts.join("\n");
+}
+
 /**
  * The assistant message with a marked text copy after each progress-update block, or undefined
  * when nothing changes (not an assistant message, no progress update, or copies already there).
