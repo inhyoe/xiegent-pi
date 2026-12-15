@@ -20,7 +20,7 @@ Resolve one target, run two independent assessments, synthesize a critique, pers
 1. Resolve the target to a file path or URL; prefer a source path over a dev-server URL (the homepage → `site/pages/index.astro` or `index.html`; the settings modal → its component file; this page → current URL or source file).
 2. Confirm the slug (never hand-write one; later commands derive it from the target):
    ```bash
-   "<skill-base-dir>/scripts/impeccable" critique-storage slug "<resolved-path-or-url>"
+   sh "<skill-base-dir>/scripts/impeccable" critique-storage slug "<resolved-path-or-url>"
    ```
    Non-zero exit: skip persistence and trend, continue the critique.
 3. Read `.impeccable/critique/ignore.md` if present; drop matching findings silently. It is the only prior-run input.
@@ -45,7 +45,7 @@ Return: specificity verdict, heuristic scores, cognitive load, emotional journey
 Mandatory; isolated from A until both finish.
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" detect --json [target]
+sh "<skill-base-dir>/scripts/impeccable" detect --json [target]
 ```
 
 - Target = markup files/directories, never CSS-only files. URLs: skip the CLI, use browser visualization. 500+ scannable files: narrow scope or ask.
@@ -55,7 +55,7 @@ Browser visualization is required for viewable targets when a browser exists. Us
 1. Fresh tab, navigate. Prefer the harness's native screenshot path over a hand-rolled Playwright/Puppeteer script.
 2. Preflight injection: set `document.title` and append a `<script>` tag (read-only evaluate does not count).
 3. No mutation → skip live server, presentation, injection; report the fallback signal.
-4. Otherwise: start `"<skill-base-dir>/scripts/impeccable" live-server --background`, present the browser if supported, label `[Human]`, scroll top, inject `http://localhost:PORT/detect.js`, wait 2-3 s, read `impeccable` console messages, stop the server.
+4. Otherwise: start `sh "<skill-base-dir>/scripts/impeccable" live-server --background`, present the browser if supported, label `[Human]`, scroll top, inject `http://localhost:PORT/detect.js`, wait 2-3 s, read `impeccable` console messages, stop the server.
 5. Multi-view targets: inject on 3-5 representative pages.
 
 Return: CLI findings JSON/counts, console findings, false positives, skipped/failed browser steps with reasons. Reuse usable CLI findings in the parent; rerun `impeccable detect` only if B failed, was truncated, or omitted count, rule names, or file locations.
@@ -119,13 +119,13 @@ Skip if the Setup slug was null. Otherwise:
 2. Write, passing metadata as JSON:
    ```bash
    IMPECCABLE_CRITIQUE_META='{"target":"<user phrasing>","total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>}' \
-     "<skill-base-dir>/scripts/impeccable" critique-storage write "<resolved target>" <body-file>
+     sh "<skill-base-dir>/scripts/impeccable" critique-storage write "<resolved target>" <body-file>
    ```
    `max_score` is the applicable maximum (40 if all applied). For local files the helper also records a content fingerprint so polish can tell assessed bytes from later edits. It prints the written path. Leave that file; polish closes it.
 3. Delete the temp body file whether the write succeeded or failed; on failure to delete, mention `temp-file cleanup failed: <reason>` and continue.
 4. Read the trend:
    ```bash
-   "<skill-base-dir>/scripts/impeccable" critique-storage trend "<resolved target>" 5
+   sh "<skill-base-dir>/scripts/impeccable" critique-storage trend "<resolved target>" 5
    ```
 5. After the report and before the questions, print one line:
    > **Trend for `<slug>` (last 5 runs): 24 → 28 → 32 → 29 → 32 (out of 40)**

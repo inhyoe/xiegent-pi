@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Find architectural friction and propose **deepening opportunities**: refactors that turn shallow modules into deep ones, for testability and AI-navigability.
 
-Call the Skill tool with "codebase-design" for the vocabulary (**module**, **interface**, **depth**, **seam**, **adapter**, **leverage**, **locality**) and principles (deletion test, interface is the test surface, one adapter = hypothetical seam, two = real). Use those terms in every suggestion; never "component," "service," "API," or "boundary." `GLOSSARY.md` supplies domain names; ADRs in `docs/adr/` record decisions not to re-litigate.
+Read the bundled [codebase-design skill](../codebase-design/SKILL.md) for the vocabulary (**module**, **interface**, **depth**, **seam**, **adapter**, **leverage**, **locality**) and principles (deletion test, interface is the test surface, one adapter = hypothetical seam, two = real). Use those terms in every suggestion; never "component," "service," "API," or "boundary." `GLOSSARY.md` supplies domain names; ADRs in `docs/adr/` record decisions not to re-litigate.
 
 ## 1. Explore
 
@@ -17,7 +17,7 @@ Weight recently changed code, since deepening pays off in future changes.
 - If the user named a direction (module, subsystem, pain point), use it.
 - Otherwise read `git log --oneline` far back to find hot spots; widen the search if changes are scattered.
 
-Read `GLOSSARY.md` and ADRs in the area. Then spawn a sub-agent to walk the codebase organically and note friction:
+Read `GLOSSARY.md` and relevant ADRs if present. From the lead session, use a read-only `explore` with the native `task` tool if available. Fill the [explore brief](../delegation-brief/SKILL.md#조사-양식-explore-librarian); for one indivisible scope explain why in `single_reason`. If delegation is unavailable, inspect the scoped files yourself and say so. Look for:
 
 - Understanding one concept means bouncing between many small modules.
 - **Shallow** modules: interface nearly as complex as the implementation.
@@ -29,7 +29,7 @@ Run the **deletion test** on suspected shallow modules: deleting should concentr
 
 ## 2. Present an HTML report
 
-Write one self-contained file to `<tmpdir>/architecture-review-<timestamp>.html` (`$TMPDIR`, else `/tmp`, or `%TEMP%` on Windows) so nothing lands in the repo. Open it (`xdg-open` on Linux, `open` on macOS, `start` on Windows) and tell the user the absolute path. Layout, diagrams, and styling: [HTML-REPORT.md](HTML-REPORT.md).
+Use the self-contained [HTML scaffold](HTML-REPORT.md), with no external requests. Follow [visualize](../visualize/SKILL.md): if available, inspect the `html_preview` result before opening with `show_html_page` and report the returned path. If preview or display is unavailable, provide the same findings as a Markdown table and say the HTML was not previewed. Do not change the project in this review.
 
 Each candidate card has: **Files**, **Problem**, **Solution** (plain English), **Benefits** (locality, leverage, test improvements), a side-by-side **Before / After diagram**, and a **Recommendation strength** badge: `Strong`, `Worth exploring`, or `Speculative`. End with a **Top recommendation**: the first candidate to tackle and why.
 
@@ -39,10 +39,10 @@ Use `GLOSSARY.md` terms for the domain and `/codebase-design` terms for the arch
 
 Propose no interfaces yet. Ask the user: "Which of these would you like to explore?"
 
-## 3. Grilling loop
+## 3. Walk through the decision
 
-When the user picks one, call the Skill tool with "grilling" to walk the decision tree: constraints, dependencies, the deepened module's shape, what sits behind the seam, which tests survive. Call the Skill tool with "domain-modeling" to keep the model current as decisions land:
+When the user picks a candidate, work through the constraints, dependencies, module interface, what stays behind the seam, and which tests survive. Resolve what the source already answers; ask one decision at a time with your recommendation when the answer changes the design. Read the [domain-modeling skill](../domain-modeling/SKILL.md) for terminology and ADRs. Propose any repo edits and make them only when requested:
 
 - A deepened module named after a concept missing from `GLOSSARY.md`: add the term (create the file if absent). A fuzzy term sharpened in conversation: update it there.
 - The user rejects a candidate for a load-bearing reason: offer _"Want me to record this as an ADR so future architecture reviews don't re-suggest it?"_ Offer only when a future explorer would need the reason; skip ephemeral ("not worth it right now") and self-evident reasons.
-- The user wants alternative interfaces: call the Skill tool with "codebase-design" and use its design-it-twice pattern.
+- The user wants alternative interfaces: use the design-it-twice pattern from the bundled codebase-design skill.

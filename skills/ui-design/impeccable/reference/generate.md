@@ -44,7 +44,7 @@ Done when you hold an action from the vocabulary, a count from 1 to 8, and the e
    - **No browser tool** (Codex, others): run the start command with `--open --wait-for-browser 120000`; it opens the system browser and the longer wait covers the user finding the tab. On **`browser_open_failed`**, tell the user the `url` in one line and rerun with `--wait-for-browser 120000`.
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" live-generate --target src/App.jsx --dev-url http://127.0.0.1:5173/ --selector ".pricing-grid" --action bolder --count 3 --boot --wait-for-browser 60000
+sh "<skill-base-dir>/scripts/impeccable" live-generate --target src/App.jsx --dev-url http://127.0.0.1:5173/ --selector ".pricing-grid" --action bolder --count 3 --boot --wait-for-browser 60000
 ```
 
 Run it in the foreground in Cursor and Claude Code (it returns within the wait); on Codex, in an exec you yield from, as Step 3 runs the poll.
@@ -61,7 +61,7 @@ Read the output in order: `boot` (or `boot.contextMissing` with `boot.contextNot
 - **`dev_server_gone`**: the server stopped answering while waiting (on Cursor, a server another chat started dies with that chat). Start it as the verdict says, rerun with `--dev-url <url>`.
 - **`no_match`**: the tab is on a route that does not render the element (navigate, rerun), or the selector is wrong (derive a better one from source, or add `--text`).
 - **`config_missing` / `config_invalid`** under `bootError`: follow [live-setup.md](live-setup.md), then rerun.
-- **`event: null`** with `ok: true`: the event was slower than the wait; run `"<skill-base-dir>/scripts/impeccable" live-poll` once, then continue.
+- **`event: null`** with `ok: true`: the event was slower than the wait; run `sh "<skill-base-dir>/scripts/impeccable" live-poll` once, then continue.
 
 Done when the output shows `ok: true`, a `sessionId`, and an `event`, reached with at most one server started and one tab opened by you.
 
@@ -72,7 +72,7 @@ The event is a standard `generate` event: the element's context, a preflighted s
 **Reply and wait in one call**, with the file you wrote:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" live-poll --reply EVENT_ID done --file src/App.jsx --then-poll
+sh "<skill-base-dir>/scripts/impeccable" live-poll --reply EVENT_ID done --file src/App.jsx --then-poll
 ```
 
 This replies done (the browser mounts the variants), then blocks until the user chooses. Run it as your harness runs a long wait: **Claude Code** in the foreground with the tool's longest timeout (600000 ms); **Codex** in a yielded foreground exec; **Cursor** in a background terminal with notify on `"type":"(accept|discard|variant_mount_failed|exit)"`. Never pass a short `--timeout=`; never sleep or poll its output on a timer. `{"type":"timeout"}` means no choice yet: run `live-poll` again. If the edit fails after the browser flipped to GENERATING, `--reply EVENT_ID error "Short reason"` (without `--then-poll`) so the bar resets.
@@ -84,18 +84,18 @@ Read the matching live.md section before acting on: `scaffold.previewMode: "svel
 ## Step 4: Accept and close
 
 - **`discard`**: nothing to do.
-- **`accept`**: `_acceptResult.carbonize: true` is the normal case; cleanup is live.md's **Required after accept**, unchanged: move the accepted variant's rules into the stylesheet that owns the element with real selectors, bake the chosen knob values in, unwrap the element and drop every `data-impeccable-*` attribute, delete the inline `<style>` block and both `impeccable-carbonize` markers, then `"<skill-base-dir>/scripts/impeccable" live-complete --id SESSION_ID` and confirm `phase: "completed"`. (`baked: true` appears only when the accept ran with `--bake`; then the variant is already permanent and no `live-complete` is owed.)
+- **`accept`**: `_acceptResult.carbonize: true` is the normal case; cleanup is live.md's **Required after accept**, unchanged: move the accepted variant's rules into the stylesheet that owns the element with real selectors, bake the chosen knob values in, unwrap the element and drop every `data-impeccable-*` attribute, delete the inline `<style>` block and both `impeccable-carbonize` markers, then `sh "<skill-base-dir>/scripts/impeccable" live-complete --id SESSION_ID` and confirm `phase: "completed"`. (`baked: true` appears only when the accept ran with `--bake`; then the variant is already permanent and no `live-complete` is owed.)
 
 Close without being asked, once the choice is handled:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" live-server stop
+sh "<skill-base-dir>/scripts/impeccable" live-server stop
 ```
 
 This removes the injected script and reloads the page once. **Never kill or restart the dev server**, including one you started in Step 2.
 
 - More variants requested before you closed: skip the close, run Step 2 for the next element (the helper is reused), close after the last choice.
-- Interrupted or unsure of state: `"<skill-base-dir>/scripts/impeccable" live-status`, then `live-resume`; the journal under `.impeccable/live/sessions/` is canonical.
+- Interrupted or unsure of state: `sh "<skill-base-dir>/scripts/impeccable" live-status`, then `live-resume`; the journal under `.impeccable/live/sessions/` is canonical.
 
 Done when the helper is stopped and the dev site still answers with the accepted design.
 

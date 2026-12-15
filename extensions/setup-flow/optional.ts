@@ -75,7 +75,7 @@ export const OPTIONAL_ITEMS: readonly OptionalItemDefinition[] = [
 		id: "ui-design/better-interface",
 		kind: "skill",
 		label: "ui-design/better-interface",
-		description: "인터페이스 품질·사용성 개선 스킬",
+		description: "인터페이스 검토 종합 (보조 스킬 6개와 변경 검토용 interface-review 미포함)",
 		skillRelPath: "ui-design/better-interface",
 	},
 	{

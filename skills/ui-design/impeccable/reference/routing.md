@@ -10,7 +10,7 @@ When the user invokes `/impeccable` with no argument ("what should I do?"), make
 
 Setup already ran `impeccable context`.
 - It reported `NO_PRODUCT_MD`: no captured context yet. Lead with `/impeccable init` (one line why), still show the rest; don't silently jump into init.
-- Otherwise run `"<skill-base-dir>/scripts/impeccable" signals` once, read its JSON, lead with the **2-3 highest-value next commands** (each with a one-line reason from the signals), then the full menu (the Commands table in SKILL.md, grouped by category).
+- Otherwise run `sh "<skill-base-dir>/scripts/impeccable" signals` once, read its JSON, lead with the **2-3 highest-value next commands** (each with a one-line reason from the signals), then the full menu (the Commands table in SKILL.md, grouped by category).
 - **Never auto-run a command**; the recommendation is a suggestion the user confirms.
 
 Reason over the signals; there is no score to obey:
@@ -21,7 +21,7 @@ Reason over the signals; there is no score to obey:
 - `devServer.running` true → `live` (in-browser iteration) and `generate` (one-shot variants on a named element) are available; false → don't lead with either. **`live`, `generate` and the bundled `impeccable detect` are web-only**: if `setup.platform` is `ios`, `android` or `adaptive`, don't lead with them (the browser overlay and HTML rule engine don't apply to native code).
 - Otherwise group by intent (build new / improve what's there / iterate visually), tailored to the surface and `setup.platform`.
 
-**If `scan.targets` is non-empty and `setup.platform` is not `ios`/`android`/`adaptive`, run `"<skill-base-dir>/scripts/impeccable" detect --json <scan.targets joined by spaces>` once** (bundled detector over local files: no network, no npx; reads HTML/CSS, so skip for native). `scan.via` says what the targets are: `git-changes` (markup/style files in the dirty tree, the most relevant), `source-dir` (e.g. `src`, `app`), `html`, or `root`. Fold hits into your picks: many quality/contrast hits → `audit` or `polish`; a slop family → its command (gradient text or eyebrows → `quieter` / `typeset`, flat or gray palette → `colorize`, and so on). If detect errors or the tree is large and slow, skip it and suggest the user run `audit`; never block the suggestion on it.
+**If `scan.targets` is non-empty and `setup.platform` is not `ios`/`android`/`adaptive`, run `sh "<skill-base-dir>/scripts/impeccable" detect --json <scan.targets joined by spaces>` once** (bundled detector over local files: no network, no npx; reads HTML/CSS, so skip for native). `scan.via` says what the targets are: `git-changes` (markup/style files in the dirty tree, the most relevant), `source-dir` (e.g. `src`, `app`), `html`, or `root`. Fold hits into your picks: many quality/contrast hits → `audit` or `polish`; a slop family → its command (gradient text or eyebrows → `quieter` / `typeset`, flat or gray palette → `colorize`, and so on). If detect errors or the tree is large and slow, skip it and suggest the user run `audit`; never block the suggestion on it.
 
 Keep it to 2-3 pointed picks with the exact command to type. The menu is the fallback; the recommendation is the lede.
 

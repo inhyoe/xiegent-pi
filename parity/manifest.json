@@ -638,21 +638,21 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "5f770970900d786b38cf43458682d8cf4fed0966582b97c3f3d357844a612d1a"
+      "sha256": "8a7a77e0e111b108815a99b44948f6db4c50d8645d1f29ada9f945f25094d666"
     },
     {
       "id": "skill-caveman-explore",
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "814ab8f578574e7053588aa7b7206badc64a27a504b1269677e64133da87dc26"
+      "sha256": "e92ea113f8545827e50fe1f27a9afaa230babd830cd01c0e096ca70fe5b1a28f"
     },
     {
       "id": "skill-device-qa",
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "5d0f640dda540fb72fe2ed83d2777a2263d50b9e2fb6d47069b100bc7e40d8e4"
+      "sha256": "73aecc084455b688d7e64312a2bc8468cab3597454e5e7789ecbfde414d20efc"
     },
     {
       "id": "skill-diagnosing-bugs",
@@ -687,7 +687,7 @@
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "08f58c7f0495a08c9a5fbb38c5f307028623f5c876f9c030f37c013f0b96ba4b"
+      "sha256": "120eee76b7f9bae1966527de1e510579faaeb43b616a95aa836967b0c52a72a8"
     },
     {
       "id": "skill-tdd",

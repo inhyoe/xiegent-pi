@@ -21,7 +21,7 @@ Use the feature yourself at representative sizes: desktop and mobile on web; on 
 If a prior critique exists, use it as one input:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" critique-storage latest "<resolved target>" --json
+sh "<skill-base-dir>/scripts/impeccable" critique-storage latest "<resolved target>" --json
 ```
 
 - Exit 0: JSON with the latest snapshot's `body` and exact `snapshot_file`. Retain `snapshot_file` until the end of the pass; incorporate relevant P0/P1 findings and name the snapshot read.
@@ -64,7 +64,7 @@ Finish with a source diff: remove accidental churn, orphaned code, redundant val
 When this pass clears every Priority Issue it took from a snapshot, close that snapshot:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" critique-storage close "<resolved target>" "<snapshot_file returned by latest>"
+sh "<skill-base-dir>/scripts/impeccable" critique-storage close "<resolved target>" "<snapshot_file returned by latest>"
 ```
 
 This closes only the snapshot this pass processed; a newer critique's backlog stays live. Don't close when no snapshot was read, `snapshot_file` wasn't retained, or Priority Issues remain.

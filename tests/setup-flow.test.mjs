@@ -181,7 +181,7 @@ function makeFakeUi({
 
 function makePassCheckJson(homeDir) {
 	return JSON.stringify([
-		{ id: "node", status: "pass", label: "Node 버전", detail: "v22.18.0" },
+		{ id: "node", status: "pass", label: "Node 버전", detail: "v22.19.0" },
 		{
 			id: "memory-store",
 			status: "info",

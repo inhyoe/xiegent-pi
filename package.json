@@ -7,7 +7,7 @@
   "keywords": ["pi-package"],
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test --import ./tests/hermetic-env.mjs tests/*.test.mjs",

@@ -93,7 +93,7 @@ function setupGood({ withMemory = true } = {}) {
 		home,
 		env: { HOME: home },
 		which: makeWhich(GOOD_MAP),
-		nodeVersion: "v22.18.0",
+		nodeVersion: "v22.19.0",
 		piVersion: "1.6.0",
 	};
 	return { agentDir, repoDir, home, opts };
@@ -118,11 +118,20 @@ test("전부 갖춰진 환경: fail이 없고 종료 코드 0", () => {
 	assert.equal(exitCodeFor(results), 0);
 });
 
-test("Node 버전 부족: node-version fail, 종료 코드 1", () => {
+test("Node 22.19.0은 통과하고 22.18.x, 이전 메이저, prerelease는 거절한다", () => {
 	const { opts } = setupGood();
-	const results = runChecks({ ...opts, nodeVersion: "v20.19.0" });
-	assert.equal(byId(results, "node-version").status, "fail");
-	assert.equal(exitCodeFor(results), 1);
+	for (const nodeVersion of ["v22.18.9", "v20.19.0", "v22.19.0-rc.1", "unrecognized"]) {
+		const results = runChecks({ ...opts, nodeVersion });
+		const check = byId(results, "node-version");
+		assert.equal(check.status, "fail", nodeVersion);
+		assert.match(check.fix, /22\.19\.0/);
+		assert.equal(exitCodeFor(results), 1);
+	}
+	for (const nodeVersion of ["v22.19.0", "v22.20.0", "v24.0.0"]) {
+		const results = runChecks({ ...opts, nodeVersion });
+		assert.equal(byId(results, "node-version").status, "pass", nodeVersion);
+		assert.equal(exitCodeFor(results), 0);
+	}
 });
 
 test("pi 없음(which가 null): pi-binary fail", () => {
