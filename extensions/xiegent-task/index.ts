@@ -43,6 +43,7 @@ import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, MIN_SINGLE_REASON_CHARS, MIN_U
 import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { clearOnReviewerPass, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
+import { prepareEndReview, reportsWholeChange, sameEndReviewSnapshot, type EndReviewScope } from "./end-review.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
@@ -1169,6 +1170,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// instance, which settles a task started before the reload. Ids (`t1`...) restart per session, so they are not the key.
 	const END_REVIEW_STARTS_KEY = Symbol.for("xiegent-task.end-review-starts");
 	const endReviewStarts: WeakMap<BgTask, string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, string>());
+	// Shared across reloads, but only for the fresh task/run that was given the exact scope.
+	const endReviewScopesKey = Symbol.for("xiegent-task.end-review-scopes");
+	const endReviewScopes = ((globalThis as Record<symbol, unknown>)[endReviewScopesKey] ??= new WeakMap<BgTask, EndReviewScope>()) as WeakMap<BgTask, EndReviewScope>;
 	const endReviewNotes = new Map<string, string>();
 	const isEndReviewImplTarget = (target: string | undefined): boolean => target === "agent:backend" || target === "agent:frontend";
 	/** One async step of a settling task: an implementer that changed the tree marks its repository pending (cancelled and error runs too), a reviewer that passed clears the mark. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
@@ -1177,9 +1181,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (!isEndReviewEnabled()) return;
 			const s = t.state;
 			if (s.target === "agent:reviewer") {
+				const scope = endReviewScopes.get(t);
+				if (!scope) return;
+				endReviewScopes.delete(t); // a resumed/follow-up reviewer must never reuse a final review scope
 				if (s.status !== "completed" || s.startedAt === undefined || parseReviewVerdict(s.output) !== "pass") return;
-				const repo = resolveRepo(s.cwd);
-				if (repo) clearOnReviewerPass(repo, s.startedAt);
+				const run = t.run;
+				const startedAt = s.startedAt;
+				const verified = !isAgyModel(s.model) && reportsWholeChange(scope, s.output) &&
+					await sameEndReviewSnapshot(scope, s.cwd);
+				if (t.run !== run || t.state !== s) return;
+				if (!verified || !clearOnReviewerPass(scope.repo, scope.mark, startedAt)) {
+					endReviewNotes.set(t.id, "end-review: still pending; the whole-change snapshot was not confirmed or has changed. Run a fresh reviewer with final_review: true.");
+				}
 				return;
 			}
 			const start = endReviewStarts.get(t);
@@ -2620,7 +2633,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		name === "multimodal" && !agyInstalled && /agy/i.test(c.description) ? "Read and summarize PDFs, images and videos; never changes files. Pass the files to read in mustRead." : c.description;
 	const categoryLines = Object.entries(categories).map(([name, c]) => `- ${name}${c.tools?.length ? ` [${c.tools.join(", ")}]` : ""} (${name === "multimodal" && !agyInstalled && isAgyModel(c.model) ? "pi fallback" : modelLabel(c)}): ${categoryDescription(name, c)}`);
 
-	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; unsplittable?: string; single_reason?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; review_mode?: string; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
+	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; unsplittable?: string; single_reason?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; review_mode?: string; final_review?: boolean; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
 	/** A worktree made for one item, before the child starts (see ./worktree.ts). `id` is the task id its branch is named after. */
 	type WorktreeSetup = { id: string; info: WorktreeInfo; dirty: boolean; warnings: string[] };
 
@@ -3665,6 +3678,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		impl_model: Type.Optional(Type.String({ description: "Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
 		review_mode: Type.Optional(Type.String({ description: "Reviewer: change, spec or plan. Omit for mixed or unknown scope." })),
 		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
+		final_review: Type.Optional(Type.Boolean({ description: "Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. Use only for final review before committing; omit for specs, plans, subsets, or ordinary reviews." })),
 		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 		mustRead: Type.Optional(
 			Type.Array(Type.String(), {
@@ -3738,6 +3752,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			impl_model: ItemSchema.impl_model,
 			reviewer_model: ItemSchema.reviewer_model,
 			review_mode: ItemSchema.review_mode,
+			final_review: ItemSchema.final_review,
 			thinking: ItemSchema.thinking,
 			mustRead: ItemSchema.mustRead,
 			checks: ItemSchema.checks,
@@ -3774,7 +3789,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// A batch inherits the call-level worktree flag per item; an item's explicit false overrides it.
 			const items: Item[] = params.tasks?.length
 				? params.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? params.worktree }))
-				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, unsplittable: params.unsplittable, single_reason: params.single_reason, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
+				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, unsplittable: params.unsplittable, single_reason: params.single_reason, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, final_review: params.final_review, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
+			if (items.some((it) => it.final_review === true)) {
+				if (!ctx.hasUI || !isEndReviewEnabled()) throw new Error("final_review needs an interactive end-review session; omit it for an ordinary reviewer.");
+				if (items.length !== 1 || items.some((it) => it.subagent_type !== "reviewer" || it.category || it.scope || it.files?.length || it.worktree || it.resume)) {
+					throw new Error("final_review needs one fresh reviewer over the whole repository change, without files, scope, a new worktree, or resume.");
+				}
+				if (items[0].review_mode !== undefined && items[0].review_mode !== "change") throw new Error("final_review reviews the change; set review_mode to change or omit it.");
+			}
 			// Resume planning comes first: it throws the tool's own errors (unknown key, missing session file,
 			// still running) and replaces the item's role/files/cwd with the recorded ones, so the guards
 			// and the scope rules below see what the child will actually run with.
@@ -3859,8 +3881,24 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					const endedDuringFingerprint = firingStopped(params);
 					if (endedDuringFingerprint) throw new Error(endedDuringFingerprint);
 				}
+				const finalReview = items[0]?.final_review === true;
+				if (finalReview && routed.length !== 1) throw new Error("final_review needs one reviewer, not a model panel.");
+				const finalScope = finalReview ? await prepareEndReview(routed[0].spec.cwd) : undefined;
+				if (finalReview && !finalScope) throw new Error("final_review has no readable, stable pending repository snapshot; the final review remains pending if changes were marked.");
+				const endedDuringReviewScope = firingStopped(params);
+				if (endedDuringReviewScope) throw new Error(endedDuringReviewScope);
 				const started = routed.map((r) => {
-					const t = startBackground(r.spec, r.id, r.worktree, r.planned, r.checksInfo);
+					const spec = finalScope ? {
+						...r.spec,
+						tools: ["read", "grep", "find", "ls", "bash"],
+						bashAllow: REVIEW_BASH_ALLOW.join(","),
+						editLimit: undefined,
+						reviewFix: undefined,
+						gitWrite: false,
+						systemPrompt: r.spec.systemPrompt + "\n\n" + finalScope.instructions,
+					} : r.spec;
+					const t = startBackground(spec, r.id, r.worktree, r.planned, r.checksInfo);
+					if (finalScope) endReviewScopes.set(t, finalScope);
 					if (r.firstFiles?.length) taskFiles.set(t.id, { files: r.firstFiles, cwd: r.spec.cwd });
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
@@ -4214,6 +4252,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			throw new Error("Scheduled tasks need an interactive session: without a UI the process exits when the agent settles, so the schedule would never fire. Run the task now instead.");
 		}
 		if (params.tasks?.length && params.checks !== undefined) throw new Error("checks must be set on each item when tasks is used");
+		if ([params, ...(params.tasks ?? [])].some((it: Item) => it.final_review === true)) {
+			throw new Error("final_review cannot be scheduled; start a fresh reviewer for the current pending change.");
+		}
 		const { schedule, ...call } = params;
 		// The firing of this job: task_cancel(j1) / task_cancel(all) sets `cancelled` while it resolves.
 		const firing = { cancelled: false };

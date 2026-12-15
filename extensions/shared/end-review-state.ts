@@ -2,7 +2,7 @@
  * End review state (design docs/specs/2026-12-09-end-review-design.md §4.2-§4.3).
  *
  * Per-repository "pending" marks shared through globalThis by xiegent-task (records a mark when an
- * implementer changed a repository, clears it when a later reviewer passes) and the xiegent-guard
+ * implementer changed a repository, clears it when a later whole-change reviewer passes on the same snapshot) and the xiegent-guard
  * gate (blocks commit, merge, cherry-pick and devops delegation while a mark is open). globalThis
  * keeps the marks across /reload; nothing is written to disk, so a new session starts empty.
  * A mark is keyed by the repository's git common dir, so every worktree of one repository shares it.
@@ -23,6 +23,8 @@ export interface EndReviewPending {
 	taskIds: string[];
 	/** agy refs (`refs/xiegent/agy/<id>`) adopted since the last passing review, oldest first. */
 	agyRefs: string[];
+	/** Linked worktree roots that contributed pending changes; older in-memory marks may omit it. */
+	worktreeRoots?: string[];
 	/** Repository top-level path, shown in messages. */
 	label: string;
 }
@@ -116,23 +118,21 @@ export function resolveRepo(cwd: string, run: GitRunSync = defaultRun): RepoId |
 export function markPending(repo: RepoId, info: { at: number; taskId: string; agyRef?: string }): void {
 	const s = endReviewStore();
 	const cur = s.pending.get(repo.key);
-	if (!cur) {
-		s.pending.set(repo.key, { since: info.at, taskIds: [info.taskId], agyRefs: info.agyRef ? [info.agyRef] : [], label: repo.top });
-		return;
-	}
-	cur.since = Math.max(cur.since, info.at);
-	if (!cur.taskIds.includes(info.taskId)) cur.taskIds.push(info.taskId);
-	if (info.agyRef && !cur.agyRefs.includes(info.agyRef)) cur.agyRefs.push(info.agyRef);
+	// Replace rather than mutate: a concurrent mark, even in the same millisecond,
+	// must invalidate the snapshot held by an in-flight final reviewer.
+	s.pending.set(repo.key, {
+		since: Math.max(cur?.since ?? info.at, info.at),
+		taskIds: [...new Set([...(cur?.taskIds ?? []), info.taskId])],
+		agyRefs: [...new Set([...(cur?.agyRefs ?? []), ...(info.agyRef ? [info.agyRef] : [])])],
+		worktreeRoots: [...new Set([...(cur?.worktreeRoots ?? (cur ? [cur.label] : [])), canon(repo.top)])],
+		label: cur?.label ?? repo.top,
+	});
 }
 
-/**
- * Clears the mark of `repo` when a reviewer that started after the mark's latest change passed
- * (§4.2 rows 5-7). The caller has already judged the verdict PASS. Returns true when it cleared.
- */
-export function clearOnReviewerPass(repo: RepoId, reviewerStartedAt: number): boolean {
+/** Clear only the exact pending mark captured for an unchanged whole-change review. */
+export function clearOnReviewerPass(repo: RepoId, expected: EndReviewPending, reviewerStartedAt: number): boolean {
 	const s = endReviewStore();
-	const cur = s.pending.get(repo.key);
-	if (!cur || !(reviewerStartedAt > cur.since)) return false;
+	if (s.pending.get(repo.key) !== expected || !(reviewerStartedAt > expected.since)) return false;
 	s.pending.delete(repo.key);
 	return true;
 }
@@ -158,12 +158,12 @@ export function endReviewBlockReason(entry: EndReviewPending): string {
 	const refs = entry.agyRefs.length ? ` (include pending agy refs: ${entry.agyRefs.join(", ")})` : "";
 	return (
 		`[end-review] ${entry.label} has implementer changes with no final review since ${new Date(entry.since).toISOString()} ` +
-		`(tasks: ${entry.taskIds.join(", ")}). Run one reviewer task over the whole diff${refs}, then commit. ` +
+		`(tasks: ${entry.taskIds.join(", ")}). Run one reviewer task over the whole diff${refs}, using final_review: true, then commit. ` +
 		"XIEGENT_END_REVIEW=off disables this gate."
 	);
 }
 
 /** The line appended to the completion notice of an implementer that opened or extended a mark (§4.4). */
 export function endReviewPendingNote(entry: EndReviewPending): string {
-	return `end-review: pending for ${entry.label} — when all implementation is done, run one reviewer over the whole diff before committing.`;
+	return `end-review: pending for ${entry.label} — when all implementation is done, run one reviewer with final_review: true over the whole diff before committing.`;
 }
