@@ -56,6 +56,7 @@ Output: Code review report with:
 - **Quality**: functions < 50 lines (guideline); cyclomatic complexity < 10; nesting ≤ 4 levels; no duplicate logic; clear names.
 - **Performance**: no N+1 queries; caching where it applies; no O(n²) where O(n) works; no needless re-renders (React/Vue).
 - **Practices**: error handling; logging at appropriate levels; docs for public APIs; tests for critical paths; no commented-out code.
+- **Intent**: choices or assumptions the author made for the user; behavior claims checked against current code, not memory or notes; one path the tests do not reach. Report the choices and the untested path under their own headings even when they are not defects.
 
 ## Output format
 

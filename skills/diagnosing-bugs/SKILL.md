@@ -5,6 +5,7 @@ description: "Diagnose bugs, failures, exceptions and performance regressions wi
 
 # Diagnosing Bugs
 Justify skipped phases. Check local ADRs and `GLOSSARY.md` if present.
+Before Phase 1, check the record (`git log`/`git blame` of the failing code, earlier sessions and notes) for a prior fix or decision, then confirm current behavior in the code rather than from memory or notes.
 
 ## Redact
 Replace secrets with `<REDACTED>` before sharing commands, artifacts or results. Keep credentials in environment variables, and quote only relevant sanitized lines. If those are insufficient, ask the user.
@@ -26,7 +27,7 @@ Show 3–5 ranked, falsifiable hypotheses before testing. “If X causes this, c
 Test one prediction and variable at a time. Prefer a debugger/REPL, then targeted boundary logs with a unique prefix like `[DEBUG-a4f2]`. For slowdowns measure a baseline (timings, profiler or query plan) and bisect before fixing.
 
 ## Phase 5: Fix + regression test
-Use a boundary that exercises the actual call pattern, including multiple callers where necessary. If none exists, document that architectural gap rather than adding a misleading test. Otherwise turn the minimal repro into a test **before** the fix. Observe failure; if deliberately induced, diff the mutation against a pristine copy first. Apply the fix and check the test passes.
+Use a boundary that exercises the actual call pattern, including multiple callers where necessary. If none exists, document that architectural gap rather than adding a misleading test. Otherwise turn the minimal repro into a test **before** the fix. Observe failure; if deliberately induced, diff the mutation against a pristine copy first. Apply the fix and check the test passes. If this would be the second patch layered on the same spot, stop and propose a clean redesign built on what you now know instead.
 
 ## Phase 6: Cleanup
 Re-run the original, unminimized scenario. Require the symptom gone and regression green or missing boundary documented. Remove temporary instrumentation (grep the prefix) and discard or clearly isolate debug prototypes. State the confirmed cause in the commit/PR.

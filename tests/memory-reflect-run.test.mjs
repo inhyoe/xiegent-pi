@@ -4,7 +4,6 @@
 // so piInvocation() runs `node <fake> --mode json ...`.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { buildReflectionPrompt, parseProposals, runReflection } from "../extensions/xiegent-memory/reflect-run.ts";
@@ -131,6 +130,14 @@ test("buildReflectionPrompt asks to save an approach the user praised, next to f
 	// Existing instructions stay unchanged.
 	assert.ok(worth.includes("- a failure and how it was solved (save as a note)"));
 	assert.ok(p.includes("Answer [] when nothing is worth saving."));
+});
+
+test("buildReflectionPrompt sets saving criteria and replaces contradictory rules unless protected", () => {
+	const p = buildReflectionPrompt(baseInput);
+	const worth = p.slice(p.indexOf("Worth saving:"), p.indexOf("Not worth saving:"));
+	assert.match(worth, /not knowing would lead to repeating the same mistake/);
+	assert.match(worth, /would take more than a minute to look up again/);
+	assert.match(p, /if a new decision contradicts an existing rules line, replace that line instead of adding another; skip the proposal if the line contains 사용자 지시 or 사용자 결정/);
 });
 
 test("buildReflectionPrompt adds the near-cap instruction only when set", () => {

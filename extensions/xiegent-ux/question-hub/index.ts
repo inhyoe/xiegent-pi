@@ -26,6 +26,7 @@ import {
 	hashQuestion,
 	isDesignGateQuestion,
 	isOrcaMailPrompt,
+	isProjectExcluded,
 	isQuestionHubActive,
 	parseAskUserInput,
 	resolveAgentDir,
@@ -94,13 +95,15 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
 	const now = opts.now ?? (() => Date.now());
 
-	const resolveActive = () => {
+	const directory = (ctx: any): string => typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd : process.cwd();
+	const resolveActive = (cwd: string) => {
 		if (taskDepth(env) >= 1) return undefined;
 		if (isOrcaWorker(env)) return undefined;
 		if (isOff(QUESTION_HUB_ENV, env)) return undefined;
 		if (!hasOrcaTerminalHandle(env)) return undefined;
 		if (!orcaAvailable()) return undefined;
-		return resolveQuestionHubSettings(env, agentDir, files);
+		const settings = resolveQuestionHubSettings(env, agentDir, files);
+		return settings && !isProjectExcluded(cwd, env, agentDir, files) ? settings : undefined;
 	};
 
 	return (pi: ExtensionAPI): void => {
@@ -110,9 +113,12 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 			description: "Check local Orca question relay configuration (sends nothing)",
 			handler: async (_args, ctx) => {
 				try {
-					const config = resolveActive();
+					const cwd = directory(ctx);
+					const config = resolveActive(cwd);
 					const message = !config
-						? "Orca 질문 알림 꺼짐. Orca 실행 파일, 봇 설정과 scope를 확인하세요."
+						? isProjectExcluded(cwd, env, agentDir, files)
+							? "Orca 질문 알림 꺼짐: 이 폴더는 excludeProjects·excludePaths 제외 대상입니다."
+							: "Orca 질문 알림 꺼짐. Orca 실행 파일, 봇 설정과 scope를 확인하세요."
 						: !registered
 							? "Orca 질문 알림 설정을 찾았습니다. 이 세션에서 /reload를 실행해 적용하세요."
 							: !resolveBin(env, platform)
@@ -152,7 +158,6 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				recent.delete(oldest);
 			}
 		};
-		const directory = (ctx: any): string => typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd : process.cwd();
 		const relay = (
 			bot: string, cwd: string, source: QuestionSource, headline: string, questionText: string, keys: string[],
 		): void => {
@@ -221,10 +226,10 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		pi.on("tool_call", (event: any, ctx: any) => {
 			try {
 				if (event?.toolName !== "ask_user") return;
-				const config = resolveActive();
+				const cwd = directory(ctx);
+				const config = resolveActive(cwd);
 				if (!config || config.scope !== "all") return;
 				const { bot } = config;
-				const cwd = directory(ctx);
 				if (isDesignGateQuestion(event.input, cwd)) return;
 				const time = now();
 				const askKey = (q: AskUserQuestion) => targetKey(bot, cwd, "ask_user", formatAskUserQuestions([q]));
@@ -249,10 +254,10 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				if (event?.aborted === true || !assistant) return;
 				const decisions = extractDecisionRequests(assistant);
 				if (!decisions.length) return;
-				const config = resolveActive();
+				const cwd = directory(ctx);
+				const config = resolveActive(cwd);
 				if (!config) return;
 				const { bot } = config;
-				const cwd = directory(ctx);
 				const time = now();
 				const key = (decision: string) => targetKey(bot, cwd, "decision", decisionText(decision));
 				const pending = new Map<string, string>();
