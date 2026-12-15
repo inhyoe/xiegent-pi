@@ -25,7 +25,10 @@ function initialized(t, { skills = [], agentDir } = {}) {
 	const timers = [];
 	const sent = [];
 	let drafts = 0;
-	const oldAgent = process.env.PI_CODING_AGENT_DIR;
+	const savedEnv = new Map(["PI_CODING_AGENT_DIR", "HOME", "USERPROFILE"].map(key => [key, process.env[key]]));
+	const home = tmpDir("xg-tg-home-");
+	process.env.HOME = home;
+	process.env.USERPROFILE = home;
 	const fakeHomeAgent = path.join(os.homedir(), ".pi", "agent");
 	fs.mkdirSync(fakeHomeAgent, { recursive: true });
 	if (agentDir) process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -36,8 +39,10 @@ function initialized(t, { skills = [], agentDir } = {}) {
 		Date.now = fakeClock;
 		globalThis.setTimeout = delay;
 		delete globalThis.mockTelegramRegister;
-		if (oldAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = oldAgent;
+		for (const [key, value] of savedEnv) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
 		handlers.get("session_shutdown")?.();
 	});
 	globalThis.mockTelegramRegister = (spec) => {
