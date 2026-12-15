@@ -186,8 +186,25 @@ export function applyRestore(store: string, plan: RestorePlan): RestoreResult {
 	return result;
 }
 
+/** A journal append updates the file, not its containing directory. Unknown activity is not stale. */
+function checkpointActivity(dir: string, directoryMtime: number): number | undefined {
+	let latest = directoryMtime;
+	for (const name of ["turns.jsonl", "backups.jsonl", "after.jsonl"]) {
+		try {
+			const journal = fs.lstatSync(path.join(dir, name));
+			if (!journal.isFile() || !Number.isFinite(journal.mtimeMs)) return undefined;
+			latest = Math.max(latest, journal.mtimeMs);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+		}
+	}
+	return latest;
+}
+
 /** Deletes the stores untouched for `days`; returns how many went. */
 export function cleanupStores(root: string, now: number = Date.now(), days: number = KEEP_DAYS): number {
+	const cutoff = now - days * 86_400_000;
+	if (!Number.isFinite(cutoff) || days < 0) return 0;
 	let names: string[] = [];
 	try {
 		names = fs.readdirSync(root);
@@ -195,10 +212,20 @@ export function cleanupStores(root: string, now: number = Date.now(), days: numb
 		return 0;
 	}
 	let removed = 0;
-	for (const dir of names.map((name) => path.join(root, name))) {
+	for (const name of names) {
+		const dir = path.join(root, name);
 		try {
-			const stat = fs.statSync(dir);
-			if (!stat.isDirectory() || now - stat.mtimeMs < days * 86_400_000) continue;
+			const initial = fs.lstatSync(dir);
+			if (!initial.isDirectory() || !(initial.mtimeMs <= cutoff)) continue;
+			const last = checkpointActivity(dir, initial.mtimeMs);
+			if (last === undefined || last > cutoff) continue;
+			// A writer may have re-used the store or appended during the first scan. Recheck
+			// before removal; neither the directory nor journal check is a writer lock.
+			const current = fs.lstatSync(dir);
+			if (!current.isDirectory() || current.dev !== initial.dev || current.ino !== initial.ino
+				|| !(current.mtimeMs <= cutoff)) continue;
+			const rechecked = checkpointActivity(dir, current.mtimeMs);
+			if (rechecked === undefined || rechecked > cutoff) continue;
 			fs.rmSync(dir, { recursive: true, force: true });
 			removed++;
 		} catch {
