@@ -2341,7 +2341,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 
 	const csearchStartedCwds = new Set<string>();
+	let refreshMappingLanguage: ReturnType<typeof registerMapping> | undefined;
 	pi.on("session_start", (event, ctx) => {
+		try { refreshMappingLanguage?.(event, ctx); } catch { /* command help must not stop task re-adoption */ }
 		sessionCwd = ctx.cwd;
 		getCodegraphSlot().stopped = false;
 		void maybeInitCodegraphIndex({
@@ -4530,7 +4532,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		},
 	});
 
-	registerMapping(pi, createMapping({
+	refreshMappingLanguage = registerMapping(pi, createMapping({
 		loadBase: readRoleTableBase,
 		shipped: () => loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8")),
 		invalidate: () => { roleTable = undefined; },

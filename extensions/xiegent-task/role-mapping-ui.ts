@@ -429,7 +429,7 @@ export class MappingScreen {
 	}
 }
 
-export function registerMapping(pi: ExtensionAPI, mapping: Mapping): void {
+export function registerMapping(pi: ExtensionAPI, mapping: Mapping): (event: { reason?: string } | undefined, ctx: { sessionManager?: { getSessionId?: () => string } } | undefined) => void {
 	const command: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui?.custom !== "function") {
@@ -458,12 +458,12 @@ export function registerMapping(pi: ExtensionAPI, mapping: Mapping): void {
 	let language = getUiLanguage();
 	const register = () => pi.registerCommand("mapping", { ...command, description: mappingLabels[language].description });
 	register();
-	pi.on("session_start", (event, ctx) => {
+	return (event, ctx) => {
 		// Task binds before UX. Share a single preference snapshot for this host event.
 		const next = startUiSession(uiAgentDir(), ctx?.sessionManager?.getSessionId?.(), event?.reason === "reload", event).session.language;
 		if (next !== language) {
 			language = next;
 			register();
 		}
-	});
+	};
 }
