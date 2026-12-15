@@ -95,12 +95,12 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 	};
 
 	pi.on("session_start", (_event, ctx: any) => {
+		if (!lead) return;
 		try {
 			cleanupStores(checkpointRoot());
 		} catch {
 			warn(ctx, "checkpoint: could not clean up old stores; continuing.");
 		}
-		if (!lead) return;
 		try {
 			const store = path.join(checkpointRoot(), storeNameFor(ctx?.sessionManager?.getSessionId?.()) ?? newStoreName());
 			fs.mkdirSync(store, { recursive: true });
@@ -118,6 +118,7 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 			const store = process.env[STORE_ENV];
 			if (store && prompt !== "" && !prompt.startsWith("<")) process.env[TURN_ENV] = String(recordTurn(store, prompt));
 		} catch (e) {
+			delete process.env[TURN_ENV]; // never attach new edits to the previous turn on a read/append failure
 			warn(ctx, `checkpoint: could not record this turn (${reason(e)}); /rewind may be behind.`);
 		}
 		return undefined;

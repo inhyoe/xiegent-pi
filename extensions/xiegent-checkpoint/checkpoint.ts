@@ -73,7 +73,51 @@ export function fileSha(file: string): string | undefined {
 	}
 }
 
-const appendLine = (file: string, value: unknown): void => fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
+const appendLine = (file: string, value: unknown, prefix = ""): void => fs.appendFileSync(file, `${prefix}${JSON.stringify(value)}\n`);
+
+/** Only the lead numbers turns. Normally a single 4 KiB page holds many PROMPT_MAX-sized records.
+ * Look farther only for damaged tails, never into backups. Don't guess a turn if recovery is ambiguous. */
+function turnTail(file: string): { turn: number; prefix: string } {
+	let fd: number;
+	try {
+		fd = fs.openSync(file, "r");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return { turn: 0, prefix: "" };
+		throw e;
+	}
+	try {
+		const size = fs.fstatSync(fd).size;
+		let end = size;
+		let prefix = "";
+		let partial = Buffer.alloc(0);
+		while (end > 0 && size - end < 65_536) {
+			const page = Buffer.allocUnsafe(Math.min(4096, end));
+			const start = end - page.length;
+			if (fs.readSync(fd, page, 0, page.length, start) !== page.length) throw new Error("short checkpoint read");
+			if (end === size && page.at(-1) !== 10) prefix = "\n"; // isolate even an unterminated torn append
+			const bytes = partial.length ? Buffer.concat([page, partial]) : page;
+			const first = start === 0 ? 0 : bytes.indexOf(10) + 1;
+			if (start === 0 || first > 0) {
+				const lines = bytes.toString("utf8", first).split("\n");
+				for (let i = lines.length - 1; i >= 0; i--) {
+					if (!lines[i].trim()) continue;
+					try {
+						const turn = JSON.parse(lines[i])?.turn;
+						if (Number.isSafeInteger(turn) && turn > 0) return { turn, prefix };
+					} catch {
+						// Skip torn lines as in readJsonl.
+					}
+				}
+			}
+			partial = first ? bytes.subarray(0, first - 1) : bytes;
+			end = start;
+		}
+		if (end > 0) throw new Error("no valid turn in checkpoint tail");
+		return { turn: 0, prefix };
+	} finally {
+		fs.closeSync(fd);
+	}
+}
 
 /** Reads a JSONL file, dropping unreadable or half-written lines. */
 export function readJsonl<T>(file: string): T[] {
@@ -108,8 +152,11 @@ export function listTurns(store: string): (TurnRecord & { changed: number })[] {
 
 /** Numbers the next user turn, records it, and returns its number. */
 export function recordTurn(store: string, prompt: string): number {
-	const turn = (listTurns(store).at(-1)?.turn ?? 0) + 1;
-	appendLine(path.join(store, "turns.jsonl"), { turn, time: new Date().toISOString(), prompt: prompt.slice(0, PROMPT_MAX) });
+	const file = path.join(store, "turns.jsonl");
+	const tail = turnTail(file);
+	const turn = tail.turn + 1;
+	if (!Number.isSafeInteger(turn)) throw new Error("checkpoint turn overflow");
+	appendLine(file, { turn, time: new Date().toISOString(), prompt: prompt.slice(0, PROMPT_MAX) }, tail.prefix);
 	return turn;
 }
 
