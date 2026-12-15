@@ -13,7 +13,7 @@
 import { rank, type RankDoc } from "./bm25.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 import type { IngestInput, IngestPageInput } from "./ingest-run.ts";
-import type { ConvMessage } from "./reflect.ts";
+import { conversationCursor, conversationStart, firstConversationKey, type ConvMessage, type ConversationCursor } from "./reflect.ts";
 import {
 	MissingExistingPageError,
 	type Hashes,
@@ -89,6 +89,7 @@ export interface Ingester {
 	onSettled(messages: ConvMessage[], sessionId: string): void;
 	onBeforeCompact(messages: ConvMessage[], sessionId: string): void;
 	ingestNow(messages: ConvMessage[], sessionId: string): Promise<void>;
+	resetConversation(): void;
 	shutdown(): void;
 	readonly running: boolean;
 	whenIdle(): Promise<void>;
@@ -225,7 +226,8 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 	const maxIndexLines = opts.maxIndexLines ?? DEFAULT_MAX_INDEX_LINES;
 
 	let toolCalls = 0;
-	let ingestConsumed = 0;
+	let ingestConsumed: ConversationCursor | undefined;
+	let cursorSession: string | undefined;
 	let isRunning = false;
 	let shut = false;
 	let controller: AbortController | null = null;
@@ -236,7 +238,7 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 	let lastFailureReason: string | undefined;
 	let lastLintFindings: string[] = [];
 	const missingExistingPaths = new Set<string>();
-	let convFailPosition = -1;
+	let convFailPosition: string | undefined;
 	let convFailStreak = 0;
 	const rawFailMemoryCounts = new Map<string, number>();
 
@@ -273,8 +275,16 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 		signal: AbortSignal,
 	): Promise<void> {
 		if (shut || signal.aborted) return;
-		const start = messages.length >= ingestConsumed ? ingestConsumed : 0;
-		const fresh = messages.slice(start);
+		if (sessionId !== cursorSession) {
+			cursorSession = sessionId;
+			ingestConsumed = undefined;
+			convFailPosition = undefined;
+			convFailStreak = 0;
+			lastFailureLine = undefined;
+			lastFailureReason = undefined;
+			missingExistingPaths.clear();
+		}
+		const fresh = messages.slice(conversationStart(messages, ingestConsumed));
 		if (fresh.length === 0) return;
 
 		// Mask every message whole before joining and before any length check or cut (R4, T15).
@@ -285,7 +295,6 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 		if (trigger === "settled" && convBytes < minConvBytes) return;
 
 		const conversation = tailUtf8(maskedFull, maxConvBytes);
-		const prevConsumed = start;
 		const nowMs = deps.now();
 		const nowDate = new Date(nowMs);
 		const t = nowDate.toISOString();
@@ -315,9 +324,9 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 			const proposals = deps.parse(answer);
 			if (shut || signal.aborted) return;
 			if (proposals.length === 0) {
-				ingestConsumed = messages.length;
+				ingestConsumed = conversationCursor(messages);
 				convFailStreak = 0;
-				convFailPosition = -1;
+				convFailPosition = undefined;
 				lastFailureLine = undefined;
 				lastFailureReason = undefined;
 				missingExistingPaths.clear();
@@ -331,9 +340,9 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 				now: nowDate,
 			});
 			if (shut || signal.aborted) return;
-			ingestConsumed = messages.length;
+			ingestConsumed = conversationCursor(messages);
 			convFailStreak = 0;
-			convFailPosition = -1;
+			convFailPosition = undefined;
 			lastFailureLine = undefined;
 			lastFailureReason = undefined;
 			missingExistingPaths.clear();
@@ -351,7 +360,6 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 			}));
 		} catch (e: unknown) {
 			if (shut || signal.aborted) return;
-			ingestConsumed = prevConsumed;
 			if (e instanceof MissingExistingPageError) {
 				missingExistingPaths.add(e.missingExistingPath);
 			}
@@ -360,18 +368,19 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 			lastFailureReason = maskedReason;
 			notifyFailure(msg, trigger === "manual");
 
-			if (convFailPosition === prevConsumed) {
+			const failurePosition = firstConversationKey(fresh[0]);
+			if (convFailPosition === failurePosition) {
 				convFailStreak += 1;
 			} else {
-				convFailPosition = prevConsumed;
+				convFailPosition = failurePosition;
 				convFailStreak = 1;
 			}
 			const skipped = convFailStreak >= FAILURE_ESCAPE_THRESHOLD;
 			if (skipped) {
 				// Escape hatch (R11): after 3 consecutive failures at the same position, skip this span.
-				ingestConsumed = messages.length;
+				ingestConsumed = conversationCursor(messages);
 				convFailStreak = 0;
-				convFailPosition = -1;
+				convFailPosition = undefined;
 			}
 			writeLog(() => ({
 				t,
@@ -566,7 +575,7 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 			if (shut) return;
 			const snapshot = messages.slice();
 			if (isRunning) {
-				if (!pendingCompact || snapshot.length >= pendingCompact.messages.length) {
+				if (!pendingCompact || sessionId !== pendingCompact.sessionId || snapshot.length >= pendingCompact.messages.length) {
 					pendingCompact = { messages: snapshot, sessionId };
 				}
 				return;
@@ -579,6 +588,21 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 			while (isRunning) await waitIdle();
 			if (shut) return;
 			await runCycle(snapshot, sessionId, "manual");
+		},
+		resetConversation(): void {
+			controller?.abort();
+			toolCalls = 0;
+			cursorSession = undefined;
+			ingestConsumed = undefined;
+			pendingCompact = null;
+			lastFailureReason = undefined;
+			lastFailureLine = undefined;
+			lastLintFindings = [];
+			missingExistingPaths.clear();
+			convFailPosition = undefined;
+			convFailStreak = 0;
+			rawFailMemoryCounts.clear();
+			shut = false;
 		},
 		shutdown(): void {
 			shut = true;

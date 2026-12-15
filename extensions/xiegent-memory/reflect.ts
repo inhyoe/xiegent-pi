@@ -6,6 +6,7 @@
  * All store/child/UI access goes through ReflectDeps so createReflector has
  * no runtime imports and can be tested with fakes.
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NEAR_CAP_BYTES, rulesTextBytes, type BatchResult, type Hashes, type Proposal, type Scope } from "./store.ts";
@@ -17,6 +18,40 @@ export interface ConvMessage {
 	role: "user" | "assistant" | "tool";
 	text: string;
 	isError?: boolean;
+	/** Session tree entry id plus message-part position; never rendered into a child prompt. */
+	entryKey?: string;
+}
+
+export type ConversationCursor = { length: number; anchor?: string; digest?: string };
+
+function prefixDigest(messages: readonly ConvMessage[], length: number): string {
+	const hash = createHash("sha256");
+	for (let i = 0; i < length; i++) {
+		const { role, text, isError } = messages[i];
+		hash.update(JSON.stringify([role, text, Boolean(isError)]));
+	}
+	return hash.digest("hex");
+}
+
+/** For hosts without entry ids, compare the actual prefix without retaining its text. */
+export function conversationCursor(messages: readonly ConvMessage[]): ConversationCursor {
+	const length = messages.length;
+	const anchor = messages[length - 1]?.entryKey;
+	return anchor === undefined ? { length, digest: prefixDigest(messages, length) } : { length, anchor };
+}
+
+export function conversationStart(messages: readonly ConvMessage[], cursor?: ConversationCursor): number {
+	if (!cursor?.length) return 0;
+	if (cursor.anchor !== undefined) {
+		if (messages[cursor.length - 1]?.entryKey === cursor.anchor) return cursor.length;
+		// Compaction can drop the prefix but leave this last consumed entry in the branch.
+		return messages.findIndex((m) => m.entryKey === cursor.anchor) + 1;
+	}
+	return messages.length >= cursor.length && prefixDigest(messages, cursor.length) === cursor.digest ? cursor.length : 0;
+}
+
+export function firstConversationKey(message: ConvMessage): string {
+	return message.entryKey === undefined ? `text:${prefixDigest([message], 1)}` : `entry:${message.entryKey}`;
 }
 
 export interface ReflectionInput {
@@ -45,19 +80,24 @@ export function toConversation(entries: readonly any[]): ConvMessage[] {
 	for (const e of entries) {
 		if (e?.type !== "message") continue;
 		const m = e.message;
+		let part = 0;
+		const push = (message: ConvMessage): void => {
+			if (typeof e.id === "string" && e.id !== "") message.entryKey = `${e.id}:${part++}`;
+			out.push(message);
+		};
 		if (m?.role === "user") {
 			const t = textOf(m.content).trim();
-			if (t) out.push({ role: "user", text: t });
+			if (t) push({ role: "user", text: t });
 		} else if (m?.role === "assistant") {
 			const t = textOf(m.content).trim();
-			if (t) out.push({ role: "assistant", text: t });
+			if (t) push({ role: "assistant", text: t });
 			for (const p of Array.isArray(m.content) ? m.content : []) {
 				// Mask whole, then cut: a cut first can drop a key's END marker and leave its body unmatched.
-				if (p?.type === "toolCall") out.push({ role: "tool", text: `call ${p.name} ${maskMemory(JSON.stringify(p.arguments ?? {})).slice(0, 200)}` });
+				if (p?.type === "toolCall") push({ role: "tool", text: `call ${p.name} ${maskMemory(JSON.stringify(p.arguments ?? {})).slice(0, 200)}` });
 			}
 		} else if (m?.role === "toolResult") {
 			const t = maskMemory(textOf(m.content));
-			out.push({ role: "tool", text: `${m.toolName} ${m.isError ? "error" : "result"}: ${t.slice(0, m.isError ? 1000 : 200)}`, isError: Boolean(m.isError) });
+			push({ role: "tool", text: `${m.toolName} ${m.isError ? "error" : "result"}: ${t.slice(0, m.isError ? 1000 : 200)}`, isError: Boolean(m.isError) });
 		}
 	}
 	return out;
@@ -81,6 +121,8 @@ export interface ReflectDeps {
 	notify(line: string): void;
 	/** Appends one JSON line to the reflection log; skipped triggers write nothing. */
 	appendLog?(line: string): void;
+	/** Wait for a running tidy before draining a saved pre-compaction snapshot. */
+	waitBeforeCompact?(): Promise<void>;
 	/** Local diagnostic log (JSONL): one line per failed run with the whole masked error, never sent to the UI. Skipped when unset. */
 	diagnosticLogFile?: string;
 	/** Memory repo path, for the notify line's `git -C <home> show` hint. */
@@ -168,6 +210,7 @@ export interface Reflector {
 	onSettled(messages: ConvMessage[]): void;
 	onBeforeCompact(messages: ConvMessage[]): void;
 	reflectNow(messages: ConvMessage[]): Promise<string>;
+	resetConversation(): void;
 	shutdown(): void;
 	/** True for the whole execute span (model run through apply), not just the model call. */
 	readonly running: boolean;
@@ -180,8 +223,11 @@ export function createReflector(
 	opts: { everyToolCalls: number; maxInputBytes?: number },
 ): Reflector {
 	let toolCalls = 0;
-	let consumed = 0;
+	let consumed: ConversationCursor | undefined;
 	let isRunning = false;
+	let drainingCompact = false;
+	let pendingCompact: ConvMessage[] | undefined;
+	const busy = () => isRunning || drainingCompact;
 	let shut = false;
 	let controller: AbortController | null = null;
 	let idleWaiters: (() => void)[] = [];
@@ -190,9 +236,33 @@ export function createReflector(
 	let lastFailureLine: string | undefined;
 	const maxBytes = opts.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
 
+	function finishIdle(): void {
+		if (busy()) return;
+		const waiters = idleWaiters;
+		idleWaiters = [];
+		for (const resolve of waiters) resolve();
+	}
+
+	async function drainCompact(): Promise<void> {
+		if (shut || busy() || pendingCompact === undefined) return;
+		drainingCompact = true;
+		try {
+			while (!shut && pendingCompact !== undefined) {
+				if (deps.waitBeforeCompact) await deps.waitBeforeCompact();
+				const next = pendingCompact;
+				pendingCompact = undefined;
+				if (next === undefined || shut) break;
+				await execute(next, "compact");
+			}
+		} finally {
+			drainingCompact = false;
+			finishIdle();
+		}
+	}
+
 	async function execute(messages: ConvMessage[], trigger: ReflectTrigger): Promise<string | undefined> {
 		const isManual = trigger === "manual";
-		if (shut || isRunning) {
+		if (shut || isRunning || (isManual && drainingCompact)) {
 			if (isManual) {
 				const line = "memory: nothing new";
 				deps.notify(line);
@@ -200,7 +270,7 @@ export function createReflector(
 			}
 			return undefined;
 		}
-		const start = messages.length >= consumed ? consumed : 0;
+		const start = conversationStart(messages, consumed);
 		const fresh = messages.slice(start);
 		if (fresh.length === 0) {
 			if (isManual) {
@@ -274,7 +344,7 @@ export function createReflector(
 			}
 			if (signal.aborted || shut) return undefined;
 			if (!proposals || proposals.length === 0) {
-				consumed = messages.length;
+				consumed = conversationCursor(messages);
 				lastFailureLine = undefined;
 				const line = "memory: nothing new";
 				deps.notify(line);
@@ -292,7 +362,7 @@ export function createReflector(
 				log(() => ({ t, trigger, secretScreenDropped: droppedTargets }));
 			}
 			if (proposals.length === 0) {
-				consumed = messages.length;
+				consumed = conversationCursor(messages);
 				lastFailureLine = undefined;
 				const line = `memory: 비밀값 의심으로 ${dropped}건 제외, 저장할 제안 없음`;
 				deps.notify(line);
@@ -314,7 +384,7 @@ export function createReflector(
 				throw e;
 			}
 			if (signal.aborted || shut) return undefined;
-			consumed = messages.length;
+			consumed = conversationCursor(messages);
 			lastFailureLine = undefined;
 			const line = summaryLine(proposals, deps.home) + (dropped > 0 ? ` · 비밀값 의심으로 ${dropped}건 제외` : "");
 			deps.notify(line);
@@ -334,9 +404,8 @@ export function createReflector(
 		} finally {
 			isRunning = false;
 			if (controller === ac) controller = null;
-			const waiters = idleWaiters;
-			idleWaiters = [];
-			for (const resolve of waiters) resolve();
+			void drainCompact().catch(() => {});
+			finishIdle();
 		}
 	}
 
@@ -345,13 +414,14 @@ export function createReflector(
 			toolCalls += 1;
 		},
 		onSettled(messages: ConvMessage[]): void {
-			if (shut || isRunning) return;
+			if (shut || busy()) return;
 			if (toolCalls < opts.everyToolCalls) return;
 			void execute(messages, "settled").catch(() => {});
 		},
 		onBeforeCompact(messages: ConvMessage[]): void {
-			if (shut || isRunning) return;
-			void execute(messages, "compact").catch(() => {});
+			if (shut) return;
+			pendingCompact = messages.slice(); // newest full snapshot wins; never follow the live branch
+			void drainCompact().catch(() => {});
 		},
 		async reflectNow(messages: ConvMessage[]): Promise<string> {
 			const line = await execute(messages, "manual");
@@ -359,8 +429,17 @@ export function createReflector(
 			if (line !== undefined) return line;
 			return "memory: nothing new";
 		},
+		resetConversation(): void {
+			controller?.abort();
+			toolCalls = 0;
+			consumed = undefined;
+			pendingCompact = undefined;
+			lastFailureLine = undefined;
+			shut = false;
+		},
 		shutdown(): void {
 			shut = true;
+			pendingCompact = undefined;
 			try {
 				controller?.abort();
 			} catch {
@@ -368,10 +447,10 @@ export function createReflector(
 			}
 		},
 		get running(): boolean {
-			return isRunning;
+			return busy();
 		},
 		whenIdle(): Promise<void> {
-			if (!isRunning) return Promise.resolve();
+			if (!busy()) return Promise.resolve();
 			return new Promise((resolve) => idleWaiters.push(resolve));
 		},
 	};

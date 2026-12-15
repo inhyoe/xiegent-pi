@@ -376,7 +376,8 @@ test("T4: compact during running ingest queues snapshot for immediate rerun; com
 		assert.deepEqual(order, ["refl:start"], "compact ingest must wait until Reflection ends");
 		reflGate.resolve();
 		await waitFor(() => h.notified.some((n) => n.text.startsWith("memory: wiki +1 ~0")));
-		assert.deepEqual(order, ["refl:start", "refl:end", "wiki:compact"]);
+		assert.deepEqual(order, ["refl:start", "refl:end", "refl:start", "refl:end", "wiki:compact"]);
+		assert.ok(h.reflPrompts[1].includes("T4B-COMPACT-SNAP"), "Reflection drains the saved branch before wiki starts");
 		assert.ok(h.wikiPrompts.some((p) => p.includes("T4B-COMPACT-SNAP")));
 		await h.fire("session_shutdown");
 	}
