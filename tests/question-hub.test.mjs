@@ -287,6 +287,25 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 		assert.equal(extractDecisionRequest("일반 보고입니다."), undefined);
 	});
 
+	test("extractDecisionRequest treats empty markers with a trailing note as empty but keeps real questions", () => {
+		for (const empty of [
+			"결정 요청: 없음 (모두 완료)",
+			"결정 요청: 없음 — 추가 조치 불필요",
+			"결정 요청: 없음 - 추가 조치 불필요",
+			"결정 요청: 없음: 모두 끝남",
+			"결정 요청: 없음. (진행 중인 일 없음)",
+			"결정 요청: none (all done)",
+			"결정 요청: None — nothing pending",
+			"**결정 요청:** 없음 (모두 완료)",
+		]) {
+			assert.equal(extractDecisionRequest(`끝.\n${empty}`), undefined, empty);
+		}
+		assert.equal(extractDecisionRequest("결정 요청: 없음인지 확인해 주세요"), "없음인지 확인해 주세요");
+		assert.equal(extractDecisionRequest("결정 요청: 없음을 선택해도 될까요?"), "없음을 선택해도 될까요?");
+		assert.equal(extractDecisionRequest("결정 요청: none of these work, pick A or B?"), "none of these work, pick A or B?");
+		assert.equal(extractDecisionRequest("결정 요청: - 실제 질문: A안으로 갈까요?"), "- 실제 질문: A안으로 갈까요?");
+	});
+
 	test("isOrcaMailPrompt and hashQuestion identify Orca mail notifications", () => {
 		assert.equal(isOrcaMailPrompt("You have 1 new orchestration message from bot:lead"), true);
 		assert.equal(isOrcaMailPrompt("\ufeff  You have an orchestration message"), true);
@@ -371,6 +390,28 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 		assert.equal(parseOrcaSendOutput('{"ok":false}').ok, false);
 		assert.equal(parseOrcaSendOutput("not-json").ok, false);
 		assert.deepEqual(parseOrcaSendOutput('{"ok":true,"message":{"id":"m9"}}'), { ok: true, messageId: "m9" });
+	});
+
+	test("parseOrcaSendOutput prefers the message id inside the real Orca --json envelope over the request id", () => {
+		// 실제 봉투: { id: <요청 id>, ok: true, result: {...} }
+		assert.deepEqual(
+			parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{"message":{"id":"msg_real_1"}}}'),
+			{ ok: true, messageId: "msg_real_1" },
+		);
+		assert.deepEqual(
+			parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{"messageId":"msg_real_2","message":{"id":"msg_other"}}}'),
+			{ ok: true, messageId: "msg_real_2" },
+		);
+		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{"id":"msg_real_3"}}'), { ok: true, messageId: "msg_real_3" });
+		// 빈 문자열 id는 건너뛰고 다음 후보를 쓴다
+		assert.deepEqual(
+			parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{"messageId":"","message":{"id":"msg_real_4"}}}'),
+			{ ok: true, messageId: "msg_real_4" },
+		);
+		// result에 id가 없을 때만 요청 봉투 id로 폴백, 아무것도 없으면 "sent"
+		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":true,"result":{}}'), { ok: true, messageId: "req-envelope-1" });
+		assert.deepEqual(parseOrcaSendOutput('{"ok":true,"result":null}'), { ok: true, messageId: "sent" });
+		assert.deepEqual(parseOrcaSendOutput('{"id":"req-envelope-1","ok":false,"result":{"id":"msg_x"}}').ok, false);
 	});
 });
 
@@ -617,6 +658,38 @@ describe("questionHubExtension factory entry point", () => {
 				]),
 			);
 			assert.equal(t.calls.length, 2, "after 5-minute window, forwarding resumes");
+		});
+	});
+
+	test("path 2 (agent_settled): aborted or errored turns never re-send the previous turn's 결정 요청", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const messages = [];
+			const turn = (prompt, assistant, settled) => {
+				t.fire("before_agent_start", { prompt }, branchCtx(t.projectDir, messages));
+				messages.push({ role: "user", content: prompt }, assistant);
+				t.fire("agent_settled", settled, branchCtx(t.projectDir, [...messages]));
+			};
+
+			turn("PR 정리해 줘", { role: "assistant", content: [{ type: "text", text: "정리했습니다.\n결정 요청: PR #5 병합 여부" }] }, { aborted: false });
+			assert.equal(t.calls.length, 1, "turn 1 forwards the decision request");
+
+			// 턴 2: Esc 중단(aborted 이벤트 + stopReason aborted)
+			turn("README 오타 고쳐 줘", { role: "assistant", stopReason: "aborted", content: [{ type: "text", text: "README를 열어" }] }, { aborted: true });
+			assert.equal(t.calls.length, 1, "aborted turn must not re-send turn 1's question");
+
+			// 턴 3: 공급자 오류로 텍스트 없이 끝난 턴(aborted 플래그 없음)
+			turn("다시 해 줘", { role: "assistant", stopReason: "error", content: [] }, { aborted: false });
+			assert.equal(t.calls.length, 1, "errored turn must not walk back past its user message");
+
+			// 턴 4: aborted 플래그만 있는 턴은 텍스트에 결정 요청이 있어도 보내지 않는다
+			turn("계속", { role: "assistant", content: [{ type: "text", text: "결정 요청: 배포를 진행할까요?" }] }, { aborted: true });
+			assert.equal(t.calls.length, 1, "aborted agent_settled is skipped");
+
+			// 턴 5: 정상 턴의 새 결정 요청은 그대로 보낸다
+			turn("다음", { role: "assistant", content: [{ type: "text", text: "결정 요청: 배포를 진행할까요?" }] }, { aborted: false });
+			assert.equal(t.calls.length, 2, "a normal turn still forwards its own decision request");
+			assert.match(t.calls[1].body, /배포를 진행할까요\?/);
 		});
 	});
 

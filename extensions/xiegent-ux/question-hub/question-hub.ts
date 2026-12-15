@@ -54,7 +54,9 @@ const TRUNCATED_SUFFIX_BYTES = Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
 const WIN_CMD_OR_BAT_RE = /\.(?:cmd|bat)$/i;
 const ORCA_MAIL_PROMPT_RE = /^You have\b[^\n]*\borchestration message/i;
 const DECISION_REQUEST_LINE_RE = /^\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]\s*(.*)$/;
-const DECISION_EMPTY_RE = /^(?:없음|없습니다|none|n\/a|-|—)\.?$/i;
+// 빈 표시 단독, 또는 빈 표시 바로 뒤에 괄호·대시·콜론으로 시작하는 부가설명만 붙은 경우(`없음 (모두 완료)`,
+// `없음 — 추가 조치 불필요`, `none (all done)`). `없음인지 확인해 주세요`처럼 문장이 이어지면 빈 항목이 아니다.
+const DECISION_EMPTY_RE = /^(?:없음|없습니다|none|n\/a|-|—)\.?(?:\s*(?:[(（[]|[-–—:：]\s)[^\n]*)?$/i;
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 const SECTION_BOUNDARY_RE = /^\s*(?:#{1,6}\s|---+\s*$|\*{3,}\s*$|(?:\*\*|__)?(?:상태|실패\s*원인\s*근거)(?:\*\*|__)?\s*[:：])/;
 const FOLLOWUP_ITEM_RE = /^\s*(?:[-*•]\s+|\d+[.)]\s+|\s{2,}\S)/;
@@ -499,15 +501,35 @@ export function parseOrcaSendOutput(stdout: string): OrcaSendResult {
 		if (rec.ok !== true) {
 			return { ok: false, reason: "not-ok" };
 		}
-		const msgObj = rec.message && typeof rec.message === "object" ? (rec.message as Record<string, unknown>) : undefined;
-		const dataObj = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : undefined;
-		const rawId = rec.messageId ?? rec.id ?? msgObj?.id ?? dataObj?.messageId ?? dataObj?.id;
-		const messageId =
-			typeof rawId === "string" && rawId.trim() !== ""
-				? rawId.trim()
-				: typeof rawId === "number"
-					? String(rawId)
-					: "sent";
+		const asObj = (v: unknown): Record<string, unknown> | undefined =>
+			v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+		const resultObj = asObj(rec.result);
+		const resultMsgObj = asObj(resultObj?.message);
+		const msgObj = asObj(rec.message);
+		const dataObj = asObj(rec.data);
+		// 실제 Orca `--json` 봉투는 `{ id: <요청 id>, ok, result: {...} }`이므로 result 안의 메시지 id를 먼저 읽고,
+		// 최상위 `rec.id`(요청 봉투 id)는 마지막 폴백으로만 쓴다.
+		const candidates: unknown[] = [
+			resultObj?.messageId,
+			resultMsgObj?.id,
+			resultObj?.id,
+			rec.messageId,
+			msgObj?.id,
+			dataObj?.messageId,
+			dataObj?.id,
+			rec.id,
+		];
+		let messageId = "sent";
+		for (const raw of candidates) {
+			if (typeof raw === "string" && raw.trim() !== "") {
+				messageId = raw.trim();
+				break;
+			}
+			if (typeof raw === "number" && Number.isFinite(raw)) {
+				messageId = String(raw);
+				break;
+			}
+		}
 		return { ok: true, messageId };
 	} catch {
 		return { ok: false, reason: "invalid-json" };

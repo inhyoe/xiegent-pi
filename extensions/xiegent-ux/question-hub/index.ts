@@ -81,6 +81,29 @@ function lastBranchRoleText(ctx: any, role: "assistant" | "user"): string | unde
 	}
 }
 
+/**
+ * 현재 턴(마지막 user 메시지 이후)의 정상 assistant 응답 텍스트. user를 만나면 멈추므로
+ * 중단·오류로 끝난 턴이 이전 턴의 응답(예: 이미 보낸 `결정 요청:`)으로 거슬러 올라가지 않는다.
+ */
+function currentTurnAssistantText(ctx: any): string | undefined {
+	try {
+		const branch = ctx?.sessionManager?.getBranch?.();
+		if (!Array.isArray(branch)) return undefined;
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			const msg = entry?.type === "message" ? entry.message : entry;
+			if (msg?.role === "user") return undefined;
+			if (msg?.role !== "assistant") continue;
+			if (msg.stopReason === "error" || msg.stopReason === "aborted") continue;
+			const text = extractMessageText(msg.content);
+			if (text.trim()) return text;
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export function questionHubExtension(opts: QuestionHubOptions = {}) {
 	const env = opts.env ?? process.env;
 	const platform = opts.platform ?? process.platform;
@@ -187,17 +210,18 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 			}
 		});
 
-		pi.on("agent_settled", (_event: any, ctx: any) => {
+		pi.on("agent_settled", (event: any, ctx: any) => {
 			try {
 				const alreadyForwarded = forwardedInTurn;
 				forwardedInTurn = false;
 				const promptForTurn = lastPrompt ?? lastBranchRoleText(ctx, "user");
 				lastPrompt = undefined;
 
+				if (event?.aborted === true) return;
 				if (alreadyForwarded) return;
 				const bot = resolveActiveBot();
 				if (!bot) return;
-				const assistant = lastBranchRoleText(ctx, "assistant");
+				const assistant = currentTurnAssistantText(ctx);
 				if (!assistant) return;
 				const decision = extractDecisionRequest(assistant);
 				if (!decision) return;
