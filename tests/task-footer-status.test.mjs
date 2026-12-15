@@ -72,3 +72,15 @@ for (const [mode, ui] of [["missing setWidget", { notify() {}, onTerminalInput()
 		assert.match(output.content[0].text, /t3 category:quick/);
 	});
 }
+
+test("task_output exposes the next page through the registered tool", async (t) => {
+	const { tools, states } = await reload(t);
+	Object.assign(states[0], { label: "scan", status: "completed", output: "한".repeat(18000) + "Open: pending" });
+	const read = async (args) => (await tools.task_output.execute("read", args)).content[0].text;
+	const first = await read({ task_id: "t1" });
+	const cursor = first.match(/cursor="([^"]+)"/)?.[1];
+	assert.ok(cursor);
+	assert.ok(!first.includes("Open: pending"));
+	assert.ok((await read({ task_id: "t1", cursor })).endsWith("Open: pending"));
+	await assert.rejects(read({ task_id: "j1", cursor }), /cursor/);
+});
