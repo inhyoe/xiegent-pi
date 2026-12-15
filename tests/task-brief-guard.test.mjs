@@ -650,6 +650,16 @@ test("follow-up scope: a negated or read-only sentence is not judged, a bare fil
 	assert.deepEqual(outside("index.ts만 바꾼다"), []);
 });
 
+test("follow-up scope: English exclusions are not judged either, and a real English write still is", () => {
+	assert.deepEqual(outside("extensions/a.ts only. Do not touch extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts. Leave extensions/b.ts unchanged (read-only)."), []);
+	assert.deepEqual(outside("Everything under tests/ except other/c.ts.\nextensions/b.ts is out of scope."), []);
+	assert.deepEqual(outside("Fix extensions/a.ts without touching extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts and extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not touch extensions/a.ts. Rewrite extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Update docs/notes.md with the unexpected result."), ["docs/notes.md"], "a word that only contains a negation is not one");
+});
+
 test("follow-up scope: case is ignored only on win32", () => {
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "win32"), []);
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "linux"), ["Extensions/A.ts"]);

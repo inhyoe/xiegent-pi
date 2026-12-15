@@ -164,7 +164,7 @@ function briefFieldBodies(prompt: string) {
 		// Repeated same-language labels are additive as before. Never choose between two
 		// different translations of a populated field, even if another form is complete.
 		if (prior && !briefContentIsEmpty(prior) && !briefContentIsEmpty(lines) && prior.join("\n").trim() !== lines.join("\n").trim()) {
-			conflicts.push(`Conflicting values for ${field}; clarify and submit one value`);
+			conflicts.push(`Conflicting values for ${field}; clarify and submit one value (a quoted line that starts with a field label must be prefixed with \`>\` or moved to a mustRead file)`);
 		}
 		bodies.set(field, prior ? [...prior, ...lines] : lines);
 	}
@@ -204,10 +204,12 @@ export function briefFollowupMissing(prompt: string): string[] {
 	return [...fixMissing, ...followMissing];
 }
 const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
+// Briefs are written in English now, so the same exclusions must read as exclusions there too.
+const SCOPE_NEGATION_EN_RE = /\b(?:do(?:es)?\s+not|don't|doesn't|never|must\s+not|mustn't|should\s+not|shouldn't|without\s+(?:touching|changing|editing|modifying|writing)|except(?:\s+for)?|excluding|excluded?|other\s+than|rather\s+than|instead\s+of|read[\s-]?only|only\s+read|unchanged|untouched|as[\s-]is|out\s+of\s+scope|off[\s-]limits|leave\b[^.]*\balone)\b/i;
 /**
  * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [Scope]/[Fix scope] outside them
  * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
- * or exclude (SCOPE_NEGATION_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * or exclude (SCOPE_NEGATION_RE, SCOPE_NEGATION_EN_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
  * Returns the paths outside.
  * shortcut: a bare file name (`index.ts`) is never judged, and a sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
  */
@@ -227,7 +229,7 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 			if (fenced) continue;
 			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
 			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
-				if (SCOPE_NEGATION_RE.test(sentence)) continue;
+				if (SCOPE_NEGATION_RE.test(sentence) || SCOPE_NEGATION_EN_RE.test(sentence)) continue;
 				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
 					const tok = m[0].replace(/\.+$/, "");
 					if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) || !/[\\/]/.test(tok)) continue;
