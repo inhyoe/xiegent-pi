@@ -129,7 +129,7 @@ function createHarness(opts = {}) {
 
 	xiegentMemory(pi, {
 		memoryHome: home,
-		env: { ...process.env },
+		env: { ...process.env, ...opts.env },
 		wikiNow: () => clockMs,
 		reflectionRunner: async (prompt, signal) => {
 			reflPrompts.push(prompt);
@@ -1009,4 +1009,45 @@ test("Probe 5 (Finding 5): compact and /reflect ingest failures reset toolCalls 
 		assert.equal(h.wikiPrompts.length, 1, "toolCalls must have reset on /reflect attempt so 1 tool call does not re-trigger settled");
 		await h.fire("session_shutdown");
 	}
+});
+
+test("settle takes one synchronous masked snapshot only for eligible, idle consumers", async () => {
+	const gate = deferred();
+	const h = createHarness({
+		env: { XIEGENT_WORKLOG: "off" }, // worklog owns a separate, unconditional branch read
+		reflectionRunner: () => gate.promise,
+	});
+	let reads = 0;
+	const branch = bigConversation("before-settle");
+	const key = `-----BEGIN ${"PRIVATE"} KEY-----\n${"Q".repeat(600)}\n-----END ${"PRIVATE"} KEY-----`;
+	branch.push({ type: "message", message: { role: "toolResult", toolName: "read", content: key } });
+	h.ctx.sessionManager.getBranch = () => { reads++; return branch; };
+	await h.fire("agent_settled");
+	await h.fireToolCalls(24);
+	await h.fire("agent_settled");
+	assert.equal(reads, 0);
+	await h.fireToolCalls(1);
+	await h.fire("agent_settled");
+	assert.equal(reads, 1);
+	branch.push(userEntry("after-settle"));
+	await h.fireToolCalls(25);
+	await h.fire("agent_settled"); // both busy, including ingest waiting on Reflection
+	assert.equal(reads, 1);
+	gate.resolve("[]");
+	await waitFor(() => h.wikiPrompts.length === 1);
+	for (const prompt of [h.reflPrompts[0], h.wikiPrompts[0]]) {
+		assert.match(prompt, /before-settle/);
+		assert.doesNotMatch(prompt, /after-settle|Q{20}/);
+	}
+	await h.fire("session_shutdown");
+});
+
+test("wiki-only settle takes a snapshot even when Reflection is below threshold", async () => {
+	const h = createHarness({ config: { wiki: { everyToolCalls: 1 } }, initialBranch: bigConversation("wiki-only") });
+	await h.fireToolCalls(1);
+	await h.fire("agent_settled");
+	await waitFor(() => h.wikiPrompts.length === 1, 3000);
+	assert.match(h.wikiPrompts[0], /wiki-only/);
+	assert.equal(h.reflPrompts.length, 0);
+	await h.fire("session_shutdown");
 });

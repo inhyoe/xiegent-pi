@@ -22,6 +22,9 @@ export interface ConvMessage {
 	entryKey?: string;
 }
 
+/** A ready conversation or a synchronous snapshot shared within one agent_settled event. */
+export type SettledMessages = ConvMessage[] | (() => ConvMessage[]);
+
 export type ConversationCursor = { length: number; anchor?: string; digest?: string };
 
 function prefixDigest(messages: readonly ConvMessage[], length: number): string {
@@ -207,7 +210,7 @@ function logProposals(proposals: Proposal[], mask: (text: string) => string): Re
 
 export interface Reflector {
 	onToolCall(): void;
-	onSettled(messages: ConvMessage[]): void;
+	onSettled(messages: SettledMessages): void;
 	onBeforeCompact(messages: ConvMessage[]): void;
 	reflectNow(messages: ConvMessage[]): Promise<string>;
 	resetConversation(): void;
@@ -413,10 +416,10 @@ export function createReflector(
 		onToolCall(): void {
 			toolCalls += 1;
 		},
-		onSettled(messages: ConvMessage[]): void {
+		onSettled(messages: SettledMessages): void {
 			if (shut || busy()) return;
 			if (toolCalls < opts.everyToolCalls) return;
-			void execute(messages, "settled").catch(() => {});
+			void execute(typeof messages === "function" ? messages() : messages, "settled").catch(() => {});
 		},
 		onBeforeCompact(messages: ConvMessage[]): void {
 			if (shut) return;

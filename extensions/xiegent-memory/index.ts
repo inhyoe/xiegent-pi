@@ -919,9 +919,12 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		// anywhere in its execute span. Ingest receives the event directly and waits for
 		// both Reflection and tidy before running (R3).
 		if (isOrcaWorker(env)) return;
-		const messages = toConversation(ctx.sessionManager.getBranch());
-		if (!tidier?.running) reflector.onSettled(messages);
-		ingester?.onSettled(messages, sessionIdOf(ctx, wikiNow()));
+		// Capture only when due, but in this turn: both consumers must see the same
+		// masked branch even if ingest has to wait and the session moves on.
+		let messages: ReturnType<typeof toConversation> | undefined;
+		const snapshot = () => (messages ??= toConversation(ctx.sessionManager.getBranch()));
+		if (!tidier?.running) reflector.onSettled(snapshot);
+		ingester?.onSettled(snapshot, sessionIdOf(ctx, wikiNow()));
 	});
 	registerWorklogHook(pi, { home, env });
 	pi.on("session_before_compact", (event, ctx) => {
