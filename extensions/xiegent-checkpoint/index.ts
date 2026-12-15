@@ -133,7 +133,11 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 			const abs = typeof raw === "string" ? resolveToolPath(raw, ctx?.cwd ?? process.cwd()) : undefined;
 			if (!abs) return undefined;
 			if (after) recordAfter(store, abs);
-			else if (backupFile(store, turn, abs)?.skipped) warn(ctx, `checkpoint: ${abs} is larger than 5MB, so /rewind will not restore it.`);
+			else {
+				const backup = backupFile(store, turn, abs);
+				if (backup?.backupFailed) warn(ctx, `checkpoint: backup failed for ${abs}; /rewind cannot restore this version.`);
+				else if (backup?.skipped) warn(ctx, `checkpoint: ${abs} is larger than 5MB, so /rewind will not restore it.`);
+			}
 		} catch (e) {
 			warn(ctx, `checkpoint: could not record this ${after ? "edit" : "backup"} (${reason(e)}); /rewind may be incomplete.`);
 		}

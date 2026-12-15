@@ -5,10 +5,11 @@
 // store lands under `<home>/.pi/agent/xiegent-checkpoints` instead of the real home.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import xiegentCheckpoint, { BASH_NOTICE } from "../extensions/xiegent-checkpoint/index.ts";
-import { STORE_ENV, TURN_ENV, MAX_BYTES, checkpointRoot, cleanupStores } from "../extensions/xiegent-checkpoint/checkpoint.ts";
+import { STORE_ENV, TURN_ENV, MAX_BYTES, checkpointRoot, cleanupStores, pathKey, planRestore } from "../extensions/xiegent-checkpoint/checkpoint.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, [STORE_ENV]: process.env[STORE_ENV], [TURN_ENV]: process.env[TURN_ENV], PI_TASK_DEPTH: process.env.PI_TASK_DEPTH, XIEGENT_CHECKPOINT: process.env.XIEGENT_CHECKPOINT };
@@ -120,11 +121,64 @@ test("rewind deletes a file the write tool created", async () => {
 		},
 	});
 	assert.ok(fs.existsSync(file));
+	await tool(s, { file, write: () => write(file, "edited again") });
 
 	await s.commands.rewind.handler("1", s.ctx);
 	assert.equal(fs.existsSync(file), false, "the file did not exist before the turn, so it is deleted");
 	assert.match(s.last(), /1 deleted/);
 });
+
+// Fail exactly one operation, before the simulated tool writes. The warning must not
+// depend on the failure staying reproducible when /rewind is requested.
+for (const [op, code, site] of [
+	["statSync", "EACCES", "source"],
+	["statSync", "ENOENT", "source"], // e.g. a dangling link: lstat still sees the entry
+	["readFileSync", "EIO", "source"],
+	["readFileSync", "ENOENT", "source"],
+	["mkdirSync", "EACCES", "directory"],
+	["writeFileSync", "ENOENT", "copy"],
+]) {
+	test(`rewind skips an unavailable original after ${op} ${code} on the ${site}`, async () => {
+		const { cwd } = sandbox();
+		const file = path.join(cwd, "existing.txt");
+		write(file, "original");
+		const s = session(xiegentCheckpoint, { cwd });
+		await s.fire("session_start");
+		await prompt(s, "first turn");
+		const store = process.env[STORE_ENV];
+		const dir = path.join(store, "1");
+		const target = site === "source" ? file : site === "directory" ? dir : path.join(dir, pathKey(file));
+		const original = fs[op];
+		let failed = false;
+		try {
+			fs[op] = (name, ...args) => {
+				if (name !== target || failed) return original(name, ...args);
+				failed = true;
+				throw Object.assign(new Error("transient failure"), { code });
+			};
+			syncBuiltinESMExports();
+			await tool(s, { file, write: () => write(file, "first edit") });
+		} finally {
+			fs[op] = original;
+			syncBuiltinESMExports();
+		}
+		assert.ok(failed);
+		assert.deepEqual(planRestore(store, 1).restore, [], "an I/O failure is not proof of absence");
+		assert.match(s.last(), /backup failed/);
+		assert.doesNotMatch(s.last(), /5MB/);
+		await tool(s, { file, write: () => write(file, "second edit") });
+		await s.commands.rewind.handler("", s.ctx);
+		assert.match(s.last(), /0 files — first turn/, "a later edit did not back up the original");
+		await prompt(s, "second turn");
+		await tool(s, { file, write: () => write(file, "third edit") });
+		await s.commands.rewind.handler("1", s.ctx);
+		assert.equal(s.confirms.length, 0, "a later backup cannot replace the missing original");
+		assert.match(s.last(), /existing\.txt skipped — backup failed/);
+		assert.equal(read(file), "third edit");
+		await s.commands.rewind.handler("2", s.ctx);
+		assert.equal(read(file), "second edit", "a later boundary with its own good backup still works");
+	});
+}
 
 test("a file changed outside the tools after the edit is skipped, not overwritten", async () => {
 	const { cwd } = sandbox();
@@ -203,9 +257,11 @@ test("a file larger than 5MB is skipped, warned about once, and never restored",
 	const warnings = s.notices.filter((n) => n.level === "warning");
 	assert.equal(warnings.length, 1, "one warning for the oversized file");
 	assert.match(warnings[0].text, /5MB/);
+	await tool(s, { file, write: () => write(file, "still small\n") });
 
 	await s.commands.rewind.handler("1", s.ctx);
-	assert.equal(read(file), "small now\n", "the oversized file was never backed up, so it is left alone");
+	assert.match(s.last(), /big\.bin skipped — larger than 5MB/);
+	assert.equal(read(file), "still small\n", "the oversized file was never backed up, so it is left alone");
 	assert.match(s.last(), /no file the tools changed/);
 });
 

@@ -4,10 +4,10 @@
  * command changed is tracked or restored.
  *
  * A store (`~/.pi/agent/xiegent-checkpoints/<session>/`) holds turns.jsonl {turn,time,prompt},
- * backups.jsonl {turn,path,existed,size,skipped?}, after.jsonl {path,afterSha256} and
+ * backups.jsonl {turn,path,existed,size,skipped?,backupFailed?}, after.jsonl {path,afterSha256} and
  * `<turn>/<sha256(path)>` with the bytes a path had before that turn's first edit of it. Each line is
  * one `appendFileSync`, and bytes are copied only while `<turn>/<key>` is absent, so the lead and its
- * children share a store: a second edit of the same path in the same turn is a no-op.
+ * children share a store: the first observation of a path in a turn defines its restore boundary.
  */
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -32,6 +32,7 @@ export interface BackupRecord {
 	existed: boolean;
 	size: number;
 	skipped?: boolean;
+	backupFailed?: boolean;
 }
 /** What `/rewind` would put back, plus the paths it refuses to touch and why. */
 export interface RestorePlan {
@@ -93,14 +94,15 @@ export function readJsonl<T>(file: string): T[] {
 
 /** Turns recorded so far, oldest first, each with how many distinct paths it backed up. */
 export function listTurns(store: string): (TurnRecord & { changed: number })[] {
-	const paths = new Map<number, Set<string>>();
+	const paths = new Map<number, { seen: Set<string>; changed: number }>();
 	for (const b of readJsonl<BackupRecord>(path.join(store, "backups.jsonl"))) {
-		if (b.skipped) continue;
-		const set = paths.get(b.turn) ?? new Set<string>();
-		set.add(b.path);
-		paths.set(b.turn, set);
+		const turn = paths.get(b.turn) ?? { seen: new Set<string>(), changed: 0 };
+		if (turn.seen.has(b.path)) continue;
+		turn.seen.add(b.path);
+		if (!b.skipped) turn.changed++;
+		paths.set(b.turn, turn);
 	}
-	return readJsonl<TurnRecord>(path.join(store, "turns.jsonl")).map((t) => ({ ...t, changed: paths.get(t.turn)?.size ?? 0 }));
+	return readJsonl<TurnRecord>(path.join(store, "turns.jsonl")).map((t) => ({ ...t, changed: paths.get(t.turn)?.changed ?? 0 }));
 }
 
 /** Numbers the next user turn, records it, and returns its number. */
@@ -108,6 +110,16 @@ export function recordTurn(store: string, prompt: string): number {
 	const turn = (listTurns(store).at(-1)?.turn ?? 0) + 1;
 	appendLine(path.join(store, "turns.jsonl"), { turn, time: new Date().toISOString(), prompt: prompt.slice(0, PROMPT_MAX) });
 	return turn;
+}
+
+/** stat follows links. A dangling link still has a directory entry that rewind must not unlink. */
+function missingEntry(file: string): boolean {
+	try {
+		fs.lstatSync(file);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+	}
 }
 
 /**
@@ -119,8 +131,9 @@ export function backupFile(store: string, turn: number, file: string): BackupRec
 	const copy = path.join(dir, pathKey(file));
 	if (fs.existsSync(copy)) return undefined;
 	let record: BackupRecord;
+	let stat: fs.Stats | undefined;
 	try {
-		const stat = fs.statSync(file);
+		stat = fs.statSync(file);
 		if (!stat.isFile()) return undefined;
 		if (stat.size > MAX_BYTES) record = { turn, path: file, existed: true, size: stat.size, skipped: true };
 		else {
@@ -128,14 +141,14 @@ export function backupFile(store: string, turn: number, file: string): BackupRec
 			fs.writeFileSync(copy, fs.readFileSync(file));
 			record = { turn, path: file, existed: true, size: stat.size };
 		}
-	} catch {
-		record = { turn, path: file, existed: false, size: 0 }; // not there yet: a rewind deletes what the tools create
+	} catch (error) {
+		// Only a missing source at the initial stat authorizes deleting a newly created file.
+		// Even ENOENT after stat (a failed read or missing backup directory) is not evidence of absence.
+		record = !stat && (error as NodeJS.ErrnoException)?.code === "ENOENT" && missingEntry(file)
+			? { turn, path: file, existed: false, size: 0 }
+			: { turn, path: file, existed: true, size: stat?.size ?? 0, skipped: true, backupFailed: true };
 	}
-	try {
-		appendLine(path.join(store, "backups.jsonl"), record);
-	} catch {
-		return undefined; // an unwritable store fails open; a later call retries
-	}
+	appendLine(path.join(store, "backups.jsonl"), record); // the tool handler warns on a store error
 	return record;
 }
 
@@ -151,7 +164,9 @@ export function recordAfter(store: string, file: string): void {
 export function planRestore(store: string, fromTurn: number): RestorePlan {
 	const earliest = new Map<string, BackupRecord>();
 	for (const b of readJsonl<BackupRecord>(path.join(store, "backups.jsonl"))) {
-		if (b.skipped || b.turn < fromTurn) continue;
+		// The first observation wins, even when unavailable. Retrying after an edit
+		// would otherwise silently substitute an intermediate version for the original.
+		if (b.turn < fromTurn) continue;
 		const seen = earliest.get(b.path);
 		if (!seen || b.turn < seen.turn) earliest.set(b.path, b);
 	}
@@ -159,7 +174,8 @@ export function planRestore(store: string, fromTurn: number): RestorePlan {
 	const plan: RestorePlan = { restore: [], skipped: [] };
 	for (const [file, b] of [...earliest].sort(([a], [c]) => a.localeCompare(c))) {
 		const expected = after.get(file);
-		if (expected === undefined) plan.skipped.push({ path: file, reason: "the tool's result was never recorded" });
+		if (b.skipped) plan.skipped.push({ path: file, reason: b.backupFailed ? "backup failed" : "larger than 5MB" });
+		else if (expected === undefined) plan.skipped.push({ path: file, reason: "the tool's result was never recorded" });
 		else if (fileSha(file) !== expected) plan.skipped.push({ path: file, reason: "changed outside tools since" });
 		else plan.restore.push({ path: file, turn: b.turn, existed: b.existed });
 	}
