@@ -135,9 +135,8 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 }
 
 export function clarifyShortInstructions(opts: { verdictTool?: boolean } = {}): string {
-	return opts.verdictTool === true
-		? "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line and no clarify_verdict call. Other rules match the earlier [xiegent-clarify] instructions."
-		: "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line. Other rules match the earlier [xiegent-clarify] instructions.";
+	// The full block already carries the verdict format and approval boundaries; keep the per-turn cue local.
+	return `Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict${opts.verdictTool ? " or clarify_verdict" : ""}. Never assume approval.`;
 }
 
 export function clarifyInstructions(

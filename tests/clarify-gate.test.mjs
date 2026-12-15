@@ -505,7 +505,7 @@ test("wiring: an auto-injected run is not verdict-pending (edit, write, bash, ta
 	for (const h of before) second.push(await h({ prompt: WORK_REQUEST, messageType: "user" }));
 	const shortBlock = second.find((r) => r?.message?.customType === "xiegent-clarify");
 	assert.ok(
-		String(shortBlock?.message?.content).includes("Other rules match the earlier [xiegent-clarify] instructions"),
+		String(shortBlock?.message?.content).includes("Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict or clarify_verdict. Never assume approval."),
 		"the second turn must carry the short block",
 	);
 	assert.equal(toolCall({ toolName: "edit", input: {} }), undefined, "the short-block turn must not block either");

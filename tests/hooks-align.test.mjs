@@ -416,8 +416,8 @@ test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds ne
 
 const CLARIFY_WORK_REQUEST =
 	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. 대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
-const SHORT_WITH_TOOL = "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line and no clarify_verdict call. Other rules match the earlier [xiegent-clarify] instructions.";
-const SHORT_NO_TOOL = "Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Clear request: proceed directly, no verdict line. Other rules match the earlier [xiegent-clarify] instructions.";
+const SHORT_WITH_TOOL = "Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict or clarify_verdict. Never assume approval.";
+const SHORT_NO_TOOL = "Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict. Never assume approval.";
 
 /** Wires clarifyExtension (optionally behind wireClarifyGate, as the default export does) on a fake pi. */
 function clarifyWire(opts = {}, { gateWiring = false } = {}) {
@@ -445,16 +445,16 @@ function clarifyWire(opts = {}, { gateWiring = false } = {}) {
 			}
 			return out;
 		},
-		fire: (name) => { for (const h of handlers[name] ?? []) h({}, {}); },
+		fire: (name, event = {}) => { for (const h of handlers[name] ?? []) h(event, {}); },
 	};
 }
 
 test("R4-S1: first eligible turn gets the full text, the next the short block; compaction and session start reset to full", () => {
 	assert.equal(clarifyShortInstructions({ verdictTool: true }), SHORT_WITH_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_WITH_TOOL), 218);
+	assert.ok(Buffer.byteLength(SHORT_WITH_TOOL) <= 218 * 0.55);
 	assert.equal(clarifyShortInstructions(), SHORT_NO_TOOL);
 	assert.equal(clarifyShortInstructions({ verdictTool: false }), SHORT_NO_TOOL);
-	assert.equal(Buffer.byteLength(SHORT_NO_TOOL), 190);
+	assert.ok(Buffer.byteLength(SHORT_NO_TOOL) <= 190 * 0.55);
 	const w = clarifyWire({ gate: emptyClarifyGateState() });
 	assert.equal(w.handlers.session_start?.length, 1);
 	assert.equal(w.handlers.session_compact?.length, 1);
@@ -470,6 +470,27 @@ test("R4-S1: first eligible turn gets the full text, the next the short block; c
 	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, short);
 	w.fire("session_start");
 	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
+});
+
+test("[#181] 20 eligible turns keep one full block per context, including after resume, without arming the gate", () => {
+	const gate = emptyClarifyGateState();
+	const w = clarifyWire({ gate }, { gateWiring: true });
+	const full = `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`;
+	assert.ok(full.includes("명확한가: 아니오 - N/10"));
+	assert.ok(full.includes("Await explicit approval"));
+	for (let i = 0; i < 20; i++) {
+		assert.equal(w.turn("스킵", "user"), undefined);
+		assert.equal(w.turn("네", "user"), undefined);
+		const result = w.turn(CLARIFY_WORK_REQUEST, "user");
+		assert.equal(result?.message?.content, i === 0 ? full : `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
+		assert.equal(gate.verdictPending, false);
+	}
+	for (const reason of ["resume", "fork", "new", "reload"]) {
+		w.fire("session_start", { reason });
+		assert.equal(w.turn("스킵", "user"), undefined);
+		assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
+		assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
+	}
 });
 
 test("R4-S2: the short-block turn leaves the verdict gate open, and /clarify arms it and always sends the full text", async () => {
