@@ -86,7 +86,12 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 				{ content: event.content, readAnchor: () => anchorUserText(branchMessages(ctx.sessionManager.getBranch())) },
 			);
 			({ noticed, drifted, driftCount, lastDriftText, longTurn } = out.state);
-			return out.content ? { content: out.content as typeof event.content } : undefined;
+			if (!out.content) return undefined;
+			// This only adds guidance. Preserve the typed tool value the SDK otherwise discards.
+			return {
+				content: out.content as typeof event.content,
+				...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+			};
 		} catch {
 			return undefined;
 		}
