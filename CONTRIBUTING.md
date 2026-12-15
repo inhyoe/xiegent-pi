@@ -4,7 +4,7 @@
 
 ## 환경
 
-- Node.js 22.18 이상. CI의 테스트·타입 검사는 Node 24입니다.
+- Node.js 22.19 이상(Pi SDK 하한). CI의 테스트·타입 검사는 Node 24입니다.
 - npm. 잠금 파일은 루트의 `package-lock.json`입니다.
 - git
 

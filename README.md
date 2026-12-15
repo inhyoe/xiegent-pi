@@ -3,7 +3,7 @@
 [![테스트](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml)
 [![CodeQL](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml)
 [![라이선스](https://img.shields.io/badge/license-Apache--2.0_%2B_SUL--1.0_parts-blue)](NOTICE.md)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.18-brightgreen)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen)](package.json)
 
 pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획, 위임, 리뷰, 커밋까지 알아서 진행합니다. 외워야 할 명령은 없습니다.
 
