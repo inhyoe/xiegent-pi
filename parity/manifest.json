@@ -939,14 +939,14 @@
       "kind": "same",
       "pi": "scripts/live-cutover.mjs",
       "agy": "scripts/live-cutover.mjs",
-      "sha256": "e57be02719146bdb4b11223646625749914eeefbc79b3b416def6042432e1b0f"
+      "sha256": "cfb52e6ca57d3cd9e3b50e10c5c4a0302dc85bd9250f090d030822f02e4a090d"
     },
     {
       "id": "tests-live-cutover-test",
       "kind": "same",
       "pi": "tests/live-cutover.test.mjs",
       "agy": "tests/live-cutover.test.mjs",
-      "sha256": "f3868b79c3210665bb468a1e456eaf99d423a302cfc90f2bf00046b99e3bba89"
+      "sha256": "d6a9d2dacfc65a96c2b412337e9b5712169fcd44ba0c7a57a97f2156d8ef2ed7"
     },
     {
       "id": "parity-readme",
