@@ -24,7 +24,7 @@ When a sub-agent tool is available and permitted, run these independently; other
 2. **Mechanical scan:**
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" detect --json --scope type [target files or dirs]
+sh "<skill-base-dir>/scripts/impeccable" detect --json --scope type [target files or dirs]
 ```
 
 Also inspect dynamic or arbitrary font values the detector can't read. Synthesize both before editing and note what each caught alone. A clean scan is a floor, not proof of good typography.

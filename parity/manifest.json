@@ -638,7 +638,7 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "5f770970900d786b38cf43458682d8cf4fed0966582b97c3f3d357844a612d1a"
+      "sha256": "8a7a77e0e111b108815a99b44948f6db4c50d8645d1f29ada9f945f25094d666"
     },
     {
       "id": "skill-caveman-explore",
@@ -652,7 +652,7 @@
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "5d0f640dda540fb72fe2ed83d2777a2263d50b9e2fb6d47069b100bc7e40d8e4"
+      "sha256": "73aecc084455b688d7e64312a2bc8468cab3597454e5e7789ecbfde414d20efc"
     },
     {
       "id": "skill-diagnosing-bugs",

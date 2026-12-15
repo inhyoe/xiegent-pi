@@ -22,6 +22,8 @@ WSL defaults to Windows adb. Never start or kill adb servers. Use local labels f
 - After `adb -s <serial> shell`: `input tap X Y`, `input swipe x1 y1 x2 y2 300`, `input keyevent KEYCODE_BACK`, `input text 'abc'` or `cmd connectivity airplane-mode enable|disable`. Use `pm clear <package>` only on devices the lead marked disposable.
 - Notifications: `adb -s <serial> shell dumpsys notification --noredact | grep -A40 'pkg=<package>'`. Keep raw output private; redact sensitive data before reporting.
 
+An adb command or invalid capture exits nonzero without reporting a tap or publishing a new screenshot. Do not use an older file at the same name as evidence for the failed attempt. Verify a sent tap by observing the expected screen or state.
+
 ## Emulators for parallel areas
 Independent areas only; one headless emulator each (~3 GB RAM, ~2 min boot).
 ```bash

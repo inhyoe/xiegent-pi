@@ -25,7 +25,7 @@ When a sub-agent tool is available and permitted, run these independently; other
 2. **Mechanical scan:**
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" detect --json --scope layout [target files or dirs]
+sh "<skill-base-dir>/scripts/impeccable" detect --json --scope layout [target files or dirs]
 ```
 
 Also inspect arbitrary spacing, overflow, stacking, and container behavior the detector can't resolve. Keep mechanical evidence out of the first assessment; synthesize both before editing. A clean scan can't prove hierarchy or rhythm.

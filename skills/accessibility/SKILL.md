@@ -9,23 +9,18 @@ metadata:
 
 # Accessibility (a11y)
 
-Target: WCAG 2.2 AA (A must pass, AA should pass, AAA optional).
+Target: WCAG 2.2 AA (all applicable A and AA criteria must pass; AAA is optional).
 
 ## Audit workflow
 
 With a rendered page:
 
-1. Run a live Lighthouse Accessibility audit (Chrome DevTools MCP: `lighthouse_audit`). Use mobile navigation mode for public pages, snapshot mode when reloading would lose authenticated or user-created state.
+1. If Chrome DevTools MCP is available, run a Lighthouse Accessibility audit (`lighthouse_audit`). Use mobile navigation mode for public pages, snapshot mode when reloading would lose authenticated or user-created state.
 2. Locate the component or template from the failed audit nodes; don't grep the repo for generic patterns.
-3. Inspect the accessibility tree (`take_snapshot`) for names, roles, states, landmarks, headings. Walk the affected flow with the keyboard.
+3. Inspect the accessibility tree (`take_snapshot` when available) for names, roles, states, landmarks and headings. Walk the affected flow with the keyboard.
 4. Fix the source, then re-run the same audit and interaction.
 
-Without live tools: Lighthouse CLI or axe, plus the same manual checks.
-
-```bash
-npx lighthouse https://example.com --only-categories=accessibility
-npm install @axe-core/cli -g && axe https://example.com
-```
+Without those browser tools, use an already installed Lighthouse or axe runner if available and do the manual checks below. With no audit runner, use the browser's computed styles and accessibility tree, observe keyboard and screen-reader behavior, and check contrast against the actual backgrounds. Report checks you could not run; source inspection alone does not establish AA conformance.
 
 Automation finds only a subset of barriers: a score of 100 is not conformance, and a low score is no substitute for issue-level evidence.
 
@@ -39,9 +34,11 @@ Automation finds only a subset of barriers: a score of 100 is not conformance, a
 
 | Element | AA | AAA |
 |---|---|---|
-| Normal text (<18px, <14px bold) | 4.5:1 | 7:1 |
-| Large text (≥18px, ≥14px bold) | 3:1 | 4.5:1 |
-| UI components, graphics, focus indicators | 3:1 | 3:1 |
+| Normal text (not large-scale) | 4.5:1 | 7:1 |
+| Large text (18pt or more; 14pt or more if bold; CJK equivalent) | 3:1 | 4.5:1 |
+| Essential UI components and graphics (non-text contrast) | 3:1 | 3:1 (additional AAA focus criteria apply) |
+
+[WCAG large-scale text](https://www.w3.org/TR/WCAG22/#dfn-large-scale) means at least 18pt (24 CSS px) regular or 14pt bold (18⅔ CSS px), or the equivalent size for Chinese, Japanese and Korean (CJK) fonts. Do not round down the threshold or the ratio. Regular text at 20 CSS px and 3.5:1 fails AA; it needs at least 4.5:1. Apply the text contrast exceptions only when the criterion permits them.
 
 - **Color alone** never carries meaning: pair it with an icon and text (error: `aria-invalid="true"` + `aria-describedby` to a message).
 
@@ -105,6 +102,5 @@ Automation finds only a subset of barriers: a score of 100 is not conformance, a
 - [WCAG 2.2 Quick Reference](https://www.w3.org/WAI/WCAG22/quickref/)
 - [WAI-ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/)
 - [Deque axe Rules](https://dequeuniversity.com/rules/axe/)
-- Optional upstream sibling: [Web Quality Audit](../web-quality-audit/SKILL.md) (not bundled with Xiegent).
 - [WCAG criteria reference](references/WCAG.md)
 - [Accessibility code patterns](references/A11Y-PATTERNS.md)
