@@ -769,3 +769,39 @@ test("overlapping worker queries recheck the last window slot when they finish",
 	await Promise.all([a, b]);
 	assert.equal(fake.calls.notify.flat().length, 1);
 });
+
+for (const order of [[0, 1], [1, 0]]) {
+	test(`late recall stays eligible for carry without spending another request's cap (finish ${order})`, async () => {
+		const gates = [deferred(), deferred()];
+		const { notes, fake, hit } = makeRequestFake(2, (n) => gates[notes.indexOf(n)].promise);
+		hit("A", notes[0]);
+		hit("B", notes[1]);
+		const r = createRecaller(fake.deps, { threshold: 0.5 });
+		const queries = [r.onPrompt("A"), r.onPrompt("B")];
+		assert.equal(fake.calls.judge.length, 2);
+		for (const i of order) {
+			gates[i].resolve(1);
+			await queries[i];
+		}
+		assert.deepEqual(fake.calls.notify.flat(), order.map((i) => `recalled memory: D${i + 1} (${idOf(notes[i])})`));
+		await r.onToolCall("edit", { path: "already-injected.ts" });
+		assert.equal(fake.calls.rank.length, 2);
+	});
+}
+
+test("an old request's losing tool lookup cannot consume the next empty prompt's injection", async () => {
+	const gate = deferred();
+	const { notes, fake, hit } = makeRequestFake(3, (n) => n === notes[1] ? gate.promise : 1);
+	hit("A", notes[0]);
+	hit("late.ts", notes[1]);
+	hit("next.ts", notes[2]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, toolThrottleMs: 0 });
+	const a = r.onPrompt("A");
+	const late = r.onToolCall("edit", { path: "late.ts" });
+	await a;
+	await r.onPrompt("");
+	gate.resolve(1);
+	await late;
+	await r.onToolCall("edit", { path: "next.ts" });
+	assert.deepEqual(fake.calls.notify.flat(), [0, 2].map((i) => `recalled memory: D${i + 1} (${idOf(notes[i])})`));
+});

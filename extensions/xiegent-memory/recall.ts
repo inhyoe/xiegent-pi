@@ -95,9 +95,8 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 	const announcedAt: number[] = [];
 	// One injection per user request (2026-12-09: 1,290 injections, 6% opened). A request starts at onPrompt; the cap
 	// applies only once onPrompt has been seen, because an Orca worker gets tool calls alone and has no boundary.
-	let promptSeen = false;
-	let requestInjected = false;
-	const requestCapped = (): boolean => promptSeen && requestInjected;
+	// A late result may still travel via recall-carry, but only spends the originating request's slot.
+	let request: { injected: boolean } | undefined;
 
 	function context(): string {
 		const promptPart = lastPrompt ?? "(none)";
@@ -133,6 +132,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 	}
 
 	async function runQuery(query: string, ctx: string): Promise<void> {
+		const owner = request;
 		if (windowBudget(deps.now()) <= 0) return;
 		let notes: RecallNote[];
 		try {
@@ -231,8 +231,8 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 			if (chosen.length === 0) return;
 			// Another query of this request (a prompt and a tool call can overlap) injected while this one was judging:
 			// drop this result without announcing, so its notes stay available for the next request.
-			if (requestCapped()) return;
-			requestInjected = true;
+			if (owner?.injected) return;
+			if (owner) owner.injected = true;
 			for (const c of chosen) {
 				announcedAt.push(now);
 				announced.add(c.id);
@@ -263,8 +263,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		async onPrompt(prompt: string): Promise<void> {
 			try {
 				if (shut || off) return;
-				promptSeen = true; // an empty prompt is still a new request
-				requestInjected = false;
+				request = { injected: false }; // an empty prompt is still a new request
 				if (typeof prompt !== "string") return;
 				const query = prompt.trim();
 				if (query === "") return;
@@ -285,7 +284,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 				lastToolAt = now;
 				recent.push(`${toolName} ${query}`);
 				if (recent.length > 5) recent = recent.slice(-5);
-				if (requestCapped()) return; // this request already injected; `recent` still feeds the next request's context
+				if (request?.injected) return; // this request already injected; `recent` still feeds the next request's context
 				await runQuery(query, context());
 			} catch {
 				// never throws
