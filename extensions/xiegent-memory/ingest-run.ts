@@ -5,7 +5,7 @@
  */
 import { runReflection, type RunReflectionOpts } from "./reflect-run.ts";
 import type { Scope, WikiProposal } from "./store.ts";
-import { escapeXmlTags, parseWikiTarget, repairOversizedWikiTitle, sanitizeSingleLine } from "./wiki.ts";
+import { escapeXmlTags, parseWikiTarget, repairOversizedWikiField, sanitizeSingleLine } from "./wiki.ts";
 
 export interface IngestPageInput {
 	scope: Scope;
@@ -197,7 +197,7 @@ export function parseIngestProposals(text: string): WikiProposal[] {
 			scope: p.scope,
 			target: p.target,
 			action: "put",
-			text: repairOversizedWikiTitle(p.target, p.text),
+			text: repairOversizedWikiField(p.target, p.text),
 		};
 		if (typeof p.reason === "string") out.reason = p.reason;
 		return out;

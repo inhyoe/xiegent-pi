@@ -244,6 +244,34 @@ test("T1: after 25 tool calls + agent_settled, ingest runs after Reflection and 
 	await h.fire("session_shutdown");
 });
 
+test("#145: settled ingest commits a normal page and a long summary with its index, log and external trust", async () => {
+	const h = createHarness({
+		wikiRunner: async () => JSON.stringify([
+			{ scope: "project", target: "wiki/decisions/good.md", action: "put", text: makePage() },
+			{ scope: "project", target: "wiki/decisions/long.md", action: "put", text: makePage({
+				title: "External", summary: "가".repeat(201), sources: ["raw/input.md"],
+			}) },
+		]),
+	});
+	await h.fire("session_start", { reason: "startup" });
+	const head = git(h.home, "rev-parse", "HEAD");
+	h.setBranch(bigConversation("summary"));
+	await h.fireToolCalls(25);
+	await h.fire("agent_settled");
+	await waitFor(() => h.notified.some(n => n.text.startsWith("memory: wiki")));
+	assert.ok(h.notified.some(n => n.text.startsWith("memory: wiki +2 ~0")), JSON.stringify(h.notified));
+	assert.equal(git(h.home, "rev-parse", "HEAD^"), head);
+	const wiki = path.join(scopeDir(h.home, "project", h.cwd), "wiki");
+	const read = file => fs.readFileSync(path.join(wiki, file), "utf8");
+	assert.match(read("decisions/good.md"), /^trust: session$/m);
+	assert.match(read("decisions/long.md"), /^trust: external$/m);
+	const shortened = "가".repeat(199) + "…";
+	assert.ok(read("decisions/long.md").includes("summary: " + shortened + "\n"));
+	assert.ok(read("index.md").includes(shortened));
+	assert.match(read("log.md"), /ingest \| settled \| \+2 ~0/);
+	await h.fire("session_shutdown");
+});
+
 // ---------------------------------------------------------------- T2
 test("T2: when Reflection fails (rules cap exceeded), ingest still runs and their consumed cursors move independently", async () => {
 	const root = tmpDir("xmem-wiki-t2-");
