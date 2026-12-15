@@ -177,14 +177,46 @@ export function resolveQuestionBot(
 	if (envRaw !== undefined && envRaw !== "") {
 		return validateBotName(envRaw);
 	}
+	return validateBotName(readHubConfig(agentDir, files)?.bot);
+}
+
+function readHubConfig(agentDir: string, files: QuestionHubFs): Record<string, unknown> | undefined {
 	try {
-		const content = files.readFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), "utf8");
-		const parsed: unknown = JSON.parse(content);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-		return validateBotName((parsed as Record<string, unknown>).bot);
+		const parsed: unknown = JSON.parse(files.readFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), "utf8"));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
 	} catch {
 		return undefined;
 	}
+}
+
+function stringList(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+}
+
+/**
+ * `xiegent-question-hub.json`의 `excludeProjects`(cwd 경로의 폴더 이름 중 하나와 같으면 제외)와
+ * `excludePaths`(절대 경로 자신과 그 아래)로 cwd를 전달 대상에서 뺀다. 두 비교 모두 대소문자를 무시한다:
+ * 제외는 더 넓게 맞는 쪽이 안전하다(회사 프로젝트 질문이 밖으로 나가지 않음). 상대 경로 항목은 기준이 모호해 무시한다.
+ */
+export function isProjectExcluded(
+	cwd: string,
+	env: NodeJS.ProcessEnv = process.env,
+	agentDir: string = resolveAgentDir(env),
+	files: QuestionHubFs = { readFileSync: (filePath, enc) => fs.readFileSync(filePath, enc) },
+): boolean {
+	const config = readHubConfig(agentDir, files);
+	if (!config || typeof cwd !== "string" || cwd.trim() === "") return false;
+	const fold = (s: string) => path.resolve(s).toLowerCase();
+	const target = fold(cwd);
+	const names = new Set(stringList(config.excludeProjects).map((n) => n.toLowerCase()));
+	if (names.size > 0 && target.split(/[\\/]+/).some((seg) => names.has(seg))) return true;
+	for (const raw of stringList(config.excludePaths)) {
+		if (!path.isAbsolute(raw)) continue;
+		const base = fold(raw).replace(/[\\/]+$/, "");
+		if (target === base || target.startsWith(base + path.sep)) return true;
+	}
+	return false;
 }
 
 /** `ORCA_TERMINAL_HANDLE`이 공백 외 문자를 담고 있는지 확인한다. */
@@ -201,6 +233,7 @@ export function isQuestionHubActive(
 		platform?: string;
 		orcaAvailable?: () => boolean;
 		fs?: QuestionHubFs;
+		cwd?: string;
 	} = {},
 ): boolean {
 	if (taskDepth(env) >= 1) return false;
@@ -210,7 +243,8 @@ export function isQuestionHubActive(
 	const available = opts.orcaAvailable ? opts.orcaAvailable() : isOrcaAvailable(env, opts.platform ?? process.platform);
 	if (!available) return false;
 	const agentDir = opts.agentDir ?? resolveAgentDir(env, opts.home);
-	return resolveQuestionBot(env, agentDir, opts.fs) !== undefined;
+	if (resolveQuestionBot(env, agentDir, opts.fs) === undefined) return false;
+	return !isProjectExcluded(opts.cwd ?? process.cwd(), env, agentDir, opts.fs);
 }
 
 /**

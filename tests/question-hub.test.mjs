@@ -24,6 +24,7 @@ import {
 	hashQuestion,
 	isDesignGateQuestion,
 	isOrcaMailPrompt,
+	isProjectExcluded,
 	isQuestionHubActive,
 	parseAskUserInput,
 	parseOrcaSendOutput,
@@ -723,5 +724,73 @@ describe("questionHubExtension factory entry point", () => {
 		assert.match(body, /- 발신 터미널: term_xyz/);
 		assert.match(body, /- 출처: ask_user/);
 		assert.ok(Buffer.byteLength(body, "utf8") <= MAX_BODY_BYTES);
+	});
+});
+
+describe("question-hub project exclusion (excludeProjects / excludePaths)", () => {
+	// 가짜 임시 경로만 쓴다: 실제 회사 프로젝트 폴더는 만들거나 건드리지 않는다.
+	const root = path.join(os.tmpdir(), "xg-qhub-fake-root");
+	const corp = path.join(root, "Corp-App");
+
+	function agentWith(config) {
+		const agentDir = mkTmp("xg-qhub-excl-");
+		fs.writeFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), JSON.stringify({ bot: "lead", ...config }));
+		return agentDir;
+	}
+
+	test("excludeProjects matches any folder name in cwd, case-insensitively", () => {
+		const agentDir = agentWith({ excludeProjects: ["corp-app"] });
+		assert.equal(isProjectExcluded(corp, {}, agentDir), true);
+		// Orca 작업 폴더처럼 프로젝트 이름 아래 브랜치 폴더에서 실행해도 제외된다.
+		assert.equal(isProjectExcluded(path.join(corp, "feature-x"), {}, agentDir), true);
+		assert.equal(isProjectExcluded(path.join(root, "Corp-App-tools"), {}, agentDir), false);
+		assert.equal(isProjectExcluded(path.join(root, "side-project"), {}, agentDir), false);
+	});
+
+	test("excludePaths matches the path itself and its children only", () => {
+		const agentDir = agentWith({ excludePaths: [corp.toUpperCase()] });
+		assert.equal(isProjectExcluded(corp, {}, agentDir), true);
+		assert.equal(isProjectExcluded(path.join(corp, "sub", "dir"), {}, agentDir), true);
+		assert.equal(isProjectExcluded(`${corp}-sibling`, {}, agentDir), false);
+		assert.equal(isProjectExcluded(root, {}, agentDir), false);
+	});
+
+	test("missing, malformed, relative, and non-string entries exclude nothing", () => {
+		for (const config of [
+			{},
+			{ excludeProjects: "Corp-App", excludePaths: corp },
+			{ excludeProjects: [123, null, "", "   "], excludePaths: ["relative/Corp-App", 5, ""] },
+		]) {
+			assert.equal(isProjectExcluded(corp, {}, agentWith(config)), false, JSON.stringify(config));
+		}
+		assert.equal(isProjectExcluded(corp, {}, mkTmp("xg-qhub-nofile-")), false);
+	});
+
+	test("isQuestionHubActive is false in an excluded cwd even when the bot comes from env", () => {
+		const agentDir = agentWith({ excludeProjects: ["Corp-App"] });
+		const env = { ORCA_TERMINAL_HANDLE: "term_1", XIEGENT_ORCA_QUESTION_BOT: "lead" };
+		const opts = { agentDir, orcaAvailable: () => true };
+		assert.equal(isQuestionHubActive(env, { ...opts, cwd: corp }), false);
+		assert.equal(isQuestionHubActive(env, { ...opts, cwd: path.join(root, "side-project") }), true);
+	});
+
+	test("factory registers zero handlers when started in an excluded project folder", () => {
+		// macOS는 tmpdir이 /private 아래 링크라 chdir 뒤 cwd가 실제 경로로 바뀐다.
+		const projectDir = fs.realpathSync(mkTmp("xg-qhub-corp-"));
+		const agentDir = agentWith({ excludePaths: [projectDir] });
+		const prev = process.cwd();
+		process.chdir(projectDir);
+		try {
+			const f = fakePi();
+			questionHubExtension({
+				env: { ORCA_TERMINAL_HANDLE: "term_1" },
+				agentDir,
+				orcaAvailable: () => true,
+				resolveBin: () => "/fake/orca",
+			})(f.api);
+			assert.equal(f.handlers.size, 0);
+		} finally {
+			process.chdir(prev);
+		}
 	});
 });

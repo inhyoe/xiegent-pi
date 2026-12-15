@@ -169,7 +169,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect-run.ts",
       "agy": "core/memory/reflect-run.ts",
-      "sha256": "55b335eb6a9a1f6beec07acc6a5f72aed2d628b0cede3b0f43a60b012381df8a"
+      "sha256": "f444f2812f2f506f7efc0e57b567c06b86471def2aa8f6a03984141ccf3fd942"
     },
     {
       "id": "core-memory-reflect",
@@ -659,7 +659,7 @@
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "1a2babe8d16dc4fd7cd72dbec3dd7061de9b64d35a4ab3cf6a5cf53712a9301e"
+      "sha256": "d40b8b7f09095f3b13f4a220ca48ef01affb65d468deefa7e7287ca980d4b757"
     },
     {
       "id": "skill-focus-lens",
@@ -673,7 +673,7 @@
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "9f24bbe818e3fb9e6411e56155b9bc028f15cba5c9e742cea08704787f2dc6c4"
+      "sha256": "fe3c35de802c56774025566a38fcfc6215f751eecfb8f735107e0c38929561c2"
     },
     {
       "id": "skill-prototype",
