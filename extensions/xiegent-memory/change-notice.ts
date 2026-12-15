@@ -213,11 +213,6 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 		const chunks: Buffer[] = [];
 		let totalBytes = 0;
 
-		const child = spawn(bin, [...pre, "-C", home, "-c", "core.quotepath=false", ...args], {
-			stdio: ["ignore", "pipe", "ignore"],
-			windowsHide: true,
-		});
-
 		const cleanup = () => {
 			if (timer !== undefined) {
 				clearTimeout(timer);
@@ -251,6 +246,12 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 			killNow(Object.assign(new Error("git aborted"), { code: "ABORT_ERR", killed: true }));
 		};
 
+		const child = spawn(bin, [...pre, "-C", home, "-c", "core.quotepath=false", ...args], {
+			stdio: ["ignore", "pipe", "ignore"],
+			windowsHide: true,
+		});
+		// A failed spawn can return no pipe and emit the actual error on the next tick.
+		child.on("error", (err) => fail(err));
 		if (signal) signal.addEventListener("abort", onAbort, { once: true });
 		if (timeoutMs > 0) {
 			timer = setTimeout(() => {
@@ -258,7 +259,7 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 			}, timeoutMs);
 		}
 
-		child.stdout.on("data", (chunk: Buffer) => {
+		child.stdout?.on("data", (chunk: Buffer) => {
 			if (killReason) return;
 			totalBytes += chunk.length;
 			if (totalBytes > GIT_MAX_STDOUT_BYTES) {
@@ -267,11 +268,8 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 			}
 			chunks.push(chunk);
 		});
-		child.stdout.on("error", () => {
+		child.stdout?.on("error", () => {
 			/* stream destroyed on kill/abort */
-		});
-		child.on("error", (err) => {
-			fail(err as Error & { code?: string; killed?: boolean });
 		});
 		child.on("exit", () => {
 			if (killReason) fail(killReason);
@@ -284,6 +282,10 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 			}
 			if (code !== 0 || sig !== null) {
 				fail(Object.assign(new Error(`git exited with code ${code ?? sig}`), { code, signal: sig, killed: false }));
+				return;
+			}
+			if (!child.stdout) {
+				fail(new Error("git stdout pipe unavailable"));
 				return;
 			}
 			settled = true;

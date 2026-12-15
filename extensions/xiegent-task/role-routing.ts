@@ -11,7 +11,7 @@
 import { mergeOverlay } from "../shared/config-overlay.ts";
 
 /** Why a candidate was passed over, or why the whole role keeps its xiegent-task.json mapping. */
-type SkipReason = "agy-read-only" | "agy-write-not-enabled" | "no-login" | "no-subscription" | "unknown-provider" | "unknown-model" | "not-in-table";
+type SkipReason = "agy-read-only" | "agy-no-write-scope" | "agy-write-not-enabled" | "no-login" | "no-subscription" | "unknown-provider" | "unknown-model" | "not-in-table";
 
 interface Skipped {
 	id: string;
@@ -173,14 +173,15 @@ export function pickRoleModel(input: {
 	advanceTurn?: boolean;
 	/**
 	 * The host write pass-list (balanced spec 2026-12-06, Requirement 2): agy model ids that may run as a write child.
-	 * Empty or missing: every agy write candidate is skipped as `agy-write-not-enabled`.
+	 * Empty or missing: policy did not grant writes. Null: no write scope, so policy was not checked.
 	 */
-	agyWriteAllow?: readonly string[];
+	agyWriteAllow?: readonly string[] | null;
 }): RoleRoute {
 	const { table, role } = input;
 	const agyAllow = input.agyWriteAllow ?? [];
+	const denied = input.agyWriteAllow === null ? "agy-no-write-scope" : "agy-write-not-enabled";
 	// An agy candidate is a write child: it runs only when the host pass-list admits it (R2), else it is skipped.
-	const check = (ref: string, id: string): string | undefined => (ref.startsWith("agy/") && !agyAllow.includes(id) ? "agy-write-not-enabled" : input.check(ref));
+	const check = (ref: string, id: string): string | undefined => (ref.startsWith("agy/") && !agyAllow.includes(id) ? denied : input.check(ref));
 	const stage = input.hard === true ? "hard" : "other";
 	const skipped: Skipped[] = [];
 	const roles = table.roles;
