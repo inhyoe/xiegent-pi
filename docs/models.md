@@ -20,7 +20,7 @@ README의 '역할별 모델' 절에서 옮긴 설명입니다(2026-11-17). 쓰�
 
 - **6.3 전환 메모 (2026-12-11):** 역할 표의 Astra는 새로 출시된 `gpt-6.3-astra`(pi 1.10.0 번들 `openai`·`openai-codex` 등록)로 전환했습니다. 위 표는 2026-12-08 기준 Astra 6.2 실측 기록이며, `gpt-6.2-sol`은 6.3 미출시로 그대로 유지합니다.
 - **측정 thinking:** 각 모델의 최고 설정입니다. Vals 모델 페이지 기준으로 Opus·Sonnet은 `Compute Effort: max`, Astra·Sol·Terra·DeepSeek은 `Reasoning Effort: max`, Neon은 `xhigh`입니다(2026-12-11 확인). 다만 페이지에 "Some benchmarks may use different provider and parameters"라고 적혀 있고, Terminal-Bench 4.0 한 벤치마크만의 설정은 확인하지 못했습니다.
-- **Gemini 하위 작업의 상한:** 공식 Pi 1.10.0에서 `google-ai-ultra`, `google`, `google-vertex`의 Gemini 4 Neon·Hydrogen은 `xhigh`를 지원합니다. `max` 요청은 `xhigh`로 낮추고, `medium`·`high` 요청은 그대로 둡니다. 그 밖의 Gemini는 기존 `high` 상한을 유지합니다. `agy`는 별도로 모델 이름의 접미사를 사용합니다.
+- **Gemini 하위 작업의 상한:** `google-ai-ultra`, `google`, `google-vertex`의 Gemini 4 Neon·Hydrogen은 `xhigh`까지 허용합니다. 단, 실행 중인 공식 Pi가 1.6.0 이하로 확인되면 `google`과 `google-vertex`만 `high`로 제한합니다. `max`는 해당 상한으로 낮추고, `high` 이하 요청은 그대로 둡니다. 그 밖의 Gemini는 기존 `high` 상한을 유지합니다. `agy`는 별도로 모델 이름의 접미사를 사용합니다.
 - **벤치마크 해석:** Jev 판정 기록(12-06~12-10: ordinary→medium 107, mechanical→low 77, hard→max 66, ordinary→high 43)은 실행 직전의 상한 적용 전 값입니다. 실제 하위 작업의 추론 수준에서 위 순위가 유지되는지는 확인하지 않았습니다.
 
 - **Terra 대신 Sol:** Terra는 Sol보다 점수가 낮고(49.49% vs 60.61%) 과제당 토큰이 약 5배(16.82M vs 3.24M)여서, 토큰당 단가가 Sol의 1/2인 Codex 크레딧 기준에서도 과제당 비용이 더 듭니다. 그래서 코딩 역할에는 Terra 대신 Sol을 넣었습니다. 다만 explore·librarian·qa는 소유자 결정(2026-12-11, "정말 어려운건 terra로", "Terra max")으로 보통 일은 DeepSeek, 어려운 일은 Terra를 쓰며 둘 다 max입니다.
