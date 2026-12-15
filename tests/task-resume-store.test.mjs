@@ -760,18 +760,73 @@ test("prune: a lost lock leaves entries and session files untouched", () => {
 	assert.equal(setup.fileFor(rec.sessionId), file);
 });
 
-test("prune: an unreadable index is not mistaken for an empty index", () => {
+const corruptIndexes = (dir) => fs.readdirSync(dir).filter((name) => name.startsWith("index.json.corrupt-"));
+
+test("prune: quarantines corrupt bytes without deleting transcripts, even after a new index is written", () => {
 	const dir = tmpDir("xg-store-prune-corrupt-");
 	const at = Date.now(), old = at - 15 * DAY_MS;
 	const rec = record(dir, "task-prune-corrupt", old);
 	const store = createSessionStore({ dir });
 	const file = store.fileFor(rec.sessionId);
 	setMtime(file, old);
-	const index = "{ truncated index";
+	// JSON syntax looks valid after UTF-8 replacement, but the referenced id would be wrong.
+	const index = Buffer.concat([Buffer.from('{"t1":{"sessionId":"task-prune-corrupt'), Buffer.of(0xff), Buffer.from('"}}')]);
 	fs.writeFileSync(indexFileOf(dir), index);
+
 	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
-	assert.equal(fs.readFileSync(indexFileOf(dir), "utf8"), index);
+	assert.equal(fs.existsSync(indexFileOf(dir)), false);
+	const [aside] = corruptIndexes(dir);
+	assert.ok(aside, "the corrupt bytes have an on-disk recovery copy");
+	assert.deepEqual(fs.readFileSync(path.join(dir, aside)), index);
 	assert.equal(store.fileFor(rec.sessionId), file);
+	assert.equal(store.put("new", record(dir, "task-new-after-corruption", at)), true);
+	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
+	assert.equal(store.fileFor(rec.sessionId), file, "a subsequent sweep cannot call it orphaned");
+	assert.deepEqual(Object.keys(indexOf(dir)), ["new"]);
+});
+
+test("prune and put leave a partially valid index and its transcripts intact", () => {
+	const dir = tmpDir("xg-store-prune-partial-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const store = createSessionStore({ dir });
+	const known = record(dir, "task-known", old);
+	const file = store.fileFor(known.sessionId);
+	setMtime(file, old);
+	const index = JSON.stringify({ known, unresolved: { description: "record without a session id" } });
+	fs.writeFileSync(indexFileOf(dir), index);
+	assert.deepEqual(store.get("known"), known, "good records are still usable");
+	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
+	assert.equal(store.put("new", record(dir, "task-write-refused", at)), false);
+	assert.equal(fs.readFileSync(indexFileOf(dir), "utf8"), index);
+	assert.equal(store.fileFor(known.sessionId), file);
+	assert.deepEqual(corruptIndexes(dir), []);
+});
+
+test("corruption reads do not change the index, and lock-owned recovery never overwrites a backup", (t) => {
+	const dir = tmpDir("xg-store-corrupt-backup-");
+	const at = Date.now();
+	t.mock.method(Date, "now", () => at);
+	const store = createSessionStore({ dir });
+	const backup = `index.json.corrupt-${at}`;
+	fs.writeFileSync(path.join(dir, backup), "previous snapshot");
+	fs.writeFileSync(indexFileOf(dir), "broken again");
+	assert.deepEqual(store.keys(), []);
+	assert.equal(fs.readFileSync(indexFileOf(dir), "utf8"), "broken again");
+	assert.equal(store.put("new", record(dir, "task-new-with-existing-backup", at)), true);
+	assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), "previous snapshot");
+	assert.equal(fs.readFileSync(path.join(dir, `index.json.corrupt-${at + 1}`), "utf8"), "broken again");
+	assert.deepEqual(Object.keys(indexOf(dir)), ["new"]);
+});
+
+test("prune cannot quarantine an index after losing ownership", () => {
+	const dir = tmpDir("xg-store-corrupt-lock-lost-");
+	fs.writeFileSync(indexFileOf(dir), "broken");
+	const store = createSessionStore({ dir, lockHooks: {
+		beforeCommit: (lock) => fs.writeFileSync(lock, "next owner"),
+	} });
+	assert.deepEqual(store.prune(), { entries: 0, files: 0 });
+	assert.equal(fs.readFileSync(indexFileOf(dir), "utf8"), "broken");
+	assert.deepEqual(corruptIndexes(dir), []);
 });
 
 test("prune: an old entry whose session file was written a minute ago is kept with its file", () => {
