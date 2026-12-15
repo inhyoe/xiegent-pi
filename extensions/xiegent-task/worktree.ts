@@ -237,7 +237,8 @@ export async function createWorktree(opts: {
 	} catch (e) {
 		return { ok: false, error: `cannot create ${parent}: ${message(e)}` };
 	}
-	const add = await git(repoRoot, ["worktree", "add", "-b", branch, wtPath, opts.startOid === undefined ? "HEAD" : base], 180_000);
+	// HEAD may have moved while we waited for the lifecycle lease. Keep the recorded base.
+	const add = await git(repoRoot, ["worktree", "add", "-b", branch, wtPath, base], 180_000);
 	if (add.code !== 0) return { ok: false, error: `git worktree add failed: ${oneLine(add.stderr || add.stdout) || `exit code ${add.code}`}` };
 	const relEarly = path.relative(repoRoot, cwd);
 	const leaseCwd = relEarly && relEarly !== "." ? path.join(wtPath, relEarly) : wtPath;

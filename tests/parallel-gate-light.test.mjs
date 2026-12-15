@@ -341,7 +341,7 @@ test("R5 잔여 499/500ms: 새 일은 분리 확인, 후속은 결합 판정", a
 		clock.advance(3000 - left);
 		assert.equal((await pending).decision, expected);
 		assert.deepEqual(calls.filter(([name]) => name === "separate"), left === 500 ? [["separate", 500]] : []);
-		assert.deepEqual(calls.filter(([name]) => name === "rate").map(([, ms]) => ms), workLight ? [3000, 3000] : left === 500 ? [3000, 500] : [3000]);
+		assert.deepEqual(calls.filter(([name]) => name === "rate").map(([, ms]) => ms), workLight ? [3000, 3000] : left === 500 ? [500, 500] : []);
 	}
 });
 
@@ -349,12 +349,15 @@ test("R6 상태줄 3000/3001ms: 무거운 일의 후속과 길이 초과", async
 	for (const elapsed of [3000, 3001]) {
 		for (const heavy of [true, false]) {
 			const clock = fakeClock(), held = deferred();
-			const g = wire({ now: clock.now, classify: queueClassify(heavy ? [decision({ hard: 0.9 }), held.promise] : [held.promise]), classifyContext: askBy() });
+			const classify = queueClassify(heavy ? [decision({ hard: 0.9 })] : [held.promise]);
+			const ask = askBy();
+			const g = wire({ now: clock.now, classify, classifyContext: ctx =>
+				heavy && ctx.state.text === "ok go ahead" ? held.promise : ask(ctx) });
 			if (heavy) await g.prompt(HEAVY);
 			g.promptNoFlush(heavy ? "ok go ahead" : "x".repeat(8001));
 			const before = g.statuses.length;
 			clock.advance(elapsed);
-			held.resolve(light());
+			held.resolve(heavy ? { stopReason: "stop", answers: { work: { probability: 0 } } } : light());
 			await tick();
 			const status = heavy ? "plan: 필요" : "plan: 필요(길이 초과, Jev 0.90)";
 			assert.deepEqual(g.statuses.slice(before), elapsed === 3000 ? [["parallel-gate", status]] : []);
@@ -368,7 +371,7 @@ test("R7 JSON 8000자: 최근 기록부터 줄이고 앵커·새 글만으로 �
 	const ask = askBy({ probs: { work: 0.95, separate: 0.9 } });
 	const combined = light();
 	const rate = (anchor, recent, prompt) => judgeLightMessage(prompt, { anchor, workLight: false, recent }, {
-		ask, difficulty: queueClassify([null, combined]), now: () => 0,
+		ask, difficulty: async text => text.includes("\n---\n") ? combined : null, now: () => 0,
 	}, 0, 3000);
 	const tooLong = await rate(quotes, [], quotes);
 	assert.equal(ask.seen.filter(([name]) => name === "separate").length, 0);
@@ -443,7 +446,7 @@ test("리뷰3: JSON에 이전 기록을 넣을 자리가 없으면 분리하지 
 	const quotes = '"'.repeat(1992), combined = decision({ hard: 0.9 });
 	const ask = askBy({ probs: { work: 0.95, separate: 0.9 } });
 	const outcome = await judgeLightMessage(quotes, { anchor: quotes, workLight: false, recent: ["earlier"] }, {
-		ask, difficulty: queueClassify([light(), combined]), now: () => 0,
+		ask, difficulty: async text => text === quotes ? light() : combined, now: () => 0,
 	}, 0, 3000);
 	assert.deepEqual(ask.seen.map(([name]) => name), ["work"]);
 	assert.equal(outcome.decision, combined);
@@ -1245,12 +1248,14 @@ test("#49: a probability outside 0..1 is no answer: a 7 does not read as 'surely
 	assert.equal((await g.edit("src/a.ts"))?.block, true, "a work probability of 3 is no answer: a lone message opens nothing");
 });
 
-test("#49: a follow-up to a task already rated heavy asks nothing more: one rating call, not two", async () => {
-	const { g, classify } = followWire();
+test("#49: an ordinary reply to a known heavy task needs no difficulty call or new allowance", async () => {
+	const { g, classify, ask } = followWire();
 	await g.prompt(HEAVY);
 	const afterHeavy = classify.seen.length;
+	const checkedWork = ask.seen.length;
 	await g.prompt("ok go ahead");
-	assert.equal(classify.seen.length, afterHeavy + 1, "only the message's own rating, no joined rating");
+	assert.equal(classify.seen.length, afterHeavy, "neither a solo nor a joined rating can change this verdict");
+	assert.deepEqual(ask.seen.slice(checkedWork), [["work", "ok go ahead"]]);
 	assert.equal((await g.edit("src/a.ts"))?.block, true);
 });
 

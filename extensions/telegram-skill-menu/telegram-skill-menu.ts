@@ -4,10 +4,10 @@
  * Telegram 채팅에서 "/" 를 누르면 Pi 스킬 목록이 명령 힌트로 보이게 한다.
  * 스킬 명령을 고르면 "그 스킬 파일을 읽고 따르라"는 일반 프롬프트가 큐에 들어간다.
  *
- * 설정(선택): ~/.pi/agent/telegram-skill-menu.json
+ * 설정(선택): <PI_CODING_AGENT_DIR 또는 ~/.pi/agent>/telegram-skill-menu.json
  *   { "include": ["skill-a", ...], "exclude": ["skill-b", ...], "maxSkills": 50 }
  *   include 가 비어 있지 않으면 그 스킬만 등록한다. exclude 는 기본 제외 목록에 더해진다.
- *   maxSkills 는 메뉴에 올릴 스킬 수 상한(기본 50)이다.
+ *   maxSkills 는 메뉴에 올릴 스킬 수 상한(기본 및 최대 50)이다.
  *
  * Telegram Bot API 명령 목록은 최대 100개다. 초과하면 setMyCommands 가 통째로 실패하고
  * 힌트가 하나도 안 보인다(BOT_COMMANDS_TOO_MUCH, 2026-10-18 확인). 그래서 스킬은
@@ -16,7 +16,7 @@
  *
  * Telegram /reload: Pi 의 /reload 와 같다(확장·스킬·설정 다시 불러오기).
  *   Telegram 명령 처리기는 ctx.reload() 를 부를 수 없다. 그래서 공식 예제(reload-runtime.ts)처럼
- *   Pi 명령 /tg-skill-reload 를 sendUserMessage(followUp) 로 실행한다.
+ *   확장 명령으로 해석하도록 요청하고, /tg-skill-reload 에서 idle 을 기다린다.
  *   다시 불러온 뒤 같은 Telegram 메시지가 재처리돼도 반복되지 않게 90초 안의 중복 요청은 막는다.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -27,7 +27,7 @@ import { pathToFileURL } from "node:url";
 import { taskDepth } from "../shared/task-env.ts";
 
 const TELEGRAM_COMMANDS_SPECIFIER = "@llblab/pi-telegram/commands";
-const DEFAULT_MAX_SKILLS = 50; // 기본 명령 7 + reload 1 + 스킬 50 = 58개로 여유 유지
+const MAX_SKILL_COMMANDS = 50; // Telegram 100개 한도 중 기본 명령과 다른 확장 몫을 남긴다.
 const RESERVED = new Set([
   "stop", "name", "new", "abort", "next", "continue", "status", "queue",
   "compact", "model", "thinking", "settings", "help", "start", "reload",
@@ -45,8 +45,6 @@ const DISPOSERS_KEY = "__telegramSkillMenuDisposers";
 const RELOAD_PI_COMMAND = "tg-skill-reload";
 const RELOAD_COOLDOWN_MS = 90_000;
 const RELOAD_DELAY_MS = 2_000; // pi-telegram 이 지금 메시지 처리를 끝낼 시간
-const TMP_DIR = join(homedir(), ".pi", "agent", "tmp");
-const RELOAD_STAMP = join(TMP_DIR, "telegram-skill-menu-reload.json");
 
 type Registration = {
   name: string;
@@ -61,34 +59,34 @@ type Registration = {
   }) => Promise<void>;
 };
 
-function readConfig(): { include: string[]; exclude: string[]; maxSkills: number } {
-  const fallback = { include: [], exclude: [], maxSkills: DEFAULT_MAX_SKILLS };
-  const file = join(homedir(), ".pi", "agent", "telegram-skill-menu.json");
+function readConfig(agentDir: string): { include: string[]; exclude: string[]; maxSkills: number } {
+  const fallback = { include: [], exclude: [], maxSkills: MAX_SKILL_COMMANDS };
+  const file = join(agentDir, "telegram-skill-menu.json");
   if (!existsSync(file)) return fallback;
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"));
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
     const maxSkills = typeof raw.maxSkills === "number" && raw.maxSkills > 0
-      ? Math.floor(raw.maxSkills)
-      : DEFAULT_MAX_SKILLS;
+      ? Math.min(MAX_SKILL_COMMANDS, Math.floor(raw.maxSkills))
+      : MAX_SKILL_COMMANDS;
     return { include: list(raw.include), exclude: list(raw.exclude), maxSkills };
   } catch {
     return fallback;
   }
 }
 
-function lastReloadAt(): number {
+function lastReloadAt(stamp: string): number {
   try {
-    const v = JSON.parse(readFileSync(RELOAD_STAMP, "utf8")).at;
+    const v = JSON.parse(readFileSync(stamp, "utf8")).at;
     return typeof v === "number" ? v : 0;
   } catch {
     return 0;
   }
 }
 
-function markReload(): void {
-  mkdirSync(TMP_DIR, { recursive: true });
-  writeFileSync(RELOAD_STAMP, JSON.stringify({ at: Date.now() }));
+function markReload(tmpDir: string, stamp: string): void {
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(stamp, JSON.stringify({ at: Date.now() }));
 }
 
 function toTelegramName(skill: string): string {
@@ -102,7 +100,7 @@ function shortDescription(text: string | undefined, skill: string): string {
   return oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine || skill;
 }
 
-async function loadRegisterTelegramCommand(): Promise<((r: Registration) => () => void) | undefined> {
+async function loadRegisterTelegramCommand(agentDir: string): Promise<((r: Registration) => () => void) | undefined> {
   try {
     const mod = (await import(TELEGRAM_COMMANDS_SPECIFIER)) as { registerTelegramCommand?: unknown };
     if (typeof mod.registerTelegramCommand === "function") {
@@ -111,7 +109,7 @@ async function loadRegisterTelegramCommand(): Promise<((r: Registration) => () =
   } catch {
     // 패키지 이름으로 못 찾으면 설치 경로를 직접 쓴다.
   }
-  const file = join(homedir(), ".pi", "agent", "npm", "node_modules", "@llblab", "pi-telegram", "dist", "api", "commands.js");
+  const file = join(agentDir, "npm", "node_modules", "@llblab", "pi-telegram", "dist", "api", "commands.js");
   if (!existsSync(file)) return undefined;
   try {
     const mod = (await import(pathToFileURL(file).href)) as { registerTelegramCommand?: unknown };
@@ -140,17 +138,22 @@ function disposePrevious(): void {
 
 export default function telegramSkillMenu(pi: ExtensionAPI) {
   if (taskDepth() >= 1) return;
+  const agentDir = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
+  const tmpDir = join(agentDir, "tmp");
+  const stamp = join(tmpDir, "telegram-skill-menu-reload.json");
 
   pi.registerCommand(RELOAD_PI_COMMAND, {
     description: "Telegram /reload 용: 확장·스킬·설정 다시 불러오기",
     handler: async (_args, ctx) => {
+      // Pi dispatches expanded extension commands before its streaming follow-up queue.
+      await ctx.waitForIdle();
       await ctx.reload();
       return;
     },
   });
 
   pi.on("session_start", async () => {
-    const register = await loadRegisterTelegramCommand();
+    const register = await loadRegisterTelegramCommand(agentDir);
     if (!register) return;
     disposePrevious();
 
@@ -165,15 +168,15 @@ export default function telegramSkillMenu(pi: ExtensionAPI) {
           showInMenu: true,
           emoji: "🔄",
           handler: async (ctx) => {
-            if (Date.now() - lastReloadAt() < RELOAD_COOLDOWN_MS) {
+            if (Date.now() - lastReloadAt(stamp) < RELOAD_COOLDOWN_MS) {
               await ctx.reply("방금 다시 불러왔다. 90초 뒤에 다시 시도해.");
               return;
             }
-            markReload();
+            markReload(tmpDir, stamp);
             await ctx.reply("다시 불러오는 중. 진행 중인 작업이 끝나면 실행된다. 끝나면 /start 로 메뉴를 갱신해.");
             setTimeout(() => {
               try {
-                pi.sendUserMessage(`/${RELOAD_PI_COMMAND}`, { deliverAs: "followUp" });
+                pi.sendUserMessage(`/${RELOAD_PI_COMMAND}`, { deliverAs: "followUp", expandPromptTemplates: true });
               } catch {
                 // 실패하면 터미널에서 /reload 를 쓴다.
               }
@@ -186,7 +189,7 @@ export default function telegramSkillMenu(pi: ExtensionAPI) {
       // 다른 확장이 /reload 를 먼저 등록했으면 건너뛴다.
     }
 
-    const { include, exclude, maxSkills } = readConfig();
+    const { include, exclude, maxSkills } = readConfig(agentDir);
     const excluded = new Set([...DEFAULT_EXCLUDE, ...exclude]);
     const includeSet = new Set(include);
 
@@ -201,11 +204,10 @@ export default function telegramSkillMenu(pi: ExtensionAPI) {
       .filter((s) => (includeSet.size > 0 ? includeSet.has(s.skill) : !excluded.has(s.skill)))
       .sort((a, b) => a.skill.localeCompare(b.skill));
 
-    // 우리 등록분(reload 1 + 스킬) 상한. 기본 명령·다른 확장 몫을 남겨 합계가 100을 넘지 않게 한다.
-    const limit = 1 + maxSkills;
+    let registeredSkills = 0;
 
     for (const s of skills) {
-      if (disposers.length >= limit) break;
+      if (registeredSkills >= maxSkills) break;
       const name = toTelegramName(s.skill);
       if (used.has(name)) continue;
       try {
@@ -222,6 +224,7 @@ export default function telegramSkillMenu(pi: ExtensionAPI) {
         });
         used.add(name);
         disposers.push(off);
+        registeredSkills++;
       } catch {
         // 이름 충돌(다른 확장이 먼저 등록) 등은 건너뛴다.
       }

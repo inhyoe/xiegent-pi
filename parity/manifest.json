@@ -169,14 +169,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect-run.ts",
       "agy": "core/memory/reflect-run.ts",
-      "sha256": "55b335eb6a9a1f6beec07acc6a5f72aed2d628b0cede3b0f43a60b012381df8a"
+      "sha256": "f444f2812f2f506f7efc0e57b567c06b86471def2aa8f6a03984141ccf3fd942"
     },
     {
       "id": "core-memory-reflect",
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect.ts",
       "agy": "core/memory/reflect.ts",
-      "sha256": "98176a1e7441595482ce55131dc5124dc50059cbd150812734d603294966c8d8"
+      "sha256": "3fd08248245b7f602f587ed9d3a121fb8832cde3662bd935a3b1ce2e1bfe4692"
     },
     {
       "id": "core-memory-remote-guard",
@@ -482,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/web-search.ts",
       "agy": "core/task/web-search.ts",
-      "sha256": "4eb82fb79286f6524d221787d3dc85642b35979752cae8e635ee3e4c177a8e80"
+      "sha256": "d8f1238a3eb58494cbc698ab358a62c261e2e84e2fecc10bea607b36fecb92c8"
     },
     {
       "id": "core-ux-env-sync-sync",
@@ -518,7 +518,7 @@
       "kind": "same",
       "pi": "config/APPEND_SYSTEM.md",
       "agy": "config/APPEND_SYSTEM.md",
-      "sha256": "8f0ac2fbfafae15fcf1b5c849bb46994ea378c109afefb7495c800de7a746d5f"
+      "sha256": "36054485b0084a161d11cb4c83479ae5863cad0943c2a1faaf799ddb0283adf2"
     },
     {
       "id": "config-completion-gate",
@@ -638,28 +638,28 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "5f770970900d786b38cf43458682d8cf4fed0966582b97c3f3d357844a612d1a"
+      "sha256": "8a7a77e0e111b108815a99b44948f6db4c50d8645d1f29ada9f945f25094d666"
     },
     {
       "id": "skill-caveman-explore",
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "814ab8f578574e7053588aa7b7206badc64a27a504b1269677e64133da87dc26"
+      "sha256": "e92ea113f8545827e50fe1f27a9afaa230babd830cd01c0e096ca70fe5b1a28f"
     },
     {
       "id": "skill-device-qa",
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "5d0f640dda540fb72fe2ed83d2777a2263d50b9e2fb6d47069b100bc7e40d8e4"
+      "sha256": "73aecc084455b688d7e64312a2bc8468cab3597454e5e7789ecbfde414d20efc"
     },
     {
       "id": "skill-diagnosing-bugs",
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "1a2babe8d16dc4fd7cd72dbec3dd7061de9b64d35a4ab3cf6a5cf53712a9301e"
+      "sha256": "7e151e3ae36dc4d72de268b5738327e6bbd823d0465a4f79adb38dc68dd2548e"
     },
     {
       "id": "skill-focus-lens",
@@ -673,7 +673,7 @@
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "9f24bbe818e3fb9e6411e56155b9bc028f15cba5c9e742cea08704787f2dc6c4"
+      "sha256": "fe3c35de802c56774025566a38fcfc6215f751eecfb8f735107e0c38929561c2"
     },
     {
       "id": "skill-prototype",
@@ -687,14 +687,14 @@
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "08f58c7f0495a08c9a5fbb38c5f307028623f5c876f9c030f37c013f0b96ba4b"
+      "sha256": "eeae260f7fd507e28a135743713662fb71a5befa4a9ab81ccb1df6139990a9d1"
     },
     {
       "id": "skill-tdd",
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "4595c5fd71aed440148d049642a1850db233e1b3d64bd1d138a15a3437233009"
+      "sha256": "847a82225800bdea26dbe92554869ed6bafd81dae63781a36b0708655ce9f09e"
     },
     {
       "id": "skill-visualize",
@@ -715,7 +715,7 @@
       "kind": "same",
       "pi": "skills/writing-for-agents",
       "agy": "skills/writing-for-agents",
-      "sha256": "01532e426aaaa9e76757ae479eb0d57c69d327fdbec4a2b999564cdad9f5790f"
+      "sha256": "b8bb35edf35efb3d6e420c159985979f08a3fcd9f3d632da4aaf6dda0458a591"
     },
     {
       "id": "skill-clarify",

@@ -11,7 +11,7 @@ Maintenance, not design: redesign nothing, open no files outside those the repor
 ## Step 1: Run the pass
 
 ```
-"<skill-base-dir>/scripts/impeccable" doctor --json
+sh "<skill-base-dir>/scripts/impeccable" doctor --json
 ```
 
 Add `--target <path>` when the user named a workspace, file or route in a monorepo (otherwise the report covers the repo root, often the wrong project).
@@ -21,7 +21,7 @@ Output: `findings` (each with `id`, `artifact`, `path`, `severity`, `summary`, `
 ## Step 2: Act by severity
 
 Severity says what should happen, not how bad it is. Report all three groups in one pass; findings are not errors and the command doesn't fail on them.
-- **`auto`**: no decision needed. Run `"<skill-base-dir>/scripts/impeccable" doctor --fix` once, report what it moved in one line. Don't ask permission before or after.
+- **`auto`**: no decision needed. Run `sh "<skill-base-dir>/scripts/impeccable" doctor --fix` once, report what it moved in one line. Don't ask permission before or after.
 - **`mention`**: the user should know, nothing to decide now. One sentence per finding with its offered fix.
 - **`route`**: needs a specific command. Name it and the gap it closes; run it only if the user asks in this turn (`init` and `document` are conversations, not unattended repairs).
 

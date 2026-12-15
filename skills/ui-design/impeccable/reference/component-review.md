@@ -4,14 +4,14 @@ Checkpoint for comp-led builds: every raster region has its plate and the plates
 
 ## Plan, capture, serve
 
-1. Run `"<skill-base-dir>/scripts/impeccable" component-review plan`. It writes `.impeccable/review/components.json` from the measured spec, comp and plate files, and refuses (naming each) while a raster region lacks its plate. Never write or edit that file: the packet derives from the spec, so every change goes in the regions file.
+1. Run `sh "<skill-base-dir>/scripts/impeccable" component-review plan`. It writes `.impeccable/review/components.json` from the measured spec, comp and plate files, and refuses (naming each) while a raster region lacks its plate. Never write or edit that file: the packet derives from the spec, so every change goes in the regions file.
 2. If the harness exposes `component_review`, call it with `manifest_path` = `.impeccable/review/components.json`. The host captures, presents and returns decisions. A suspended request is waiting for the user, not failed or approved.
-3. Otherwise: `"<skill-base-dir>/scripts/impeccable" component-review capture --manifest .impeccable/review/components.json`, then start `"<skill-base-dir>/scripts/impeccable" component-review serve --session <returned session>` in the background, open the printed URL in the available browser, and wait (`serve` exits 0 on submit). Read decisions with `"<skill-base-dir>/scripts/impeccable" component-review status --session <id>`; `"<skill-base-dir>/scripts/impeccable" component-review verify --manifest .impeccable/review/components.json` confirms approval and refuses pending, needs-work and stale input. Never submit the page or write a receipt for the user.
+3. Otherwise: `sh "<skill-base-dir>/scripts/impeccable" component-review capture --manifest .impeccable/review/components.json`, then start `sh "<skill-base-dir>/scripts/impeccable" component-review serve --session <returned session>` in the background, open the printed URL in the available browser, and wait (`serve` exits 0 on submit). Read decisions with `sh "<skill-base-dir>/scripts/impeccable" component-review status --session <id>`; `sh "<skill-base-dir>/scripts/impeccable" component-review verify --manifest .impeccable/review/components.json` confirms approval and refuses pending, needs-work and stale input. Never submit the page or write a receipt for the user.
 4. `serve` exits 2 when the session has no browser and 4 after 30 idle minutes without a decision. Either way nobody is reviewing: stop waiting, approve nothing, build nothing past this checkpoint. End the run reporting the review as pending with its session ID so the user can resume. A waiting review is pending work, not a completed build.
 
 ## Act on the receipt
 
-Apply the user's decisions as given, never your own favorable verdict. After any regions-file change, rerun `"<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --regions <regions.json>` and produce new plates (with the asset producer when subagents are available).
+Apply the user's decisions as given, never your own favorable verdict. After any regions-file change, rerun `sh "<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --regions <regions.json>` and produce new plates (with the asset producer when subagents are available).
 
 - **approve**: when every item is approved and the inventory confirmed, advance to the hero.
 - **revise** (plate): regenerate it at the same path with the feedback.

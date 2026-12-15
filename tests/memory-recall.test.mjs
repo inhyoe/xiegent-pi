@@ -732,3 +732,76 @@ test("capped tool calls still feed the recent-calls context of the next request"
 	const lastContext = fake.calls.judge[fake.calls.judge.length - 1].context;
 	assert.equal(lastContext, "user prompt: req2\nrecent calls:\nedit src/capped.ts");
 });
+
+test("a full window skips listings, ranking and judging until the oldest lines expire", async () => {
+	const notes = Array.from({ length: 60 }, (_, i) => note(`n${i}.md`, `D${i}`, "body"));
+	const fake = makeFake({
+		notes,
+		rank: (docs, query, k) => docs.slice(Number(query) * k, (Number(query) + 1) * k),
+		judge: () => 1,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	for (let i = 0; i < 20; i++) {
+		fake.setNow(i * 10_000);
+		await r.onPrompt(String(i));
+	}
+	const counts = () => [fake.calls.listNotes, fake.calls.rank.length, fake.calls.judge.length, fake.calls.notify.flat().length];
+	assert.deepEqual(counts(), [2, 2, 6, 4]);
+	fake.setNow(599_999);
+	await r.onToolCall("edit", { path: "2" });
+	assert.deepEqual(counts(), [2, 2, 6, 4]);
+	fake.setNow(600_000); // exactly the first batch expires
+	await r.onPrompt("2");
+	assert.deepEqual(counts(), [3, 3, 9, 6]);
+	assert.match(fake.calls.judge.at(-1).context, /edit 2/);
+});
+
+test("overlapping worker queries recheck the last window slot when they finish", async () => {
+	const gate = deferred();
+	const { notes, fake, hit } = makeRequestFake(2, () => gate.promise);
+	hit("a.ts", notes[0]);
+	hit("b.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, perWindow: 1, toolThrottleMs: 0 });
+	const a = r.onToolCall("edit", { path: "a.ts" });
+	const b = r.onToolCall("edit", { path: "b.ts" });
+	assert.equal(fake.calls.judge.length, 2);
+	gate.resolve(1);
+	await Promise.all([a, b]);
+	assert.equal(fake.calls.notify.flat().length, 1);
+});
+
+for (const order of [[0, 1], [1, 0]]) {
+	test(`late recall stays eligible for carry without spending another request's cap (finish ${order})`, async () => {
+		const gates = [deferred(), deferred()];
+		const { notes, fake, hit } = makeRequestFake(2, (n) => gates[notes.indexOf(n)].promise);
+		hit("A", notes[0]);
+		hit("B", notes[1]);
+		const r = createRecaller(fake.deps, { threshold: 0.5 });
+		const queries = [r.onPrompt("A"), r.onPrompt("B")];
+		assert.equal(fake.calls.judge.length, 2);
+		for (const i of order) {
+			gates[i].resolve(1);
+			await queries[i];
+		}
+		assert.deepEqual(fake.calls.notify.flat(), order.map((i) => `recalled memory: D${i + 1} (${idOf(notes[i])})`));
+		await r.onToolCall("edit", { path: "already-injected.ts" });
+		assert.equal(fake.calls.rank.length, 2);
+	});
+}
+
+test("an old request's losing tool lookup cannot consume the next empty prompt's injection", async () => {
+	const gate = deferred();
+	const { notes, fake, hit } = makeRequestFake(3, (n) => n === notes[1] ? gate.promise : 1);
+	hit("A", notes[0]);
+	hit("late.ts", notes[1]);
+	hit("next.ts", notes[2]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, toolThrottleMs: 0 });
+	const a = r.onPrompt("A");
+	const late = r.onToolCall("edit", { path: "late.ts" });
+	await a;
+	await r.onPrompt("");
+	gate.resolve(1);
+	await late;
+	await r.onToolCall("edit", { path: "next.ts" });
+	assert.deepEqual(fake.calls.notify.flat(), [0, 2].map((i) => `recalled memory: D${i + 1} (${idOf(notes[i])})`));
+});

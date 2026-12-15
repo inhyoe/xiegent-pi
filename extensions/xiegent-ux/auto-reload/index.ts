@@ -130,36 +130,6 @@ function listCodeFiles(codeDir: string): string[] {
 	return out;
 }
 
-function newestMtime(files: string[], statMtime: (file: string) => number | undefined): number | null {
-	let newest: number | null = null;
-	for (const file of files) {
-		let mtime: number | undefined;
-		try {
-			mtime = statMtime(file);
-		} catch {
-			mtime = undefined;
-		}
-		if (typeof mtime === "number" && Number.isFinite(mtime) && (newest === null || mtime > newest)) newest = mtime;
-	}
-	return newest;
-}
-
-/** Fingerprint over the watched files: their newest mtime plus each file's own mtime, so a deletion or a
- * rollback of one file also counts as a change (a single newest value would hide both). */
-function fingerprintOf(files: string[], statMtime: (file: string) => number | undefined): string {
-	const newest = newestMtime(files, statMtime);
-	const perFile = files.map((file) => {
-		try {
-			const mtime = statMtime(file);
-			return typeof mtime === "number" && Number.isFinite(mtime) ? String(mtime) : "-";
-		} catch {
-			return "-";
-		}
-	});
-	perFile.sort();
-	return `${newest ?? "-"}[${perFile.join(",")}]`;
-}
-
 function resolveDeps(deps: AutoReloadDeps): Required<Omit<AutoReloadDeps, "state">> & { state?: AutoReloadState } {
 	const codeDir = deps.codeDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 	const agentDir =
@@ -183,15 +153,19 @@ function resolveDeps(deps: AutoReloadDeps): Required<Omit<AutoReloadDeps, "state
 	};
 }
 
-/** 지금의 코드/설정 지문. 사라지거나 읽을 수 없는 파일은 빼고 계산한다. */
+/** Sort paths, not timestamps: swapping times or renaming a file is a change. Read each path once. */
 export function currentFingerprint(deps: AutoReloadDeps = {}): string {
-	const resolved = resolveDeps(deps);
-	const code = fingerprintOf(listCodeFiles(resolved.codeDir), resolved.statMtime);
-	const agent = fingerprintOf(
-		WATCHED_AGENT_FILES.map((name) => path.join(resolved.agentDir, name)),
-		resolved.statMtime,
-	);
-	return `${code}|${agent}`;
+	const { codeDir, agentDir, statMtime } = resolveDeps(deps);
+	const files = listCodeFiles(codeDir);
+	for (const name of WATCHED_AGENT_FILES) files.push(path.join(agentDir, name));
+	return JSON.stringify(files.sort().map(file => {
+		try {
+			const time = statMtime(file);
+			return [file, typeof time === "number" && Number.isFinite(time) ? time : null];
+		} catch {
+			return [file, null];
+		}
+	}));
 }
 
 /** 입력창에 공백 아닌 글이 있는지(읽기 실패는 "없음"으로 본다). */
@@ -234,7 +208,11 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 			},
 		});
 
+		// continue/lead-429 may check before our own settle handler. Share only the disk snapshot;
+		// editor, cooldown and pending requests must still be checked at the point of sending.
+		let settleFingerprint: string | undefined;
 		pi.on("session_start", (event: any, ctx: any) => {
+			settleFingerprint = undefined;
 			try {
 				if (ctx?.hasUI !== true) return;
 				// 요청 표식은 여기서 지우지 않는다: 같은 그룹의 portable-env가 이 핸들러보다 먼저 돌고 그 비동기 단계가
@@ -266,7 +244,7 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		const sendIfDue = (ctx: any): boolean => {
 			try {
 				if (ctx?.hasUI !== true) return false;
-				const fingerprint = currentFingerprint({ ...deps, env: resolved.env });
+				const fingerprint = (settleFingerprint ??= currentFingerprint({ ...deps, env: resolved.env }));
 				// 다른 하위의 요청이나 확인 안 된 지난 전송이 있으면 지문이 같아도 다시 로드한다(미루거나 막히면 표식을 남긴다).
 				const forced = state.forced === true || state.unconfirmed === true;
 				if (state.fingerprint === null) {
@@ -317,16 +295,15 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		// 대리 전송 표식은 그 settle 하나에만 쓴다: 모든 settle 앞에는 agent_end가 있어(pi-bolt docs/extensions.md:336) 여기서 지우면
 		// 핸들러 순서가 바뀌어(auto-reload가 먼저) 남은 표식이 다음 settle의 재시도를 막지 않는다.
 		pi.on("agent_end", () => {
+			settleFingerprint = undefined;
 			state.externalSent = false;
 		});
 
 		pi.on("agent_settled", (_event: any, ctx: any) => {
 			// continue가 이미 이 settle에서 보냈다(그 핸들러가 이 핸들러보다 먼저 돈다): 표식만 지우고 끝낸다.
-			if (state.externalSent === true) {
-				state.externalSent = false;
-				return;
-			}
-			sendIfDue(ctx);
+			if (state.externalSent === true) state.externalSent = false;
+			else sendIfDue(ctx);
+			settleFingerprint = undefined;
 		});
 	};
 }

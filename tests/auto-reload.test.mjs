@@ -214,29 +214,75 @@ test("S5 반복: 같은 프로세스에서 60초 안 두 번째는 0회, 10분�
 	assert.equal(pi.sent.length, 4);
 });
 
-test("S6 사라지거나 읽을 수 없는 파일은 빼고 계산하며 예외를 던지지 않는다", async () => {
+test("S6 unreadable, missing and nonfinite times keep the path but have no timestamp", () => {
 	const codeDir = tmpDir("xg-auto-reload-missing-");
 	const agentDir = tmpDir("xg-auto-reload-missing-agent-");
-	const envNow = env();
-	const raise = () => {
-		throw new Error("EACCES");
-	};
-	const fingerprint = currentFingerprint({ codeDir, agentDir, env: envNow, statMtime: raise });
-	// 파일이 없으면 코드 쪽은 `package.json` 하나(`-[-]`), 감시 설정 6개는 `-[-,-,-,-,-,-]`로 남는다.
-	assert.equal(fingerprint, "-[-]|-[-,-,-,-,-,-]");
-	assert.equal(
-		currentFingerprint({ codeDir, agentDir, env: envNow }),
-		"-[-]|-[-,-,-,-,-,-]",
-		"missing files are simply left out",
-	);
+	const files = [path.join(codeDir, "package.json"), ...WATCHED_AGENT_FILES.map(name => path.join(agentDir, name))].sort();
+	const missing = JSON.stringify(files.map(file => [file, null]));
+	const probe = statMtime => currentFingerprint({ codeDir, agentDir, env: env(), statMtime });
+	const raise = () => { throw new Error("EACCES"); };
+	for (const stat of [undefined, raise, () => NaN, () => Infinity]) assert.equal(probe(stat), missing);
+	assert.equal(probe(file => file.startsWith(agentDir) ? raise() : 5),
+		JSON.stringify(files.map(file => [file, file.startsWith(agentDir) ? null : 5])));
+});
 
-	// 실패하는 stat은 어느 항목에서도 예외를 내지 않는다.
-	const statMtime = (file) => {
-		if (file.startsWith(agentDir)) throw new Error("EACCES");
-		return 5;
+test("[#182] one probe per watched path; swapped times, rollback and same-time rename all change the fingerprint", () => {
+	const { codeDir, agentDir } = tree();
+	const times = new Map([["settings.json", 100], ["models.json", 200]]);
+	const probes = [];
+	const statMtime = file => {
+		probes.push(file);
+		return times.get(path.basename(file)) ?? 300;
 	};
-	// codeDir에 extensions/가 없으면 package.json 하나만 목록에 남아 `5[5]`이다.
-	assert.equal(currentFingerprint({ codeDir, agentDir, env: envNow, statMtime }), "5[5]|-[-,-,-,-,-,-]");
+	const fingerprint = () => currentFingerprint({ codeDir, agentDir, statMtime });
+	const original = fingerprint();
+	assert.equal(new Set(probes).size, WATCHED_AGENT_FILES.length + 2);
+	assert.equal(probes.length, new Set(probes).size);
+	times.set("settings.json", 200).set("models.json", 100);
+	assert.notEqual(fingerprint(), original);
+	times.set("settings.json", 100).set("models.json", 199);
+	assert.notEqual(fingerprint(), original, "rollback below another file's maximum");
+	times.set("models.json", 200);
+	assert.equal(fingerprint(), original);
+	const dir = path.join(codeDir, "extensions", "x");
+	fs.renameSync(path.join(dir, "x.ts"), path.join(dir, "renamed.ts"));
+	assert.notEqual(fingerprint(), original);
+});
+
+test("[#182] reuse one snapshot per settle, not the editor decision or the next settle's disk state", async () => {
+	const { codeDir, agentDir } = tree();
+	const pi = fakePi();
+	const state = newState();
+	let probes = 0;
+	let time = 1;
+	const statMtime = () => (++probes, time);
+	createAutoReload({ codeDir, agentDir, statMtime, state, env: env(), now: clock().now })(pi.api);
+	await pi.fire("session_start", { reason: "startup" }, ctxOf());
+	const perScan = probes;
+	assert.ok(perScan > 0);
+	assert.equal(state.sendIfDue(ctxOf()), false);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(probes, 2 * perScan);
+	time++;
+	assert.equal(state.sendIfDue(ctxOf({ ui: { getEditorText: () => "draft" } })), false);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.equal(probes, 3 * perScan);
+	assert.deepEqual(pi.sent, [RELOAD_MESSAGE]);
+});
+
+test("[#182] an earlier external check cannot hide a change after agent_end or resume", async () => {
+	for (const event of ["agent_end", "session_start"]) {
+		const pi = fakePi();
+		const state = newState();
+		let time = 1;
+		createAutoReload({ ...tree(), state, env: env(), statMtime: () => time, now: clock().now })(pi.api);
+		await pi.fire("session_start", { reason: "startup" }, ctxOf());
+		assert.equal(state.sendIfDue(ctxOf()), false);
+		time++;
+		await pi.fire(event, { reason: "resume" }, ctxOf());
+		await pi.fire("agent_settled", {}, ctxOf());
+		assert.deepEqual(pi.sent, [RELOAD_MESSAGE], event);
+	}
 });
 
 test("S7 off 스위치·taskDepth 1이면 명령·핸들러를 등록하지 않고, hasUI false면 아무것도 보내지 않는다", async () => {

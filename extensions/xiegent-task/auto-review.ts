@@ -89,6 +89,8 @@ export interface AutoReviewLoopRecord {
 	leadAdditions: string[];
 	leadAnswerCount?: number;
 	allowedFiles?: string[];
+	/** From the original lead task and shipped role table only, never the implementer's report or diff. */
+	reviewerSkillNames?: string[];
 	scope?: string;
 	checks?: string[];
 	treeFingerprint?: string;
@@ -274,6 +276,7 @@ export type NewLoopFields = Pick<
 	| "worktree"
 	| "effectiveContract"
 	| "allowedFiles"
+	| "reviewerSkillNames"
 	| "scope"
 	| "checks"
 	| "startFingerprint"
@@ -293,6 +296,7 @@ export function openLoop(f: NewLoopFields, startedAt: number): AutoReviewLoopRec
 		effectiveContract: f.effectiveContract,
 		leadAdditions: [],
 		allowedFiles: f.allowedFiles,
+		reviewerSkillNames: f.reviewerSkillNames,
 		scope: f.scope,
 		checks: f.checks,
 		startFingerprint: f.startFingerprint,
@@ -881,7 +885,7 @@ export function copiedIndexTimeSeconds(ns: bigint): number {
 	return Number(micros > 0n ? micros : 0n) / 1_000_000;
 }
 
-export async function computeTreeFingerprint(cwd: string, timeoutMs = 30_000, opts?: { quiet?: boolean }): Promise<string> {
+export async function computeTreeFingerprint(cwd: string, timeoutMs = 30_000, opts?: { quiet?: boolean; stagedOnly?: boolean }): Promise<string> {
 	let tmp: string | undefined;
 	let step = "rev-parse --show-toplevel";
 	// A failed step is logged by name and exit code only (never file contents or git output),
@@ -919,9 +923,13 @@ export async function computeTreeFingerprint(cwd: string, timeoutMs = 30_000, op
 			}
 		} catch { return fail(); }
 		const env = { ...process.env, GIT_INDEX_FILE: tmp };
-		step = "add -A";
-		const add = await runGit(root, ["add", "-A", "--", ":/"], timeoutMs, env);
-		if (add.code !== 0) return fail(add.code);
+		// Final review also describes the staged tree. Read it from the copy without
+		// adding worktree changes, which may deliberately differ from the index.
+		if (!opts?.stagedOnly) {
+			step = "add -A";
+			const add = await runGit(root, ["add", "-A", "--", ":/"], timeoutMs, env);
+			if (add.code !== 0) return fail(add.code);
+		}
 		step = "write-tree";
 		const tree = await runGit(root, ["write-tree"], timeoutMs, env);
 		if (tree.code !== 0) return fail(tree.code);

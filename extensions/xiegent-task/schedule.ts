@@ -62,6 +62,11 @@ export function formatSpan(ms: number): string {
 	return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}`;
 }
 
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysInMonth = (year: number, month: number): number =>
+	month === 2 && (year % 4 !== 0 || (year % 100 === 0 && year % 400 !== 0)) ? 28 : (MONTH_DAYS[month - 1] ?? 0);
+const validFireTime = (at: number): boolean => Number.isFinite(new Date(at).getTime());
+
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
 // ---------------------------------------------------------------- cron
@@ -134,7 +139,8 @@ function dayMatches(fields: CronFields, day: Date): boolean {
 function nextCronFire(fields: CronFields, after: number): number | undefined {
 	const first = new Date(after + 60_000);
 	const firstDay = new Date(first.getFullYear(), first.getMonth(), first.getDate());
-	for (let i = 0; i < 366 * 4; i++) {
+	// A century not divisible by 400 can leave eight years between leap days.
+	for (let i = 0; i < 366 * 8; i++) {
 		const day = new Date(firstDay.getFullYear(), firstDay.getMonth(), firstDay.getDate() + i);
 		if (!fields.month.includes(day.getMonth() + 1)) continue;
 		if (!dayMatches(fields, day)) continue;
@@ -167,6 +173,7 @@ export function parseSchedule(text: string, now: number): ParseSchedule {
 	if (rel) {
 		if (Number(rel[1]) <= 0) return fail("the delay must be more than zero");
 		const at = now + Number(rel[1]) * UNIT_MS[rel[2]];
+		if (!validFireTime(at)) return fail("the delay is out of range");
 		return { ok: true, spec: { kind: "once", at, label: `once at ${formatLocal(at)} (+${rel[1]}${rel[2]})` } };
 	}
 
@@ -174,12 +181,16 @@ export function parseSchedule(text: string, now: number): ParseSchedule {
 	const every = /^(\d+)([smhd])$/.exec(raw);
 	if (every) {
 		const ms = Number(every[1]) * UNIT_MS[every[2]];
+		if (!validFireTime(now + ms)) return fail("the interval is out of range");
 		if (ms < MIN_INTERVAL_MS) return fail("the shortest interval is 1m; write +30s for a single run after 30 seconds");
 		return { ok: true, spec: { kind: "interval", everyMs: ms, label: `every ${raw}` } };
 	}
 
 	// ISO 8601 timestamp: once, at an absolute time.
-	if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+	const iso = /^(\d{4})-(\d{2})-(\d{2})T/.exec(raw);
+	if (iso) {
+		const [, year, month, day] = iso.map(Number);
+		if (day < 1 || day > daysInMonth(year, month)) return fail("it is not a valid calendar date");
 		const at = Date.parse(raw);
 		if (!Number.isFinite(at)) return fail("it is not a valid ISO 8601 timestamp");
 		if (at <= now) return fail(`it is in the past (now is ${formatLocal(now)})`);
@@ -192,6 +203,9 @@ export function parseSchedule(text: string, now: number): ParseSchedule {
 	if (words.length >= 3) {
 		try {
 			const fields = parseCron(raw);
+			if (!fields.domAny && fields.dowAny && !fields.month.some((m) => fields.dom.some((d) => d <= MONTH_DAYS[m - 1]))) {
+				return fail("the cron calendar has no matching day");
+			}
 			return { ok: true, spec: { kind: "cron", fields, label: `cron "${words.join(" ")}" (local time)` } };
 		} catch (e) {
 			return fail(e instanceof Error ? e.message : String(e));
@@ -289,7 +303,7 @@ export function createScheduler(deps: SchedulerDeps = {}): Scheduler {
 	 * wake re-reads the clock and arms again, so a wall clock that jumps backwards also waits correctly.
 	 */
 	const armFrom = (job: ScheduleJob, at: number): void => {
-		if (disposed) return;
+		if (disposed || jobs.get(job.id) !== job) return;
 		const delay = at - now();
 		if (delay > MAX_TIMER_MS) {
 			timers.set(
@@ -302,7 +316,9 @@ export function createScheduler(deps: SchedulerDeps = {}): Scheduler {
 			job.id,
 			setTimer(() => {
 				timers.delete(job.id);
-				void fire(job);
+				const actual = now();
+				if (actual < at) armFrom(job, at);
+				else void fire(job, actual);
 			}, Math.max(0, delay)),
 		);
 	};
@@ -320,9 +336,8 @@ export function createScheduler(deps: SchedulerDeps = {}): Scheduler {
 		job.nextFireAt = nextFireAt(job.spec, Math.max(at, job.nextFireAt ?? at));
 		arm(job);
 	};
-	const fire = async (job: ScheduleJob): Promise<void> => {
-		if (disposed) return;
-		const at = now();
+	const fire = async (job: ScheduleJob, at: number): Promise<void> => {
+		if (disposed || jobs.get(job.id) !== job) return;
 		const previousRunning = job.starting || (job.lastTaskIds.length > 0 && (deps.stillRunning?.(job.lastTaskIds) ?? false));
 		if (previousRunning) {
 			job.skipped++;
@@ -360,6 +375,8 @@ export function createScheduler(deps: SchedulerDeps = {}): Scheduler {
 			const at = now();
 			const parsed = parseSchedule(scheduleText, at);
 			if (!parsed.ok) throw new Error(parsed.error);
+			const next = nextFireAt(parsed.spec, at);
+			if (next === undefined || !validFireTime(next)) throw new Error("Schedule has no upcoming valid fire time.");
 			const job: ScheduleJob = {
 				id: `j${++seq}`,
 				text: String(scheduleText ?? "").trim(),
@@ -370,8 +387,8 @@ export function createScheduler(deps: SchedulerDeps = {}): Scheduler {
 				skipped: 0,
 				createdAt: at,
 				start,
+				nextFireAt: next,
 			};
-			job.nextFireAt = nextFireAt(parsed.spec, at);
 			jobs.set(job.id, job);
 			arm(job);
 			return job;

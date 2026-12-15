@@ -54,7 +54,7 @@ Write the spec file with these sections:
 5. Components: each component with its states (default, hover, focus, active, disabled), reusing existing components where the project has them.
 6. States: empty, loading, error, and success, with what each shows.
 7. Copy: every visible string.
-8. Accessibility: contrast ratio for each text and background pair (at least 4.5:1 for body text), visible keyboard focus, reduced-motion behavior.
+8. Accessibility: contrast ratio for each text and background pair, visible keyboard focus, and reduced-motion behavior. Keep body text at least 4.5:1. On the web, use the WCAG AA 3:1 text threshold only for large-scale text: at least 18pt (24 CSS px) regular, at least 14pt bold (18⅔ CSS px), or the CJK equivalent. Mark unmeasured ratios as unverified.
 9. Default check: each item from approach step 3, marked "not used" or "used because …".
 </spec_format>
 

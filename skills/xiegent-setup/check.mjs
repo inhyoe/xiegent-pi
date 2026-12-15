@@ -23,7 +23,8 @@ const LINKED_JSON_FILES = [
 ];
 
 const MIN_NODE_MAJOR = 22;
-const MIN_NODE_MINOR = 18;
+const MIN_NODE_MINOR = 19;
+const MIN_NODE_VERSION = String(MIN_NODE_MAJOR) + "." + MIN_NODE_MINOR + ".0";
 const RESOURCE_FILTER_KEYS = ["extensions", "skills", "prompts", "themes"];
 const NPM_SPEC_RE =
   /^npm:(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._+-]*)?$/;
@@ -188,7 +189,7 @@ function defaultWhich(cmd, env) {
 }
 
 function parseNodeVersion(v) {
-  const m = /^v?(\d+)\.(\d+)/.exec(String(v ?? ""));
+  const m = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(String(v ?? "").trim());
   if (!m) return null;
   return { major: Number(m[1]), minor: Number(m[2]) };
 }
@@ -218,7 +219,7 @@ function checkNodeVersion(o) {
       status: "fail",
       label: "Node 버전",
       detail: `버전을 알 수 없음: ${raw}`,
-      fix: `Node ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} 이상을 설치하세요 (package.json engines 참조)`,
+      fix: `Node ${MIN_NODE_VERSION} 이상을 설치하세요 (package.json engines 참조)`,
     };
   }
   const ok =
@@ -229,15 +230,15 @@ function checkNodeVersion(o) {
       id: "node-version",
       status: "pass",
       label: "Node 버전",
-      detail: `${raw} (>= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} 요구 충족)`,
+      detail: `${raw} (>= ${MIN_NODE_VERSION} 요구 충족)`,
     };
   }
   return {
     id: "node-version",
     status: "fail",
     label: "Node 버전",
-    detail: `${raw} (>= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} 필요)`,
-    fix: `Node ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} 이상으로 업그레이드하세요`,
+    detail: `${raw} (>= ${MIN_NODE_VERSION} 필요)`,
+    fix: `Node ${MIN_NODE_VERSION} 이상으로 업그레이드하세요`,
   };
 }
 

@@ -203,8 +203,10 @@ export async function judgeLightMessage(prompt: string, memory: LightMemory, dep
 	const hasContext = earlier.length > 0 || memory.anchor !== "" || memory.workLight !== null;
 	const heavyKnown = memory.workLight === false && memory.anchor !== "";
 	const rateTogether = (ms: number) => deps.difficulty([memory.anchor, ...whole].filter((x) => x !== "").join("\n---\n"), ms).catch(() => null);
+	const rateAlone = (ms: number) => deps.difficulty(rating, ms).catch(() => null);
 	const [alone, workP, combined] = await Promise.all([
-		deps.difficulty(rating, budgetMs).catch(() => null),
+		// A reply about an already heavy task cannot use either difficulty answer.
+		heavyKnown ? null : rateAlone(budgetMs),
 		asked("work", rating, budgetMs),
 		hasContext && !heavyKnown ? rateTogether(budgetMs) : null,
 	]);
@@ -231,13 +233,15 @@ export async function judgeLightMessage(prompt: string, memory: LightMemory, dep
 		if (left < MIN_SECOND_ROUND_MS) {
 			decision = null;
 		} else {
-			const [apart, joinedRating] = await Promise.all([
+			const [apart, aloneRating, joinedRating] = await Promise.all([
 				statesSeparate(deps, memory.anchor, earlier, kept, left),
+				// A new task may still qualify on its own words; spend only the remaining budget.
+				heavyKnown ? rateAlone(left) : alone,
 				heavyKnown ? rateTogether(left) : combined,
 			]);
 			separate = apart;
 			usedCombined = !separate;
-			decision = separate ? alone : joinedRating;
+			decision = separate ? aloneRating : joinedRating;
 		}
 	}
 	const overCap = masked.length > LIGHT_STATE_CHARS;

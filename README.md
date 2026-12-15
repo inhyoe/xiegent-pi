@@ -1,11 +1,16 @@
 # Xiegent
 
+[![테스트](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml)
+[![CodeQL](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml)
+[![라이선스](https://img.shields.io/badge/license-Apache--2.0_%2B_SUL--1.0_parts-blue)](NOTICE.md)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen)](package.json)
+
 pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획, 위임, 리뷰, 커밋까지 알아서 진행합니다. 외워야 할 명령은 없습니다.
 
 ## 준비물
 
 - 공식 pi(기본). Pi-Bolt는 설치할 때 `PI=pi-bolt`를 붙일 때만 씁니다.
-- Node.js 22.18 이상, git
+- Node.js 22.19.0 이상, git
 - Windows: Git for Windows(Git Bash 포함). 설정 파일을 심볼릭 링크로 걸기 때문에 개발자 모드(설정 > 시스템 > 개발자용)를 켜거나 PowerShell을 관리자 권한으로 엽니다.
 - 모델 구독 하나 이상. 아래 표의 공급자를 다 갖추지 않아도 됩니다('구독이 적을 때' 참고).
 
@@ -151,7 +156,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 | 경로 | 내용 |
 |---|---|
-| `extensions/` | 등록 확장 6개(`package.json`의 `pi.extensions`): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(기억·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. 역할 프롬프트는 `extensions/xiegent-task/agents/`에 있습니다. `xiegent-guardrails`는 live 체크아웃 편집 차단·`/readonly`·push 전 검증을, `xiegent-replycheck`는 한국어가 아닌 답과 연쇄 허락 질문을 한 번 교정하고, 영어가 대부분인 도구 결과 끝에 "한국어로 쓴다"는 알림을 모델 요청마다 최대 한 번 붙입니다. 앞 목록에 없는 하위 모듈도 있습니다: `xiegent-ux`의 bg(`bg_run`·`bg_stop`)·git-lifecycle, `xiegent-guard`의 noninteractive·write-guard |
+| `extensions/` | 주요 확장 6묶음(`package.json`의 `pi.extensions`에 Orca 보조 3개와 역할 모델 추천도 등록): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(기억·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. 역할 프롬프트는 `extensions/xiegent-task/agents/`에 있습니다. `xiegent-guardrails`는 live 체크아웃 편집 차단·`/readonly`·push 전 검증을, `xiegent-replycheck`는 한국어가 아닌 답과 연쇄 허락 질문을 한 번 교정하고, 영어가 대부분인 도구 결과 끝에 "한국어로 쓴다"는 알림을 모델 요청마다 최대 한 번 붙입니다. 앞 목록에 없는 하위 모듈도 있습니다: `xiegent-ux`의 bg(`bg_run`·`bg_stop`)·git-lifecycle, `xiegent-guard`의 noninteractive·write-guard |
 | `xiegent-agy` | Antigravity CLI(agy)용 플러그인은 별도 비공개 저장소로 분리되었습니다 |
 | `skills/accessibility/` | WCAG 2.2 기준 접근성 점검·명세 (addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 읽기 전용 코드 위치 찾기: 첫 턴에 검색을 넓게 내고 읽은 줄만 인용 (JuliusBrussee/caveman) |
@@ -176,9 +181,11 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |
 | `docs/`, `plans/` | 프롬프트 기준, 평가, 설계 기록 |
 
+스킬은 33개를 배포합니다. `package.json`의 `pi.skills`에 기본 등록된 24개 중 21개는 모델의 스킬 설명 목록에 나오고, `dev-team`·`promote`·`wayfinder` 3개는 직접 호출할 때 사용합니다. 나머지 9개는 `/xiegent-setup`에서 선택 등록합니다. 기본 목록 밖의 스킬도 역할 지침이 파일을 직접 가리키면 읽을 수 있습니다.
+
 자식 에이전트는 스킬 목록 없이 뜹니다. 대신 역할 프롬프트가 맞는 스킬을 절대 경로로 가리킵니다(debugger→diagnosing-bugs, backend·frontend→tdd, devops→pr, planner·reviewer→writing-for-agents, qa→device-qa, explore→caveman-explore, librarian→source-driven-development, designer→accessibility, security-reviewer→guard-runtime-input-review). 리드는 그 밖의 스킬을 지시문에 경로로 넣습니다.
 
-보관한 스킬: review-page, check-my-project, visual-my-project, domain-modeling, setup-project는 쓰는 일이 거의 없어 2026-11-17에 뺄고, flow-device-qa는 `skills/device-qa/flow.md`로 합쳤습니다. 되살리려면 `git checkout 9ff58c0 -- skills/<이름>`을 쓰고, 그 스킬 전용 시험도 같은 커밋에서 가져옵니다.
+보관한 스킬: review-page, check-my-project, visual-my-project, setup-project는 쓰는 일이 거의 없어 2026-11-17에 뺐고, flow-device-qa는 `skills/device-qa/flow.md`로 합쳤습니다. 되살리려면 `git checkout 9ff58c0 -- skills/<이름>`을 쓰고, 그 스킬 전용 시험도 같은 커밋에서 가져옵니다.
 
 외부 스킬은 신뢰된 출처(예: `anthropics/skills`)에서만 가져오며, 원격 참조 대신 특정 커밋에 고정해 `skills/<name>/`로 복사합니다.
 스킬 폴더 안에 원본 저장소 URL·고정 커밋 SHA·라이선스를 기록하고(필요 시 `NOTICE.md`에도 반영), `scripts/`가 있으면 반입 전에 스크립트 전문을 직접 읽고 검토합니다.

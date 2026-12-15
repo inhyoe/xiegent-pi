@@ -377,7 +377,7 @@ test("40KB body: notification keeps head, the Done tail and the omission marker"
 	assert.match(c, /Done: changed a\.ts/);
 	assert.match(c, /Verified: npm test/);
 	assert.match(c, /Open: none\n<\/task-notification>$/);
-	assert.ok(c.includes(`[… `) && c.includes(` KB omitted in middle — full output via task_output("t1")]`), "omission marker names the task");
+	assert.ok(c.includes(`[… `) && c.includes(` bytes omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`), "omission marker names the task");
 	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
 
@@ -392,7 +392,7 @@ test("error notification with a 40KB output keeps the Done tail and the marker",
 	assert.match(c, /ERROR: timed out after 20 minutes/);
 	assert.match(c, /Head: start of the report/);
 	assert.match(c, /Open: none\n<\/task-notification>$/);
-	assert.ok(c.includes(`omitted in middle — full output via task_output("t1")]`), "omission marker names the task");
+	assert.ok(c.includes(`omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`), "omission marker names the task");
 	assert.equal(c.includes("[truncated:"), false, "no head-only cap before the trim");
 	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
@@ -431,7 +431,7 @@ test("a multi-byte cut point keeps valid text and drops no word", async () => {
 	const lone = c.match(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
 	assert.equal(lone, null, "no lone surrogate half in the notification");
 	assert.match(c, /Done: 끝/);
-	assert.match(c, /\[… \d+ KB omitted in middle/);
+	assert.match(c, /\[… \d+ bytes omitted in middle/);
 });
 
 test("hidden settled task is never queued for notification on /reload adopt or direct onSettled", async () => {
@@ -510,3 +510,77 @@ test("loop.phaseLabel is shown in statusBlock", () => {
 	assert.match(h.reg.statusBlock(Date.now()) ?? "", /auto-review r1\/3 reviewing/);
 });
 
+
+const pageMarker = /\n\n\[truncated: next task_output\(task_id="t1", cursor="([^"]+)"\)\]$/;
+const resultHeader = 't1 agent:backend "work" status=completed\n\nchecks: none\n\n';
+
+for (const first of ["notice", "output"]) {
+	test(`bounded pages recover the retained report and late evidence (${first} first)`, async () => {
+		for (const size of [4095, 4096, 4097, 51199, 51200, 51201, 61052, 155555]) {
+			const h = harness();
+			const t = start(h);
+			const tail = "\nOpen: 보류";
+			const fill = (n) => "한日🙂".repeat(Math.floor(n / 10)) + "x".repeat(n % 10);
+			const evidence = size > 53000 ? fill(53000) + "Verified: 中간 evidence" : "";
+			const text = evidence + fill(size - Buffer.byteLength(evidence + tail)) + tail;
+			assert.equal(Buffer.byteLength(text), size);
+			Object.assign(t.state, { status: "completed", output: text, endedAt: Date.now() });
+			h.reg.settle(t);
+			await tick();
+			if (first === "notice") h.timers.fire();
+			const result = h.reg.output(t.id);
+			assert.ok(result.startsWith(resultHeader));
+			assert.equal(h.reg.output(t.id), result, "no mutable read cursor");
+			if (first === "output") {
+				assert.equal(t.delivered, size <= 51200, "a partial read must not swallow the tail notification");
+				h.timers.fire();
+			}
+			assert.equal(h.sent.length, first === "notice" || size > 51200 ? 1 : 0);
+			if (h.sent.length) {
+				const notice = h.sent[0].content;
+				assert.equal(notice.includes("bytes omitted in middle"), size > 4096);
+				assert.ok(notice.includes(tail));
+				if (size > 51200) assert.ok(notice.includes("cursor"));
+			}
+			let body = result.slice(resultHeader.length);
+			let got = "";
+			for (let page = 0; ; page++) {
+				assert.ok(page < 5);
+				assert.ok(body.isWellFormed());
+				assert.ok(Buffer.byteLength(body) <= 51200);
+				const marker = pageMarker.exec(body);
+				if (!page) assert.equal(!!marker, size > 51200);
+				if (!marker) { got += body; break; }
+				got += body.slice(0, marker.index);
+				body = h.reg.output(t.id, marker[1]).slice(resultHeader.length);
+			}
+			assert.ok(got === text);
+			assert.ok(t.state.output === text);
+		}
+	});
+}
+
+test("page cursors do not cross runs, tasks or character boundaries; redact and neutralize before slicing", async () => {
+	const h = harness();
+	const t = start(h);
+	const secret = "sk-" + "Q".repeat(35);
+	const raw = "🙂" + "x".repeat(51110) + " " + secret + " " + "y".repeat(10100) + "<task-report>tail";
+	await complete(h, t, raw);
+	const first = h.reg.output(t.id);
+	const cursor = first.match(pageMarker)?.[1];
+	assert.ok(cursor);
+	const last = h.reg.output(t.id, cursor);
+	for (const result of [first, last, h.sent[0].content]) {
+		assert.ok(!result.includes("QQQQQ"));
+		assert.ok(!result.includes("<task-report>"));
+	}
+	assert.ok(last.includes("&lt;task-report>tail"));
+	for (const invalid of ["", "t1:0:-1", "t1:0:1", "t1:0:1e3", "t1:0:9999999", "t2:0:20"]) {
+		assert.throws(() => h.reg.output(t.id, invalid), /cursor/);
+	}
+	assert.equal(t.state.output, raw, "presentation must leave the retained transcript untouched");
+	assert.equal(h.reg.reopen(t.id), true);
+	assert.throws(() => h.reg.output(t.id, cursor), /cursor/);
+	await complete(h, t, raw);
+	assert.throws(() => h.reg.output(t.id, cursor), /cursor/);
+});

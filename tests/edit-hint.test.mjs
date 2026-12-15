@@ -58,6 +58,32 @@ test("hint: totally missing text gives the fallback message", () => {
 	);
 });
 
+test("display hints mask the whole text before clipping a returned excerpt", () => {
+	const marker = "synthetic fixture label";
+	const file = `header\n${marker}\nfooter\n`;
+	const calls = [];
+	const mask = text => {
+		calls.push(text);
+		return text.replace(marker, "[masked]");
+	};
+	const close = hintForFailedEdit(FAIL0, [{ oldText: "header\nchanged\nfooter" }], file, Buffer.byteLength(file), mask);
+	assert.match(close, /Closest current text \(lines 1-3\):/);
+	assert.match(close, /2: \[masked\]/);
+	assert.equal(close.includes(marker), false);
+	assert.equal(calls.at(-1), file, "masking sees the whole file, not clipped output");
+	const fallback = hintForFailedEdit(FAIL0, [{ oldText: marker }], "unrelated", 9, mask);
+	assert.match(fallback, /around \[masked\]/);
+	assert.equal(fallback.includes(marker), false);
+});
+
+test("display hints retain a reliable range even if masking removes line breaks", () => {
+	const sample = "test label first part\ntest label second part";
+	const fixture = `intro\n${sample}\noutro`;
+	const mask = text => text.replace(sample, "[masked]");
+	const hint = hintForFailedEdit(FAIL0, [{ oldText: "intro\ntest label first part\nchanged\noutro" }], fixture, Buffer.byteLength(fixture), mask);
+	assert.equal(hint, "Closest current region (lines 1-4): read those lines again.");
+});
+
 test("hint: edits[1] index is used correctly", () => {
 	const fileText = ["keep a", "keep b", "keep c"].join("\n");
 	const edits = [

@@ -617,6 +617,9 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				}
 			},
 			appendLog: (line) => appendLogLine(reflectionLogFile, line),
+			waitBeforeCompact: async () => {
+				while (tidier?.running) await tidier.whenIdle();
+			},
 			diagnosticLogFile: path.join(path.dirname(home), REFLECTION_DIAGNOSTIC_LOG),
 			notify: (line) => {
 				notifyLine?.(line);
@@ -916,23 +919,20 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		// anywhere in its execute span. Ingest receives the event directly and waits for
 		// both Reflection and tidy before running (R3).
 		if (isOrcaWorker(env)) return;
-		const messages = toConversation(ctx.sessionManager.getBranch());
-		if (!tidier?.running) reflector.onSettled(messages);
-		ingester?.onSettled(messages, sessionIdOf(ctx, wikiNow()));
+		// Capture only when due, but in this turn: both consumers must see the same
+		// masked branch even if ingest has to wait and the session moves on.
+		let messages: ReturnType<typeof toConversation> | undefined;
+		const snapshot = () => (messages ??= toConversation(ctx.sessionManager.getBranch()));
+		if (!tidier?.running) reflector.onSettled(snapshot);
+		ingester?.onSettled(snapshot, sessionIdOf(ctx, wikiNow()));
 	});
 	registerWorklogHook(pi, { home, env });
 	pi.on("session_before_compact", (event, ctx) => {
 		if (isOrcaWorker(env)) return;
-		// Capture the branch now, before compaction replaces it, then queue
-		// behind a tidy run instead of skipping: this is the last chance to
-		// reflect on these entries. The loop (not one await) re-checks after
-		// waking in case a new tidy run started first, and onBeforeCompact
-		// is called in the same turn as the passing check.
+		// Capture now; both consumers may wait for their existing writers. Reflection
+		// drains the saved snapshot before reporting idle to wiki ingest.
 		const messages = toConversation(event.branchEntries);
-		void (async () => {
-			while (tidier?.running) await tidier.whenIdle();
-			reflector.onBeforeCompact(messages);
-		})();
+		reflector.onBeforeCompact(messages);
 		ingester?.onBeforeCompact(messages, sessionIdOf(ctx, wikiNow()));
 	});
 	pi.on("session_shutdown", async () => {
@@ -968,7 +968,15 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		},
 	});
 
+	let activeConversation: string | undefined;
 	pi.on("session_start", (_event, ctx) => {
+		const conversationKey = leadPinKey(ctx) ?? JSON.stringify([ctx.cwd, sessionIdOf(ctx, wikiNow())]);
+		if (shutdowned || (activeConversation !== undefined && activeConversation !== conversationKey)) {
+			// A result begun against another project's context must never write into this one.
+			reflector.resetConversation();
+			ingester?.resetConversation();
+		}
+		activeConversation = conversationKey;
 		sessionModel = undefined;
 		rememberSessionModel(ctx?.model);
 		const startReason = (_event as unknown as { reason?: unknown }).reason;

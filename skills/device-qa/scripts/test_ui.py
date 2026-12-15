@@ -1,12 +1,20 @@
-"""Tests for ui.py's Windows adb lookup: the account name is looked up, never written in the code.
+"""Tests for ui.py: Windows adb lookup and fake-adb command evidence.
 
 Run: python skills/device-qa/scripts/test_ui.py
 """
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import os
 import re
+import runpy
+import struct
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zlib
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("ui.py")
@@ -102,6 +110,101 @@ class FindWinAdbTest(unittest.TestCase):
         (self.users / self.ui.WIN_ADB_TAIL).parent.mkdir(parents=True)
         (self.users / self.ui.WIN_ADB_TAIL).write_text("")
         self.assertIsNone(self.find("/"))
+
+
+class CommandEvidenceTest(unittest.TestCase):
+    XML = (b'<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n'
+           b'<hierarchy><node text="Open settings" bounds="[10,20][50,60]"/></hierarchy>')
+
+    @staticmethod
+    def png(rgb=b"\x10\x20\x30"):
+        def chunk(kind, payload):
+            return (struct.pack(">I", len(payload)) + kind + payload
+                    + struct.pack(">I", zlib.crc32(kind + payload)))
+
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"\0" + rgb)) + chunk(b"IEND", b""))
+
+    @staticmethod
+    def adb_result(code=0, output=b"", error=b""):
+        return subprocess.CompletedProcess([], code, stdout=output, stderr=error)
+
+    def run_ui(self, *args, results):
+        with tempfile.TemporaryDirectory() as tmp:
+            shots = Path(tmp)
+            before = self.png()
+            (shots / "existing.png").write_bytes(before)
+            config = {"QA_ADB": "fake-adb", "QA_DEVICES": "phone=test-serial", "QA_SHOTS": tmp}
+            out, err = io.StringIO(), io.StringIO()
+            status = 0
+            with (patch.dict(os.environ, config), patch.object(sys, "argv", [str(SCRIPT), *args]),
+                  patch("subprocess.run", side_effect=results) as adb,
+                  patch("time.sleep"), redirect_stdout(out), redirect_stderr(err)):
+                try:
+                    runpy.run_path(str(SCRIPT), run_name="__main__")
+                except SystemExit as exc:
+                    status = exc.code or 0
+                    if isinstance(status, str):
+                        print(status, file=sys.stderr)
+                        status = 1
+            return (status, out.getvalue(), err.getvalue(), adb.call_args_list,
+                    {p.name: p.read_bytes() for p in shots.iterdir()})
+
+    def test_tap_success_and_device_offline(self):
+        ok, output, error, calls, _ = self.run_ui(
+            "tap", "phone", "Open settings",
+            results=[self.adb_result(output=self.XML), self.adb_result()])
+        self.assertEqual((ok, error), (0, ""))
+        self.assertIn("tapped 'Open settings' at 30,40", output)
+        self.assertEqual(calls[-1].args[0], ["fake-adb", "-s", "test-serial", "shell", "input tap 30 40"])
+
+        denied, output, error, _, _ = self.run_ui(
+            "tap", "phone", "Open settings",
+            results=[self.adb_result(output=self.XML), self.adb_result(1, error=b"error: device offline")])
+        self.assertNotEqual(denied, 0)
+        self.assertIn("device offline", error)
+        self.assertNotIn("tapped", output)
+
+    def test_shot_success_publishes_one_complete_png(self):
+        png = self.png(b"\x80\xa0\xc0")
+        status, output, error, calls, files = self.run_ui(
+            "shot", "phone", "existing", results=[self.adb_result(output=png)])
+        self.assertEqual((status, error), (0, ""))
+        self.assertTrue(output.strip().endswith("existing.png"))
+        self.assertEqual(calls[0].args[0], ["fake-adb", "-s", "test-serial", "exec-out", "screencap", "-p"])
+        self.assertEqual(files, {"existing.png": png})
+
+    def test_shot_failure_preserves_older_evidence_without_announcing_it(self):
+        cases = [
+            (self.adb_result(1, output=self.png(), error=b"error: device offline"), "device offline"),
+            (self.adb_result(), "PNG"),
+            (self.adb_result(output=self.png()[:-12]), "PNG"),
+            (subprocess.TimeoutExpired(["fake-adb"], 60), "timed out"),
+        ]
+        for result, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                status, out, error, _, files = self.run_ui("shot", "phone", "existing", results=[result])
+                self.assertNotEqual(status, 0)
+                self.assertEqual(out, "")
+                self.assertIn(diagnostic, error)
+                self.assertEqual(files, {"existing.png": self.png()})
+
+    def test_dump_retries_without_using_xml_from_a_failed_command(self):
+        bad = self.adb_result(1, output=self.XML, error=b"could not get idle state")
+        retry_status, output, error, calls, _ = self.run_ui(
+            "dump", "phone", results=[bad, self.adb_result(output=self.XML)])
+        self.assertEqual((retry_status, error), (0, ""))
+        self.assertIn("Open settings", output)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("&& uiautomator dump ", calls[0].args[0][-1])
+        self.assertIn("&& cat ", calls[0].args[0][-1])
+
+        status, output, error, calls, _ = self.run_ui("dump", "phone", results=[bad, bad, bad])
+        self.assertNotEqual(status, 0)
+        self.assertNotIn("Open settings", output)
+        self.assertIn("could not get idle state", error)
+        self.assertEqual(len(calls), 3)
 
 
 class SourceTest(unittest.TestCase):

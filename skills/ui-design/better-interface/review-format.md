@@ -33,9 +33,8 @@ Each check or interaction: exact command or steps, observed result. Separate pas
 ## Verdict
 
 - `Block`: one or more `HIGH` findings remain; do not ship.
-- `Approve`: no `HIGH` remain; `MEDIUM` and `LOW` stay in the table as work to do.
-
-`Approve` covers only domains the coverage table shows inspected; name every `Not reviewed` domain in the verdict line.
+- `Incomplete`: no confirmed `HIGH`, but one or more required domains are `Not reviewed`. Name those domains; this is not approval.
+- `Approve`: every required domain was reviewed, no `HIGH` remains, and `MEDIUM` and `LOW` stay in the table as work to do.
 
 ## Change-scoped reviews
 

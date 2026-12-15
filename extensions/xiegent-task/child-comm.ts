@@ -39,8 +39,10 @@ const DEFAULT_TIMEOUT_MINUTES = 10;
 const MIN_TIMEOUT_MINUTES = 1;
 const MAX_TIMEOUT_MINUTES = 30;
 
-/** Short text returned when the tool's abort signal fires before an answer arrives. */
-export const ASK_LEAD_CANCELLED = "Question cancelled.";
+// Silence cannot decide a contract, grant permission, or authorize changes outside the brief.
+const NO_APPROVAL = "No approval was given. Continue only with reversible work already authorized. If the missing decision prevents progress, report what is blocked and which decision you need.";
+/** Returned when the tool's abort signal fires before an answer arrives. */
+export const ASK_LEAD_CANCELLED = `Question cancelled. ${NO_APPROVAL}`;
 
 /** Plain JSON-schema shapes (the same shapes typebox produces); used when deps.Type is absent. */
 const FallbackType = {
@@ -63,6 +65,10 @@ const FallbackType = {
 
 function textResult(text: string) {
 	return { content: [{ type: "text" as const, text }], details: undefined };
+}
+
+function answerResult(answer: string) {
+	return textResult(answer.trim() ? `Lead answered: ${answer}` : `The lead's answer was empty. ${NO_APPROVAL}`);
 }
 
 function clampTimeoutMinutes(v: unknown): number {
@@ -106,7 +112,7 @@ export function registerChildComm(
 		description: [
 			"Ask the lead for a decision you cannot safely make yourself.",
 			"Use only when you cannot proceed safely without the lead's decision: otherwise decide yourself and state the assumption in your final report.",
-			"Ask one question at a time; this call blocks until the lead answers or the timeout passes.",
+			"Ask one question at a time; this call blocks until the lead answers or the timeout passes. No answer is not approval.",
 			"Keep the question short and give concrete options to choose from.",
 		].join(" "),
 		parameters: Type.Object({
@@ -134,20 +140,18 @@ export function registerChildComm(
 				now: deps.now ?? Date.now,
 				sleep: deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
 			});
-			if (answer !== undefined) return textResult(`Lead answered: ${answer}`);
+			if (answer !== undefined) return answerResult(answer);
 			if (signal?.aborted) {
 				expireQuestion(dir, id, "aborted");
 				return textResult(ASK_LEAD_CANCELLED);
 			}
 			const late = readLateAnswer(dir, id);
-			if (late !== undefined) return textResult(`Lead answered: ${late}`);
+			if (late !== undefined) return answerResult(late);
 			if (!expireQuestion(dir, id, "timeout")) {
 				const veryLate = readLateAnswer(dir, id);
-				if (veryLate !== undefined) return textResult(`Lead answered: ${veryLate}`);
+				if (veryLate !== undefined) return answerResult(veryLate);
 			}
-			return textResult(
-				`No answer from the lead within ${minutes} minutes. Decide yourself, state the assumption in your final report.`,
-			);
+			return textResult(`No answer from the lead within ${minutes} minutes. ${NO_APPROVAL}`);
 		},
 	});
 

@@ -307,3 +307,62 @@ test("#95: existing reasons keep their precedence on idle worktrees (locked, det
 	assert.equal(report.skipped.some((s) => norm(s.target) === norm(repo.root) && s.reason !== "not-a-repo"), false, "main worktree is never even a candidate");
 	resetShared();
 });
+
+for (const file of ["notes.local", "sub/node_modules/local.txt", "readme.txt", "untracked.txt"]) {
+	test("reaper: an idle merged worktree keeps " + file + " and its root dependencies", async () => {
+		resetShared();
+		const repo = makeRepo();
+		fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\n*.local\n");
+		const wt = addWt(repo, "preserve", "feat/preserve");
+		const pkg = path.join(wt, "node_modules", "pkg.js");
+		const local = path.join(wt, file);
+		for (const p of [pkg, local]) {
+			fs.mkdirSync(path.dirname(p), { recursive: true });
+			fs.writeFileSync(p, "local work\n");
+		}
+		if (file.endsWith(".local") || file.startsWith("sub/")) {
+			assert.equal(git(wt, "status", "--porcelain"), "", "ordinary status misses ignored files");
+		}
+		ageWorktrees(repo.root);
+		const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+		assert.equal(reasonFor(report, wt), "dirty", JSON.stringify(report));
+		assert.equal(fs.readFileSync(local, "utf8"), "local work\n");
+		assert.equal(fs.readFileSync(pkg, "utf8"), "local work\n");
+		assert.equal(branchSha(repo, "feat/preserve"), repo.baseSha);
+	});
+}
+
+test("reaper: only ignored root node_modules entries are expendable, never tracked changes or lookalikes", () => {
+	assert.equal(gl.countStatusEntries("!! node_modules/\0!! node_modules/pkg.js\0", false), 0);
+	for (const record of [" M node_modules/pkg.js", "?? node_modules/pkg.js", "!! node_modules.local", "!! sub/node_modules/"]) {
+		assert.equal(gl.countStatusEntries(record + "\0", false), 1, record);
+	}
+});
+
+for (const mode of ["late file", "scan failure", "scan warning"]) {
+	test("reaper: ignored-file check fails closed on " + mode, async () => {
+		resetShared();
+		const repo = makeRepo();
+		fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\n*.local\n");
+		const wt = addWt(repo, "recheck", "feat/recheck");
+		const notes = path.join(wt, "notes.local");
+		ageWorktrees(repo.root);
+		let scans = 0;
+		const probe = async (bin, args, opts) => {
+			if (bin === "git" && args.includes("status") && norm(opts.cwd) === norm(wt)) {
+				scans++;
+				if (mode === "late file" && scans === 2) fs.writeFileSync(notes, "keep me");
+				if (mode !== "late file" && args.includes("--ignored=matching")) {
+					return { code: mode === "scan failure" ? 1 : 0, stdout: "", stderr: "cannot open directory" };
+				}
+			}
+			return exec(bin, args, opts);
+		};
+		const report = await gl.runSafeReaper({ cwd: repo.root, exec: probe });
+		assert.equal(reasonFor(report, wt), mode === "late file" ? "dirty" : "status-failed", JSON.stringify(report));
+		assert.equal(scans, mode === "late file" ? 2 : 1);
+		if (mode === "late file") assert.equal(fs.readFileSync(notes, "utf8"), "keep me");
+		assert.ok(fs.existsSync(wt));
+		assert.equal(branchSha(repo, "feat/recheck"), repo.baseSha);
+	});
+}

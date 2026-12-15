@@ -5,7 +5,7 @@
  * opt-in 설정된 Orca 봇(`--to bot:<name> --type question`)으로 안전하게 전달하기 위한
  * 설정 해석, 바이너리 해석, 마스킹·상한, design-gate 제외, 에코 방지, 전송 헬퍼를 제공한다.
  */
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -19,11 +19,17 @@ import { taskDepth } from "../../shared/task-env.ts";
 
 export const QUESTION_HUB_ENV = "XIEGENT_QUESTION_HUB";
 const QUESTION_BOT_ENV = "XIEGENT_ORCA_QUESTION_BOT";
+const QUESTION_SCOPE_ENV = "XIEGENT_ORCA_QUESTION_SCOPE";
 export const QUESTION_HUB_CONFIG_FILE = "xiegent-question-hub.json";
 export const MAX_BODY_BYTES = 4000;
 const MAX_SUBJECT_CHARS = 120;
 export const DEFAULT_SEND_TIMEOUT_MS = 10_000;
 export const RECENT_HASH_TTL_MS = 5 * 60 * 1000;
+
+export interface QuestionHubSettings {
+	bot: string;
+	scope: "all" | "decisions";
+}
 
 export type QuestionSource = "ask_user" | "decision_request";
 
@@ -43,7 +49,7 @@ export interface QuestionHubFs {
 	readFileSync: (filePath: string, encoding: "utf8") => string;
 }
 
-export type ExecOrcaSend = (bin: string, args: string[], timeoutMs: number) => string;
+export type ExecOrcaSend = (bin: string, args: string[], timeoutMs: number) => string | Promise<string>;
 
 export type OrcaSendResult =
 	| { ok: true; messageId: string }
@@ -53,7 +59,7 @@ const TRUNCATED_SUFFIX = "\n...(truncated)";
 const TRUNCATED_SUFFIX_BYTES = Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
 const WIN_CMD_OR_BAT_RE = /\.(?:cmd|bat)$/i;
 const ORCA_MAIL_PROMPT_RE = /^You have\b[^\n]*\borchestration message/i;
-const DECISION_REQUEST_LINE_RE = /^\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]\s*(.*)$/;
+const DECISION_REQUEST_LINE_RE = /^\s*(?:(?:#{1,6}\s+)|(?:[-*]\s*)|(?:\d+[.)]\s*))?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]\s*(.*)$/;
 // 빈 표시 단독, 또는 빈 표시 바로 뒤에 괄호·대시·콜론으로 시작하는 부가설명만 붙은 경우(`없음 (모두 완료)`,
 // `없음 — 추가 조치 불필요`, `none (all done)`). `없음인지 확인해 주세요`처럼 문장이 이어지면 빈 항목이 아니다.
 const DECISION_EMPTY_RE = /^(?:없음|없습니다|none|n\/a|-|—)\.?(?:\s*(?:[(（[]|[-–—:：]\s)[^\n]*)?$/i;
@@ -168,23 +174,98 @@ export function validateBotName(raw: unknown): string | undefined {
  * 대상 봇 이름 해석: `XIEGENT_ORCA_QUESTION_BOT` 우선(비어 있지 않은 값이 있으면 거부돼도 파일로 폴백하지 않음),
  * 없으면 `<agentDir>/xiegent-question-hub.json`의 `{ "bot": "<name>" }`. 비어 있거나 `"off"`면 undefined.
  */
-export function resolveQuestionBot(
+export function resolveQuestionHubSettings(
 	env: NodeJS.ProcessEnv = process.env,
 	agentDir: string = resolveAgentDir(env),
 	files: QuestionHubFs = { readFileSync: (filePath, enc) => fs.readFileSync(filePath, enc) },
-): string | undefined {
+): QuestionHubSettings | undefined {
 	const envRaw = env[QUESTION_BOT_ENV];
-	if (envRaw !== undefined && envRaw !== "") {
-		return validateBotName(envRaw);
-	}
+	const fromEnv = envRaw !== undefined && envRaw !== "";
+	const envBot = fromEnv ? validateBotName(envRaw) : undefined;
+	if (fromEnv && !envBot) return undefined;
+	// A bot set in the environment does not need a configuration file.
+	const file = !envBot || env[QUESTION_SCOPE_ENV] === undefined ? readHubConfig(agentDir, files) : undefined;
+	const bot = envBot ?? validateBotName(file?.bot);
+	const fileScope = file?.scope;
+	const scope = env[QUESTION_SCOPE_ENV] ?? (fileScope === undefined ? "all" : fileScope);
+	return bot && (scope === "all" || scope === "decisions") ? { bot, scope } : undefined;
+}
+
+function readHubConfig(agentDir: string, files: QuestionHubFs): Record<string, unknown> | undefined {
 	try {
-		const content = files.readFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), "utf8");
-		const parsed: unknown = JSON.parse(content);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-		return validateBotName((parsed as Record<string, unknown>).bot);
+		const parsed: unknown = JSON.parse(files.readFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), "utf8"));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
 	} catch {
 		return undefined;
 	}
+}
+
+/** Compatibility helper for callers that only display the configured bot name. */
+export function resolveQuestionBot(
+	env: NodeJS.ProcessEnv = process.env, agentDir?: string, files?: QuestionHubFs,
+): string | undefined {
+	return resolveQuestionHubSettings(env, agentDir, files)?.bot;
+}
+
+function stringList(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	return raw.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+}
+
+/** 존재하는 가장 가까운 상위 폴더까지 링크를 풀고 나머지 이름을 붙인다. 풀 수 없으면 입력 그대로. */
+function realpathNearest(abs: string): string {
+	const tail: string[] = [];
+	let head = abs;
+	for (;;) {
+		try {
+			return path.join(fs.realpathSync.native(head), ...tail);
+		} catch {
+			const parent = path.dirname(head);
+			if (parent === head) return abs;
+			tail.unshift(path.basename(head));
+			head = parent;
+		}
+	}
+}
+
+/** 비교용 경로 형태: 절대 경로와 링크를 푼 경로(다를 때만), 모두 소문자. */
+function pathForms(p: string): string[] {
+	const plain = path.resolve(p);
+	const real = realpathNearest(plain);
+	return real === plain ? [plain.toLowerCase()] : [plain.toLowerCase(), real.toLowerCase()];
+}
+
+// POSIX에서 `\`는 폴더 이름에 쓸 수 있는 문자다. Windows만 두 구분자를 모두 나눈다.
+const NATIVE_SEP_RE = path.sep === "\\" ? /[\\/]+/ : /\/+/;
+
+function isSameOrInside(base: string, target: string): boolean {
+	const rel = path.relative(base, target);
+	return rel === "" || (!path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..");
+}
+
+/**
+ * `xiegent-question-hub.json`의 `excludeProjects`(cwd 경로의 폴더 이름 중 하나와 같으면 제외)와
+ * `excludePaths`(절대 경로 자신과 그 아래)로 cwd를 전달 대상에서 뺀다. 두 비교 모두 대소문자를 무시한다:
+ * 제외는 더 넓게 맞는 쪽이 안전하다(회사 프로젝트 질문이 밖으로 나가지 않음). 링크·junction은 양쪽을 푼 경로로도
+ * 비교한다(POSIX는 chdir 뒤 process.cwd()가 실제 경로를 돌려준다). 상대 경로 항목은 기준이 모호해 무시한다.
+ */
+export function isProjectExcluded(
+	cwd: string,
+	env: NodeJS.ProcessEnv = process.env,
+	agentDir: string = resolveAgentDir(env),
+	files: QuestionHubFs = { readFileSync: (filePath, enc) => fs.readFileSync(filePath, enc) },
+): boolean {
+	const config = readHubConfig(agentDir, files);
+	if (!config || typeof cwd !== "string" || cwd.trim() === "") return false;
+	const targets = pathForms(cwd);
+	const names = new Set(stringList(config.excludeProjects).map((n) => n.toLowerCase()));
+	if (names.size > 0 && targets.some((t) => t.split(NATIVE_SEP_RE).some((seg) => names.has(seg)))) return true;
+	for (const raw of stringList(config.excludePaths)) {
+		if (!path.isAbsolute(raw)) continue;
+		const bases = pathForms(raw);
+		if (bases.some((b) => targets.some((t) => isSameOrInside(b, t)))) return true;
+	}
+	return false;
 }
 
 /** `ORCA_TERMINAL_HANDLE`이 공백 외 문자를 담고 있는지 확인한다. */
@@ -201,6 +282,7 @@ export function isQuestionHubActive(
 		platform?: string;
 		orcaAvailable?: () => boolean;
 		fs?: QuestionHubFs;
+		cwd?: string;
 	} = {},
 ): boolean {
 	if (taskDepth(env) >= 1) return false;
@@ -210,7 +292,8 @@ export function isQuestionHubActive(
 	const available = opts.orcaAvailable ? opts.orcaAvailable() : isOrcaAvailable(env, opts.platform ?? process.platform);
 	if (!available) return false;
 	const agentDir = opts.agentDir ?? resolveAgentDir(env, opts.home);
-	return resolveQuestionBot(env, agentDir, opts.fs) !== undefined;
+	if (resolveQuestionHubSettings(env, agentDir, opts.fs) === undefined) return false;
+	return !isProjectExcluded(opts.cwd ?? process.cwd(), env, agentDir, opts.fs);
 }
 
 /**
@@ -345,7 +428,7 @@ export function formatAskUserQuestions(questions: readonly AskUserQuestion[]): s
 		.map((q, idx) => {
 			const prefix = questions.length > 1 ? `Q${idx + 1}. ` : "";
 			const header = q.header ? `[${q.header}] ` : "";
-			const lines = [`${prefix}${header}${q.question}`];
+			const lines = [`${prefix}${header}${q.question}${q.multiSelect ? " (복수 선택)" : ""}`];
 			if (q.options.length > 0) {
 				q.options.forEach((opt, i) => {
 					lines.push(opt.description ? `${i + 1}. ${opt.label} — ${opt.description}` : `${i + 1}. ${opt.label}`);
@@ -360,8 +443,8 @@ export function formatAskUserQuestions(questions: readonly AskUserQuestion[]): s
  * 마지막 assistant 응답에서 `결정 요청:` 줄(앞뒤 마크다운 강조 허용)을 추출한다.
  * 코드 펜스 안의 예시는 무시하고, `결정 요청: 없음` 같은 빈 항목은 제외한다.
  */
-export function extractDecisionRequest(text: string): string | undefined {
-	if (typeof text !== "string" || text.trim() === "") return undefined;
+export function extractDecisionRequests(text: string): string[] {
+	if (typeof text !== "string" || text.trim() === "") return [];
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
 	const blocks: string[] = [];
 	let fenceChar: string | undefined;
@@ -407,7 +490,12 @@ export function extractDecisionRequest(text: string): string | undefined {
 		}
 	}
 
-	return blocks.length > 0 ? blocks.join("\n\n") : undefined;
+	return blocks;
+}
+
+/** Joined view for callers that display all decisions together. */
+export function extractDecisionRequest(text: string): string | undefined {
+	return extractDecisionRequests(text).join("\n\n") || undefined;
 }
 
 /** 직전 사용자 프롬프트가 Orca 메일 수신 알림(`You have ... orchestration message`)으로 시작하는지 판정한다. */
@@ -448,27 +536,22 @@ export function formatQuestionBody(params: {
 	terminalHandle: string;
 	source: QuestionSource;
 	questionText: string;
-	summary?: string;
 	maxBytes?: number;
 }): string {
-	const projectName = path.basename(params.cwd) || params.cwd || "unknown";
+	const projectName = path.basename(params.cwd) || "unknown";
 	const sections = [
-		`- 프로젝트: ${projectName}`,
-		`- 작업 경로: ${params.cwd}`,
-		`- 발신 터미널: ${params.terminalHandle}`,
+		`- 프로젝트: ${sanitizeAndCapText(projectName, 128)}`,
+		`- 발신 터미널: ${sanitizeAndCapText(params.terminalHandle, 128)}`,
 		`- 출처: ${params.source}`,
 		"",
+		...(params.source === "ask_user" ? ["Pi 화면에서 답하세요. 이 알림 자체는 답변이나 승인이 아닙니다.", ""] : []),
 		"## 질문",
 		params.questionText,
 	];
-	const trimmedSummary = params.summary?.trim();
-	if (trimmedSummary) {
-		sections.push("", "## 배경 요약", trimmedSummary);
-	}
 	return sanitizeAndCapText(sections.join("\n"), params.maxBytes ?? MAX_BODY_BYTES);
 }
 
-/** `orca orchestration send` CLI 인자 배열(셸 없이 execFileSync로 직접 전달). */
+/** `orca orchestration send` CLI 인자 배열(셸 없이 execFile로 직접 전달). */
 export function buildSendArgs(bot: string, subject: string, bodyFile: string): string[] {
 	return [
 		"orchestration",
@@ -483,11 +566,6 @@ export function buildSendArgs(bot: string, subject: string, bodyFile: string): s
 		bodyFile,
 		"--json",
 	];
-}
-
-/** `ask_user` 발송 성공 시 반환할 tool_call block 사유 문구. */
-export function buildAskUserBlockReason(bot: string, messageId: string): string {
-	return `[xiegent-question-hub] Forwarded this question to Orca bot:${bot} (${messageId}). Do not reopen ask_user; end this turn with one short line stating the question was sent to Orca and wait for the reply via Orca mail.`;
 }
 
 /** `orca orchestration send --json` stdout 파싱(부가 필드는 넓게 허용). */
@@ -507,8 +585,7 @@ export function parseOrcaSendOutput(stdout: string): OrcaSendResult {
 		const resultMsgObj = asObj(resultObj?.message);
 		const msgObj = asObj(rec.message);
 		const dataObj = asObj(rec.data);
-		// 실제 Orca `--json` 봉투는 `{ id: <요청 id>, ok, result: {...} }`이므로 result 안의 메시지 id를 먼저 읽고,
-		// 최상위 `rec.id`(요청 봉투 id)는 마지막 폴백으로만 쓴다.
+		// The envelope's top-level id identifies the request, not the queued message.
 		const candidates: unknown[] = [
 			resultObj?.messageId,
 			resultMsgObj?.id,
@@ -517,38 +594,27 @@ export function parseOrcaSendOutput(stdout: string): OrcaSendResult {
 			msgObj?.id,
 			dataObj?.messageId,
 			dataObj?.id,
-			rec.id,
 		];
-		let messageId = "sent";
 		for (const raw of candidates) {
-			if (typeof raw === "string" && raw.trim() !== "") {
-				messageId = raw.trim();
-				break;
+			if (typeof raw === "string" && raw.trim() !== "" && !hasControlChar(raw)) {
+				return { ok: true, messageId: raw.trim() };
 			}
-			if (typeof raw === "number" && Number.isFinite(raw)) {
-				messageId = String(raw);
-				break;
-			}
+			if (typeof raw === "number" && Number.isFinite(raw)) return { ok: true, messageId: String(raw) };
 		}
-		return { ok: true, messageId };
+		return { ok: false, reason: "missing-message-id" };
 	} catch {
 		return { ok: false, reason: "invalid-json" };
 	}
 }
 
-function defaultExecOrcaSend(bin: string, args: string[], timeoutMs: number): string {
-	return execFileSync(bin, args, {
-		encoding: "utf8",
-		timeout: timeoutMs,
-		stdio: ["ignore", "pipe", "ignore"],
-		windowsHide: true,
+function defaultExecOrcaSend(bin: string, args: string[], timeoutMs: number): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(bin, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true },
+			(error, stdout) => error ? reject(error) : resolve(stdout));
 	});
 }
 
-/**
- * 임시 디렉터리(0o700)에 UTF-8 본문 파일을 써서 `orca orchestration send`를 실행하고,
- * 성공·실패와 무관하게 finally에서 임시 디렉터리까지 정리한다. 예외를 밖으로 던지지 않는다.
- */
+/** Private temporary body, bounded CLI call, and cleanup on every result. */
 export function sendQuestionToOrca(params: {
 	bin: string;
 	bot: string;
@@ -557,29 +623,28 @@ export function sendQuestionToOrca(params: {
 	timeoutMs?: number;
 	exec?: ExecOrcaSend;
 	tmpRoot?: string;
-}): OrcaSendResult {
-	let tmpDir: string | undefined;
+}): OrcaSendResult | Promise<OrcaSendResult> {
+	let dir: string | undefined;
+	const cleanup = () => {
+		if (dir === undefined) return;
+		try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* A failed cleanup must not affect the question. */ }
+	};
+	const fail = (): OrcaSendResult => ({ ok: false, reason: "exec-failed" });
 	try {
-		tmpDir = fs.mkdtempSync(path.join(params.tmpRoot ?? os.tmpdir(), "xiegent-qhub-"));
-		try {
-			fs.chmodSync(tmpDir, 0o700);
-		} catch {
-			// Windows 등 chmod 미지원 환경은 무시한다.
-		}
-		const bodyFile = path.join(tmpDir, "question.md");
+		dir = fs.mkdtempSync(path.join(params.tmpRoot ?? os.tmpdir(), "xiegent-qhub-"));
+		try { fs.chmodSync(dir, 0o700); } catch { /* Windows may not support chmod. */ }
+		const bodyFile = path.join(dir, "question.md");
 		fs.writeFileSync(bodyFile, params.body, { encoding: "utf8", mode: 0o600 });
-		const exec = params.exec ?? defaultExecOrcaSend;
-		const stdout = exec(params.bin, buildSendArgs(params.bot, params.subject, bodyFile), params.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS);
-		return parseOrcaSendOutput(typeof stdout === "string" ? stdout : String(stdout ?? ""));
-	} catch {
-		return { ok: false, reason: "exec-failed" };
-	} finally {
-		if (tmpDir !== undefined) {
-			try {
-				fs.rmSync(tmpDir, { recursive: true, force: true });
-			} catch {
-				// 임시 폴더 정리 실패도 무시한다(stderr 출력 금지).
-			}
+		const output = (params.exec ?? defaultExecOrcaSend)(
+			params.bin, buildSendArgs(params.bot, params.subject, bodyFile), params.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS,
+		);
+		if (typeof output === "string") {
+			cleanup();
+			return parseOrcaSendOutput(output);
 		}
+		return output.then(parseOrcaSendOutput, fail).finally(cleanup);
+	} catch {
+		cleanup();
+		return fail();
 	}
 }

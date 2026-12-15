@@ -2,9 +2,9 @@
 
 A region map names what is actually visible in the approved comp before asset production. It is not a page build or an asset approval.
 
-1. Run `"<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --grid`; open the original and gridded images.
-2. Run `"<skill-base-dir>/scripts/impeccable" comp-spec --schema` for the JSON fields. Write `regions.json` with a `regions` array; each region needs a stable `id`, `kind`, `note`, and exactly one of `pixelBox`, normalized `box`, or `grid`. Use the original comp's dimensions.
-3. Run `"<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --regions regions.json --inspect-map`. Output points to a report, overlay, exact crops and `COMPARE` sheets of masked references. Default prints findings; `--json` prints the whole report, sheet paths in `comparisonSheets`.
+1. Run `sh "<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --grid`; open the original and gridded images.
+2. Run `sh "<skill-base-dir>/scripts/impeccable" comp-spec --schema` for the JSON fields. Write `regions.json` with a `regions` array; each region needs a stable `id`, `kind`, `note`, and exactly one of `pixelBox`, normalized `box`, or `grid`. Use the original comp's dimensions.
+3. Run `sh "<skill-base-dir>/scripts/impeccable" comp-spec --comp <comp.png> --regions regions.json --inspect-map`. Output points to a report, overlay, exact crops and `COMPARE` sheets of masked references. Default prints findings; `--json` prints the whole report, sheet paths in `comparisonSheets`.
 4. Open the comparison sheets first, then individual crops for detail. Compare bounds with the original and inspect excluded foreground pixels as well as geometry errors. Every overlapping non-container code box is masked in full, including empty space inside it. Bound separate text elements separately so artwork in the gaps stays visible; a container describes layout extent and never replaces its children. Correct the map and inspect again, each time into a new output directory. Zero errors does not certify crop accuracy; coverage warnings are hints, not proof of completeness.
 
 If the request ends at mapping, stop with the map, inspection report and unresolved findings. To continue a build, measure the inspected map with `comp-spec --comp <comp.png> --regions regions.json` and follow [new-work.md](new-work.md).

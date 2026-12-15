@@ -44,7 +44,7 @@ Each boot scans common page roots (`public/`, `src/`, `app/`, `pages/`) for HTML
 Keep every allowance development-only (including manual middleware and meta-tag edits). Never change a deployed production site's CSP for the localhost helper; see [live.md](live.md) for production inspection. If `config.cspChecked === true`, skip this section.
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" detect-csp
+sh "<skill-base-dir>/scripts/impeccable" detect-csp
 ```
 
 Output `{ shape, signals }`:

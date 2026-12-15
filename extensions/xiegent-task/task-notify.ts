@@ -3,6 +3,7 @@
  * and the notification body byte cap. No registry imports.
  */
 import { redactText } from "../shared/redact.ts";
+import { utf8Prefix } from "./utf8.ts";
 
 /** Grace lead time is this share of the run's hard limit... */
 export const GRACE_LEAD_RATIO = 0.1;
@@ -142,48 +143,22 @@ export const NOTIFY_BODY_MAX_BYTES = 4096;
 /** How far a cut may move to reach a line boundary; keeps both ends within their byte budget. */
 const NOTIFY_SNAP_BYTES = 200;
 
-/**
- * The completion-notification body: the whole text up to NOTIFY_BODY_MAX_BYTES, else its first
- * NOTIFY_HEAD_BYTES and last NOTIFY_TAIL_BYTES around one omission line. The lead reads the full text with
- * task_output, and reports end with Done:/Verified:/Open:, so the tail is what the notification must keep.
- * Cuts never split a UTF-16 surrogate pair or a multi-byte character (they count UTF-8 bytes per code
- * point), and back off to a line boundary when one is within NOTIFY_SNAP_BYTES of the cut.
- */
+/** Keep the head and verdict tail, including the omission marker in the byte budget. */
 export function trimNotificationBody(text: string, id: string): string {
-	const bytes = Buffer.byteLength(text, "utf8");
+	const bytes = Buffer.byteLength(text);
 	if (bytes <= NOTIFY_BODY_MAX_BYTES) return text;
-	const omittedKb = Math.max(1, Math.round((bytes - NOTIFY_HEAD_BYTES - NOTIFY_TAIL_BYTES) / 1024));
-	const marker = `[… ${omittedKb} KB omitted in middle — full output via task_output("${id}")]`;
-	return `${cutBytes(text, NOTIFY_HEAD_BYTES, true)}\n${marker}\n${cutBytes(text, bytes - NOTIFY_TAIL_BYTES, false)}`;
-}
+	const marker = (n: number) => `\n[… ${n} bytes omitted in middle — retained report via task_output(task_id="${id}"); follow next cursor]\n`;
+	let head = utf8Prefix(text, NOTIFY_HEAD_BYTES);
+	const last = head.lastIndexOf("\n");
+	if (last >= 0 && Buffer.byteLength(head.slice(last)) <= NOTIFY_SNAP_BYTES) head = head.slice(0, last);
 
-/** The first `max` bytes of `text` (fromStart) or its last ones, moved back to a line boundary when one is close. */
-function cutBytes(text: string, max: number, fromStart: boolean): string {
-	const chars = Array.from(text); // code points: never splits a surrogate pair
-	const sizes = chars.map((c) => Buffer.byteLength(c, "utf8"));
-	const total = sizes.reduce((a, b) => a + b, 0);
-	if (fromStart) {
-		let used = 0;
-		let end = 0;
-		while (end < chars.length && used + sizes[end] <= max) used += sizes[end++];
-		let back = 0;
-		for (let at = end; at > 0 && back + sizes[at - 1] <= NOTIFY_SNAP_BYTES; ) {
-			const c = chars[at - 1];
-			back += sizes[at - 1];
-			at--;
-			if (c === "\n") return chars.slice(0, at).join("");
-		}
-		return chars.slice(0, end).join("");
-	}
-	let used = 0;
-	let start = chars.length;
-	while (start > 0 && used + sizes[start - 1] <= total - max) used += sizes[--start];
-	let fwd = 0;
-	for (let at = start; at < chars.length && fwd + sizes[at] <= NOTIFY_SNAP_BYTES; ) {
-		const c = chars[at];
-		fwd += sizes[at];
-		at++;
-		if (c === "\n") return chars.slice(at).join("");
-	}
-	return chars.slice(start).join("");
+	// Only encode the bounded suffix, then skip continuation bytes at its left edge.
+	const limit = NOTIFY_TAIL_BYTES - Buffer.byteLength(marker(bytes));
+	const suffix = Buffer.from(text.slice(-limit));
+	let start = suffix.length - limit;
+	while ((suffix[start] & 0xc0) === 0x80) start++;
+	const first = suffix.indexOf(10, start);
+	if (first >= 0 && first + 1 - start <= NOTIFY_SNAP_BYTES) start = first + 1;
+	const tail = suffix.toString("utf8", start);
+	return head + marker(bytes - Buffer.byteLength(head) - Buffer.byteLength(tail)) + tail;
 }

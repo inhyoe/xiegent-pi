@@ -309,6 +309,23 @@ function fakePi() {
 	};
 }
 
+test("[#177] skip PATH discovery for reads, but recheck it for both shell tools", () => {
+	const pi = fakePi();
+	let probes = 0;
+	let installed = false;
+	registerAgySpec(pi, { env: { ORCA_PANE_KEY: "p1" }, orcaInstalled: () => (++probes, installed) });
+	const [handler] = pi.handlers.get("tool_call");
+	for (let i = 0; i < 200; i++) assert.equal(handler({ toolName: "read", input: { path: "a.ts" } }, {}), undefined);
+	assert.equal(probes, 0);
+	const command = `orca orchestration worker-start --agent antigravity --spec "${"x".repeat(900)}"`;
+	assert.equal(handler({ toolName: "bash", input: { command } }, {}), undefined);
+	installed = true;
+	for (const toolName of ["bash", "bg_run"]) {
+		assert.equal(handler({ toolName, input: { command } }, {})?.block, true);
+	}
+	assert.equal(probes, 3);
+});
+
 test("the lead's bash and bg_run calls are checked; a block comes back as a tool_call block", async () => {
 	const dir = tmp();
 	const pi = fakePi();

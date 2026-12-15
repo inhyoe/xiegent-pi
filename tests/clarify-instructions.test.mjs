@@ -39,7 +39,7 @@ const REQUIRED_LINES = [
 	"last '스킵' with default in description",
 	"freeform",
 	"Recount boundaries",
-	"proceed if empty (continue if replying to prior answer)",
+	"proceed if empty",
 	"focus-lens",
 	"quick (request is spec, finish in chat)",
 	"small (1-line agreement summary)",
@@ -51,7 +51,7 @@ const REQUIRED_LINES = [
 	"Minor=minor diff (proceed)",
 	"Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:')",
 	"mark '(추정)'",
-	"state default in 1 line and proceed",
+	"apply defaults only to reversible choices (format); report in 1 line",
 ];
 
 /** Normalizes the instructions return (multi-line string or string[]) to one text. */
@@ -185,7 +185,7 @@ test("every variant carries the option rules and skip-default notice", () => {
 			}
 			assert.ok(text.includes(OPTION_RULE), `${label} must keep the recommended-first/last-skip rule:\n${text}`);
 			assert.ok(
-				text.includes("On '스킵', state default in 1 line and proceed"),
+				text.includes("On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line"),
 				`${label} must keep the skip-default notice rule:\n${text}`,
 			);
 		}
@@ -201,7 +201,7 @@ test("every variant carries the required literals", () => {
 		"docs/specs/",
 		"## Clarifications",
 		"project only HARD-GATE: no product code before approval",
-		"After 2 rounds, close remaining boundaries with recommended choices, proceed, and report",
+		"Await explicit approval to publish/deploy/delete/pay/send externally",
 		"Answered",
 		"Minor",
 		"Theirs",
@@ -267,7 +267,7 @@ const B3_CHANGED_LINES = [
 	"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
 	"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
 	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
-	"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:'). On '스킵', state default in 1 line and proceed.",
+	"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:').",
 ];
 const B3_REMOVED_LINES = ["(정규식 아님)", "(넘으면 다음)", "ask_user 없으면 채팅", "추정 표시, 스킵"];
 
@@ -303,7 +303,7 @@ test("SKILL.md: asks only on hard-to-reverse boundaries, 1~4 per round, at most 
 		"입출력 예시 축에 경계선이 있을 때만",
 		"**라운드에 1~4개만.**",
 		"project 규모(설계 문서가 필요한 일)에만 적용한다",
-		"quick·small은 승인 없이 진행한다.",
+		"quick·small은 설계 승인만 생략하며 필수 승인은 그대로다.",
 		"되돌리기 어려운 경계선이 있는데 질문 없이 진행",
 	]) {
 		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
@@ -325,19 +325,30 @@ function firstFencedBlock(markdown) {
 	return lines.slice(start + 1, end < 0 ? undefined : end);
 }
 
-test("F1: after two rounds the leftover boundaries close on recommendations, in injection and SKILL.md", () => {
+test("F1: skip, silence and round limits allow format defaults but never approve publication", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
+	const usage = fs.readFileSync(USAGE_PATH, "utf8");
 	for (const mode of ["injected", "command"]) {
-		assert.ok(instructionText(clarifyInstructions("docs/specs", { mode })).includes("After 2 rounds, close remaining boundaries with recommended choices, proceed, and report"));
+		for (const verdictTool of [true, false]) {
+			const text = instructionText(clarifyInstructions("docs/specs", { mode, verdictTool }));
+			assert.ok(text.includes("On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line."));
+			assert.ok(text.includes("Await explicit approval to publish/deploy/delete/pay/send externally."));
+			assert.ok(!text.includes("close remaining boundaries with recommended choices"));
+		}
 	}
-	assert.ok(skill.includes("남은 경계선은 추천안을 채택해 보고에 적고 3단계로 넘어간다"));
-	assert.ok(!instructionText(clarifyInstructions("docs/specs")).includes("2회 뒤 잔여"));
+	for (const doc of [skill, usage]) {
+		assert.ok(doc.includes("스킵·무응답·라운드 소진"));
+		assert.ok(doc.includes("보고서 형식처럼 되돌릴 수 있는 선택에만"));
+		assert.ok(doc.includes("게시·배포·삭제·결제·외부 전송"));
+		assert.ok(doc.includes("명시적 승인 전에는 보류"));
+	}
+	assert.ok(!skill.includes("남은 경계선은 추천안을 채택해"));
 });
 
 test("F2: Theirs is limited to hard-to-reverse decisions and the round cap, in injection and SKILL.md", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
 	assert.ok(instructionText(clarifyInstructions("docs/specs")).includes("Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:')"));
-	assert.ok(skill.includes("되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 2라운드를 쎨으면 보고의 결정 요청에 남기고 진행한다."));
+	assert.ok(skill.includes("되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 두 라운드가 끝나면 보고의 결정 요청에 남기고 해당 작업은 보류한다."));
 	assert.ok(!skill.includes("**이것만** 다시 질문한다"));
 });
 

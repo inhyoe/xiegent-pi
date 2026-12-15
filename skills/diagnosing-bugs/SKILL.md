@@ -1,32 +1,21 @@
 ---
 name: diagnosing-bugs
-description: "Diagnose bugs, failures, exceptions and performance regressions with a reproducible loop."
+description: "Reproduce and diagnose bugs, failures, exceptions and performance regressions."
 ---
 
-# Diagnosing Bugs
-Justify skipped phases. Check local ADRs and `GLOSSARY.md` if present.
+# Diagnosing bugs
 
-## Redact
-Replace secrets with `<REDACTED>` before sharing commands, artifacts or results. Keep credentials in environment variables, and quote only relevant sanitized lines. If those are insufficient, ask the user.
+Check local ADRs and `GLOSSARY.md`; justify skips. Before reproducing, check the record (`git log`/`git blame` of the failing code, earlier sessions and notes) for a prior fix or decision, then confirm current behavior in the code rather than from memory or notes. Keep credentials in environment variables. Before sharing commands, artifacts or results, replace secrets with `<REDACTED>`. Quote only relevant sanitized lines; ask if insufficient.
 
-## Phase 1: Build a feedback loop
-Before hypothesizing, run and show one redacted command and its output. It must exercise the failing path, detect the user's exact symptom, run in seconds unattended and return a stable verdict (or a high, measured reproduction rate).
+## Read-only debugger
 
-Try in order: failing test at a suitable boundary; HTTP request to dev server; CLI fixture vs good snapshot; browser DOM/console/network assertion; replay a captured trace in isolation; minimal service with fake dependencies; property loop (e.g. 1,000 inputs); automated bisection between known states; old/new differential with identical input. Last resort for manual action: `scripts/hitl-loop.template.sh`.
+Use only permitted commands and existing fixtures. Show a redacted repro attempt and result, then rank 2–4 falsifiable hypotheses with evidence for and against. Follow the role's CAUSE rule even if reproduction failed. Stop and hand off proposed fix and regression case to the implementer. No file changes, instrumentation or fixes.
 
-Narrow setup and assertions. Pin clock, RNG, filesystem and network. For flakes repeat the trigger (e.g. 100×), stress timing or parallelism and record the rate. If no loop is possible, stop, describe attempts and request access, a redacted capture or permission for temporary production instrumentation.
+## Implementer only
 
-## Phase 2: Reproduce + minimise
-Record the precise error, output or timing across repeated runs. Reject unrelated failures. Remove one input, caller, configuration item, datum or step per run until every remaining element is necessary to reproduce it.
-
-## Phase 3: Hypothesise
-Show 3–5 ranked, falsifiable hypotheses before testing. “If X causes this, changing Y will remove or worsen it.” Proceed without waiting for a reply.
-
-## Phase 4: Instrument
-Test one prediction and variable at a time. Prefer a debugger/REPL, then targeted boundary logs with a unique prefix like `[DEBUG-a4f2]`. For slowdowns measure a baseline (timings, profiler or query plan) and bisect before fixing.
-
-## Phase 5: Fix + regression test
-Use a boundary that exercises the actual call pattern, including multiple callers where necessary. If none exists, document that architectural gap rather than adding a misleading test. Otherwise turn the minimal repro into a test **before** the fix. Observe failure; if deliberately induced, diff the mutation against a pristine copy first. Apply the fix and check the test passes.
-
-## Phase 6: Cleanup
-Re-run the original, unminimized scenario. Require the symptom gone and regression green or missing boundary documented. Remove temporary instrumentation (grep the prefix) and discard or clearly isolate debug prototypes. State the confirmed cause in the commit/PR.
+1. **Loop before hypotheses.** Run and show a redacted command and output for the exact symptom. Aim for seconds, unattended, stable verdict or high measured repro rate. Try in order: boundary test, dev HTTP request, CLI vs snapshot, browser assertion, isolated trace, fake service, property loop, bisection, old/new diff on identical input. Manual last resort: `scripts/hitl-loop.template.sh`. Pin time, RNG, files and network. Stress flakes and record rate. No loop? Stop, list attempts and request access, redacted capture or permission to instrument.
+2. **Minimise.** Repeat; record exact error, output or timing. Reject unrelated failures. Remove one input, caller, setting, datum or step per run.
+3. **Predict.** Show 3–5 ranked falsifiable hypotheses; proceed without waiting.
+4. **Test** one prediction and variable at a time. Prefer debugger/REPL, then uniquely prefixed boundary logs. Baseline slowdowns and bisect.
+5. **Regress.** Test the minimal repro via real call patterns including multiple callers; document missing seams. Diff induced failures against pristine code. See red before fixing, then green. If this would be the second patch on the same spot, stop and propose a clean redesign instead.
+6. Re-run unminimized case; require symptom gone and test green or gap documented. Remove probes (grep prefix), isolate or discard prototypes. State cause in commit/PR.

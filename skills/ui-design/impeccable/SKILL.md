@@ -11,7 +11,7 @@ license: Apache 2.0
 Build distinctive production UI, complete except for user-supplied assets. Bound all screenshots, scans, edits and rebuilds to one inspection (desktop + mobile together or all shipped device classes), one batch of fixes and at most one confirmation pass.
 
 ## Setup
-1. From the project cwd run `"${CLAUDE_SKILL_DIR}/scripts/impeccable" context` once per session; add `--target <path>` for a named file/route. Replace the placeholder throughout with this skill's folder (not plugin root or a shell variable); on Windows without sh use `impeccable.cmd`. The bundled or first-run downloaded binary needs no runtime. Follow its PRODUCT.md, DESIGN.md, surface and native directives.
+1. From the project cwd run `sh "<skill-base-dir>/scripts/impeccable" context` once per session; add `--target <path>` for a named file/route. Replace `<skill-base-dir>` with this skill’s folder. Use the `sh` prefix for the POSIX wrapper even if the archive lost its executable bit; on Windows without sh use `scripts/impeccable.cmd`. The launcher uses a compatible local engine when available; if setup would need a download, get approval first or use step 2. Follow its PRODUCT.md, DESIGN.md, surface and native directives.
 2. If refused or unavailable, before another tool call say “Context loading did not run; I’ll read the existing project context directly.” Read available PRODUCT.md and DESIGN.md directly; never invent context. Continue planning or editing with permitted tools.
 3. Load the matching reference below, or [new-work](reference/new-work.md) for new surfaces and redesigns. Inspect target and current UI. If unavailable, check committed goldens/fixtures against current tokens, CSS, components and assets; resolve conflicts and compare themes/variants.
 4. After deciding direction, read [craft-floor](reference/craft-floor.md) immediately before any UI edit, even a minor one. Skip for planning only.
@@ -54,6 +54,6 @@ Choose by surface, not product; save only in its brief. **Persuade** (marketing,
 - No arguments: present the [routing menu](reference/routing.md); never auto-run. Workflow questions: [selection guide](reference/routing.md#workflow-questions).
 - Explicit or clearly implied command: follow its reference (native version where provided); ask once if two fit. `teach` aliases `init`. `shape` owns discovery, using new-work only for visual-world and surface concepts.
 - Otherwise use general design guidance. With no PRODUCT.md, initialize before new work or replacement, but refine existing code as context directs and offer init afterward. After init resume without re-running context; init loads native guidance for ios, android or adaptive.
-- `"${CLAUDE_SKILL_DIR}/scripts/impeccable" pin <pin|unpin> <command>` toggles standalone shortcuts. Summarize results; relay error stderr verbatim.
+- `sh "<skill-base-dir>/scripts/impeccable" pin <pin|unpin> <command>` toggles standalone shortcuts. Summarize results; relay error stderr verbatim.
 - For `/impeccable hooks <on|off|status|ignore-rule|ignore-file|ignore-value|reset>` load [hooks](reference/hooks.md) for post-edit detection.
 - For `/impeccable doctor` or drift questions load [doctor](reference/doctor.md) to check project artifacts. Report `CONTEXT_STALE` as directed; never run doctor or repair without request, except `auto` changes on the next write.

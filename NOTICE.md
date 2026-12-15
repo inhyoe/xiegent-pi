@@ -8,7 +8,7 @@
 | `extensions/xiegent-task/worktree.ts` | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) `delegation.worktree_isolation`, ported | MIT (the upstream repository's license; its copyright line is not copied here) |
 | `extensions/xiegent-task/agents/designer.md`, `extensions/xiegent-task/agents/frontend.md` (restraint and quality-floor rules) | [anthropics/skills](https://github.com/anthropics/skills) `skills/frontend-design/SKILL.md` @ 41bbe19, adapted | Apache-2.0 |
 | `extensions/shared/redact.ts` (patterns; `extensions/xiegent-review/redact/index.ts` re-exports them) | pi-warden `src/redact.ts`, Copyright (c) 2026 Ryan Gapac | MIT |
-| `config/APPEND_SYSTEM.md` | [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd) `skills/i-have-adhd/SKILL.md` @ 723af7d, verbatim | MIT |
+| `config/APPEND_SYSTEM.md` | [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd) `skills/i-have-adhd/SKILL.md` @ 723af7d, adapted: condensed output guidance | MIT |
 | `skills/clarify/SKILL.md` (brainstorming, HARD-GATE ideas) | [obra/superpowers](https://github.com/obra/superpowers), adapted | MIT |
 | `skills/clarify/SKILL.md` (specify→plan→tasks flow) | [github/spec-kit](https://github.com/github/spec-kit), adapted | MIT |
 | `skills/clarify/SKILL.md` (explore→propose→apply→archive, SHALL/WHEN-THEN spec format) | [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), adapted | MIT |

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -47,9 +48,24 @@ ALIAS = dict(p.split("=", 1) for p in os.environ.get("QA_DEVICES", "").split(","
 SHOTS = os.environ.get("QA_SHOTS", os.path.join(os.getcwd(), "qa-shots"))
 
 
+class AdbError(Exception):
+    """adb did not complete the requested operation."""
+
+
 def adb(serial, *args, binary=False, timeout=60):
-    r = subprocess.run([ADB, "-s", ALIAS.get(serial, serial), *args], capture_output=True, timeout=timeout)
-    return r.stdout if binary else r.stdout.decode("utf-8", "replace").replace("\r", "")
+    op = f"adb {args[0]}"
+    try:
+        result = subprocess.run(
+            [ADB, "-s", ALIAS.get(serial, serial), *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise AdbError(f"{op} timed out after {timeout} seconds") from error
+    except OSError as error:
+        raise AdbError(f"{op} could not start: {error}") from error
+    if result.returncode != 0:
+        details = result.stderr.strip() or (result.stdout.strip() if not binary else b"")
+        hint = details.decode("utf-8", "replace").splitlines()
+        raise AdbError(f"{op} exited {result.returncode}: {hint[0][:300] if hint else 'no diagnostic'}")
+    return result.stdout if binary else result.stdout.decode("utf-8", "replace").replace("\r", "")
 
 
 def sh(serial, cmd, timeout=60):
@@ -60,16 +76,20 @@ def dump(serial):
     """Fresh UI tree. The old file is removed first: a failed dump (for example
     'could not get idle state') would otherwise leave a stale screen behind."""
     last = ""
-    for _ in range(3):
-        out = sh(serial, "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml 2>/dev/null")
-        i = out.find("<?xml")
-        if i >= 0:
-            try:
-                return ET.fromstring(out[i:].encode("utf-8"))
-            except ET.ParseError:
-                pass
-        last = out.strip().splitlines()[0] if out.strip() else "no output"
-        time.sleep(1)
+    for attempt in range(3):
+        try:
+            out = sh(serial, "rm -f /sdcard/ui.xml && uiautomator dump /sdcard/ui.xml 2>&1 && cat /sdcard/ui.xml")
+            i = out.find("<?xml")
+            if i >= 0:
+                try:
+                    return ET.fromstring(out[i:].encode("utf-8"))
+                except ET.ParseError:
+                    pass
+            last = out.strip().splitlines()[0] if out.strip() else "no output"
+        except AdbError as error:
+            last = str(error)
+        if attempt < 2:
+            time.sleep(1)
     raise SystemExit(f"dump failed (fresh dump unavailable): {last}. If it says 'could not get idle state', set the global animation scales to 0.")
 
 
@@ -122,10 +142,29 @@ def cmd_wait(serial, pattern, timeout="20"):
 
 
 def cmd_shot(serial, name):
-    os.makedirs(SHOTS, exist_ok=True)
+    data = adb(serial, "exec-out", "screencap", "-p", binary=True)
+    # A complete PNG starts with the signature and IHDR and ends with IEND. Do not
+    # create or replace evidence for an empty, non-PNG or visibly cut-off result.
+    if not (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            and data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")):
+        raise AdbError("adb screencap did not return a complete PNG")
     path = os.path.join(SHOTS, f"{name}.png")
-    with open(path, "wb") as f:
-        f.write(adb(serial, "exec-out", "screencap", "-p", binary=True))
+    temporary = None
+    try:
+        os.makedirs(SHOTS, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), prefix=".qa-shot-", delete=False) as f:
+            temporary = f.name
+            f.write(data)
+        os.replace(temporary, path)
+        temporary = None
+    except OSError as error:
+        raise SystemExit(f"could not save screenshot: {error}") from error
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
     print(path)
 
 
@@ -144,4 +183,7 @@ if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     c, target, *rest = sys.argv[1:]
-    {"dump": cmd_dump, "tap": cmd_tap, "wait": cmd_wait, "shot": cmd_shot, "small": cmd_small}[c](target, *rest)
+    try:
+        {"dump": cmd_dump, "tap": cmd_tap, "wait": cmd_wait, "shot": cmd_shot, "small": cmd_small}[c](target, *rest)
+    except AdbError as error:
+        sys.exit(str(error))

@@ -45,7 +45,7 @@ The first argument is the action; default `status`.
 2. Run the admin script and pass its output through verbatim:
 
    ```bash
-   "<skill-base-dir>/scripts/impeccable" hooks <action> [args...]
+   sh "<skill-base-dir>/scripts/impeccable" hooks <action> [args...]
    ```
 
 3. `off`: follow with "Done. New edits will not trigger the design hook in this project until you run `/impeccable hooks on`."
@@ -73,27 +73,27 @@ Self-serve stops at `ignore-value`; `ignore-file` and `ignore-rule` need the use
 Examples:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
 ```
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation, bounce easing is the subject"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation, bounce easing is the subject"
 ```
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
 ```
 
 One rule in one file, for a file still worth reviewing otherwise:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Injected widget builds its own type scale; DESIGN.md's ramp describes the site"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Injected widget builds its own type scale; DESIGN.md's ramp describes the site"
 ```
 
 A file out of scope entirely:
 
 ```bash
-"<skill-base-dir>/scripts/impeccable" hooks ignore-file "src/legacy/Card.tsx"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-file "src/legacy/Card.tsx"
 ```
 
 ## Constraints

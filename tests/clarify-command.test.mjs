@@ -124,7 +124,7 @@ const REQUIRED_SNIPPETS = [
 	"스킵",
 ];
 // 구 지시문의 '턴당 1개' 규칙은 폐지됐다: 경계선만 라운드당 1~4개를 묻는다.
-const REMOVED_SNIPPETS = ["한 번에 질문 하나", "ONE question per turn", "exactly ONE question"];
+const REMOVED_SNIPPETS = ["announce the defaults in one line and proceed", "한 번에 질문 하나", "ONE question per turn", "exactly ONE question"];
 
 test("any non-empty request delegates exactly once with the full protocol", async () => {
 	const { clarifyExtension, CLARIFY_MARKER } = indexModule;
