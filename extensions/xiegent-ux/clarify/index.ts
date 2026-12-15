@@ -123,11 +123,10 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 				pi.sendUserMessage(
 					[
 						CLARIFY_MARKER,
-						`Clarify the request below until it is clear. After an answer, recount boundaries and proceed only when no boundaries remain. Do not stop after asking once.`,
+						`Clarify the request below until it is clear.`,
 						`Request: ${text}`,
 						`Design doc path: ${designDir}/YYYY-MM-DD-<slug>-design.md (record agreed Q&A under '## Clarifications' in this doc)`,
 						clarifyInstructions(designDir, { mode: "command", verdictTool }),
-						`If the user replies "스킵", announce the defaults in one line and proceed.`,
 					].join("\n\n"),
 				);
 			},
@@ -162,11 +161,11 @@ export function clarifyInstructions(
 		"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
 		`${allClear} No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.`,
 		"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
-		"Recount boundaries; proceed if empty (continue if replying to prior answer). After 2 rounds, close remaining boundaries with recommended choices, proceed, and report.",
+		"Recount boundaries each reply; proceed if empty. On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line. Await explicit approval to publish/deploy/delete/pay/send externally.",
 		"Means without a goal -> focus-lens.",
 		`quick (request is spec, finish in chat)/small (1-line agreement summary)/project (design: ${designDir}/YYYY-MM-DD-<slug>-design.md). ## Clarifications: - Q: ...`,
 		"project only HARD-GATE: no product code before approval.",
-		"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:'). On '스킵', state default in 1 line and proceed.",
+		"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:').",
 	].join("\n");
 }
 
