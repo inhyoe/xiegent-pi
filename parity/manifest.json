@@ -198,7 +198,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/screen.ts",
       "agy": "core/memory/screen.ts",
-      "sha256": "2f7fce86feff5a54364d6645bb993f6adf1bf1d2f99bb7b35654dd2027f89183"
+      "sha256": "0c2260ead6f24bceaa3c76d5b2b907825a8ac431a173121c8bfba04a10bc95b2"
     },
     {
       "id": "core-memory-secret-paths",
@@ -409,7 +409,7 @@
       "kind": "same",
       "pi": "extensions/shared/redact.ts",
       "agy": "core/shared/redact.ts",
-      "sha256": "a1296705b54d5dcc0f0b6073bd5fa594e88c0313a6c896b36221838529965755"
+      "sha256": "b7284dbbf58d6d2d8b790f9ffca7f718b2a4d927c86aff376b55b9ef47ff005e"
     },
     {
       "id": "core-shared-secret-scan",

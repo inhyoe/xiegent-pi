@@ -51,7 +51,14 @@ function redactPrivateKeys(text: string, bump: () => void): string {
 // Anchored on "://" with the scheme (any length) looked up behind it: starting at every word boundary of a long
 // "a.a.a.a." run and scanning to its end was quadratic (100,000 characters took 3.7 s).
 const URL_PASSWORD_RE = /(?=:\/\/)(?<=\b[a-z][a-z0-9+.-]*)(:\/\/[^\s/@:]+:)[^\s/@]+@/gi;
-const ENV_ASSIGN_RE = new RegExp(String.raw`\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]{0,128}\s*[=:]\s*["']?)(?!\[` + MARK_NAME + String.raw`:)([^\s"'$]{8,})`, "g");
+const ENV_HINT_RE = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)/;
+const ENV_ASSIGN_RE = new RegExp(String.raw`\b([A-Z0-9_]*${ENV_HINT_RE.source}[A-Z0-9_]{0,128}\s*[=:]\s*["']?)(?!\[` + MARK_NAME + String.raw`:)([^\s"'$]{8,})`, "g");
+
+/** URL and env rules only. search() starts at zero and preserves lastIndex on the shared global regexes. */
+export function hasContextCredential(text: string): boolean {
+	return (text.includes("://") && text.search(URL_PASSWORD_RE) !== -1) ||
+		(ENV_HINT_RE.test(text) && text.search(ENV_ASSIGN_RE) !== -1);
+}
 
 const RULES: Array<[RegExp, string | ((...m: string[]) => string)]> = [
 	[/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g, MARK("api-key")],
