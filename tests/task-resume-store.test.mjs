@@ -711,6 +711,69 @@ test("prune: an old entry resumed a minute ago is kept", () => {
 	assert.ok(fs.existsSync(file), "the resumed conversation file stays");
 });
 
+test("prune: an expired alias cannot delete the conversation of a recently used alias", () => {
+	const dir = tmpDir("xg-store-retained-alias-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const store = createSessionStore({ dir });
+	const rec = record(dir, "task-two-keys", old);
+	const file = store.fileFor(rec.sessionId);
+	setMtime(file, old);
+	assert.equal(store.put("t1@11111111", rec), true);
+	assert.equal(store.put("t2@22222222", rec), true);
+	assert.equal(store.touch("t2@22222222", at - 60_000), true);
+	assert.deepEqual(store.prune(at), { entries: 1, files: 0 });
+	assert.equal(store.get("t1@11111111"), undefined);
+	assert.equal(store.get("t2@22222222").sessionId, rec.sessionId);
+	assert.equal(store.fileFor(rec.sessionId), file, "retained alias still resumes");
+	assert.equal(fs.readFileSync(file, "utf8"), "{}\n");
+});
+
+test("prune: a conversation refreshed at the commit boundary stays indexed", () => {
+	const dir = tmpDir("xg-store-fresh-at-prune-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const rec = record(dir, "task-active-at-sweep", old);
+	const setup = createSessionStore({ dir });
+	const file = setup.fileFor(rec.sessionId);
+	setMtime(file, old);
+	assert.equal(setup.put("old-key", rec), true);
+	const store = createSessionStore({ dir, lockHooks: {
+		afterCommitCheck: () => setMtime(file, at - 60_000),
+	} });
+	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
+	assert.equal(setup.get("old-key").sessionId, rec.sessionId);
+	assert.equal(setup.fileFor(rec.sessionId), file);
+});
+
+test("prune: a lost lock leaves entries and session files untouched", () => {
+	const dir = tmpDir("xg-store-prune-lock-lost-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const rec = record(dir, "task-prune-lock", old);
+	const setup = createSessionStore({ dir });
+	const file = setup.fileFor(rec.sessionId);
+	setMtime(file, old);
+	assert.equal(setup.put("old-key", rec), true);
+	const store = createSessionStore({ dir, lockHooks: {
+		beforeCommit: () => fs.writeFileSync(lockFile(dir), "another writer owns the lock"),
+	} });
+	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
+	assert.equal(setup.get("old-key").sessionId, rec.sessionId);
+	assert.equal(setup.fileFor(rec.sessionId), file);
+});
+
+test("prune: an unreadable index is not mistaken for an empty index", () => {
+	const dir = tmpDir("xg-store-prune-corrupt-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const rec = record(dir, "task-prune-corrupt", old);
+	const store = createSessionStore({ dir });
+	const file = store.fileFor(rec.sessionId);
+	setMtime(file, old);
+	const index = "{ truncated index";
+	fs.writeFileSync(indexFileOf(dir), index);
+	assert.deepEqual(store.prune(at), { entries: 0, files: 0 });
+	assert.equal(fs.readFileSync(indexFileOf(dir), "utf8"), index);
+	assert.equal(store.fileFor(rec.sessionId), file);
+});
+
 test("prune: an old entry whose session file was written a minute ago is kept with its file", () => {
 	const dir = tmpDir("xg-store-fresh-file-");
 	const at = Date.now();
