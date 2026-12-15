@@ -518,7 +518,7 @@
       "kind": "same",
       "pi": "config/APPEND_SYSTEM.md",
       "agy": "config/APPEND_SYSTEM.md",
-      "sha256": "8f0ac2fbfafae15fcf1b5c849bb46994ea378c109afefb7495c800de7a746d5f"
+      "sha256": "36054485b0084a161d11cb4c83479ae5863cad0943c2a1faaf799ddb0283adf2"
     },
     {
       "id": "config-completion-gate",
@@ -687,14 +687,14 @@
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "120eee76b7f9bae1966527de1e510579faaeb43b616a95aa836967b0c52a72a8"
+      "sha256": "eeae260f7fd507e28a135743713662fb71a5befa4a9ab81ccb1df6139990a9d1"
     },
     {
       "id": "skill-tdd",
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "4595c5fd71aed440148d049642a1850db233e1b3d64bd1d138a15a3437233009"
+      "sha256": "847a82225800bdea26dbe92554869ed6bafd81dae63781a36b0708655ce9f09e"
     },
     {
       "id": "skill-visualize",
@@ -715,7 +715,7 @@
       "kind": "same",
       "pi": "skills/writing-for-agents",
       "agy": "skills/writing-for-agents",
-      "sha256": "01532e426aaaa9e76757ae479eb0d57c69d327fdbec4a2b999564cdad9f5790f"
+      "sha256": "b8bb35edf35efb3d6e420c159985979f08a3fcd9f3d632da4aaf6dda0458a591"
     },
     {
       "id": "skill-clarify",
