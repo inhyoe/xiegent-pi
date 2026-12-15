@@ -23,9 +23,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          # The exact minimum from package.json and the locked Pi SDK, not latest 22.x.
+          node-version: "22.19.0"
       - run: bash scripts/install-smoke.sh
         shell: bash
+      - name: Check minimum-Node skills and fake device QA
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          node --test --import ./tests/hermetic-env.mjs tests/{pi-ci-workflow,skill-compatibility,xiegent-setup-check}.test.mjs
+          python3 -B skills/device-qa/scripts/test_ui.py
       - name: get.ps1 on Windows
         if: runner.os == 'Windows'
         shell: pwsh

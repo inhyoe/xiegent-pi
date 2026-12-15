@@ -11,12 +11,18 @@ main() {
 	local source="${XIEGENT_SOURCE:-https://github.com/inhyoe/xiegent-pi.git}"
 	local ref="${XIEGENT_REF:-main}"
 
-	local missing=0
+	local missing=0 node_version=""
 	if ! command -v git >/dev/null 2>&1; then
 		echo "오류: git이 없습니다. https://git-scm.com/downloads 에서 설치하세요." >&2; missing=1
 	fi
+	# get.sh also runs piped from a downloaded file, before package.json is present.
+	# Keep this check in sync with the package and the locked Pi SDK.
 	if ! command -v node >/dev/null 2>&1; then
-		echo "오류: node가 없습니다. Node.js 22.18 이상을 https://nodejs.org 에서 설치하세요." >&2; missing=1
+		echo "오류: node가 없습니다. Node.js 22.19.0 이상을 https://nodejs.org 에서 설치하세요." >&2; missing=1
+	elif ! node_version="$(node --version 2>/dev/null)" \
+	  || ! [[ "${node_version%$'\r'}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+	  || (( BASH_REMATCH[1] < 22 || (BASH_REMATCH[1] == 22 && BASH_REMATCH[2] < 19) )); then
+		echo "오류: Node.js 22.19.0 이상이 필요합니다. node --version으로 현재 버전을 확인하세요." >&2; missing=1
 	fi
 	# Official pi is the default. Pi-Bolt only runs when PI=pi-bolt is given; it is never picked on its own.
 	local pi="${PI:-}"

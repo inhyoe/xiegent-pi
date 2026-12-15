@@ -95,6 +95,20 @@ export XIEGENT_SOURCE="$tmp/upstream" XIEGENT_REF=smoke
 target="$tmp/space home/xiegent-pi"
 get() { env -u PI bash "$REPO/scripts/get.sh"; }
 : > "$PI_LOG"
+# An installed but too-old Node must be rejected by the bootstrap before clone or install.
+mkdir -p "$tmp/old-node"
+cat > "$tmp/old-node/node" <<'FAKE'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = --version ] || exit 99
+printf '%s\\n' v22.18.9
+FAKE
+chmod +x "$tmp/old-node/node"
+if PATH="$tmp/old-node:$PATH" XIEGENT_DIR="$tmp/too-old" get > "$tmp/old.log" 2> "$tmp/old.err"; then
+  echo "get.sh should have refused an unsupported Node" >&2
+  exit 1
+fi
+grep -Fq 'Node.js 22.19.0 이상' "$tmp/old.err"
+[ ! -e "$tmp/too-old" ] && [ ! -s "$PI_LOG" ]
 XIEGENT_DIR="$target" get > "$tmp/get-1.log"
 grep -Fq 'done.' "$tmp/get-1.log"
 grep -Fq '/skill:xiegent-setup' "$tmp/get-1.log"

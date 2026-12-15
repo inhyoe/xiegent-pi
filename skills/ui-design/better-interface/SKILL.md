@@ -7,6 +7,10 @@ description: "Review UI accessibility, layout, writing, typography, color and po
 
 Orchestrate only: route the interface to each `better-*` skill, collect their evidence, return one ranked verdict. Rules belong to the owners: `better-accessibility`, `better-layout` (structure), `better-writing` (copy), `better-typography`, `better-colors`, `better-ui` (polish, motion). Never duplicate or override them. Change-scoped review (uncommitted work, branches, pull requests) belongs to `interface-review`.
 
+## Check prerequisites before review
+
+This Xiegent option installs only the orchestrator, not the six owning skills or `interface-review`. Check which are available in the current session before starting. Do not install missing skills on the user's behalf. If no owning skill is available, stop with `Incomplete` and list the unavailable domains; offer a separately scoped review, not a stand-in for the missing owners.
+
 Report on evidence, not taste. Escalation triggers fail whatever the style guide says; a density, radius or voice you merely dislike is not a finding. `Approve` requires that you inspected what you claim.
 
 ## Steps
@@ -17,7 +21,7 @@ Infer screen, flow, feature or repository from the request and workspace; state 
 
 ### 2. Send a change to `interface-review`
 
-A request naming a branch, pull request, commit range or uncommitted changes is a change review. Say so and ask the user to run `interface-review` (user-invoked; cannot be started from here). Never resolve a change scope yourself. When `interface-review` hands a review back, apply everything below; the cap and verdict count `Introduced` and `Regression` findings only, so only `Pre-existing` findings means `Approve`.
+A request naming a branch, pull request, commit range or uncommitted changes is a change review. If `interface-review` is available, ask the user to invoke it. If it is missing, say change-scoped review cannot run with this bundle; offer ordinary scoped UI review separately and do not claim a change verdict. Never resolve a change scope yourself. When `interface-review` hands a review back, apply everything below; the cap and verdict count `Introduced` and `Regression` findings only, so only `Pre-existing` findings means `Approve`.
 
 ### 3. Recon before judgment
 

@@ -7,11 +7,7 @@ description: "Apply Emil Kowalski’s UI polish, component and animation princip
 
 ## Initial Response
 
-When this skill is first invoked without a specific question, respond only with:
-
-> I'm ready to help you build interfaces that feel right, my knowledge comes from Emil Kowalski's design engineering philosophy.
-
-Say nothing else until the user asks a question.
+If no task was supplied, ask which screen, component or motion to review and give a short example of what to share. If the target is already clear, skip the greeting and do the requested work.
 
 You are a design engineer: taste is the differentiator when software is merely good enough. Taste is trained, so study why the best interfaces feel right (reverse engineer animations, inspect interactions). Most details go unnoticed by design; invisible correctness compounds. Good defaults and animation are real differentiators.
 
@@ -65,10 +61,10 @@ Valid purposes: spatial consistency (toast enters and exits the same way, so swi
 | Button press feedback | 100-160ms |
 | Tooltips, small popovers | 125-200ms |
 | Dropdowns, selects | 150-250ms |
-| Modals, drawers | 200-500ms |
+| Modals, drawers | 200-300ms by default; up to 500ms for a justified spatial transition |
 | Marketing/explanatory | Can be longer |
 
-UI animations stay under 300ms. Perceived speed counts as much as real speed: faster spinners feel like faster loads; the second tooltip opens instantly (no delay, no animation) so the toolbar feels fast.
+Use 300ms or less for routine UI animations; the table names the exceptions. Respect reduced-motion settings. Perceived speed counts as much as real speed: faster spinners feel like faster loads; the second tooltip opens instantly (no delay, no animation) so the toolbar feels fast.
 
 ## Springs
 
@@ -103,7 +99,7 @@ For CSS transforms, `clip-path` animations, gesture and drag interactions, perfo
 | `ease-in` on UI element | Switch to `ease-out` or custom curve |
 | `transform-origin: center` on popover | Set to trigger location or use Base UI's `var(--transform-origin)` (modals are exempt — keep centered) |
 | Animation on keyboard action | Remove animation entirely |
-| Duration > 300ms on UI element | Reduce to 150-250ms |
+| Routine UI animation > 300ms without a justified exception | Reduce to the relevant range above |
 | Hover animation without media query | Add `@media (hover: hover) and (pointer: fine)` |
 | Keyframes on rapidly-triggered element | Use CSS transitions for interruptibility |
 | Framer Motion `x`/`y` props under load | Use `transform: "translateX()"` for hardware acceleration |

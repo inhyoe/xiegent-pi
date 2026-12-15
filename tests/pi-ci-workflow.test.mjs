@@ -159,6 +159,23 @@ test("install workflow runs isolated smoke on all three operating systems", () =
 	for (const re of [/scripts\/get\.sh/, /XIEGENT_SOURCE=/, /XIEGENT_REF=/, /XIEGENT_DIR=/, /space home/, /smoke-update\.txt/, /expect_refusal/, /fast-forward/]) assert.match(smoke, re, `the smoke must exercise get.sh: ${re}`);
 });
 
+test("the installer smoke matrix proves the exact Node floor pinned by the Pi SDK lock", () => {
+	const json = (name) => JSON.parse(fs.readFileSync(path.join(repo, name), "utf8"));
+	const pkg = json("package.json");
+	const lock = json("package-lock.json");
+	const pinnedFloor = lock.packages["node_modules/@earendil-works/pi-coding-agent"].engines.node;
+	assert.match(pinnedFloor, /^>=\d+\.\d+\.\d+$/);
+	assert.equal(pkg.engines.node, pinnedFloor);
+	assert.equal(lock.packages[""].engines.node, pinnedFloor);
+	const min = pinnedFloor.slice(2);
+	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8");
+	assert.ok(install.split(/\r?\n/).some((line) => line.trim() === 'node-version: "' + min + '"'));
+	for (const doc of ["README.md", "docs/install-for-agents.md", "scripts/get.sh"]) {
+		assert.ok(fs.readFileSync(path.join(repo, doc), "utf8").includes("Node.js " + min), doc);
+	}
+	assert.match(install, /python3 -B skills\/device-qa\/scripts\/test_ui\.py/);
+});
+
 test("install workflow runs get.ps1 once, on the Windows runner only, in pwsh with the same XIEGENT_* variables", () => {
 	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8").replace(/\r\n/g, "\n");
 	const step = install.split(/^ {6}- /m).filter((s) => /get\.ps1/.test(s));

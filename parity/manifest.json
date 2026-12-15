@@ -645,7 +645,7 @@
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "814ab8f578574e7053588aa7b7206badc64a27a504b1269677e64133da87dc26"
+      "sha256": "e92ea113f8545827e50fe1f27a9afaa230babd830cd01c0e096ca70fe5b1a28f"
     },
     {
       "id": "skill-device-qa",
@@ -687,7 +687,7 @@
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "08f58c7f0495a08c9a5fbb38c5f307028623f5c876f9c030f37c013f0b96ba4b"
+      "sha256": "120eee76b7f9bae1966527de1e510579faaeb43b616a95aa836967b0c52a72a8"
     },
     {
       "id": "skill-tdd",
