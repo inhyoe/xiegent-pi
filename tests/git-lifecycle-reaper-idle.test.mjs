@@ -152,6 +152,10 @@ test("#95 boundary (pure): age equal to the limit is kept, limit + 1 ms is reape
 	assert.equal(gl.reapIdleVerdict(T, Number.NaN, false), "activity-unreadable");
 	assert.equal(gl.reapIdleVerdict(Number.NaN, T, false), "activity-unreadable");
 	assert.equal(gl.reapIdleVerdict(T, Number.POSITIVE_INFINITY, true), "activity-unreadable");
+	for (const bad of [0, -1]) {
+		assert.equal(gl.reapIdleVerdict(T, bad, false), "activity-unreadable");
+		assert.equal(gl.reapIdleVerdict(bad, T, true), "activity-unreadable");
+	}
 });
 
 test("#95 boundary (runSafeReaper): injected now and activity at exactly the limit and limit + 1 ms", async () => {
@@ -175,7 +179,8 @@ test("#95 boundary (runSafeReaper): injected now and activity at exactly the lim
 			});
 			assert.equal(fs.existsSync(wt), !reaped, `${name}: ${JSON.stringify(report)}`);
 			if (!reaped) assert.equal(reasonFor(report, wt), unstarted ? "not-started" : "recent-activity", JSON.stringify(report.skipped));
-			assert.equal(probes.length, 1);
+			assert.equal(probes.length, reaped ? 2 : 1);
+			if (reaped) assert.deepEqual(probes[1], probes[0]);
 			assert.equal(norm(probes[0].path), norm(wt));
 			assert.equal(probes[0].branch, `feat/${name}`);
 			assert.equal(norm(probes[0].gitDir), norm(gitDir));
@@ -183,10 +188,60 @@ test("#95 boundary (runSafeReaper): injected now and activity at exactly the lim
 	}
 });
 
+for (const signal of ["FETCH_HEAD", "folder"]) {
+	test("#7: fresh " + signal + " after the last tip check preserves a clean worktree and dependencies", async () => {
+		resetShared();
+		const repo = makeRepo();
+		const branch = "feat/recheck";
+		const { wt, tip } = addMergedStartedWt(repo, "recheck", branch);
+		const gitDir = worktreeGitDir(wt);
+		const pkg = path.join(wt, "node_modules", "pkg.js");
+		fs.mkdirSync(path.dirname(pkg));
+		fs.writeFileSync(pkg, "installed");
+		ageWorktrees(repo.root);
+		let tips = 0;
+		const observe = async (bin, args, opts) => {
+			const result = await exec(bin, args, opts);
+			if (bin === "git" && args[0] === "rev-parse" && args.includes("refs/heads/" + branch + "^{commit}") && ++tips === 2) {
+				if (signal === "FETCH_HEAD") fs.writeFileSync(path.join(gitDir, signal), tip + "\n");
+				else fs.utimesSync(wt, new Date(), new Date());
+			}
+			return result;
+		};
+		const report = await gl.runSafeReaper({ cwd: repo.root, exec: observe });
+		assert.equal(tips, 2);
+		assert.equal(reasonFor(report, wt), "recent-activity", JSON.stringify(report));
+		assert.equal(fs.readFileSync(pkg, "utf8"), "installed");
+		assert.equal(branchSha(repo, branch), tip);
+	});
+}
+
+test("#7: a missing, invalid or changed second reading preserves the candidate, even when still old", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const wt = addWt(repo, "again", "feat/again");
+	const first = Date.now() - 10 * DAY;
+	for (const second of [undefined, 0, -1, first + 1, first - 1]) {
+		let reads = 0;
+		const report = await gl.runSafeReaper({
+			cwd: repo.root, exec, readActivityMs: () => ++reads === 1 ? first : second,
+		});
+		assert.equal(reads, 2);
+		assert.equal(reasonFor(report, wt), second > 0 ? "activity-changed" : "activity-unreadable", JSON.stringify(report));
+		assert.ok(fs.existsSync(wt));
+		assert.equal(branchSha(repo, "feat/again"), repo.baseSha);
+	}
+});
+
 test("#95 fail-closed: unreadable activity (seam undefined/throws, EACCES, missing HEAD, readdir EPERM, NaN mtime) keeps the worktree", async () => {
 	const fsErr = (code) => Object.assign(new Error(`${code}: injected`), { code });
 	const cases = [
 		["seam returns undefined", () => ({ readActivityMs: () => undefined })],
+		["seam returns zero", () => ({ readActivityMs: () => 0 })],
+		["seam returns negative", () => ({ readActivityMs: () => -1 })],
+		["non-positive HEAD mtime among valid signals", (gitDir) => ({
+			fsOps: { statSync: (p, o) => norm(p) === norm(path.join(gitDir, "HEAD")) ? { mtimeMs: 0 } : fs.statSync(p, o) },
+		})],
 		["seam throws", () => ({ readActivityMs: () => { throw new Error("boom"); } })],
 		[
 			"EACCES on the git dir HEAD",
@@ -221,10 +276,16 @@ test("#95 fail-closed: unreadable activity (seam undefined/throws, EACCES, missi
 		const repo = makeRepo();
 		const { wt, tip } = addMergedStartedWt(repo, "fc", "feat/fc");
 		ageWorktrees(repo.root);
-		const report = await gl.runSafeReaper({ cwd: repo.root, exec, ...make(worktreeGitDir(wt)) });
+		let walks = 0;
+		const observe = (bin, args, opts) => {
+			if (bin === "git" && args.includes("--walk-reflogs")) walks++;
+			return exec(bin, args, opts);
+		};
+		const report = await gl.runSafeReaper({ cwd: repo.root, exec: observe, ...make(worktreeGitDir(wt)) });
 		assert.equal(fs.existsSync(wt), true, `${label}: ${JSON.stringify(report)}`);
 		assert.equal(branchSha(repo, "feat/fc"), tip, label);
 		assert.equal(reasonFor(report, wt), "activity-unreadable", `${label}: ${JSON.stringify(report.skipped)}`);
+		assert.equal(walks, 0, label);
 	}
 });
 
