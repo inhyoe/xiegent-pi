@@ -1483,6 +1483,8 @@ export function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNod
 		if (rec[0] === "R" || rec[0] === "C" || rec[1] === "R" || rec[1] === "C") i += 1;
 		const entry = rec.slice(3);
 		if (excludeNodeModules && entry.split(/[\\/]/, 1)[0] === "node_modules") continue;
+		// Only the root dependency tree is managed by the reaper. Git emits "/" in -z paths even on Windows.
+		if (rec.startsWith("!! ") && (entry.startsWith("node_modules/") || (nmIsLink && entry === "node_modules"))) continue;
 		if (nmIsLink && rec.startsWith("??") && (entry === "node_modules" || entry === "node_modules/")) continue;
 		count += 1;
 	}
@@ -1502,8 +1504,10 @@ export function nodeModulesState(F: typeof fs, wtPath: string): NmState {
 async function isCleanWorktree(exec: ExecRunner, wtPath: string, nmIsLink: boolean, timeoutMs = 5000): Promise<"clean" | "dirty" | "failed"> {
 	// --no-optional-locks: status must not refresh and rewrite a racy index, which would move the index mtime (an activity
 	// signal of the idle rule) to now just because the worktree was looked at (#99).
-	const r = await runExec(exec, "git", ["--no-optional-locks", "-c", "status.showUntrackedFiles=all", "status", "--porcelain", "-z"], wtPath, timeoutMs);
-	if (r.code !== 0) return "failed";
+	// Even a non-forced worktree remove can delete ignored files. Ask for matching directories as a
+	// single entry, and fail closed on warnings (e.g. Git couldn't read a directory but exited zero).
+	const r = await runExec(exec, "git", ["--no-optional-locks", "-c", "status.showUntrackedFiles=all", "status", "--porcelain", "-z", "--ignored=matching"], wtPath, timeoutMs);
+	if (r.code !== 0 || r.stderr.trim()) return "failed";
 	return countStatusEntries(r.stdout, nmIsLink) === 0 ? "clean" : "dirty";
 }
 
