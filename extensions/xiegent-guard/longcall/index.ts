@@ -124,7 +124,9 @@ export function wireLongcallGate(pi: ExtensionAPI, state: LongcallGateState, dep
 	});
 	pi.on("tool_call", (event, ctx) => {
 		try {
-			if (lead && event.toolName === "bash") {
+			// gateToolCall only examines bash; bg_run is already backgrounded.
+			if (event.toolName !== "bash") return undefined;
+			if (lead) {
 				const input = event.input as { command?: unknown } | null | undefined;
 				const cause = detectLeadPolling(input?.command);
 				if (cause !== undefined) {

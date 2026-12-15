@@ -49,11 +49,11 @@ function leadBash(
 	env: NodeJS.ProcessEnv,
 	orcaInstalled: () => boolean,
 ): { command: string; cwd: string } | undefined {
+	const call = asShellToolCall(event?.toolName, event?.input ?? {}, ctx?.cwd);
+	if (call.toolName !== "bash") return undefined;
 	if (resolveExecutionMode({ env, firstMessageWorker: () => orcaWorkerState().active === true }) !== "B" || !orcaInstalled()) {
 		return undefined;
 	}
-	const call = asShellToolCall(event?.toolName, event?.input ?? {}, ctx?.cwd);
-	if (call.toolName !== "bash") return undefined;
 	const command = (call.input as Record<string, unknown>)?.command;
 	if (typeof command !== "string") return undefined;
 	return { command, cwd: call.cwd ?? ctx?.cwd ?? process.cwd() };
