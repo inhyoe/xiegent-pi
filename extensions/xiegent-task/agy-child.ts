@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { taskDepth } from "../shared/task-env.ts";
 import { redactText } from "../shared/redact.ts";
 import { AGY_INLINE_CONTROL, AGY_INLINE_READ_MAX_FILE_BYTES, AGY_INLINE_TOO_LARGE, AGY_MISSING_INPUT, inlineReadsBody, oneLineInputName, safeFileName, sanitizeAgyText } from "./inline-reads.ts";
@@ -788,6 +789,8 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			onChange();
 		};
 		let buf = "";
+		const stdoutDecoder = new StringDecoder("utf8");
+		const stderrDecoder = new StringDecoder("utf8");
 		const onLine = (line: string): void => {
 			if (!line.trim()) return;
 			let ev: unknown;
@@ -801,12 +804,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		};
 		const closed = new Promise<number>((resolve) => {
 			proc.stdout?.on("data", (d) => {
-				buf += d.toString();
+				buf += typeof d === "string" ? d : stdoutDecoder.write(d);
 				const lines = buf.split("\n");
 				buf = lines.pop() ?? "";
 				for (const l of lines) onLine(l);
 			});
-			proc.stderr?.on("data", (d) => { stderr = appendStderr(stderr, d.toString()); });
+			proc.stderr?.on("data", (d) => { stderr = appendStderr(stderr, typeof d === "string" ? d : stderrDecoder.write(d)); });
 			proc.on("error", (e) => {
 				spawnError = e as NodeJS.ErrnoException;
 				resolve(1);
@@ -819,6 +822,8 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		} catch { /* the close handler reports it */ }
 		if (signal?.aborted) onAbort();
 		const exitCode = await closed;
+		buf += stdoutDecoder.end();
+		stderr = appendStderr(stderr, stderrDecoder.end());
 		if (buf.trim()) onLine(buf);
 		clearT(deadlineTimer);
 		clearT(killTimer);

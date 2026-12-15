@@ -119,7 +119,7 @@ test("ask_lead returns the answer written later by answerQuestion", async () => 
 	assert.equal(textOf(await pending), "Lead answered: Go with B.");
 });
 
-test("ask_lead times out with the fallback text and expires the question", async () => {
+test("ask_lead times out without granting approval and expires the question", async () => {
 	const dir = mailboxDir();
 	const f = fakePi();
 	let nowMs = 1_000;
@@ -130,15 +130,31 @@ test("ask_lead times out with the fallback text and expires the question", async
 	);
 	const ask = f.byName("ask_lead");
 	const result = await ask.execute("call-1", { question: "Which way?" }, undefined);
-	assert.equal(
-		textOf(result),
-		"No answer from the lead within 10 minutes. Decide yourself, state the assumption in your final report.",
-	);
+	const text = textOf(result);
+	assert.match(text, /^No answer from the lead within 10 minutes\./);
+	assert.match(text, /No approval was given/);
+	assert.match(text, /only with reversible work already authorized/);
+	assert.match(text, /report what is blocked and which decision you need/);
+	assert.doesNotMatch(text, /Decide yourself/i);
 	// The dead question stays unanswerable so a later task_send cannot land on it.
 	assert.deepEqual(pendingQuestions(dir), []);
 	const drained = drainNew(dir);
 	assert.deepEqual(drained.questions, []);
 	assert.equal(answerQuestion(dir, drained.cursor.questions[0], "late"), false);
+});
+
+test("ask_lead treats an empty answer as no approval", async () => {
+	const dir = mailboxDir();
+	const f = fakePi();
+	registerChildComm(f.pi, { [TASK_MAILBOX_ENV]: dir }, {
+		waitForAnswer: async (d, id) => {
+			assert.equal(answerQuestion(d, id, "  "), true);
+			return "  ";
+		},
+	});
+	const result = await f.byName("ask_lead").execute("call-1", { question: "May I change the agreed behavior?" });
+	assert.match(textOf(result), /No approval was given/);
+	assert.doesNotMatch(textOf(result), /^Lead answered:/);
 });
 
 test("ask_lead returns an answer written at the deadline", async () => {
@@ -212,7 +228,9 @@ test("ask_lead expireQuestion is injectable and reports the reason", async () =>
 	const controller = new AbortController();
 	const pending = g.byName("ask_lead").execute("c2", { question: "q?" }, controller.signal);
 	setTimeout(() => controller.abort(), 20);
-	assert.equal(textOf(await pending), ASK_LEAD_CANCELLED);
+	const cancelled = textOf(await pending);
+	assert.equal(cancelled, ASK_LEAD_CANCELLED);
+	assert.match(cancelled, /No approval was given/);
 	assert.deepEqual(aborts, ["aborted"]);
 });
 

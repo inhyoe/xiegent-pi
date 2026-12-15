@@ -22,6 +22,7 @@ import { parseGitInvocation } from "../shared/git-invocation.ts";
 import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
 import { fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
+import { assistantReportText } from "./narration.ts";
 
 /** The surface of pi's ExtensionAPI the in-child guards use: registering handlers. Kept local (instead of importing the pi package) so tests can import this module directly. */
 type GuardPi = {
@@ -200,7 +201,7 @@ function registerFinalFormatGuard(pi: GuardPi, env: Record<string, string | unde
 	pi.on("agent_before_settle", (event) => {
 		if (event.outcome !== "completed" || corrections >= MAX_FORMAT_CORRECTIONS) return;
 		const last = [...event.context.contextMessages].reverse().find((m: any) => m.role === "assistant") as any;
-		const text = (last?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
+		const text = assistantReportText(last?.content);
 		const formatOk = !pattern || matchesFormat(pattern, text);
 		let missing: string[] = [];
 		try {
