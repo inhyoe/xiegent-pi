@@ -582,10 +582,10 @@ test("R3-task-range: Jev levels clamp to [min, max], failures/off default to max
 		["high", "high", "high", "xhigh", "xhigh", "xhigh"],
 	);
 
-	// 2) XIEGENT_DIFFICULTY=off -> max (xhigh), and Gemini cap still applies when Neon is picked
+	// 2) With difficulty routing off, the upper bound (xhigh) reaches both native Neon and Astra.
 	setTurn(0);
 	const resOff = await withTaskTool({ difficultyOff: true }, async ({ task, ctx, spawnsSince, waitSpawns }) => {
-		// Sonnet impl turn 0 -> Neon (Gemini caps xhigh -> high), turn 1 -> Neon, turn 2 -> Astra (xhigh)
+		// Sonnet impl: turns 0 and 1 -> Neon, turn 2 -> Astra.
 		for (let i = 0; i < 3; i++) {
 			await task.execute(
 				"c",
@@ -599,8 +599,8 @@ test("R3-task-range: Jev levels clamp to [min, max], failures/off default to max
 		return spawnsSince();
 	});
 	assert.deepEqual(resOff, [
-		{ model: NEON, thinking: "high" },
-		{ model: NEON, thinking: "high" },
+		{ model: NEON, thinking: "xhigh" },
+		{ model: NEON, thinking: "xhigh" },
 		{ model: ASTRA, thinking: "xhigh" },
 	]);
 

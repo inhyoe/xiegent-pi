@@ -1,6 +1,7 @@
 // Thinking cap (extensions/xiegent-task/pre-guards.ts): every child tops out at xhigh, so a "max" level is lowered
 // to xhigh for any model (unknown included) on every path (role default, explicit per-task level, inherited level,
-// and the difficulty router). Gemini models top out at high, so "max"/"xhigh" become high.
+// and the difficulty router). Native Gemini 4 Neon and Hydrogen normally support xhigh; official Pi through 1.6.0
+// keeps Google and Vertex at high, as do other Gemini models regardless of Pi version.
 // User decision 2026-12-05: "thinking의 경우엔 절대 max이상을 쓰지 않도록 해".
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -246,7 +247,61 @@ test("difficulty router: a max decision reaches a Sonnet child and a non-GPT/Son
 	}
 });
 
-test("gemini models are capped at high: max and xhigh become high, high and below stay", () => {
+test("native Gemini 4 Neon and Hydrogen accept xhigh without raising lower requests", async () => {
+	for (const id of ["gemini-4-neon", "gemini-4-hydrogen"]) {
+		const model = `google-ai-ultra/${id}`;
+		const t = await instance({ agents: { backend: { model, thinking: "xhigh" } } });
+		for (const [requested, expected] of [[undefined, "xhigh"], ["max", "xhigh"], ["high", "high"], ["medium", "medium"]]) {
+			const before = spawns().length;
+			const res = await t.run(oneTask({ thinking: requested }));
+			assert.deepEqual(spawns().slice(before), [{ model, thinking: expected }]);
+			assert.equal(res.details.children[0].thinking, expected);
+		}
+		for (const provider of ["google", "google-vertex"]) {
+			assert.equal(capThinking(`${provider}/${id}`, "xhigh"), "xhigh");
+		}
+	}
+});
+
+test("only official Pi through 1.6.0 caps native Google requests at high", () => {
+	const root = tmpDir("xg-thinking-cap-pi-");
+	const pi = "@earendil-works/pi-coding-agent";
+	const cases = [
+		["1.6.0", pi, ["dist", "cli.js"], "high"],
+		["1.6.0", pi, ["dist", "bundle", "cli.js"], "high"],
+		["1.5.0", pi, ["dist", "cli.js"], "high"],
+		["1.6.1", pi, ["dist", "cli.js"], "xhigh"],
+		["1.10.0", pi, ["dist", "bundle", "cli.js"], "xhigh"],
+		["1.6.0", "other-agent", ["dist", "cli.js"], "xhigh"],
+		["1.6.0", pi, ["dist", "other", "cli.js"], "xhigh"],
+		["unknown", pi, ["dist", "cli.js"], "xhigh"],
+	];
+	for (const [i, [version, name, entry, expected]] of cases.entries()) {
+		const pkgDir = path.join(root, String(i));
+		const script = path.join(pkgDir, ...entry);
+		fs.mkdirSync(path.dirname(script), { recursive: true });
+		fs.writeFileSync(script, "");
+		fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name, version }));
+		for (const id of ["gemini-4-neon", "gemini-4-hydrogen"]) {
+			for (const provider of ["google", "google-vertex", "google-ai-ultra"]) {
+				const model = `${provider}/${id}`;
+				const label = `${name} ${version} ${entry.join("/")}: ${model}`;
+				for (const level of ["xhigh", "max"]) {
+					assert.equal(capThinking(model, level, script), provider === "google-ai-ultra" ? "xhigh" : expected, `${label} ${level}`);
+				}
+				for (const level of ["off", "minimal", "low", "medium", "high"]) {
+					assert.equal(capThinking(model, level, script), level, `${label} ${level}`);
+				}
+			}
+		}
+	}
+});
+
+test("other Gemini models and non-native paths keep the high cap", () => {
+	for (const model of ["google-ai-ultra/gemini-4-carbon", "google-ai-ultra/gemini-3.5-flash-lite", "google/gemini-4-neon-preview", "agy/gemini-4-hydrogen"]) {
+		assert.equal(capThinking(model, "xhigh"), "high", model);
+		assert.equal(capThinking(model, "max"), "high", model);
+	}
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "max"), "high");
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "xhigh"), "high");
 	assert.equal(capThinking("vendor-a/gemini-3.8-flash", "high"), "high");

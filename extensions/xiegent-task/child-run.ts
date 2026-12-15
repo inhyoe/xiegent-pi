@@ -25,12 +25,41 @@ import {
 import { DupCounter } from "./dup.ts";
 import { capThinking as capSharedThinking } from "./pre-guards.ts";
 
-/**
- * The thinking level a child may run at: never max (quality-first spec, Requirement 5; user decision 2026-12-05). The
- * shared cap (pre-guards.ts, kept the same as Xiegent-Agy's core/task/pre-guards.ts by parity/manifest.json) lowers
- * GPT, Sonnet and Mythos to xhigh and Gemini to high; a max it leaves (Opus, Fable, DeepSeek, unknown) becomes xhigh.
- */
-export function capThinking(model: string | undefined, thinking: string | undefined): string | undefined {
+const NATIVE_GEMINI_XHIGH = /^(google(?:-ai-ultra|-vertex)?)\/gemini-4-(?:neon|hydrogen)$/i;
+let runningPiNeedsGoogleHigh: boolean | undefined;
+
+// The Google and Vertex converters first accepted xhigh in Pi 1.6.1.
+function piNeedsGoogleHigh(script: string | undefined): boolean {
+	if (!script) return false;
+	try {
+		const cli = fs.realpathSync(script);
+		if (path.basename(cli) !== "cli.js") return false;
+		const dir = path.dirname(cli);
+		const dist = path.basename(dir) === "bundle" ? path.dirname(dir) : dir;
+		if (path.basename(dist) !== "dist") return false;
+		const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(dist), "package.json"), "utf8"));
+		if (pkg?.name !== "@earendil-works/pi-coding-agent" || typeof pkg.version !== "string") return false;
+		const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(pkg.version);
+		if (!version) return false;
+		const [major, minor, patch] = version.slice(1).map(Number);
+		return major < 1 || (major === 1 && (minor < 6 || (minor === 6 && patch === 0)));
+	} catch {
+		return false;
+	}
+}
+
+/** Never send max to a child, and never raise a lower request. */
+export function capThinking(model: string | undefined, thinking: string | undefined, piScript?: string): string | undefined {
+	if ((thinking === "xhigh" || thinking === "max") && model) {
+		const provider = NATIVE_GEMINI_XHIGH.exec(model)?.[1]?.toLowerCase();
+		if (provider === "google-ai-ultra") return "xhigh";
+		if (provider) {
+			const needsHigh = piScript === undefined
+				? (runningPiNeedsGoogleHigh ??= piNeedsGoogleHigh(process.argv[1]))
+				: piNeedsGoogleHigh(piScript);
+			return needsHigh ? "high" : "xhigh";
+		}
+	}
 	const capped = capSharedThinking(model, thinking);
 	return capped === "max" ? "xhigh" : capped;
 }
