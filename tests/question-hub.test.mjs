@@ -315,6 +315,13 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 		].join("\n")), ["어느 브랜치?\n  - main\n  - dev", "원문", "Pick one"]);
 	});
 
+	test("#132: options listed under an empty decision line are kept even when they start with a report label", () => {
+		assert.deepEqual(extractDecisionRequests("결정 요청:\n1. 상태: 유지\n2. 상태: 삭제\n\n상태: 미검증"), ["1. 상태: 유지\n2. 상태: 삭제"]);
+		assert.deepEqual(extractDecisionRequests("Decision request:\n- Status: keep the flag\n- Missing: drop the flag\nStatus: Unverified"), ["- Status: keep the flag\n- Missing: drop the flag"]);
+		assert.deepEqual(extractDecisionRequests("Decision request:\nStatus: complete"), [], "an unlisted label still ends the block");
+		assert.deepEqual(extractDecisionRequests("Decision request: A?\n- Status: private"), ["A?"], "a decision with its own text keeps the boundary");
+	});
+
 	test("#132: no adjacent clarify section leaks into a decision relay", () => {
 		for (const label of ["To do", "Not doing", "Missing", "Filled in", "Boundaries", "Questions",
 			"할 일", "안 할 것", "부족한 것", "스스로 채운 것", "경계선", "질문"]) {
