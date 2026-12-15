@@ -1,0 +1,33 @@
+name: 기능 제안
+description: 새로 되었으면 하는 동작
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        보안 취약점은 이슈로 올리지 마세요. [비공개 보고](https://github.com/inhyoe/xiegent-pi/security/advisories/new)를 사용합니다.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무엇을 할 수 있으면 좋은가
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: 지금은 어떻게 하나
+      description: 이미 되는 우회가 있으면 적습니다. 없으면 비워 둡니다.
+    validations:
+      required: false
+  - type: dropdown
+    id: where
+    attributes:
+      label: 어디에 속하나
+      options:
+        - 확장 (extensions)
+        - 스킬 (skills)
+        - 설치
+        - 문서
+        - 잘 모르겠음
+    validations:
+      required: true
