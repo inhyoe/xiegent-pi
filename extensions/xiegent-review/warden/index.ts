@@ -105,7 +105,13 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 				return fail(short((e as Error)?.message ?? e));
 			}
 			if (!res || res.stopReason !== "stop") return fail(short(res?.errorMessage ?? "classifier error"));
-			const results = selected.map((rule, i) => ({ title: rule.title, probability: res.answers?.[`rule${i}`]?.probability ?? 0 }));
+			const results = selected.flatMap((rule, i) => {
+			const p = res.answers?.[`rule${i}`]?.probability;
+			return typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1
+				? [{ title: rule.title, probability: p }]
+				: [];
+		});
+		const unchecked = selected.length - results.length;
 			const violations = results.filter((r) => r.probability >= VERDICT_THRESHOLD).map((r) => ({ title: r.title, p: r.probability }));
 			appendLog({
 				ts: new Date().toISOString(),
@@ -113,11 +119,14 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 				file: path.relative(cwd, file).split(path.sep).join("/"),
 				tool: event.toolName,
 				rules: selected.map((r) => r.title),
+				checked: results.length,
 				violations,
 				provider: res.provider ?? "unknown",
 				ms: Date.now() - started,
 			});
-			return withNote(event, formatVerdict(results, VERDICT_THRESHOLD));
+			if (results.length === 0) return fail(`no usable answers; 0/${selected.length} rules checked`);
+			const verdict = formatVerdict(results, VERDICT_THRESHOLD);
+			return withNote(event, unchecked ? `${verdict}\nJev warden: ${unchecked} rule(s) unchecked (missing or invalid answers).` : verdict);
 		} catch {
 			return undefined; // advisory, fail-open: never blocks, never throws
 		}

@@ -32,13 +32,13 @@ const COST_PER_MTOK = 0.042;
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function parseUsage(u: unknown) {
+export function parseUsage(u: unknown) {
 	if (!isRecord(u) || (u.input_tokens === undefined && u.output_tokens === undefined)) return undefined;
 	const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 	const input = n(u.input_tokens);
 	const output = n(u.output_tokens);
 	const total = (input * COST_PER_MTOK) / 1_000_000;
-	return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: COST_PER_MTOK, output: 0, cacheRead: 0, cacheWrite: 0, total } };
+	return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total } };
 }
 
 async function post(url: string, apiKey: string, body: unknown, options: any): Promise<unknown> {

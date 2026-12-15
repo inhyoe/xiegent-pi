@@ -62,3 +62,13 @@ test("Vercel is tried last, after Command Code and OpenCode both fail", async ()
 	assert.equal(r.provider, "vercel-ai-gateway/typesafe-ai/jev");
 	assert.deepEqual(reg.calls.map((c) => c.provider), ["commandcode", "opencode", "vercel-ai-gateway"]);
 });
+
+test("Command Code Jev usage reports the charged amount, not the per-million-token rate", async () => {
+	const { parseUsage } = await import("../extensions/xiegent-review/jev/index.ts");
+	for (const [count, expected] of [[0, 0], [1000, 0.000042], [1_000_000, 0.042]]) {
+		const usage = parseUsage({ input_tokens: count, output_tokens: 12 });
+		assert.equal(usage.totalTokens, count + 12);
+		assert.equal(usage.cost.input, expected);
+		assert.equal(usage.cost.total, expected);
+	}
+});

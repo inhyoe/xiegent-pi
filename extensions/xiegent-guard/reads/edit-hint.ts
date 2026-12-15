@@ -11,6 +11,7 @@
  */
 
 import * as fs from "node:fs";
+import { redactText } from "../../shared/redact.ts";
 
 /** Files larger than this are skipped (no hint). */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -134,6 +135,7 @@ export function hintForFailedEdit(
 	edits: unknown,
 	fileText: string | undefined,
 	fileBytes: number,
+	mask: (text: string) => string = redactText,
 ): string | undefined {
 	try {
 		if (typeof errorText !== "string" || errorText === "") return undefined;
@@ -145,7 +147,7 @@ export function hintForFailedEdit(
 		const oldText = list?.[index]?.oldText;
 		if (typeof oldText !== "string" || oldText === "") return undefined;
 
-		const first = firstNonEmptyLine(oldText);
+		const first = firstNonEmptyLine(mask(oldText));
 		const fallback = first
 			? `oldText not found; the file may have changed - read lines around ${cut(first, MAX_FALLBACK_LINE_CHARS)} again`
 			: "oldText not found; the file may have changed - read the file again";
@@ -155,9 +157,15 @@ export function hintForFailedEdit(
 		const best = findBestWindow(fileLines, oldLines);
 		if (!best) return fallback;
 
-		const out: string[] = [`Closest current text (lines ${best.start + 1}-${best.end}):`];
+		// Mask the bounded source before taking a window or cutting a line. Do not invent line
+		// numbers when a multiline replacement changes their mapping.
+		const safeText = mask(fileText);
+		const safeLines = safeText === fileText ? fileLines : splitLines(safeText);
+		const range = `lines ${best.start + 1}-${best.end}`;
+		if (safeLines.length !== fileLines.length) return `Closest current region (${range}): read those lines again.`;
+		const out: string[] = [`Closest current text (${range}):`];
 		for (let i = best.start; i < best.end; i++) {
-			out.push(`${i + 1}: ${cut(fileLines[i] ?? "", MAX_LINE_CHARS)}`);
+			out.push(`${i + 1}: ${cut(safeLines[i] ?? "", MAX_LINE_CHARS)}`);
 		}
 		return out.join("\n");
 	} catch {
