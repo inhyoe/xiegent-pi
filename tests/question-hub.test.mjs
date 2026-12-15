@@ -1,0 +1,654 @@
+// xiegent-question-hub 회귀 시험:
+// - 순수 로직(봇 이름 검증·config 해석, Windows orca.cmd 회피, ask_user 파싱, design-gate 제외,
+//   결정 요청 추출, 시크릿 마스킹 후 4,000B 상한 자르기, 임시 파일 정리)
+// - 실제 확장 factory(questionHubExtension(opts)(fakePi)) 진입점의 활성/비활성 조건, 경로 1(ask_user),
+//   경로 2(agent_settled 결정 요청), 중복/에코 방지, 실패 폴백, stderr 0회 출력
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, test } from "node:test";
+import { resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../extensions/shared/orca-worker.ts";
+import { questionHubExtension } from "../extensions/xiegent-ux/question-hub/index.ts";
+import {
+	MAX_BODY_BYTES,
+	QUESTION_HUB_CONFIG_FILE,
+	RECENT_HASH_TTL_MS,
+	buildAskUserBlockReason,
+	buildSendArgs,
+	buildSubject,
+	extractDecisionRequest,
+	formatAskUserQuestions,
+	formatQuestionBody,
+	hasOrcaTerminalHandle,
+	hashQuestion,
+	isDesignGateQuestion,
+	isOrcaMailPrompt,
+	isQuestionHubActive,
+	parseAskUserInput,
+	parseOrcaSendOutput,
+	resolveAgentDir,
+	resolveOrcaSendBin,
+	resolveQuestionBot,
+	sanitizeAndCapText,
+	sendQuestionToOrca,
+	validateBotName,
+} from "../extensions/xiegent-ux/question-hub/question-hub.ts";
+
+const tmpDirs = [];
+
+function mkTmp(prefix = "xg-qhub-test-") {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	tmpDirs.push(dir);
+	return dir;
+}
+
+function makeFile(dir, name, mode = 0o755) {
+	const file = path.join(dir, name);
+	fs.writeFileSync(file, "#!/bin/sh\nexit 0\n");
+	if (process.platform !== "win32") fs.chmodSync(file, mode);
+	return file;
+}
+
+/** 런타임에 조각을 이어 테스트용 시크릿 모양 토큰을 만든다(소스에 리터럴 금지). */
+function runtimeFakeApiKey() {
+	return ["sk", "ant", "api03", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"].join("-");
+}
+
+function runtimeFakeGithubToken() {
+	return ["ghp", "1234567890abcdefABCDEF1234567890"].join("_");
+}
+
+function fakePi() {
+	const handlers = new Map();
+	const api = {
+		on: (event, fn) => {
+			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+		},
+		registerTool: () => {},
+		registerCommand: () => {},
+		registerProvider: () => {},
+		registerMessageRenderer: () => {},
+	};
+	return {
+		api,
+		handlers,
+		fire: (event, payload, ctx) => (handlers.get(event) ?? []).map((fn) => fn(payload, ctx)),
+	};
+}
+
+function branchCtx(cwd, messages) {
+	return {
+		cwd,
+		sessionManager: {
+			getBranch: () => messages.map((message) => ({ type: "message", message })),
+		},
+	};
+}
+
+/** 실행 중 console.error와 process.stderr.write 호출이 0회인지 감시한다. */
+function assertNoStderr(fn) {
+	const stderrChunks = [];
+	const consoleErrors = [];
+	const origWrite = process.stderr.write;
+	const origError = console.error;
+	process.stderr.write = (chunk) => {
+		stderrChunks.push(String(chunk));
+		return true;
+	};
+	console.error = (...args) => {
+		consoleErrors.push(args.join(" "));
+	};
+	try {
+		return fn();
+	} finally {
+		process.stderr.write = origWrite;
+		console.error = origError;
+		assert.deepEqual(stderrChunks, [], `unexpected stderr output: ${stderrChunks.join("")}`);
+		assert.deepEqual(consoleErrors, [], `unexpected console.error output: ${consoleErrors.join(" | ")}`);
+	}
+}
+
+afterEach(() => {
+	resetOrcaWorker();
+	for (const d of tmpDirs.splice(0)) {
+		fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	}
+});
+
+describe("question-hub pure helpers: bot config and validation", () => {
+	test("validateBotName rejects empty, off, whitespace, control chars, and -- prefix", () => {
+		assert.equal(validateBotName("lead"), "lead");
+		assert.equal(validateBotName("ops-bot_1"), "ops-bot_1");
+		for (const bad of [
+			undefined,
+			null,
+			123,
+			"",
+			"   ",
+			"off",
+			"OFF",
+			"Off",
+			"--flag",
+			"--to",
+			"lead bot",
+			" lead",
+			"lead\n",
+			"lead\r\nbot",
+			"lead\tbot",
+			"lead\x00bot",
+			"lead\x1f",
+			"lead\x7f",
+		]) {
+			assert.equal(validateBotName(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+		}
+	});
+
+	test("resolveQuestionBot prefers XIEGENT_ORCA_QUESTION_BOT over file and refuses fallback on invalid/off env", () => {
+		const agentDir = mkTmp("xg-qhub-agent-");
+		fs.writeFileSync(path.join(agentDir, QUESTION_HUB_CONFIG_FILE), JSON.stringify({ bot: "file-bot" }));
+
+		assert.equal(resolveQuestionBot({ XIEGENT_ORCA_QUESTION_BOT: "env-bot" }, agentDir), "env-bot");
+		assert.equal(resolveQuestionBot({}, agentDir), "file-bot");
+		// env에 off나 잘못된 값이 명시되면 파일로 폴백하지 않고 비활성
+		assert.equal(resolveQuestionBot({ XIEGENT_ORCA_QUESTION_BOT: "off" }, agentDir), undefined);
+		assert.equal(resolveQuestionBot({ XIEGENT_ORCA_QUESTION_BOT: "   " }, agentDir), undefined);
+		assert.equal(resolveQuestionBot({ XIEGENT_ORCA_QUESTION_BOT: "--flag" }, agentDir), undefined);
+		assert.equal(resolveQuestionBot({ XIEGENT_ORCA_QUESTION_BOT: "bad\nname" }, agentDir), undefined);
+
+		// 파일 없음·깨진 JSON·off 설정은 비활성(기본 꺼짐)
+		const emptyDir = mkTmp("xg-qhub-empty-");
+		assert.equal(resolveQuestionBot({}, emptyDir), undefined);
+		fs.writeFileSync(path.join(emptyDir, QUESTION_HUB_CONFIG_FILE), "{broken");
+		assert.equal(resolveQuestionBot({}, emptyDir), undefined);
+		fs.writeFileSync(path.join(emptyDir, QUESTION_HUB_CONFIG_FILE), JSON.stringify({ bot: "off" }));
+		assert.equal(resolveQuestionBot({}, emptyDir), undefined);
+	});
+
+	test("resolveAgentDir honors PI_CODING_AGENT_DIR and falls back to <home>/.pi/agent", () => {
+		const fakeHome = mkTmp("xg-qhub-home-");
+		const custom = path.join(fakeHome, "custom-agent");
+		assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: custom }, fakeHome), custom);
+		assert.equal(resolveAgentDir({}, fakeHome), path.join(fakeHome, ".pi", "agent"));
+		assert.equal(hasOrcaTerminalHandle({ ORCA_TERMINAL_HANDLE: "term_1" }), true);
+		assert.equal(hasOrcaTerminalHandle({ ORCA_TERMINAL_HANDLE: "   " }), false);
+	});
+});
+
+describe("question-hub pure helpers: Windows orca binary resolution", () => {
+	test("Windows skips .cmd/.bat on PATH and picks orca.exe or extensionless orca", () => {
+		const cmdOnlyDir = mkTmp("xg-qhub-cmd-");
+		const exeDir = mkTmp("xg-qhub-exe-");
+		const bareDir = mkTmp("xg-qhub-bare-");
+		makeFile(cmdOnlyDir, "orca.cmd");
+		makeFile(cmdOnlyDir, "orca.bat");
+		const exe = makeFile(exeDir, "orca.exe");
+		const bare = makeFile(bareDir, "orca");
+
+		assert.equal(resolveOrcaSendBin({ PATH: cmdOnlyDir, PATHEXT: ".CMD;.BAT;.EXE" }, "win32"), undefined);
+		assert.equal(resolveOrcaSendBin({ PATH: `${cmdOnlyDir};${exeDir}`, PATHEXT: ".CMD;.EXE" }, "win32"), exe);
+		assert.equal(resolveOrcaSendBin({ PATH: `${cmdOnlyDir};"${bareDir}"` }, "win32"), bare);
+	});
+
+	test("Windows XIEGENT_ORCA_BIN ending in .cmd/.bat substitutes sibling orca.exe or fails", () => {
+		const dirWithExe = mkTmp("xg-qhub-both-");
+		const cmd1 = makeFile(dirWithExe, "orca.cmd");
+		const exe1 = makeFile(dirWithExe, "orca.exe");
+		assert.equal(resolveOrcaSendBin({ XIEGENT_ORCA_BIN: cmd1 }, "win32"), exe1);
+
+		const dirCmdOnly = mkTmp("xg-qhub-cmdonly-");
+		const cmd2 = makeFile(dirCmdOnly, "orca.bat");
+		assert.equal(resolveOrcaSendBin({ XIEGENT_ORCA_BIN: cmd2, PATH: dirWithExe }, "win32"), undefined);
+	});
+
+	test("POSIX delegates to findOrcaBin", { skip: process.platform === "win32" }, () => {
+		const dir = mkTmp("xg-qhub-posix-");
+		const bin = makeFile(dir, "orca", 0o755);
+		assert.equal(resolveOrcaSendBin({ PATH: dir }, "linux"), bin);
+	});
+});
+
+describe("question-hub pure helpers: parsing, design-gate, redaction, and temp file lifecycle", () => {
+	test("parseAskUserInput handles single, multi, empty object, and null", () => {
+		assert.deepEqual(parseAskUserInput(null), []);
+		assert.deepEqual(parseAskUserInput(undefined), []);
+		assert.deepEqual(parseAskUserInput({}), []);
+		assert.deepEqual(parseAskUserInput({ question: "   " }), []);
+
+		const single = parseAskUserInput({
+			question: "배포할까요?",
+			options: ["진행 (추천)", { label: "보류", description: "내일 다시 확인" }],
+		});
+		assert.equal(single.length, 1);
+		assert.equal(single[0].question, "배포할까요?");
+		assert.deepEqual(single[0].options, [{ label: "진행 (추천)" }, { label: "보류", description: "내일 다시 확인" }]);
+
+		const multi = parseAskUserInput({
+			questions: [
+				{ header: "DB", question: "어느 DB?", options: [{ title: "Postgres" }, "SQLite"] },
+				{ question: "캐시 사용?", options: ["예", "아니오"] },
+			],
+		});
+		assert.equal(multi.length, 2);
+		const formatted = formatAskUserQuestions(multi);
+		assert.match(formatted, /Q1\. \[DB\] 어느 DB\?/);
+		assert.match(formatted, /1\. Postgres/);
+		assert.match(formatted, /Q2\. 캐시 사용\?/);
+	});
+
+	test("isDesignGateQuestion detects default and project-configured approve/skip phrases", () => {
+		const project = mkTmp("xg-qhub-dg-");
+		assert.equal(
+			isDesignGateQuestion({ question: "시안을 확인해 주세요.", options: ["디자인 승인", "디자인 생략"] }, project),
+			true,
+		);
+		assert.equal(
+			isDesignGateQuestion({ question: "Figma 시안", options: [{ label: "approve design" }] }, project),
+			true,
+		);
+		assert.equal(
+			isDesignGateQuestion({ question: "어느 포트를 쓸까요?", options: ["3000", "8080"] }, project),
+			false,
+		);
+
+		fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
+		fs.writeFileSync(
+			path.join(project, ".pi", "design-gate.json"),
+			JSON.stringify({ paths: ["src/ui/**"], approvePhrase: "UI 확정", skipPhrase: "UI 패스" }),
+		);
+		assert.equal(
+			isDesignGateQuestion({ question: "확인", options: ["UI 확정", "수정"] }, project),
+			true,
+		);
+		assert.equal(
+			isDesignGateQuestion({ question: "UI 패스해도 될까요?", options: ["네", "아니오"] }, project),
+			true,
+		);
+	});
+
+	test("extractDecisionRequest matches plain/bold lines, ignores fenced examples and empty values", () => {
+		const text = [
+			"상태: 미확인",
+			"```md",
+			"결정 요청: 코드 블록 안의 예시",
+			"```",
+			"**결정 요청:** 프로덕션 DB 마이그레이션을 지금 적용할까요?",
+			"- A: 지금 적용 (추천)",
+			"- B: 배포 창구까지 보류",
+		].join("\n");
+		const extracted = extractDecisionRequest(text);
+		assert.ok(extracted);
+		assert.match(extracted, /프로덕션 DB 마이그레이션/);
+		assert.match(extracted, /- A: 지금 적용/);
+		assert.equal(extracted.includes("코드 블록 안의 예시"), false);
+
+		assert.equal(extractDecisionRequest("결정 요청: 없음"), undefined);
+		assert.equal(extractDecisionRequest("결정 요청: -"), undefined);
+		assert.equal(extractDecisionRequest("일반 보고입니다."), undefined);
+	});
+
+	test("isOrcaMailPrompt and hashQuestion identify Orca mail notifications", () => {
+		assert.equal(isOrcaMailPrompt("You have 1 new orchestration message from bot:lead"), true);
+		assert.equal(isOrcaMailPrompt("\ufeff  You have an orchestration message"), true);
+		assert.equal(isOrcaMailPrompt("배포 상태 확인해줘"), false);
+		assert.equal(hashQuestion("배포할까요?  "), hashQuestion("  배포할까요?"));
+	});
+
+	test("sanitizeAndCapText redacts full raw text BEFORE 4,000B truncation and strips NUL/control chars", () => {
+		const sampleKey = runtimeFakeApiKey();
+		const ghToken = runtimeFakeGithubToken();
+		// 토큰이 정확히 4,000B 자르기 경계에 걸치도록 배치한다.
+		const padding = "x".repeat(MAX_BODY_BYTES - 12);
+		const raw = `prefix \x00\x07${ghToken} ${padding} ${sampleKey} tail`;
+		const out = sanitizeAndCapText(raw, MAX_BODY_BYTES);
+
+		assert.ok(Buffer.byteLength(out, "utf8") <= MAX_BODY_BYTES);
+		assert.equal(out.includes("\x00"), false);
+		assert.equal(out.includes("\x07"), false);
+		assert.equal(out.includes(ghToken), false, "leading token must be redacted");
+		assert.equal(out.includes(sampleKey), false, "boundary token must be redacted before truncation");
+		assert.equal(out.includes(sampleKey.slice(0, 14)), false, "partial prefix of boundary token must not leak");
+		assert.equal(out.includes("\ufffd"), false, "no broken UTF-8 sequences");
+
+		// 한글 멀티바이트 경계 자르기
+		const ko = sanitizeAndCapText("가".repeat(2000), MAX_BODY_BYTES);
+		assert.ok(Buffer.byteLength(ko, "utf8") <= MAX_BODY_BYTES);
+		assert.equal(ko.includes("\ufffd"), false);
+
+		// subject도 마스킹 및 개행·제어문자 제거
+		const subj = buildSubject("my-proj", `키 확인\n\x00 ${sampleKey}`);
+		assert.equal(subj.includes(sampleKey), false);
+		assert.equal(subj.includes("\n"), false);
+		assert.equal(subj.includes("\x00"), false);
+	});
+
+	test("sendQuestionToOrca writes UTF-8 body file, passes exact argv, and deletes temp dir on both success and failure", () => {
+		const tmpRoot = mkTmp("xg-qhub-root-");
+		let observedFile;
+		let observedContent;
+		let observedArgs;
+		const okRes = sendQuestionToOrca({
+			bin: "/fake/orca",
+			bot: "lead",
+			subject: "[proj] 질문",
+			body: "본문 테스트",
+			tmpRoot,
+			exec: (bin, args) => {
+				assert.equal(bin, "/fake/orca");
+				observedArgs = args;
+				const idx = args.indexOf("--body-file");
+				assert.ok(idx >= 0);
+				observedFile = args[idx + 1];
+				observedContent = fs.readFileSync(observedFile, "utf8");
+				return JSON.stringify({ ok: true, messageId: "msg_42", extraField: true });
+			},
+		});
+		assert.deepEqual(okRes, { ok: true, messageId: "msg_42" });
+		assert.equal(observedContent, "본문 테스트");
+		assert.deepEqual(observedArgs, buildSendArgs("lead", "[proj] 질문", observedFile));
+		assert.equal(fs.existsSync(observedFile), false, "temp body file deleted");
+		assert.equal(fs.existsSync(path.dirname(observedFile)), false, "temp dir deleted");
+		assert.deepEqual(fs.readdirSync(tmpRoot), [], "no leftover temp dirs");
+
+		// 실패 시에도 임시 폴더 정리
+		let failedFile;
+		const failRes = sendQuestionToOrca({
+			bin: "/fake/orca",
+			bot: "lead",
+			subject: "[proj] 실패",
+			body: "실패 테스트",
+			tmpRoot,
+			exec: (_bin, args) => {
+				failedFile = args[args.indexOf("--body-file") + 1];
+				throw new Error("ETIMEDOUT");
+			},
+		});
+		assert.equal(failRes.ok, false);
+		assert.equal(fs.existsSync(path.dirname(failedFile)), false, "temp dir deleted after exec throw");
+		assert.deepEqual(fs.readdirSync(tmpRoot), []);
+
+		// parseOrcaSendOutput: ok:false·비정상 JSON 거부
+		assert.equal(parseOrcaSendOutput('{"ok":false}').ok, false);
+		assert.equal(parseOrcaSendOutput("not-json").ok, false);
+		assert.deepEqual(parseOrcaSendOutput('{"ok":true,"message":{"id":"m9"}}'), { ok: true, messageId: "m9" });
+	});
+});
+
+describe("questionHubExtension factory entry point", () => {
+	function setupActive(overrides = {}) {
+		const agentDir = mkTmp("xg-qhub-ext-agent-");
+		const tmpRoot = mkTmp("xg-qhub-ext-tmp-");
+		const projectDir = mkTmp("xg-qhub-project-");
+		const calls = [];
+		const f = fakePi();
+		const env = {
+			ORCA_TERMINAL_HANDLE: "term_demo123",
+			XIEGENT_ORCA_QUESTION_BOT: "lead",
+			...overrides.env,
+		};
+		let clock = overrides.startNow ?? 1_700_000_000_000;
+		const exec =
+			overrides.exec ??
+			((bin, args, timeoutMs) => {
+				const bodyFile = args[args.indexOf("--body-file") + 1];
+				const body = fs.readFileSync(bodyFile, "utf8");
+				calls.push({ bin, args, timeoutMs, body, bodyFile });
+				return JSON.stringify({ ok: true, messageId: `msg_${calls.length}` });
+			});
+
+		questionHubExtension({
+			env,
+			platform: overrides.platform ?? "linux",
+			agentDir: overrides.agentDir ?? agentDir,
+			orcaAvailable: overrides.orcaAvailable ?? (() => true),
+			resolveBin: overrides.resolveBin ?? (() => "/fake/orca"),
+			exec,
+			now: () => clock,
+			tmpRoot,
+		})(f.api);
+
+		return {
+			...f,
+			agentDir,
+			tmpRoot,
+			projectDir,
+			calls,
+			advanceMs: (ms) => {
+				clock += ms;
+			},
+		};
+	}
+
+	test("inactive conditions register zero handlers (complete no-op)", () => {
+		const agentDir = mkTmp("xg-qhub-noop-");
+		const cases = [
+			{ name: "default opt-in off (no bot)", env: { ORCA_TERMINAL_HANDLE: "term_1" } },
+			{ name: "XIEGENT_QUESTION_HUB=off", env: { ORCA_TERMINAL_HANDLE: "term_1", XIEGENT_ORCA_QUESTION_BOT: "lead", XIEGENT_QUESTION_HUB: "off" } },
+			{ name: "child taskDepth >= 1", env: { ORCA_TERMINAL_HANDLE: "term_1", XIEGENT_ORCA_QUESTION_BOT: "lead", PI_TASK_DEPTH: "1" } },
+			{ name: "Orca worker via dispatch id", env: { ORCA_TERMINAL_HANDLE: "term_1", XIEGENT_ORCA_QUESTION_BOT: "lead", ORCA_DISPATCH_ID: "ctx_1" } },
+			{ name: "Orca worker via structworker handle", env: { ORCA_TERMINAL_HANDLE: "structworker_abc123", XIEGENT_ORCA_QUESTION_BOT: "lead" } },
+			{ name: "missing ORCA_TERMINAL_HANDLE", env: { ORCA_PANE_KEY: "pane_1", XIEGENT_ORCA_QUESTION_BOT: "lead" } },
+			{ name: "orcaAvailable false", env: { ORCA_TERMINAL_HANDLE: "term_1", XIEGENT_ORCA_QUESTION_BOT: "lead" }, orcaAvailable: () => false },
+		];
+		assertNoStderr(() => {
+			for (const c of cases) {
+				assert.equal(
+					isQuestionHubActive(c.env, { agentDir, orcaAvailable: c.orcaAvailable ?? (() => true) }),
+					false,
+					c.name,
+				);
+				const f = fakePi();
+				questionHubExtension({
+					env: c.env,
+					agentDir,
+					orcaAvailable: c.orcaAvailable ?? (() => true),
+					resolveBin: () => "/fake/orca",
+				})(f.api);
+				assert.equal(f.handlers.size, 0, `${c.name}: must register 0 handlers`);
+			}
+		});
+	});
+
+	test("runtime Orca worker detection (via prompt preamble) disables forwarding", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			syncOrcaWorkerFromPrompt("[xiegent-orca-worker]\nTask ID: task_1", {});
+			const res = t.fire(
+				"tool_call",
+				{ toolName: "ask_user", input: { question: "계속할까요?" } },
+				branchCtx(t.projectDir, []),
+			);
+			assert.deepEqual(res, [undefined]);
+			assert.equal(t.calls.length, 0);
+		});
+	});
+
+	test("path 1 (ask_user): forwards structured body, blocks tool_call with exact reason, suppresses duplicate agent_settled", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const ctx = branchCtx(t.projectDir, [
+				{ role: "user", content: "배포 준비해줘" },
+				{ role: "assistant", content: "스테이징 검증을 끝냈습니다." },
+			]);
+			t.fire("before_agent_start", { prompt: "배포 준비해줘" }, ctx);
+			const [result] = t.fire(
+				"tool_call",
+				{
+					toolName: "ask_user",
+					input: {
+						question: "운영 배포를 진행할까요?",
+						options: [{ label: "진행 (추천)", description: "즉시 배포" }, { label: "보류" }],
+					},
+				},
+				ctx,
+			);
+
+			assert.equal(t.calls.length, 1);
+			assert.equal(result?.block, true);
+			assert.equal(result?.reason, buildAskUserBlockReason("lead", "msg_1"));
+			assert.match(t.calls[0].body, new RegExp(`- 프로젝트: ${path.basename(t.projectDir)}`));
+			assert.match(t.calls[0].body, /- 발신 터미널: term_demo123/);
+			assert.match(t.calls[0].body, /- 출처: ask_user/);
+			assert.match(t.calls[0].body, /운영 배포를 진행할까요\?/);
+			assert.match(t.calls[0].body, /1\. 진행 \(추천\) — 즉시 배포/);
+			assert.match(t.calls[0].body, /스테이징 검증을 끝냈습니다\./);
+			assert.deepEqual(fs.readdirSync(t.tmpRoot), [], "temp dir cleaned up");
+
+			// 같은 턴의 agent_settled에 `결정 요청:`이 들어 있어도 중복 발송 0회
+			const settledCtx = branchCtx(t.projectDir, [
+				{ role: "user", content: "배포 준비해줘" },
+				{ role: "assistant", content: "질문을 Orca로 전달했습니다.\n결정 요청: 운영 배포를 진행할까요?" },
+			]);
+			t.fire("agent_settled", {}, settledCtx);
+			assert.equal(t.calls.length, 1, "same turn agent_settled must not duplicate send");
+		});
+	});
+
+	test("path 1 (ask_user): skips design-gate questions and empty/null inputs without forwarding", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const ctx = branchCtx(t.projectDir, []);
+
+			const [dg] = t.fire(
+				"tool_call",
+				{ toolName: "ask_user", input: { question: "Figma 시안 승인?", options: ["디자인 승인", "디자인 생략"] } },
+				ctx,
+			);
+			assert.equal(dg, undefined);
+
+			const [emptyRes] = t.fire("tool_call", { toolName: "ask_user", input: {} }, ctx);
+			assert.equal(emptyRes, undefined);
+
+			const [nullRes] = t.fire("tool_call", { toolName: "ask_user", input: null }, ctx);
+			assert.equal(nullRes, undefined);
+
+			assert.equal(t.calls.length, 0);
+		});
+	});
+
+	test("path 1 (ask_user): failures (exit 1, timeout, ok:false, Windows .cmd only) fall back to local ask_user with 0 stderr", () => {
+		assertNoStderr(() => {
+			// exit 1
+			const exitFail = setupActive({
+				exec: () => {
+					throw Object.assign(new Error("Command failed"), { status: 1 });
+				},
+			});
+			assert.deepEqual(
+				exitFail.fire("tool_call", { toolName: "ask_user", input: { question: "q1" } }, branchCtx(exitFail.projectDir, [])),
+				[undefined],
+			);
+
+			// timeout
+			const timeoutFail = setupActive({
+				exec: () => {
+					throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+				},
+			});
+			assert.deepEqual(
+				timeoutFail.fire("tool_call", { toolName: "ask_user", input: { question: "q2" } }, branchCtx(timeoutFail.projectDir, [])),
+				[undefined],
+			);
+
+			// ok: false
+			const notOk = setupActive({ exec: () => JSON.stringify({ ok: false, error: "bot offline" }) });
+			assert.deepEqual(
+				notOk.fire("tool_call", { toolName: "ask_user", input: { question: "q3" } }, branchCtx(notOk.projectDir, [])),
+				[undefined],
+			);
+
+			// Windows .cmd only -> resolveOrcaSendBin returns undefined
+			const cmdOnlyDir = mkTmp("xg-qhub-win-cmd-");
+			makeFile(cmdOnlyDir, "orca.cmd");
+			const winCmdOnly = setupActive({
+				platform: "win32",
+				env: { PATH: cmdOnlyDir, PATHEXT: ".CMD;.EXE" },
+				resolveBin: resolveOrcaSendBin,
+			});
+			assert.deepEqual(
+				winCmdOnly.fire("tool_call", { toolName: "ask_user", input: { question: "q4" } }, branchCtx(winCmdOnly.projectDir, [])),
+				[undefined],
+			);
+			assert.equal(winCmdOnly.calls.length, 0);
+		});
+	});
+
+	test("path 2 (agent_settled): forwards 결정 요청 and suppresses 5-minute echo loop on Orca mail prompts", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const reply = "작업 검토를 마쳤습니다.\n**결정 요청:** 릴리스 태그를 v1.2.0으로 올릴까요?";
+
+			t.fire("before_agent_start", { prompt: "릴리스 준비해줘" }, branchCtx(t.projectDir, []));
+			t.fire(
+				"agent_settled",
+				{},
+				branchCtx(t.projectDir, [
+					{ role: "user", content: "릴리스 준비해줘" },
+					{ role: "assistant", content: reply },
+				]),
+			);
+			assert.equal(t.calls.length, 1);
+			assert.match(t.calls[0].body, /- 출처: decision_request/);
+			assert.match(t.calls[0].body, /릴리스 태그를 v1\.2\.0으로 올릴까요\?/);
+
+			// 5분 이내에 Orca 메일 수신 프롬프트로 같은 질문이 에코되면 재발송 금지
+			t.advanceMs(60_000);
+			const mailPrompt = "You have 1 new orchestration message from bot:lead\n\n확인 중";
+			t.fire("before_agent_start", { prompt: mailPrompt }, branchCtx(t.projectDir, []));
+			t.fire(
+				"agent_settled",
+				{},
+				branchCtx(t.projectDir, [
+					{ role: "user", content: mailPrompt },
+					{ role: "assistant", content: reply },
+				]),
+			);
+			assert.equal(t.calls.length, 1, "echo within 5 minutes on Orca mail prompt must be suppressed");
+
+			// 5분 경과 후에는 같은 질문도 다시 보낼 수 있다
+			t.advanceMs(RECENT_HASH_TTL_MS + 1000);
+			t.fire("before_agent_start", { prompt: mailPrompt }, branchCtx(t.projectDir, []));
+			t.fire(
+				"agent_settled",
+				{},
+				branchCtx(t.projectDir, [
+					{ role: "user", content: mailPrompt },
+					{ role: "assistant", content: reply },
+				]),
+			);
+			assert.equal(t.calls.length, 2, "after 5-minute window, forwarding resumes");
+		});
+	});
+
+	test("path 2 (agent_settled): swallows send failures silently without stderr", () => {
+		assertNoStderr(() => {
+			const t = setupActive({
+				exec: () => {
+					throw new Error("send boom");
+				},
+			});
+			t.fire(
+				"agent_settled",
+				{},
+				branchCtx(t.projectDir, [
+					{ role: "user", content: "진행해줘" },
+					{ role: "assistant", content: "결정 요청: 배포를 승인해 주세요." },
+				]),
+			);
+		});
+	});
+
+	test("formatQuestionBody embeds metadata and caps output at 4,000B", () => {
+		const body = formatQuestionBody({
+			cwd: path.join(os.tmpdir(), "demo-project"),
+			terminalHandle: "term_xyz",
+			source: "ask_user",
+			questionText: "진행할까요?",
+			summary: "배경 ".repeat(1500),
+		});
+		assert.match(body, /- 프로젝트: demo-project/);
+		assert.match(body, /- 발신 터미널: term_xyz/);
+		assert.match(body, /- 출처: ask_user/);
+		assert.ok(Buffer.byteLength(body, "utf8") <= MAX_BODY_BYTES);
+	});
+});

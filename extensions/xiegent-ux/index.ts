@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runGroup } from "../shared/group.ts";
 import visual from "./visual/index.ts";
 import clarify from "./clarify/index.ts";
+import questionHub from "./question-hub/index.ts";
 import notify from "./notify/index.ts";
 import bg from "./bg/index.ts";
 import handoff from "./handoff/index.ts";
@@ -29,6 +30,7 @@ export default (pi: ExtensionAPI) =>
 	runGroup(pi, "xiegent-ux", [
 		["visual", visual],
 		["clarify", clarify],
+		["question-hub", questionHub],
 		["notify", notify],
 		["bg", bg],
 		["handoff", handoff],
