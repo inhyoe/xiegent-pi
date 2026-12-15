@@ -1527,6 +1527,10 @@ async function probeWorktreeGitDir(
 	return { gitDir, isMain: a === b };
 }
 
+function isActivityTime(ms: number | undefined): ms is number {
+	return ms !== undefined && Number.isFinite(ms) && ms > 0;
+}
+
 /**
  * Last activity of a linked worktree, as the latest mtime among: its git dir and every entry
  * directly in it (HEAD, index, ORIG_HEAD, logs, ...), its HEAD reflog (`logs/HEAD`), the branch
@@ -1536,7 +1540,7 @@ async function probeWorktreeGitDir(
  *
  * Fail-closed: `undefined` (the caller preserves the worktree) when the git dir, its HEAD, or the
  * top-level folder cannot be stat'ed, when the git dir cannot be listed, or when any other file
- * fails with something other than ENOENT (EACCES, EPERM, EBUSY), or when an mtime is not finite.
+ * fails with something other than ENOENT (EACCES, EPERM, EBUSY), or an mtime is non-finite or non-positive.
  * A missing optional file (no reflog, no index yet, an entry gone between list and stat) is fine.
  */
 export function readWorktreeLastActivityMs(probe: WorktreeActivityProbe, F: typeof fs = fs): number | undefined {
@@ -1548,7 +1552,7 @@ export function readWorktreeLastActivityMs(probe: WorktreeActivityProbe, F: type
 		} catch (e) {
 			return !required && errCode(e) === "ENOENT";
 		}
-		if (!Number.isFinite(m)) return false;
+		if (!isActivityTime(m)) return false;
 		if (m > latest) latest = m;
 		return true;
 	};
@@ -1578,7 +1582,7 @@ export type ReapIdleVerdict = "ok" | "recent-activity" | "not-started" | "activi
  * REAP_MIN_IDLE_MS. An unknown activity time or clock preserves the worktree.
  */
 export function reapIdleVerdict(nowMs: number, lastActivityMs: number | undefined, unstarted: boolean): ReapIdleVerdict {
-	if (lastActivityMs === undefined || !Number.isFinite(lastActivityMs) || !Number.isFinite(nowMs)) return "activity-unreadable";
+	if (!isActivityTime(lastActivityMs) || !isActivityTime(nowMs)) return "activity-unreadable";
 	const limit = unstarted ? REAP_UNSTARTED_MIN_IDLE_MS : REAP_MIN_IDLE_MS;
 	if (nowMs - lastActivityMs > limit) return "ok";
 	return unstarted ? "not-started" : "recent-activity";
@@ -1646,6 +1650,9 @@ interface ReapCandidate {
 	wtCanon: string;
 	branch: string;
 	localTipSha: string;
+	gitDir: string;
+	activityMs: number;
+	unstarted: boolean;
 }
 
 async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycleSharedState): Promise<ReapReport> {
@@ -1706,8 +1713,8 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		if (wtGit?.isMain) { skip("main-worktree"); continue; }
 		const wtCanon = canonicalPathForCompare(entry.path, platform, F);
 		if (isActiveFor(active0.active, wtCanon, branch, protectCwdsCanon)) { skip("active"); continue; }
-		// Read before `git status` below, which may rewrite this worktree's index. Judged last, so
-		// the existing reasons (dirty, unmerged, ...) keep their precedence in the report.
+		// Take a baseline before the clean/tip probes. Judge it last to keep the existing
+		// reasons (dirty, unmerged, ...) first in the report.
 		const activityMs = wtGit ? readActivity({ path: entry.path, gitDir: wtGit.gitDir, commonGitDir, branch }) : undefined;
 		const nm = nodeModulesState(F, entry.path);
 		if (nm === "error") { skip("node-modules-unreadable"); continue; }
@@ -1720,10 +1727,11 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		if (!(await checkMerged(headSha))) { skip("unmerged"); continue; }
 		// #95: "merged" by ancestry also matches a branch just cut from main that an agent is
 		// working in. Recent activity, or a never-moved branch younger than the longer limit, keeps it.
+		if (!wtGit || !isActivityTime(activityMs)) { skip("activity-unreadable"); continue; }
 		const unstarted = await branchNeverMoved(exec, repoRoot, branch, headSha);
 		const idle = reapIdleVerdict(nowFn(), activityMs, unstarted);
 		if (idle !== "ok") { skip(idle); continue; }
-		candidates.push({ wtPath: entry.path, wtCanon, branch, localTipSha: headSha });
+		candidates.push({ wtPath: entry.path, wtCanon, branch, localTipSha: headSha, gitDir: wtGit.gitDir, activityMs, unstarted });
 	}
 
 	// Critical section: lifecycle lock. A pre-existing lock is never waited out here; a stale
@@ -1757,9 +1765,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 	let aborted = false;
 	try {
 		for (const cand of candidates) {
-			// Pre-delete re-verification (TOCTOU): active set, node_modules, cleanliness, tip.
-			// Activity is not re-read: our own scan's `git status` may just have rewritten the
-			// index, and any write by another agent since the scan shows up as dirty or tip-changed.
+			// Pre-delete re-verification: active set, node_modules, cleanliness, tip, activity.
 			const fresh = collectActive(state, F, commonGitDir, opts.pidAlive, platform);
 			if (!fresh.ok) {
 				report.skipped.push({ target: commonGitDir, reason: fresh.reason });
@@ -1794,6 +1800,16 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 			const branchAgain = await revParseSha(exec, repoRoot, `refs/heads/${cand.branch}^{commit}`);
 			if (headAgain !== cand.localTipSha || branchAgain !== cand.localTipSha) {
 				report.skipped.push({ target: cand.wtPath, reason: "tip-changed" });
+				continue;
+			}
+
+			// A fetch or a touch of the worktree folder can leave both status and tip unchanged.
+			// Status uses --no-optional-locks, so the scan itself won't refresh a racy index.
+			// Recheck after all awaited probes, before touching even the dependency tree.
+			const activity = readActivity({ path: cand.wtPath, gitDir: cand.gitDir, commonGitDir, branch: cand.branch });
+			const idle = reapIdleVerdict(nowFn(), activity, cand.unstarted);
+			if (idle !== "ok" || activity !== cand.activityMs) {
+				report.skipped.push({ target: cand.wtPath, reason: idle === "ok" ? "activity-changed" : idle });
 				continue;
 			}
 
