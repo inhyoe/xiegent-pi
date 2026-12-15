@@ -179,6 +179,14 @@ test("scope uses the actual directory, including links and filesystem casing", (
 	if (process.platform === "win32") assert.deepEqual(repoRelativeFiles([`${top}/new\\dir\\`], top), ["new/dir/"]);
 });
 
+test("no file scope differs from a denied pass-list before consulting the repository", async () => {
+	const opts = { models: {}, allow: [], runGit: async () => assert.fail("unneeded repository lookup") };
+	for (const files of [undefined, []]) {
+		assert.deepEqual(await planAgyWrite({ ...opts, spec: { files } }), { ok: false, reason: "agy-no-write-scope" });
+	}
+	assert.deepEqual(await planAgyWrite({ ...opts, spec: { files: ["a.ts"] } }), { ok: false, reason: "agy-write-not-enabled" });
+});
+
 test("planning the same task twice assigns separate ref names", async () => {
 	const top = fs.realpathSync.native(tmpDir("xg-agy-write-id-"));
 	const opts = { spec: { cwd: top, files: [path.join(top, "new.ts")], model: "agy/test" }, taskId: "t1",

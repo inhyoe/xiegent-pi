@@ -67,14 +67,14 @@ test("factory routes normal backend to Neon only with a matching deployed tuple 
 	assert.match(await route(pass, [inside, path.join(cwd, "lib") + path.sep]), /^role-model backend \(other\): agy\/gemini-4-neon-medium$/);
 	const fallback = /^role-model backend \(other\): anthropic\/claude-sonnet-5-5; skipped gemini-4-neon: agy-write-not-enabled/;
 	const sep = path.sep;
-	for (const files of [[], [""], ["./"], ["../outside"], [cwd], [cwd + sep], [path.join(path.dirname(cwd), "other.ts")],
+	for (const files of [undefined, [], [""], ["./"], ["../outside"], [cwd], [cwd + sep], [path.join(path.dirname(cwd), "other.ts")],
 		[`${cwd}${sep}..${sep}${path.basename(cwd)}${sep}src.ts`], [inside, "../outside"], [inside, path.join(path.dirname(cwd), "other.ts")]]) {
-		assert.match(await route(pass, files), fallback, JSON.stringify(files));
+		assert.equal(await route(pass, files), "role-model backend (other): anthropic/claude-sonnet-5-5; skipped gemini-4-neon: agy-no-write-scope", JSON.stringify(files));
 	}
 	assert.match(await route(undefined, ["src.ts"]), fallback); // shipped empty list, not the agent dir, cwd, env or prompt
 	assert.match(await route({ version: 1, entries: [] }, ["src.ts"]), fallback);
 	assert.match(await route(pass, ["src.ts"], { ...deps, platform: () => ({ ...key.platform, arch: "arm64" }) }), fallback);
-	// Once per distinct reason across factory instances: the scope reason repeats ten times above and is logged once.
+	// Once per distinct reason across factory instances: the scope reason repeats above and is logged once.
 	assert.deepEqual(disabled, [...new Set(disabled)], disabled.join("\n"));
 	for (const reason of ["no write scope", "empty pass list", "tuple mismatch"]) assert.ok(disabled.includes(`agy-write: disabled (${reason})`), disabled.join("\n"));
 });
