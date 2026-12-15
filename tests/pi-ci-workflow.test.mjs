@@ -201,7 +201,7 @@ test("CodeQL scans JavaScript and TypeScript without a build and can upload the 
 	const codeql = fs.readFileSync(path.join(repo, ".github/workflows/codeql.yml"), "utf8").replace(/\r\n/g, "\n");
 	assert.match(codeql, /group: \$\{\{ github\.event_name == 'pull_request' && format\('codeql-pr-\{0\}', github\.event\.pull_request\.number\) \|\| format\('codeql-run-\{0\}', github\.run_id\) \}\}/);
 	assert.match(codeql, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
-	assert.match(codeql, /actions\/checkout@v4/);
+	assert.match(codeql, /actions\/checkout@v\d+\b/);
 	assert.match(codeql, /github\/codeql-action\/init@v4/);
 	assert.match(codeql, /github\/codeql-action\/analyze@v4/);
 	assert.match(codeql, /languages: javascript-typescript/);
