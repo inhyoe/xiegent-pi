@@ -441,6 +441,44 @@ test("native code-review example reaches a registered reviewer and returns its v
 	assert.equal(parseReviewVerdict("APPROVE"), "invalid");
 });
 
+test("diagnosis handoff: debugger receives only read-only work for both, one or neither proof", async t => {
+	resetSharedGlobals();
+	const config = path.join(stubRoot, "config", "xiegent-task.json");
+	const skill = path.join(stubRoot, "skills", "diagnosing-bugs", "SKILL.md");
+	for (const file of [config, skill]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.copyFileSync(new URL("../" + path.relative(stubRoot, file).replaceAll("\\", "/"), import.meta.url), file);
+		t.after(() => fs.unlinkSync(file));
+	}
+	const clock = createFakeClock();
+	const observations = [
+		["confirmed", "test: expected 1, got 0", "a.ts:1 returns 0"],
+		["probable", "test: no repro", "a.ts:1 returns 0"],
+		["probable", "test: expected 1, got 0", "origin not located"],
+		["unknown", "test: no repro", "origin not located"],
+	];
+	const { spawnFn, spawns } = createFakeSpawn(({ rec, args, message }) => {
+		const arg = flag => args[args.indexOf(flag) + 1];
+		rec.role = fs.readFileSync(arg("--append-system-prompt"), "utf8");
+		rec.tools = arg("--tools").split(",");
+		const [cause, symptom, path] = observations[spawns.length - 1];
+		rec.emitTextAndSettle(`CAUSE: ${cause}\nSymptom: ${symptom}\nHypotheses: cache vs default\nRoot cause: ${path}\nProposed fix: investigate default\nRegression test: assert 1\nChecks run: ${symptom}`);
+	});
+	const inst = await createInstance({ deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn } });
+	t.after(() => inst.fire("session_shutdown", { reason: "exit" }));
+	for (const [cause, symptom, path] of observations) {
+		const res = await inst.tools.task.execute("probe", { description: "diagnose", subagent_type: "debugger", prompt: `${symptom}; ${path}` }, undefined, undefined, inst.ctx);
+		await clock.advance(1000);
+		const { role, tools, prompts } = spawns.at(-1);
+		assert.ok(!tools.includes("edit") && !tools.includes("write"));
+		assert.match(role, /one of the two is CAUSE: probable; neither is CAUSE: unknown/);
+		assert.doesNotMatch(role, /or a reproduction you could not get|when no answer comes, report CAUSE: unknown/);
+		assert.match(prompts[0], /Read-only debugger[\s\S]*2–4[\s\S]*hand off[\s\S]*Implementer only[\s\S]*3–5/);
+		const note = inst.sent.find(m => m.content.includes(`task_id="${res.details.background[0]}"`));
+		assert.ok(note?.content.includes(`CAUSE: ${cause}\nSymptom: ${symptom}`) && note.content.includes("Regression test: assert 1"));
+	}
+});
+
 // ---------------------------------------------------------------- Requirement 1
 
 test("Scenario 1-1: only backend, frontend, and planner enter auto-review loop; 5 other roles notify immediately without reviewer", async () => {
