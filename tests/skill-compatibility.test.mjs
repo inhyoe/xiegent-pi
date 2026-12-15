@@ -71,7 +71,7 @@ test("architecture report scaffold satisfies the actual visual tool's no-network
 	const folder = "skills/improve-codebase-architecture";
 	const skill = read(path.join(folder, "SKILL.md"));
 	const layout = read(path.join(folder, "HTML-REPORT.md"));
-	const html = /\x60\x60\x60html\n([\s\S]+?)\n\x60\x60\x60/.exec(layout)?.[1];
+	const html = /\x60\x60\x60html\r?\n([\s\S]+?)\r?\n\x60\x60\x60/.exec(layout)?.[1];
 	assert.ok(html);
 	assert.deepEqual(findNetworkRefs(html), []);
 	assert.match(skill, /html_preview/);
@@ -85,7 +85,7 @@ test("architecture report scaffold satisfies the actual visual tool's no-network
 
 test("doubt-driven example is a direct-review task brief accepted by the default guards", () => {
 	const body = read("skills/doubt-driven-development/SKILL.md");
-	const prompt = /\x60\x60\x60text\n([\s\S]+?)\n\x60\x60\x60/.exec(body)?.[1];
+	const prompt = /\x60\x60\x60text\r?\n([\s\S]+?)\r?\n\x60\x60\x60/.exec(body)?.[1];
 	assert.ok(prompt);
 	const single_reason = /single_reason: "([^"]+)"/.exec(body)?.[1];
 	const item = { description: "Review one rounding decision", subagent_type: "reviewer", prompt, single_reason };
