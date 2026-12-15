@@ -194,10 +194,42 @@ function stringList(raw: unknown): string[] {
 	return raw.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
 }
 
+/** 존재하는 가장 가까운 상위 폴더까지 링크를 풀고 나머지 이름을 붙인다. 풀 수 없으면 입력 그대로. */
+function realpathNearest(abs: string): string {
+	const tail: string[] = [];
+	let head = abs;
+	for (;;) {
+		try {
+			return path.join(fs.realpathSync.native(head), ...tail);
+		} catch {
+			const parent = path.dirname(head);
+			if (parent === head) return abs;
+			tail.unshift(path.basename(head));
+			head = parent;
+		}
+	}
+}
+
+/** 비교용 경로 형태: 절대 경로와 링크를 푼 경로(다를 때만), 모두 소문자. */
+function pathForms(p: string): string[] {
+	const plain = path.resolve(p);
+	const real = realpathNearest(plain);
+	return real === plain ? [plain.toLowerCase()] : [plain.toLowerCase(), real.toLowerCase()];
+}
+
+// POSIX에서 `\`는 폴더 이름에 쓸 수 있는 문자다. Windows만 두 구분자를 모두 나눈다.
+const NATIVE_SEP_RE = path.sep === "\\" ? /[\\/]+/ : /\/+/;
+
+function isSameOrInside(base: string, target: string): boolean {
+	const rel = path.relative(base, target);
+	return rel === "" || (!path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..");
+}
+
 /**
  * `xiegent-question-hub.json`의 `excludeProjects`(cwd 경로의 폴더 이름 중 하나와 같으면 제외)와
  * `excludePaths`(절대 경로 자신과 그 아래)로 cwd를 전달 대상에서 뺀다. 두 비교 모두 대소문자를 무시한다:
- * 제외는 더 넓게 맞는 쪽이 안전하다(회사 프로젝트 질문이 밖으로 나가지 않음). 상대 경로 항목은 기준이 모호해 무시한다.
+ * 제외는 더 넓게 맞는 쪽이 안전하다(회사 프로젝트 질문이 밖으로 나가지 않음). 링크·junction은 양쪽을 푼 경로로도
+ * 비교한다(POSIX는 chdir 뒤 process.cwd()가 실제 경로를 돌려준다). 상대 경로 항목은 기준이 모호해 무시한다.
  */
 export function isProjectExcluded(
 	cwd: string,
@@ -207,14 +239,13 @@ export function isProjectExcluded(
 ): boolean {
 	const config = readHubConfig(agentDir, files);
 	if (!config || typeof cwd !== "string" || cwd.trim() === "") return false;
-	const fold = (s: string) => path.resolve(s).toLowerCase();
-	const target = fold(cwd);
+	const targets = pathForms(cwd);
 	const names = new Set(stringList(config.excludeProjects).map((n) => n.toLowerCase()));
-	if (names.size > 0 && target.split(/[\\/]+/).some((seg) => names.has(seg))) return true;
+	if (names.size > 0 && targets.some((t) => t.split(NATIVE_SEP_RE).some((seg) => names.has(seg)))) return true;
 	for (const raw of stringList(config.excludePaths)) {
 		if (!path.isAbsolute(raw)) continue;
-		const base = fold(raw).replace(/[\\/]+$/, "");
-		if (target === base || target.startsWith(base + path.sep)) return true;
+		const bases = pathForms(raw);
+		if (bases.some((b) => targets.some((t) => isSameOrInside(b, t)))) return true;
 	}
 	return false;
 }

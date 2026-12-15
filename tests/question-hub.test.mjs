@@ -755,6 +755,28 @@ describe("question-hub project exclusion (excludeProjects / excludePaths)", () =
 		assert.equal(isProjectExcluded(root, {}, agentDir), false);
 	});
 
+	test("excludePaths matches through a symbolic link or junction in either direction", () => {
+		const real = fs.realpathSync(mkTmp("xg-qhub-real-"));
+		const link = path.join(mkTmp("xg-qhub-link-"), "alias");
+		// junction은 Windows에서 권한 없이 만들 수 있고, POSIX에서는 일반 심볼릭 링크가 된다.
+		fs.symlinkSync(real, link, "junction");
+		try {
+			// 설정은 링크, 실행 위치는 실제 경로(POSIX에서 chdir 뒤 process.cwd()가 돌려주는 형태)
+			assert.equal(isProjectExcluded(path.join(real, "sub"), {}, agentWith({ excludePaths: [link] })), true);
+			// 설정은 실제 경로, 실행 위치는 링크 경로
+			assert.equal(isProjectExcluded(link, {}, agentWith({ excludePaths: [real] })), true);
+		} finally {
+			fs.rmSync(link, { force: true });
+		}
+	});
+
+	test("on POSIX a backslash is part of a folder name, not a separator", { skip: process.platform === "win32" }, () => {
+		assert.equal(isProjectExcluded(path.join(root, "public\\corp"), {}, agentWith({ excludeProjects: ["corp"] })), false);
+		const odd = agentWith({ excludePaths: [path.join(root, "corp\\")] });
+		assert.equal(isProjectExcluded(path.join(root, "corp", "sub"), {}, odd), false);
+		assert.equal(isProjectExcluded(path.join(root, "corp\\", "sub"), {}, odd), true);
+	});
+
 	test("missing, malformed, relative, and non-string entries exclude nothing", () => {
 		for (const config of [
 			{},
