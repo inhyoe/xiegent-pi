@@ -107,7 +107,7 @@ export const RETRO_QUESTIONS = {
 	pointed: {
 		type: "bool",
 		instructions:
-			"이 사용자 메시지가 에이전트의 잘못·느림·실패·규칙 위반을 지적하거나, 에이전트 작업에 대한 불만·짜증을 드러내는가?",
+			"Does this user message point out an agent mistake, slowness, failure, rule violation, or express frustration with the agent's work?",
 	},
 } as const;
 
@@ -132,7 +132,7 @@ export function jevVerdict(res: unknown): { pointed: boolean; p: number | null }
 
 /** True when the user asks to skip this one retro (R5). */
 export function isSkipReply(prompt: string): boolean {
-	return prompt.includes(SKIP_PHRASE);
+	return prompt.includes(SKIP_PHRASE) || prompt.trim().toLowerCase() === "skip retro";
 }
 
 /** Implementer roles whose task delegation is blocked while a retro is pending (R3). */
@@ -247,7 +247,7 @@ export function checkRelease(input: ReleaseInput): ReleaseCheck {
 }
 
 /** Appended to retroInjection's second line: the 관련 규칙 label links a retro to its rules item for the recurrence ledger. */
-export const RETRO_LINK_HINT = ' If a rules line exists, add one line to the note: 관련 규칙: "<12+ chars copied verbatim from that line>"';
+export const RETRO_LINK_HINT = ' If a rules line exists, add one line to the note: Related rule: "<12+ chars copied verbatim from that line>"';
 
 /**
  * The invisible retro instruction (R2, at most 5 lines): save the retro before

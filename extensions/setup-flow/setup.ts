@@ -13,6 +13,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getUiLanguage, type UiLanguage } from "../shared/ui-language.ts";
+import { resolveSetupAgentDir } from "./role-delta.ts";
+import { setupMessages, formatSetupMessage } from "./ui-copy.ts";
 import { resolveExecutionMode } from "../shared/orca-worker.ts";
 import { existingOverlayDir, resolvePrivateDir } from "../shared/portable-env.ts";
 import { taskDepth } from "../shared/task-env.ts";
@@ -27,40 +30,9 @@ import {
 export const SETUP_COMMAND = "xiegent-setup" as const;
 export const SKILL_SETUP_COMMAND_TEXT = "/skill:xiegent-setup" as const;
 
-export const PRIVATE_REPO_CONFIRM_TITLE = "비공개 저장소가 있나요?" as const;
-export const LOGIN_CHOICE_NOW = "현재 로그인으로 추천 보기" as const;
-export const LOGIN_CHOICE_AFTER = "로그인 후 계속" as const;
-
-const MSG_SETUP_NO_ARGS = "/xiegent-setup은 인자를 받지 않습니다." as const;
-const MSG_DIAG_ERROR =
-	"설치 진단을 실행할 수 없습니다. 상태를 확인한 뒤 /xiegent-setup을 다시 실행하세요." as const;
-const MSG_PRIVATE_CONFIRM_BODY =
-	"비공개 저장소가 있으면 GitHub 계정/저장소를 입력해 복제하고 overlay를 적용합니다." as const;
-const MSG_PRIVATE_INPUT_TITLE = "GitHub 비공개 저장소 (계정/저장소)" as const;
+// Legacy exports used by installed integrations. UI choices are resolved per session below.
+export const { PRIVATE_REPO_CONFIRM_TITLE, LOGIN_CHOICE_NOW, LOGIN_CHOICE_AFTER } = setupMessages.ko;
 const MSG_PRIVATE_INPUT_PLACEHOLDER = "owner/repo" as const;
-const MSG_PRIVATE_INVALID_INPUT =
-	"유효하지 않은 저장소 형식입니다. GitHub 계정/저장소 형식으로 입력해야 합니다. 비공개 저장소 단계를 건너뜁니다." as const;
-const MSG_PRIVATE_RELATIVE_DIR =
-	"비공개 저장소 경로가 절대 경로가 아니어서 비공개 저장소 단계를 건너뜁니다." as const;
-const MSG_PRIVATE_NON_DIR =
-	"기존 메모리 경로가 일반 디렉터리가 아니어서 복제·덮어쓰기 없이 건너뜁니다." as const;
-const MSG_PRIVATE_INSPECT_ERR =
-	"기존 메모리 경로를 확인할 수 없어 비공개 저장소 단계를 건너뜁니다." as const;
-const MSG_PRIVATE_RACE_EXISTS =
-	"복제 대상 경로가 이미 존재하여 덮어쓰지 않고 건너뜁니다." as const;
-const MSG_PRIVATE_GH_LOGIN =
-	"gh 로그인이 필요합니다. gh auth login 후 /xiegent-setup을 다시 실행하세요." as const;
-const MSG_PRIVATE_CLONE_FAILED =
-	"비공개 저장소 복제에 실패했습니다. gh auth login 상태와 접근 권한을 확인한 뒤 /xiegent-setup을 다시 실행하세요." as const;
-const MSG_PRIVATE_APPLY_FAILED =
-	"비공개 overlay 적용에 실패했습니다. 상태를 확인한 뒤 /xiegent-setup을 다시 실행하세요." as const;
-const MSG_PRIVATE_CLONED_APPLIED = "비공개 저장소 복제 및 overlay 적용을 마쳤습니다." as const;
-const MSG_LOGIN_GUIDE =
-	"역할별 모델 추천을 위해 /login(Codex는 /login openai-codex)으로 로그인할 수 있습니다." as const;
-const MSG_LOGIN_SELECT_TITLE =
-	"로그인 안내 후 모델 추천 (/login, Codex는 /login openai-codex)" as const;
-const MSG_LOGIN_DEFERRED =
-	"로그인(/login, Codex는 /login openai-codex) 후 /xiegent-recommend-models를 직접 실행하세요." as const;
 
 const DEFAULT_INSTALL_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -302,12 +274,13 @@ export function validateGitHubRepoSlug(raw: unknown): ValidateGitHubRepoResult {
 
 /**
  * Strips credentials, query strings, and fragments from a git remote URL for
- * local display only. Returns `"없음"` when missing or empty.
+ * local display only. Returns the localized placeholder when missing or empty.
  */
-export function sanitizeGitOriginUrl(raw: string | null | undefined): string {
-	if (typeof raw !== "string") return "없음";
+export function sanitizeGitOriginUrl(raw: string | null | undefined, language: UiLanguage = "ko"): string {
+	const missing = setupMessages[language].MISSING;
+	if (typeof raw !== "string") return missing;
 	const cleaned = [...raw].filter((char) => !isAsciiControl(char)).join("").trim();
-	if (cleaned.length === 0) return "없음";
+	if (cleaned.length === 0) return missing;
 
 	if (cleaned.includes("://")) {
 		try {
@@ -319,18 +292,18 @@ export function sanitizeGitOriginUrl(raw: string | null | undefined): string {
 			return parsed.toString();
 		} catch {
 			const stripped = cleaned.replace(/:\/\/[^/@\s]+@/, "://").replace(/[?#].*$/, "");
-			return stripped.length > 0 ? stripped : "없음";
+			return stripped.length > 0 ? stripped : missing;
 		}
 	}
 
 	const scpMatch = /^[^/\s:@]+(?::[^/\s@]*)?@([^/\s:]+:.+)$/.exec(cleaned);
 	if (scpMatch) {
 		const stripped = scpMatch[1].replace(/[?#].*$/, "");
-		return stripped.length > 0 ? stripped : "없음";
+		return stripped.length > 0 ? stripped : missing;
 	}
 
 	const stripped = cleaned.replace(/[?#].*$/, "");
-	return stripped.length > 0 ? stripped : "없음";
+	return stripped.length > 0 ? stripped : missing;
 }
 
 export type ParsedInteractiveSetupInput =
@@ -390,7 +363,7 @@ function parseDiagnosticItems(stdout: string): DiagnosticCheckItem[] | null {
 	return items;
 }
 
-export function formatDiagnosticsSummary(checks: readonly DiagnosticCheckItem[]): {
+export function formatDiagnosticsSummary(checks: readonly DiagnosticCheckItem[], language: UiLanguage = "ko"): {
 	hasFail: boolean;
 	hasWarn: boolean;
 	text: string;
@@ -404,7 +377,7 @@ export function formatDiagnosticsSummary(checks: readonly DiagnosticCheckItem[])
 		if (item.status === "warn") hasWarn = true;
 		const mark = STATUS_MARKS[item.status] ?? item.status;
 		const head = `[${mark}] ${item.label}${item.detail ? `: ${item.detail}` : ""}`;
-		lines.push(item.fix ? `${head}\n  고치는 법: ${item.fix}` : head);
+		lines.push(item.fix ? `${head}\n  ${setupMessages[language].FIX}: ${item.fix}` : head);
 	}
 
 	return { hasFail, hasWarn, text: lines.join("\n") };
@@ -422,24 +395,26 @@ export async function runSetupDiagnostics(
 	const installRoot = opts.installRoot ?? DEFAULT_INSTALL_ROOT;
 	const nodeBin = opts.nodeBin ?? process.execPath;
 	const runner = opts.commandRunner ?? defaultSetupCommandRunner;
+	const language = getUiLanguage(resolveSetupAgentDir(opts));
+	const copy = setupMessages[language];
 	const checkScriptPath = path.join(installRoot, "skills", "xiegent-setup", "check.mjs");
 
 	const res = await runner({
 		file: nodeBin,
 		args: [checkScriptPath, "--json"],
 		cwd: installRoot,
-		env,
+		env: { ...env, XIEGENT_DIAGNOSTIC_LANGUAGE: language },
 		windowsHide: true,
 		shell: false,
 	});
 
 	const checks = parseDiagnosticItems(res.stdout);
 	if (!checks) {
-		ctx.ui?.notify?.(MSG_DIAG_ERROR, "error");
+		ctx.ui?.notify?.(copy.MSG_DIAG_ERROR, "error");
 		return { ok: false, status: "diagnostics-error" };
 	}
 
-	const summary = formatDiagnosticsSummary(checks);
+	const summary = formatDiagnosticsSummary(checks, language);
 	if (summary.hasFail) {
 		ctx.ui?.notify?.(summary.text, "error");
 		return {
@@ -451,7 +426,7 @@ export async function runSetupDiagnostics(
 	}
 
 	if (!res.ok) {
-		ctx.ui?.notify?.(MSG_DIAG_ERROR, "error");
+		ctx.ui?.notify?.(copy.MSG_DIAG_ERROR, "error");
 		return { ok: false, status: "diagnostics-error", checks, summaryText: summary.text };
 	}
 
@@ -500,9 +475,11 @@ export async function runPrivateRepoStep(
 	const nodeBin = opts.nodeBin ?? process.execPath;
 	const runner = opts.commandRunner ?? defaultSetupCommandRunner;
 	const mkdir = opts.fsOps?.mkdirSync ?? fs.mkdirSync;
+	const language = getUiLanguage(resolveSetupAgentDir(opts));
+	const copy = setupMessages[language];
 	const privateDir = resolvePrivateDir(env, homedir);
 	if (!path.isAbsolute(privateDir)) {
-		ctx.ui?.notify?.(MSG_PRIVATE_RELATIVE_DIR, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_RELATIVE_DIR, "warning");
 		return { ok: true, status: "skipped-invalid-private-dir" };
 	}
 
@@ -516,27 +493,27 @@ export async function runPrivateRepoStep(
 			windowsHide: true,
 			shell: false,
 		});
-		const origin = sanitizeGitOriginUrl(originRes.ok ? originRes.stdout : "");
+		const origin = sanitizeGitOriginUrl(originRes.ok ? originRes.stdout : "", language);
 		const hasOverlay = existingOverlayDir(privateDir) !== undefined;
-		const overlayLabel = hasOverlay ? "overlay 있음" : "overlay 없음";
-		ctx.ui?.notify?.(`기존 비공개 저장소 — origin: ${origin}, ${overlayLabel}`, "info");
+		const overlayLabel = hasOverlay ? copy.OVERLAY_ON : copy.OVERLAY_OFF;
+		ctx.ui?.notify?.(formatSetupMessage(copy.EXISTING_REPO, { origin, overlay: overlayLabel }), "info");
 		return { ok: true, status: "existing-dir", origin, hasOverlay };
 	}
 
 	if (initialProbe.kind === "symlink" || initialProbe.kind === "other") {
-		ctx.ui?.notify?.(MSG_PRIVATE_NON_DIR, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_NON_DIR, "warning");
 		return { ok: true, status: "existing-non-directory" };
 	}
 
 	if (initialProbe.kind === "error") {
-		ctx.ui?.notify?.(MSG_PRIVATE_INSPECT_ERR, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_INSPECT_ERR, "warning");
 		return { ok: true, status: "inspect-error" };
 	}
 
 	let hasPrivate = false;
 	if (typeof ctx.ui?.confirm === "function") {
 		try {
-			hasPrivate = (await ctx.ui.confirm(PRIVATE_REPO_CONFIRM_TITLE, MSG_PRIVATE_CONFIRM_BODY)) === true;
+			hasPrivate = (await ctx.ui.confirm(copy.PRIVATE_REPO_CONFIRM_TITLE, copy.MSG_PRIVATE_CONFIRM_BODY)) === true;
 		} catch {
 			hasPrivate = false;
 		}
@@ -548,7 +525,7 @@ export async function runPrivateRepoStep(
 	let rawRepo: string | undefined;
 	if (typeof ctx.ui?.input === "function") {
 		try {
-			rawRepo = await ctx.ui.input(MSG_PRIVATE_INPUT_TITLE, MSG_PRIVATE_INPUT_PLACEHOLDER);
+			rawRepo = await ctx.ui.input(copy.MSG_PRIVATE_INPUT_TITLE, MSG_PRIVATE_INPUT_PLACEHOLDER);
 		} catch {
 			rawRepo = undefined;
 		}
@@ -559,7 +536,7 @@ export async function runPrivateRepoStep(
 
 	const validated = validateGitHubRepoSlug(rawRepo);
 	if (!validated.ok) {
-		ctx.ui?.notify?.(MSG_PRIVATE_INVALID_INPUT, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_INVALID_INPUT, "warning");
 		return { ok: true, status: "skipped-invalid-input" };
 	}
 
@@ -577,7 +554,7 @@ export async function runPrivateRepoStep(
 		if (authRes.errorCode === "ENOENT") {
 			useGitFallback = true;
 		} else {
-			ctx.ui?.notify?.(MSG_PRIVATE_GH_LOGIN, "warning");
+			ctx.ui?.notify?.(copy.MSG_PRIVATE_GH_LOGIN, "warning");
 			return { ok: true, status: "skipped-gh-not-logged-in" };
 		}
 	}
@@ -585,14 +562,14 @@ export async function runPrivateRepoStep(
 	// Re-check immediately before cloning to avoid overwriting a raced destination.
 	const preCloneProbe = probePrivatePath(privateDir, opts.fsOps);
 	if (preCloneProbe.kind !== "missing") {
-		ctx.ui?.notify?.(MSG_PRIVATE_RACE_EXISTS, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_RACE_EXISTS, "warning");
 		return { ok: true, status: "skipped-race-exists" };
 	}
 
 	try {
 		mkdir(path.dirname(privateDir), { recursive: true });
 	} catch {
-		ctx.ui?.notify?.(MSG_PRIVATE_CLONE_FAILED, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_CLONE_FAILED, "warning");
 		return { ok: true, status: "clone-failed" };
 	}
 
@@ -623,7 +600,7 @@ export async function runPrivateRepoStep(
 
 	const cloneRes = await runner(cloneReq);
 	if (!cloneRes.ok) {
-		ctx.ui?.notify?.(MSG_PRIVATE_CLONE_FAILED, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_CLONE_FAILED, "warning");
 		return { ok: true, status: "clone-failed" };
 	}
 
@@ -632,16 +609,16 @@ export async function runPrivateRepoStep(
 		file: nodeBin,
 		args: [applyScriptPath],
 		cwd: installRoot,
-		env: { ...env, XIEGENT_PRIVATE_DIR: privateDir },
+		env: { ...env, XIEGENT_PRIVATE_DIR: privateDir, XIEGENT_LANGUAGE: language },
 		windowsHide: true,
 		shell: false,
 	});
 	if (!applyRes.ok) {
-		ctx.ui?.notify?.(MSG_PRIVATE_APPLY_FAILED, "warning");
+		ctx.ui?.notify?.(copy.MSG_PRIVATE_APPLY_FAILED, "warning");
 		return { ok: true, status: "apply-failed" };
 	}
 
-	ctx.ui?.notify?.(MSG_PRIVATE_CLONED_APPLIED, "info");
+	ctx.ui?.notify?.(copy.MSG_PRIVATE_CLONED_APPLIED, "info");
 	return {
 		ok: true,
 		status: "cloned-and-applied",
@@ -657,25 +634,33 @@ export async function runLoginAndRecommendStep(
 	ctx: SetupCommandContext,
 	opts: SetupFlowOptions = {},
 ): Promise<LoginRecommendStepOutcome> {
-	ctx.ui?.notify?.(MSG_LOGIN_GUIDE, "info");
+	const copy = setupMessages[getUiLanguage(resolveSetupAgentDir(opts))];
+	ctx.ui?.notify?.(copy.MSG_LOGIN_GUIDE, "info");
 
-	let choice: string | undefined;
+	// Pi's select() returns the displayed label. Collapse it to an action at the UI boundary.
+	const choices = [
+		{ action: "now", label: copy.LOGIN_CHOICE_NOW },
+		{ action: "after", label: copy.LOGIN_CHOICE_AFTER },
+	] as const;
+	let action: "now" | "after" | undefined;
 	if (typeof ctx.ui?.select === "function") {
 		try {
-			choice = await ctx.ui.select(MSG_LOGIN_SELECT_TITLE, [
-				LOGIN_CHOICE_NOW,
-				LOGIN_CHOICE_AFTER,
-			]);
+			const selected = await ctx.ui.select(copy.MSG_LOGIN_SELECT_TITLE, choices.map((c) => c.label));
+			if (selected !== undefined) {
+				const matches = choices.filter((c) => c.label === selected);
+				action = matches.length === 1 ? matches[0].action : "after";
+			}
 		} catch {
-			choice = undefined;
+			action = undefined;
 		}
 	}
 
-	if (choice === LOGIN_CHOICE_AFTER) {
+	// Defer stale or ambiguous labels. Previewing a recommendation never authorizes a save.
+	if (action === "after") {
 		if (opts.resumeState) {
 			opts.resumeState.pendingOptional = true;
 		}
-		ctx.ui?.notify?.(MSG_LOGIN_DEFERRED, "info");
+		ctx.ui?.notify?.(copy.MSG_LOGIN_DEFERRED, "info");
 		return { status: "deferred-for-login" };
 	}
 
@@ -757,7 +742,7 @@ export async function runSetupCommand(
 		return { ok: true, status: "non-interactive" };
 	}
 	if (typeof args === "string" && args.trim().length > 0) {
-		ctx.ui?.notify?.(MSG_SETUP_NO_ARGS, "warning");
+		ctx.ui?.notify?.(setupMessages[getUiLanguage(resolveSetupAgentDir(opts))].MSG_SETUP_NO_ARGS, "warning");
 		return { ok: false, status: "invalid-args" };
 	}
 	return await runSetupFlow(ctx, opts);
@@ -783,7 +768,7 @@ export async function handleSetupInputEvent(
 	try {
 		await runSetupCommand(parsed.args, ctx, opts);
 	} catch {
-		ctx.ui?.notify?.("xiegent 설정 중 오류가 발생했습니다. 다시 시도하세요.", "error");
+		ctx.ui?.notify?.(setupMessages[getUiLanguage(resolveSetupAgentDir(opts))].SETUP_ERROR, "error");
 	}
 	return { action: "handled" };
 }

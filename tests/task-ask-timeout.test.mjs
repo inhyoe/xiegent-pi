@@ -232,7 +232,7 @@ test("through the factory: a cancelled ask_user result gets the note, an answere
 	const result = (details, content) => a.fire("tool_result", { toolName: "ask_user", input: {}, content, details });
 	const cancelled = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the question" }])).find(Boolean);
 	assert.deepEqual(cancelled.content, [{ type: "text", text: "User cancelled the question" }, { type: "text", text: ASK_NO_ANSWER_NOTE }]);
-	assert.match(ASK_NO_ANSWER_NOTE, /^\[xiegent\] No answer.*merge.*'결정 요청:' in the report\.$/);
+	assert.match(ASK_NO_ANSWER_NOTE, /^\[xiegent\] No answer.*merge.*'Decision request:' in the report\.$/);
 	const bundle = (await result({ cancelled: true }, [{ type: "text", text: "User cancelled the questions" }])).find(Boolean);
 	assert.equal(bundle.content.at(-1).text, ASK_NO_ANSWER_NOTE);
 	const odd = (await result({ cancelled: true }, "not an array")).find(Boolean);

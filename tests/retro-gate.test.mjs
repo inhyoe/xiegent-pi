@@ -329,6 +329,8 @@ test("R5: skip phrase is detected", () => {
 	assert.equal(SKIP_PHRASE, "회고 스킵");
 	assert.equal(isSkipReply("회고 스킵하고 진행해"), true);
 	assert.equal(isSkipReply("수정해"), false);
+	assert.equal(isSkipReply("  Skip retro  "), true);
+	assert.equal(isSkipReply("Do not skip retro"), false);
 });
 
 test("R5: hashPrompt is stable and hides the text", () => {
@@ -378,7 +380,7 @@ test("wiring: retro save with missing items keeps the block and notes what is mi
 		{},
 	);
 	assert.ok(note);
-	assert.ok(note.content.at(-1).text.includes("왜·원인"));
+	assert.ok(note.content.at(-1).text.includes("missing items (why"));
 	assert.equal((await toolCall(handlers, "edit", { path: "a.ts" }))?.block, true);
 });
 
@@ -410,7 +412,7 @@ test("R3 backprop wiring: three items keep the block and say 원인 위치 is mi
 	);
 	assert.ok(note);
 	const hint = note.content.at(-1).text;
-	assert.ok(hint.includes("원인 위치"), hint);
+	assert.ok(hint.includes("missing items (owner)"), hint);
 	assert.equal((await edit())?.block, true, "three items must not release");
 
 	const fiveItems = `${threeItems} 원인 위치: extensions/xiegent-memory/retro/retro.ts. 처방·반증: 미검증.`;
@@ -697,7 +699,7 @@ test("S1-4: deleting 원인 위치 via replace leaves gate blocked and names onl
 	);
 	assert.ok(out1);
 	const msg1 = out1.content.at(-1).text;
-	assert.ok(msg1.includes("missing items (원인 위치)"), msg1);
+	assert.ok(msg1.includes("missing items (owner)"), msg1);
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	// Even if rec.text carries all four needles, the disk body without 원인 위치 must win (no fallback to rec.text).
@@ -708,7 +710,7 @@ test("S1-4: deleting 원인 위치 via replace leaves gate blocked and names onl
 		{ cwd },
 	);
 	assert.ok(out2);
-	assert.ok(out2.content.at(-1).text.includes("missing items (원인 위치)"), out2.content.at(-1).text);
+	assert.ok(out2.content.at(-1).text.includes("missing items (owner)"), out2.content.at(-1).text);
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e2", input: { path: "a.ts" } }, { cwd }))?.block, true);
 });
 
@@ -854,7 +856,7 @@ test("S3-2: two-step delete then re-add of 원인 위치 on a pre-existing note 
 		{ toolName: "memory", toolCallId: "s3-2a", isError: false, content: [{ type: "text", text: "Replaced" }] },
 		{ cwd },
 	);
-	assert.ok(out1.content.at(-1).text.includes("missing items (원인 위치)"));
+	assert.ok(out1.content.at(-1).text.includes("missing items (owner)"));
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	await applyBatch(home, [{ scope: "project", target, action: "replace", old: "다음엔: n.", text: "다음엔: n.\n원인 위치: a.ts", cwd }]);
@@ -909,7 +911,7 @@ test("S3-4: 3-item add during current pending followed by replace adding 원인 
 		{ toolName: "memory", toolCallId: "s3-4-add", isError: false, content: [{ type: "text", text: "Saved" }] },
 		{ cwd },
 	);
-	assert.ok(addOut.content.at(-1).text.includes("missing items (원인 위치)"));
+	assert.ok(addOut.content.at(-1).text.includes("missing items (owner)"));
 	assert.equal((await handlers.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "a.ts" } }, { cwd }))?.block, true);
 
 	await applyBatch(home, [{ scope: "project", target, action: "replace", old: "다음엔: 확인.", text: "다음엔: 확인.\n원인 위치: a.ts", cwd }]);

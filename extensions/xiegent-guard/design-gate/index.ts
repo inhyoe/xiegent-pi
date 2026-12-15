@@ -10,6 +10,7 @@
  * source are gated too. `XIEGENT_DESIGN_GATE=off` disables it. Handlers never
  * throw (fail-open).
  */
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -142,7 +143,7 @@ export default function xiegentDesignGate(pi: ExtensionAPI): void {
 			if (!gated) return undefined;
 			if (decodeApproval(process.env[ENV_KEY], Date.now())) return undefined;
 			const config: DesignGateConfig = found?.config ?? { paths: [], figmaPage: DEFAULTS.figmaPage };
-			return { block: true, reason: blockReason(rel, config) };
+			return { block: true, reason: blockReason(rel, config, getUiLanguage()) };
 		} catch {
 			return undefined;
 		}

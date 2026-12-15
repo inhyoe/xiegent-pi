@@ -880,7 +880,9 @@ test("Scenario 4-2: skips unsupported OS/runtime items and emits one-line summar
 	assert.equal("piBolt" in settings, false);
 	assert.equal(res7.skipped.length, 7);
 	assert.equal(res7.notice?.includes("\n"), false, "summary must be a single line");
-	assert.match(res7.notice ?? "", /^xiegent: skipped 7 unsupported items on linux \(.+ 외 2개\)$/);
+	assert.match(res7.notice ?? "", /^xiegent: skipped 7 unsupported items on linux \(.+ and 2 more\)$/);
+	const ko = await overlay.applyOverlay({ repoDir, privateDir, agentDir, homedir, ctx: mkCtx({ os: "linux", runtime: "pi", homedir }), language: "ko" });
+	assert.match(ko.notice ?? "", /^xiegent: linux에서 지원하지 않는 항목 7개를 건너뜁니다 \(.+ 외 2개\)$/);
 
 	// With the same sessionKey, noteOnce suppresses a duplicate notice
 	const res7Again = await overlay.applyOverlay({

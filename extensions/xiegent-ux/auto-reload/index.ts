@@ -14,11 +14,21 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOff } from "../../shared/flags.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
 
 const STATE_SYMBOL = Symbol.for("xiegent.auto-reload.v1");
 const COMMAND = "xiegent-reload";
 const OFF_FLAG = "XIEGENT_AUTO_RELOAD";
-const NOTICE = "[xiegent] 바뀐 코드·설정을 적용하려고 자동으로 다시 로드했습니다. 끄기: XIEGENT_AUTO_RELOAD=off";
+const RELOAD_TEXT = {
+	ko: {
+		description: "확장, 설정 및 컨텍스트 파일 다시 로드 (xiegent 자동 다시 로드용)",
+		notice: "[xiegent] 바뀐 코드·설정을 적용하려고 자동으로 다시 로드했습니다. 끄기: XIEGENT_AUTO_RELOAD=off",
+	},
+	en: {
+		description: "Reload extensions, settings and context files (used by xiegent auto reload)",
+		notice: "[xiegent] Automatically reloaded to apply changes to code or settings. To disable: XIEGENT_AUTO_RELOAD=off",
+	},
+} satisfies Record<UiLanguage, Record<string, string>>;
 /** 자동 다시 로드 표식이 유효한 시간: 이 안에 온 session_start{reason:"reload"}만 자동으로 친다. */
 const PENDING_WINDOW_MS = 120_000;
 /** 같은 프로세스에서 자동 다시 로드 두 번 사이의 최소 간격. */
@@ -201,7 +211,7 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		delete state.externalSent;
 
 		pi.registerCommand(COMMAND, {
-			description: "Reload extensions, settings and context files (used by xiegent auto reload)",
+			get description() { return RELOAD_TEXT[getUiLanguage(resolved.agentDir)].description; },
 			handler: async (_args: string, ctx: any) => {
 				await ctx.reload();
 				return;
@@ -231,7 +241,7 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 				if (notify || reason !== "reload") state.pendingAt = null;
 				if (notify) {
 					try {
-						ctx.ui.notify(NOTICE, "info");
+						ctx.ui.notify(RELOAD_TEXT[getUiLanguage(resolved.agentDir)].notice, "info");
 					} catch {
 						/* 알림 실패는 다시 로드 확인을 되돌리지 않는다 */
 					}

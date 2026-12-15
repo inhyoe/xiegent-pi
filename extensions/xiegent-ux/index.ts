@@ -7,6 +7,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runGroup } from "../shared/group.ts";
+import language from "./language/index.ts";
 import visual from "./visual/index.ts";
 import clarify from "./clarify/index.ts";
 import questionHub from "./question-hub/index.ts";
@@ -28,6 +29,7 @@ import skillDedupe from "./skill-dedupe/index.ts";
 
 export default (pi: ExtensionAPI) =>
 	runGroup(pi, "xiegent-ux", [
+		["language", language],
 		["visual", visual],
 		["clarify", clarify],
 		["question-hub", questionHub],

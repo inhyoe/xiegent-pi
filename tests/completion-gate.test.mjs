@@ -538,7 +538,7 @@ describe("before_agent_start: the rule section", () => {
 		const rule = fs.readFileSync(RULE_FILE, "utf8").replace(/\r\n/g, "\n").trim();
 		assert.equal(a[COMPLETION_GATE_SECTION], rule);
 		assert.equal(b[COMPLETION_GATE_SECTION], a[COMPLETION_GATE_SECTION]);
-		assert.ok(rule.includes(COMPLETION_GATE_MARKER) && rule.includes("실경로") && rule.includes("상태: 미확인"));
+		assert.ok(rule.includes(COMPLETION_GATE_MARKER) && rule.includes("Real path") && rule.includes("Status: Unverified"));
 	});
 
 	test("the default rule file is the repo's config/completion-gate.md", () => {

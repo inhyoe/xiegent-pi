@@ -9,6 +9,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import type { UiLanguage } from "../../shared/ui-language.ts";
+import { startupMessages } from "./notices.ts";
 import {
 	evalWhen,
 	existingOverlayDir,
@@ -406,6 +408,7 @@ export function renderMcp(overlayText: string, localText: string | undefined, to
 }
 
 export interface ApplyOverlayOptions {
+	language?: UiLanguage;
 	repoDir: string;
 	privateDir: string;
 	agentDir: string;
@@ -723,7 +726,7 @@ function readGitSkillsState(agentDir: string): Record<string, string> {
 	return {};
 }
 
-function formatSkipNotice(skipped: SkippedItem[], osName: PlatformContext["os"]): string | undefined {
+function formatSkipNotice(skipped: SkippedItem[], osName: PlatformContext["os"], language: UiLanguage): string | undefined {
 	if (skipped.length === 0) return undefined;
 	const names: string[] = [];
 	const seen = new Set<string>();
@@ -733,9 +736,10 @@ function formatSkipNotice(skipped: SkippedItem[], osName: PlatformContext["os"])
 			names.push(s.id);
 		}
 	}
-	const shown =
-		names.length <= 5 ? names.join(", ") : `${names.slice(0, 5).join(", ")} 외 ${names.length - 5}개`;
-	return `xiegent: skipped ${names.length} unsupported ${names.length === 1 ? "item" : "items"} on ${osName} (${shown})`;
+	const copy = startupMessages[language];
+	const rest = names.length - 5;
+	const shown = names.slice(0, 5).join(", ") + (rest > 0 ? copy.remaining({ count: rest }) : "");
+	return copy.skipped({ count: names.length, os: osName, names: shown });
 }
 
 function collectFilesRecursive(dir: string, privateReal: string, out: string[]): void {
@@ -1163,7 +1167,7 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 		}
 	}
 
-	let notice = formatSkipNotice(dedupedSkipped, opts.ctx.os);
+	let notice = formatSkipNotice(dedupedSkipped, opts.ctx.os, opts.language ?? "en");
 	if (notice !== undefined && opts.sessionKey !== undefined) {
 		if (!noteOnce(opts.sessionKey, "overlay-skipped")) {
 			notice = undefined;

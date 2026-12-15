@@ -79,28 +79,48 @@ export function parallelGuardViolation(
 }
 
 /** Brief guard: required delegation fields per role (skills/delegation-brief/SKILL.md). */
-export const BRIEF_COMMON_FIELDS = ["목적", "확인된 사실", "범위", "예산", "종료 조건", "출력 계약"];
+export const BRIEF_COMMON_FIELDS = ["Purpose", "Verified facts", "Scope", "Budget", "Stop conditions", "Output contract"];
 export const BRIEF_ROLE_FIELDS: Record<string, string[]> = {
-	backend: ["요구사항 원문", "시험", "깨질 입력", "실행 환경"],
-	frontend: ["요구사항 원문", "시험", "깨질 입력", "실행 환경"],
-	explore: ["증거 조건"],
-	librarian: ["증거 조건"],
-	planner: ["요구사항 원문", "정해진 구조"],
-	designer: ["요구사항 원문", "정해진 구조"],
-	reviewer: ["승인 기준"],
-	"security-reviewer": ["승인 기준"],
+	backend: ["Requirements", "Tests", "Edge cases", "Environment"],
+	frontend: ["Requirements", "Tests", "Edge cases", "Environment"],
+	explore: ["Evidence criteria"],
+	librarian: ["Evidence criteria"],
+	planner: ["Requirements", "Fixed structure"],
+	designer: ["Requirements", "Fixed structure"],
+	reviewer: ["Acceptance criteria"],
+	"security-reviewer": ["Acceptance criteria"],
 };
-export const BRIEF_FIX_FIELDS = ["Finding 원문", "재현 프로브", "고칠 범위", "완료 조건"];
-export const BRIEF_FOLLOWUP_FIELDS = ["목적", "범위", "종료 조건", "출력 계약"];
+export const BRIEF_FIX_FIELDS = ["Finding", "Reproduction", "Fix scope", "Completion criteria"];
+export const BRIEF_FOLLOWUP_FIELDS = ["Purpose", "Scope", "Stop conditions", "Output contract"];
 export function briefRequiredFields(item: { subagent_type?: string; category?: string }): string[] {
 	return item.subagent_type ? [...BRIEF_COMMON_FIELDS, ...(BRIEF_ROLE_FIELDS[item.subagent_type] ?? [])] : [...BRIEF_COMMON_FIELDS];
 }
-/** The Agent tool's own type names map onto the task role forms (R8): Explore is 조사, Plan is 문서, anything else 공통. */
+/** The Agent tool's own type names map onto the task role forms (R8): Explore uses research, Plan uses document, everything else uses common. */
 export function agentToolBriefFields(subagentType?: string): string[] {
 	if (subagentType === "Explore") return briefRequiredFields({ subagent_type: "explore" });
 	if (subagentType === "Plan") return briefRequiredFields({ subagent_type: "planner" });
 	return [...BRIEF_COMMON_FIELDS];
 }
+// Only labels are aliases. Preserve field bodies (including quoted requirements and paths).
+const LEGACY_LABELS = new Map([
+	["목적", "Purpose"],
+	["확인된 사실", "Verified facts"],
+	["범위", "Scope"],
+	["예산", "Budget"],
+	["종료 조건", "Stop conditions"],
+	["출력 계약", "Output contract"],
+	["요구사항 원문", "Requirements"],
+	["시험", "Tests"],
+	["깨질 입력", "Edge cases"],
+	["실행 환경", "Environment"],
+	["증거 조건", "Evidence criteria"],
+	["정해진 구조", "Fixed structure"],
+	["승인 기준", "Acceptance criteria"],
+	["Finding 원문", "Finding"],
+	["재현 프로브", "Reproduction"],
+	["고칠 범위", "Fix scope"],
+	["완료 조건", "Completion criteria"],
+]);
 const BRIEF_KNOWN_FIELDS = new Set([...BRIEF_COMMON_FIELDS, ...Object.values(BRIEF_ROLE_FIELDS).flat(), ...BRIEF_FIX_FIELDS, ...BRIEF_FOLLOWUP_FIELDS]);
 export interface BriefViolation { description: string; role: string; missing: string[]; fields: string[]; }
 const BRIEF_LABEL_RE = /^\s*(?:[-*]\s+|#{1,6}\s+)?\[([^\]\r\n]+)\]:?\s*(.*)$/;
@@ -116,43 +136,68 @@ function briefContentIsEmpty(lines: string[]): boolean {
 	return tokens.every((tok) => BRIEF_PLACEHOLDERS.has(tok) || BRIEF_PLACEHOLDERS.has(tok.toUpperCase()) || /^\.+$/.test(tok) || /^\?+$/.test(tok));
 }
 /** Lines of each field in one prompt. Only a known field name starts a field: any other `[...]` line (e.g. `[1] ...`, `[Effective Requirement Contract]`) is content of the field above it. */
-function briefFieldBodies(prompt: string): Map<string, string[]> {
-	const bodies = new Map<string, string[]>();
+function briefFieldBodies(prompt: string) {
+	const raw = new Map<string, string[]>();
 	let current: string | undefined;
 	let content: string[] = [];
-	const flush = () => { if (current !== undefined) bodies.set(current, [...(bodies.get(current) ?? []), ...content]); };
+	const flush = () => { if (current !== undefined) raw.set(current, [...(raw.get(current) ?? []), ...content]); };
 	for (const line of String(prompt ?? "").split(/\r\n|\n|\r/)) {
 		const m = line.match(BRIEF_LABEL_RE);
-		if (m && BRIEF_KNOWN_FIELDS.has(m[1].trim())) { flush(); current = m[1].trim(); content = [m[2]]; } else if (current !== undefined) content.push(line);
+		const label = m?.[1].trim();
+		if (m && label && (BRIEF_KNOWN_FIELDS.has(label) || LEGACY_LABELS.has(label))) {
+			flush();
+			current = label;
+			content = [m[2]];
+		} else if (current !== undefined) {
+			// A blank quoted label at the end of a relayed report has no body; the
+			// harness footer must not make it a conflicting second instruction.
+			if (/^<\/(?:implementer-report|reviewer-findings|checks-failure|git-summary|reviewer-evidence) nonce="[^"]+">$/.test(line) && content.every(l => !l.trim())) {
+				current = undefined;
+			} else content.push(line);
+		}
 	}
 	flush();
-	return bodies;
+	const bodies = new Map<string, string[]>(), conflicts: string[] = [];
+	for (const [label, lines] of raw) {
+		const field = LEGACY_LABELS.get(label) ?? label;
+		const prior = bodies.get(field);
+		// Repeated same-language labels are additive as before. Never choose between two
+		// different translations of a populated field, even if another form is complete.
+		if (prior && !briefContentIsEmpty(prior) && !briefContentIsEmpty(lines) && prior.join("\n").trim() !== lines.join("\n").trim()) {
+			conflicts.push(`Conflicting values for ${field}; clarify and submit one value`);
+		}
+		bodies.set(field, prior ? [...prior, ...lines] : lines);
+	}
+	return { bodies, conflicts };
 }
-/** Fields with real content in one prompt; a duplicated field counts when one occurrence has content. */
-function filledBriefFields(prompt: string): Set<string> {
-	return new Set([...briefFieldBodies(prompt)].filter(([, lines]) => !briefContentIsEmpty(lines)).map(([name]) => name));
+function filledBriefFields(prompt: string) {
+	const { bodies, conflicts } = briefFieldBodies(prompt);
+	const filled = new Set([...bodies].filter(([, lines]) => !briefContentIsEmpty(lines)).map(([name]) => name));
+	return { filled, conflicts };
 }
 export const BRIEF_BUDGET_MAX_MINUTES = 15;
-const BRIEF_RESEARCH_RE = /grep\s+-n\S*\s*새로\s*확인|직접\s*찾아|다시\s*찾아/;
+const BRIEF_RESEARCH_RE = /grep\s+-n\S*\s*새로\s*확인|직접\s*찾아|다시\s*찾아|\b(?:search again|look it up yourself|find it yourself|recheck with grep -n)\b/i;
 const BRIEF_ADB_RE = /(?:^|[^\w.-])adb(?:\.exe)?(?:\s+(?:-[de]|-[stHP]\s+\S+))*\s+(?:shell|logcat|devices|install|exec-out|pull|push)\b/m;
 /** Content checks on a filled first-send brief. Returns one fix-it line per problem. */
 function briefContentProblems(prompt: string, role: string | undefined): string[] {
 	const problems: string[] = [];
-	const budget = (briefFieldBodies(prompt).get("예산") ?? []).join("\n");
-	const firstMinutes = budget.match(/(\d+(?:\.\d+)?)\s*분/);
+	const budget = (briefFieldBodies(prompt).bodies.get("Budget") ?? []).join("\n");
+	const firstMinutes = budget.match(/(\d+(?:\.\d+)?)\s*(?:분|min(?:ute)?s?\b)/i);
 	const over = firstMinutes && Number(firstMinutes[1]) > BRIEF_BUDGET_MAX_MINUTES ? Number(firstMinutes[1]) : undefined;
-	if (over !== undefined) problems.push(`[예산] ${over} minutes exceeds the limit of ${BRIEF_BUDGET_MAX_MINUTES} minutes. Keep it at 14 minutes or less (70% of the 20-minute harness limit) and split the work into staged tasks`);
-	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("Document role brief contains a re-search phrase ('grep -n으로 새로 확인', '직접 찾아', '다시 찾아'). Put path:line in [확인된 사실] and remove that phrase");
+	if (over !== undefined) problems.push(`[Budget] ${over} minutes exceeds the limit of ${BRIEF_BUDGET_MAX_MINUTES} minutes. Keep it at 14 minutes or less (70% of the 20-minute harness limit) and split the work into staged tasks`);
+	if ((role === "planner" || role === "designer") && BRIEF_RESEARCH_RE.test(prompt)) problems.push("Document role brief contains a re-search phrase (e.g. 'search again', 'find it yourself'). Put path:line in [Verified facts] and remove that phrase");
 	if (role === "debugger" && BRIEF_ADB_RE.test(prompt)) problems.push("debugger cannot run adb. Split device reads into a qa task");
 	return problems;
 }
 export function briefMissingFields(prompt: string, fields: string[]): string[] {
-	const filled = filledBriefFields(prompt);
-	return fields.filter((f) => !filled.has(f));
+	const { filled, conflicts } = filledBriefFields(prompt);
+	if (conflicts.length) return conflicts;
+	return fields.filter((f) => !filled.has(LEGACY_LABELS.get(f) ?? f));
 }
 /** R7: a follow-up satisfies the fix form or the follow-up form in full. Returns [] when one form is complete, else every field still missing from either form. */
 export function briefFollowupMissing(prompt: string): string[] {
-	const filled = filledBriefFields(prompt);
+	const { filled, conflicts } = filledBriefFields(prompt);
+	if (conflicts.length) return conflicts;
 	const fixMissing = BRIEF_FIX_FIELDS.filter((f) => !filled.has(f));
 	const followMissing = BRIEF_FOLLOWUP_FIELDS.filter((f) => !filled.has(f));
 	if (!fixMissing.length || !followMissing.length) return [];
@@ -160,7 +205,7 @@ export function briefFollowupMissing(prompt: string): string[] {
 }
 const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
 /**
- * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [범위]/[고칠 범위] outside them
+ * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [Scope]/[Fix scope] outside them
  * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
  * or exclude (SCOPE_NEGATION_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
  * Returns the paths outside.
@@ -173,9 +218,9 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 		return platform === "win32" ? r.toLowerCase() : r;
 	};
 	const allowed = files.map((f) => ({ p: norm(f), dir: /[\\/]$/.test(f) }));
-	const bodies = briefFieldBodies(prompt);
+	const { bodies } = briefFieldBodies(prompt);
 	const outside = new Set<string>();
-	for (const name of ["범위", "고칠 범위"]) {
+	for (const name of ["Scope", "Fix scope"]) {
 		let fenced = false;
 		for (const line of bodies.get(name) ?? []) {
 			if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) { fenced = !fenced; continue; }

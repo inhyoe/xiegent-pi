@@ -4,50 +4,59 @@ description: After a correction flagged by xiegent-retro or /skill:retro, save a
 ---
 
 # Retro
-지적을 감지한 확장은 저장 전 파일 변경·구현 위임을 막는다. 사용자 “회고 스킵”은 한 번만, `XIEGENT_RETRO=off`는 계속 끈다.
 
-## 형식 (5항목)
-해제에는 1~4가 필요하며 5도 작성한다.
-1. **문제**: 지적을 복사하지 말고 틀린 행동을 한 줄로 쓴다.
-2. **왜 놓쳤나**: 건너뛴 단계·검사.
-3. **다음엔**: 구체적으로 바꿀 행동.
-4. **원인 위치**: 발생·예방 지점 한 곳의 경로. 기존 노트·규칙이 있으면 인용하고 이유를 고른다: 트리거가 걸리지 않았다 / 문구가 이번 경우를 덮지 못했다 / 읽어야 할 쪽이 읽지 않는 곳에 있었다. rules 줄이면 `관련 규칙: "원문 12자 이상"`도 추가한다.
-5. **처방·반증**: 기존 규칙·검사를 고치거나 지우는 것부터 검토한다. 첫 실수는 `처방: 없음(1회, 관찰)` 가능. 처방이 있으면 전제 하나, 가장 싼 반증 실험 하나와 결과 또는 `미검증`을 쓴다. 검사·게이트·rules 추가 시 `시간 비용: <추가 호출·거절·대기 예상>`을 명시한다. 코드를 고치기로 한 경우에만 수정 전 실패하는 회귀 시험 경로를 적고 유사 입력도 3개까지 같은 시험에 고정한다.
+The correction gate blocks edits and implementation delegation until the note is saved. The user can skip once with “skip retro”; `XIEGENT_RETRO=off` disables the gate.
 
-## 저장하기 전에 기존 줄부터 찾는다
-`memory`의 search와 필요시 read로 같은 실수를 찾는다. 있으면 rules에 새 줄을 add하지 않는다. 처음이면 관찰하고 재발하면 replace·삭제, 부족하면 원인 위치를 고친다. 기존 줄이 없고 검사로 만들 수 없을 때만 한 줄 추가한다. 범위별 UTF-8 16,000바이트 이내로 기존 군더더기도 줄인다.
+## Five items
 
-## 저장
-`memory`의 add로 `notes/retro-YYYY-MM-DD-<slug>.md`에 저장한다(저장소 고유 문제 project, 일하는 방식 global). 답 첫머리에 세 줄로 요약한다.
+Items 1–4 release the gate. Include item 5 as well.
 
-## 원인 위치에 따라 고치는 곳
-수정 결정 시 현재 저장소는 같은 작업에서 팀 절차로 고친다. xiegent 자체면 노트에 `xiegent 수정안: <경로> - <내용>`을 적고 라이브 사본 대신 worktree·PR로 처리한다.
+1. **Problem**: Name the incorrect action in one line, not a copy of the criticism.
+2. **Why missed**: Name the omitted step or check.
+3. **Next**: State what you will do differently.
+4. **Owner**: Give one path where the failure happened or could have been prevented. If a note or rule already covers it, quote it and name why it failed: the trigger did not fire; the wording missed this case; or the responsible agent did not read it. For a rules line add `Related rule: "<12+ chars copied verbatim>"`.
+5. **Prescription & falsification**: Review editing or removing an existing rule or check first. A first slip may use `Prescription: none (first occurrence; observe)`. If prescribing, record one assumption, the cheapest experiment that could disprove it, and the result or `NOT RUN`. For a proposed rule, gate or check, include `Time cost: <added calls, rejections or waiting>`. Only if changing code, name a regression test that fails beforehand and cover up to three related cases in that test.
 
-## 좋은 예: 기존 줄이 있어 새 줄 대신 검사를 처방
+## Search before saving
+
+Use memory search and read to find previous instances. If a rule already exists, do not add one. Observe a first occurrence; on recurrence, replace or remove the rule, or fix the owner path. Add one line only when there is no existing rule and the lesson cannot be enforced by a check. Keep each rules scope within 16,000 UTF-8 bytes and trim redundancy.
+
+## Save
+
+Use memory add at `notes/retro-YYYY-MM-DD-<slug>.md`. Project-specific mistakes use project scope; workflow mistakes use global. Start the user reply with a three-line summary in the selected response language.
+
+## Follow the owner path
+
+For this repository, use the normal team workflow in the same task. For Xiegent itself, add `Xiegent follow-up: <path> - <change>` to the note and use a worktree and PR, not the live copy.
+
+## Good example: existing rule, improve the check
+
 ```
-문제: 추천 뒤 허락을 기다렸다.
-왜 놓쳤나: 물음표 없는 조건문을 놓쳤다.
-다음엔: 되돌릴 수 있는 첫 단계를 시작한다.
-원인 위치: extensions/xiegent-review/replycheck/replycheck.ts. 기존 문구가 조건문을 덮지 못했다.
-관련 규칙: "대기 질문으로 끝내지 않는다"
-처방·반증: R2가 조건부 착수를 잡도록 수정. 재현 시험: tests/replycheck.test.mjs. 전제: 문장으로 식별 가능. 최근 끝줄의 오탐·미탐 측정(미검증).
-```
-
-## 좋은 예: 기존 줄이 없는 제품 코드 실수
-```
-문제: 저장 실패를 성공으로 알렸다.
-왜 놓쳤나: 저장 후 읽지 않았다.
-다음엔: 다시 읽어 다르면 오류를 알린다.
-원인 위치: lib/scan/save.ts (기존 규칙 없음).
-처방·반증: 읽기 검증 추가. 재현 시험: tests/scan-save.test.mjs. 성공 뒤 빈 파일이 남는지 가짜 파일시스템으로 시험(미검증).
-시간 비용: 저장당 읽기 1회, 불일치만 거절.
+Problem: Waited for permission after a recommendation.
+Why missed: Missed a conditional sentence without a question mark.
+Next: Start the first reversible step.
+Owner: extensions/xiegent-review/replycheck/replycheck.ts. The wording missed this case.
+Related rule: "Do not end by asking the user to choose whether to start"
+Prescription & falsification: Teach R2 to spot conditional starts. Regression: tests/replycheck.test.mjs. Assumption: wording is enough to detect it; measure false positives and misses on recent final lines (NOT RUN).
 ```
 
-## 나쁜 예
+## Good example: product bug with no existing rule
+
 ```
-문제: 잘못됐다.
-왜 놓쳤나: 사용자가 화냈다.
-다음엔: 잘하겠다.
-원인 위치: 없음.
-처방·반증: “조심한다” 추가.
+Problem: Reported a failed save as success.
+Why missed: Did not read back the saved data.
+Next: Read back and report mismatch explicitly.
+Owner: lib/scan/save.ts (no rule).
+Prescription & falsification: Verify after saving. Regression: tests/scan-save.test.mjs. Use a fake filesystem to check for an empty file after reported success (NOT RUN).
+Time cost: One read per save; reject only on mismatch.
+```
+
+## Bad example
+
+```
+Problem: Something went wrong.
+Why missed: The user was upset.
+Next: Try harder.
+Owner: none.
+Prescription & falsification: Add a "be careful" rule.
 ```

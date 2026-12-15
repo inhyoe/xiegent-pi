@@ -62,11 +62,32 @@ import {
 } from "../../shared/colab-client.ts";
 import { CSEARCH_INSTALL_FILE, resolveCsearchScriptPath } from "../../shared/csearch-script.ts";
 import { isChild } from "../../shared/task-env.ts";
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
 
 export const COLAB_STATUS_INTERVAL_MS = 30_000;
 export const COLAB_UP_WIDGET_KEY = "colab-gpu-up";
 export const COLAB_UP_TIMEOUT_MS = 600_000;
-export const COLAB_UP_TEXT = "▶ GPU 켜기 (클릭)";
+const COLAB_UI = {
+	ko: {
+		start: "▶ GPU 켜기 (클릭)", log: "로그",
+		failed: "GPU 켜기 실패", retry: "다시 클릭", canceled: "GPU를 켜지 않았습니다",
+		confirmTitle: "GPU 켜기", confirmBody: "Colab GPU를 켤까요? (Colab CU 사용)",
+		usage: "사용법: /colab-gpu (상태 확인, 꺼져 있으면 켤지 물음) · /colab-gpu status (상태만)",
+		description: "Colab GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
+		unconfigured: (file: string) => `Colab 미설정 (${file} 없음) · Colab GPU를 쓸 수 없습니다`,
+		error: "GPU 상태 확인 중 오류가 났습니다. 다시 시도하세요.",
+	},
+	en: {
+		start: "▶ Start GPU (click)", log: "Log",
+		failed: "GPU start failed", retry: "click to retry", canceled: "GPU was not started",
+		confirmTitle: "Start GPU", confirmBody: "Start the Colab GPU? This uses Colab compute units (CU).",
+		usage: "Usage: /colab-gpu (check and ask before starting) · /colab-gpu status (check only)",
+		description: "Check the Colab GPU and ask before starting it (status: check only)",
+		unconfigured: (file: string) => `Colab is not configured (missing ${file}) · Colab GPU unavailable`,
+		error: "Could not check the GPU status. Try again.",
+	},
+} satisfies Record<UiLanguage, Record<string, string | ((file: string) => string)>>;
+export const COLAB_UP_TEXT = COLAB_UI.ko.start;
 export const COLAB_GPU_COMMAND = "colab-gpu";
 
 /**
@@ -82,10 +103,10 @@ export function colabSessionDisplayPath(csearchHome?: string, home: string = os.
 }
 
 /** The warning `/colab-gpu` shows when the session file is missing (#92: where it was looked for, and what that means). */
-export function colabUnconfiguredNotice(csearchHome?: string, home?: string): string {
-	return `Colab 미설정 (${colabSessionDisplayPath(csearchHome, home)} 없음) · Colab GPU를 쓸 수 없습니다`;
+export function colabUnconfiguredNotice(csearchHome?: string, home?: string, language: UiLanguage = "ko"): string {
+	return COLAB_UI[language].unconfigured(colabSessionDisplayPath(csearchHome, home));
 }
-export const COLAB_GPU_USAGE = "사용법: /colab-gpu (상태 확인, 꺼져 있으면 켤지 물음) · /colab-gpu status (상태만)";
+export const COLAB_GPU_USAGE = COLAB_UI.ko.usage;
 export type ColabUpSpawn = (cmd: string, args: string[], opts: Record<string, unknown>) => ChildProcess;
 
 export interface ColabStatusOptions {
@@ -108,6 +129,8 @@ export interface ColabStatusOptions {
 export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 	return (pi: ExtensionAPI): void => {
 		const env = opts.env ?? process.env;
+		const language = () => getUiLanguage(env.PI_CODING_AGENT_DIR?.trim() || undefined);
+		const labels = () => COLAB_UI[language()];
 		const intervalMs = opts.intervalMs ?? COLAB_STATUS_INTERVAL_MS;
 		const timeoutMs = opts.timeoutMs ?? COLAB_HEALTH_TIMEOUT_MS;
 		const bus = opts.bus ?? getColabOnlineBus();
@@ -121,7 +144,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 		let tuiRef: { requestRender?: () => void } | undefined;
 		let widgetShown = false;
 		/** Every GPU line comes from the shared function, always with a plain status object (U1). */
-		const lineOf = (status: ColabLineStatus): string => colabStatusLine(status, { platform: "pi" });
+		const lineOf = (status: ColabLineStatus): string => colabStatusLine(status, { platform: "pi", language: language() });
 		const upPid = (): number | undefined => {
 			const pid = (store.upChild as { pid?: unknown } | undefined)?.pid;
 			return typeof pid === "number" ? pid : undefined;
@@ -147,12 +170,14 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				return false;
 			}
 		};
-		const widgetText = (): string =>
-			store.upState === "running"
-				? `${lineOf({ state: "starting" })} (로그: ${store.upLogPath ?? upLogPath()})`
+		const widgetText = (): string => {
+			const text = labels();
+			return store.upState === "running"
+				? `${lineOf({ state: "starting" })} (${text.log}: ${store.upLogPath ?? upLogPath()})`
 				: store.upState === "failed"
-					? `GPU 켜기 실패 · 다시 클릭 (로그: ${store.upLogPath ?? upLogPath()})`
-					: COLAB_UP_TEXT;
+					? `${text.failed} · ${text.retry} (${text.log}: ${store.upLogPath ?? upLogPath()})`
+					: text.start;
+		};
 
 		let badgeVersion = 0;
 		const setStatus = (ctx: unknown, text: string | undefined): void => {
@@ -284,7 +309,8 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			store.confirming = true;
 			let ok = false;
 			try {
-				ok = (await ctx.ui.confirm("GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)")) === true;
+				const { confirmTitle, confirmBody } = labels();
+				ok = (await ctx.ui.confirm(confirmTitle, confirmBody)) === true;
 			} catch {
 				ok = false;
 			} finally {
@@ -427,17 +453,17 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				/* a stale ctx never breaks the command */
 			}
 		};
-		const runningText = (): string => `${lineOf(startingStatus())} · 로그: ${store.upLogPath ?? upLogPath()}`;
+		const runningText = (): string => `${lineOf(startingStatus())} · ${labels().log}: ${store.upLogPath ?? upLogPath()}`;
 
 		/** `/colab-gpu [status]`: one health check now, the badge updated, the result reported. */
 		const colabGpuCommand = async (args: unknown, ctx: any): Promise<void> => {
 			const mode = typeof args === "string" ? args.trim().toLowerCase() : "";
 			if (mode !== "" && mode !== "status") {
-				notify(ctx, COLAB_GPU_USAGE, "warning");
+				notify(ctx, labels().usage, "warning");
 				return;
 			}
 			if (!colabConfigured()) {
-				notify(ctx, colabUnconfiguredNotice(opts.csearchHome), "warning");
+				notify(ctx, colabUnconfiguredNotice(opts.csearchHome, undefined, language()), "warning");
 				return;
 			}
 			lastCtx = ctx;
@@ -472,23 +498,23 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				return;
 			}
 			const started = await confirmAndStart(ctx);
-			if (!started) notify(ctx, `GPU를 켜지 않았습니다 · ${line}`);
+			if (!started) notify(ctx, `${labels().canceled} · ${line}`);
 			// startUp settles at once when the log file or the spawn fails before a process exists.
 			else if (upRunning()) notify(ctx, runningText());
-			else notify(ctx, `GPU 켜기 실패 · 로그: ${store.upLogPath ?? upLogPath()}`, "warning");
+			else notify(ctx, `${labels().failed} · ${labels().log}: ${store.upLogPath ?? upLogPath()}`, "warning");
 		};
 
 		// Child sessions get no command, like no badge (the user drives the GPU from the lead). Plain pi without csearch
 		// (no session file, no install.json) does not see `/colab-gpu` at all.
 		if (!isChild(env) && colabConfigured()) {
 			pi.registerCommand(COLAB_GPU_COMMAND, {
-				description: "Colab GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
+				get description() { return labels().description; },
 				getArgumentCompletions: (prefix: string) => ("status".startsWith(prefix.trim().toLowerCase()) ? [{ value: "status", label: "status" }] : null),
 				handler: async (args, ctx) => {
 					try {
 						await colabGpuCommand(args, ctx);
 					} catch {
-						notify(ctx, "GPU 상태 확인 중 오류가 났습니다. 다시 시도하세요.", "error");
+						notify(ctx, labels().error, "error");
 					}
 				},
 			});

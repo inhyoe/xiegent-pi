@@ -6,11 +6,15 @@
 
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import type { UiLanguage } from "../../shared/ui-language.ts";
 
 /** 알림 채널: off(발송 안 함), OSC 777(대부분 터미널), OSC 99(kitty), Windows 토스트, macOS osascript. */
 export type NotifyChannel = "off" | "osc777" | "osc99" | "windows-toast" | "macos";
 
-const DEFAULT_BODY = "작업이 끝났습니다";
+export const NOTIFY_TEXT = {
+	ko: { done: "작업이 끝났습니다", askTitle: "xiegent: 답변 필요", askBody: "답변이 필요합니다" },
+	en: { done: "Task finished", askTitle: "xiegent: Answer needed", askBody: "An answer is needed" },
+} satisfies Record<UiLanguage, Record<string, string>>;
 
 /**
  * 마지막 응답 텍스트를 알림 본문 한 줄로 정리한다.
@@ -18,8 +22,8 @@ const DEFAULT_BODY = "작업이 끝났습니다";
  * 링크 문법([텍스트](주소) → 텍스트)은 가볍게 제거한다.
  * 빈 값이면 기본 문구를, max를 넘으면 max-1자까지 자르고 '…'를 붙인다.
  */
-export function notificationBody(text: string | undefined, max = 120): string {
-	if (text === undefined || text === null) return DEFAULT_BODY;
+export function notificationBody(text: string | undefined, max = 120, fallback = NOTIFY_TEXT.ko.done): string {
+	if (text === undefined || text === null) return fallback;
 	let s = String(text);
 	// 링크 문법 [텍스트](주소) → 텍스트
 	s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
@@ -27,7 +31,7 @@ export function notificationBody(text: string | undefined, max = 120): string {
 	s = s.replace(/[#>*`]+/g, "");
 	// 줄바꿈·연속 공백을 공백 하나로, 앞뒤 공백 제거
 	s = s.replace(/\s+/g, " ").trim();
-	if (!s) return DEFAULT_BODY;
+	if (!s) return fallback;
 	if (s.length > max) s = `${s.slice(0, max - 1)}…`;
 	return s;
 }

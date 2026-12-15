@@ -136,3 +136,13 @@ test("contractLines rejects a missing, doubled or unclosed block", () => {
 	assert.equal(contractLines("<role_contract>\n- a\n"), undefined);
 	assert.deepEqual(contractLines("x\n<role_contract>\n- a\n- b\n</role_contract>\ny"), ["a", "b"]);
 });
+
+test("all built-in roles report in English regardless of the user-facing language", () => {
+	for (const [role, def] of defs) {
+		assert.match(def.prompt, /Report to the lead in English/, role);
+		assert.doesNotMatch(def.prompt, /in Korean|language of the lead's message/, role);
+	}
+	assert.match(defs.get("planner").prompt, /document language specified by the lead/);
+	assert.match(defs.get("designer").prompt, /language it specifies for user-facing artifacts/);
+	assert.match(defs.get("librarian").prompt, /quote sources in their own language/);
+});

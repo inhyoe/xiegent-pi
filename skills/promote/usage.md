@@ -1,22 +1,22 @@
-# 제품 홍보 글 만들기
+# Drafting product posts
 
-`/promote`(별칭 해제 시 `/skill:promote`)에 제품·독자·공개 가능한 사실을 준다. 아래는 게시하지 않는 초안이다.
+Give `/promote` (or `/skill:promote` without the alias) the product, audience and facts approved for publication. The following is a draft only; do not publish it.
 
-## Threads 예시: 도입만 비교
-- 증상: pi에서 커피 한 잔 마시고 돌아오니 대화 캐시를 처음부터 다시 쓰던 적 있나요?
-- 관찰: pi에서 잠깐 쉬었던 9번과 한 시간 넘게 쉰 3번은 캐시 기록이 달랐습니다.
+## Threads example: compare openings only
+- Symptom: Ever come back from a coffee break to find pi rewriting your whole conversation cache?
+- Observation: In pi, nine short breaks and three breaks over an hour produced different cache-write patterns.
 
-두 글의 공통 본문:
-> pi 확장이 작업을 마칠 때 같은 대화도 바뀐 걸로 판단해 캐시 유지가 멈추는 경우가 있었습니다. Xiegent는 바뀌지 않은 메시지를 재사용하도록 고쳤습니다.
+Shared body:
+> When a pi extension finished a task, it sometimes treated an unchanged conversation as changed and stopped maintaining its cache. Xiegent now reuses unchanged messages.
 >
-> 수정 뒤 한 세션에서 5~60분 쉬고 돌아온 9번은 캐시 전체를 다시 쓰지 않았고 한 시간 넘게 쉰 3번은 다시 썼습니다.
+> After the fix, in one session the cache was not fully rewritten on nine returns after 5–60 minutes. It was rewritten on three returns after more than an hour.
 >
-> 비슷한 일을 겪었다면 어떤 확장을 쓰고 얼마나 자리를 비웠는지 알려주세요.
+> Seen something similar? Which extension were you using, and how long were you away?
 
-## 작성자 메모 · 게시 제외
-긴 세션을 쓰는 pi 확장 사용자가 대상이다. [변경](https://github.com/inhyoe/xiegent-pi/pull/134)과 [한 세션의 관찰](https://github.com/inhyoe/xiegent-pi/issues/131#issuecomment-7595767623)을 구분한다. 쓰기 제거·비용 절감을 단정하지 않는다.
+## Author notes: do not publish
+This is for pi extension users with long sessions. Distinguish the [change](https://github.com/inhyoe/xiegent-pi/pull/134) from [one session's observations](https://github.com/inhyoe/xiegent-pi/issues/131#issuecomment-7595767623). Do not claim that writes were eliminated or money saved.
 
-같은 계정, 비슷한 요일·시간대에 광고 없이 각각 48시간 관찰한다. 확장과 대기 시간을 모두 적은 고유 응답자 수를 조회수로 나눈다. 조회 0·집계 불가면 보류하고 동률이면 우열을 두지 않는다. 독자·순서가 다르므로 다음 도입 선택에만 쓴다.
+Observe each post for 48 hours on the same account, at similar times on comparable weekdays, without ads. Divide unique respondents who named both extension and wait time by views. With zero views or unavailable counts, withhold judgment. Do not pick a winner in a tie. Audience and order differ; use the result only to choose the next opening.
 
-## 기능만 공개된 예
-“당일 예약이 취소되면 대기 명단을 일일이 확인하시나요? ‘빈자리’는 취소된 시간을 대기 고객에게 문자로 알려줍니다. 지금은 어떻게 알리세요?” 매출 효과는 근거가 있을 때만 쓴다.
+## Example when only functionality is public
+“When a same-day booking is canceled, do you check your waiting list one name at a time? ‘빈자리’ texts waiting customers the newly available time. How do you let them know today?” Mention revenue effects only with evidence.

@@ -398,6 +398,19 @@ test("followup names every reason, the marker and the fix", () => {
 	const text = completionGateFollowup(all);
 	assert.ok(text.startsWith(COMPLETION_GATE_MARKER));
 	assert.equal(text.split("\n").filter((l) => l.startsWith("- ")).length, all.length);
-	assert.match(text, /상태: 미확인 \(남은 확인/);
-	assert.match(text, /실패 원인 근거/);
+	assert.match(text, /Status: Unverified \(Remaining/);
+	assert.match(text, /Failure cause evidence/);
+});
+
+test("English final-report template uses the same proof and decision rules", () => {
+	const report = [
+		"Status: Done", "",
+		"| User-visible claim | Verification path | Evidence |",
+		"|---|---|---|",
+		"| Settings file created | Real path | Actual installed file |",
+		"", "Decision request: please confirm whether to merge.",
+	].join("\n");
+	assert.deepEqual(reasonsOf(report), []);
+	assert.ok(reasonsOf(report.replace("| Real path |", "| Proxy |")).includes("proxy-only"));
+	assert.deepEqual(reasonsOf(report.replace("Status: Done", "Status: Unverified (Remaining: install)")), []);
 });

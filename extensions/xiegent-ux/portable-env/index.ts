@@ -37,18 +37,16 @@ import { checkMcpEnvLiterals, checkSymlinkEscape, formatBlockReason, scanFile } 
 import { isChild } from "../../shared/task-env.ts";
 import { applyEnvSync as applyEnvSyncReal, resolveEffectiveManifest, resolveEnvSyncOpts } from "../env-sync/sync.ts";
 import { mergeLockThreeWay, runLockSync as runLockSyncReal } from "./lock.ts";
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
+import { startupMessages } from "./notices.ts";
 import { missingLoginNoticeText } from "./login-notice.ts";
 import { applyOverlay as applyOverlayReal } from "./overlay.ts";
 import { requestAutoReload } from "../auto-reload/index.ts";
 
 const DEFAULT_REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const RELOAD_NOTICE = "xiegent: private overlay applied — run /reload";
-/** 자동 다시 로드에 연결됐을 때의 문구(첫 답이 끝나면 자동으로 다시 로드된다). */
-const AUTO_RELOAD_NOTICE = "xiegent: 비공개 설정을 적용했습니다 — 첫 답이 끝나면 자동으로 다시 로드합니다";
-
-/** Once per session after the lock step's package apply changed packages: new package code loads only on a full restart. */
-export function packagesRestartNotice(count: number, runtime: "pi-bolt" | "pi"): string {
-	return `xiegent: 패키지 ${count}개를 lock 버전으로 갱신했습니다 — ${runtime === "pi" ? "pi" : "pi-bolt"}를 다시 시작해야 적용됩니다`;
+/** Once per session after the lock step changed packages: new code loads only on a full restart. */
+export function packagesRestartNotice(count: number, runtime: "pi-bolt" | "pi", language: UiLanguage = "ko"): string {
+	return startupMessages[language].restart({ count, runtime });
 }
 
 /** In-flight startup/push promises, kept for tests and /reload bookkeeping. */
@@ -309,6 +307,7 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 			try {
 				const sid = sessionIdOf(ctx);
 				const run = (async (): Promise<void> => {
+					const language = getUiLanguage(agentDir);
 					const sessionKey = sid ?? `portable-env-untracked-${++untrackedSeq}`;
 					lastCtx = ctx;
 					if (sid !== undefined) lastSessionKey = sid;
@@ -331,13 +330,13 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 						}
 
 						try {
-							const res = await overlayStep({ repoDir, privateDir, agentDir, homedir, ctx: platform, sessionKey, preflight: preflightFn });
+							const res = await overlayStep({ repoDir, privateDir, agentDir, homedir, ctx: platform, sessionKey, language, preflight: preflightFn });
 							if (res) {
 								notifyOnceLine(ctx, sessionKey, res.notice, "warning", "notify:overlay-skipped");
 								const changed = res.changed === true || res.linked.length > 0 || res.written.length > 0;
 								if (changed) {
 									// 자동 다시 로드 핸들러가 이 프로세스에 있으면 요청만 남기고, 첫 답이 끝난 settle에 다시 로드된다.
-									const notice = requestAutoReload() ? AUTO_RELOAD_NOTICE : RELOAD_NOTICE;
+									const notice = startupMessages[language][requestAutoReload() ? "autoReload" : "manualReload"];
 									notifyOnceLine(ctx, sessionKey, notice, "info", "notify:overlay-reload");
 								}
 							}
@@ -376,7 +375,7 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 						}
 						// Packages the lock step changed load only after a full restart (/reload keeps the old modules).
 						if (packagesChanged > 0) {
-							notifyOnceLine(ctx, sessionKey, packagesRestartNotice(packagesChanged, platform.runtime), "warning", "notify:packages-restart");
+							notifyOnceLine(ctx, sessionKey, packagesRestartNotice(packagesChanged, platform.runtime, language), "warning", "notify:packages-restart");
 						}
 					} catch {
 						/* startup steps never break the session */

@@ -16,6 +16,7 @@
  * No @earendil-works/* imports: index.ts passes truncateToWidth and the pi module in, and tests import directly.
  */
 import * as fs from "node:fs";
+import { getUiLanguage, type UiLanguage } from "../shared/ui-language.ts";
 import { type ChildState, type DisplayItem, isDone } from "./child-run.ts";
 import { usageLine } from "./render.ts";
 
@@ -148,7 +149,8 @@ function summarizeToolArgs(rawArgs: unknown): string {
  * Sanitizes each whole string BEFORE splitting or truncating, skips malformed JSON lines,
  * and caps the returned array at `maxLines` (default 2,000) with a leading omission line.
  */
-export function transcriptToLines(rawJsonl: string, maxLines = MAX_VIEW_LINES): string[] {
+export function transcriptToLines(rawJsonl: string, maxLines = MAX_VIEW_LINES, language: UiLanguage = getUiLanguage()): string[] {
+	const moreLines = (count: number) => language === "en" ? `  … ${count} more line(s)` : `  … ${count}줄 더`;
 	const out: string[] = [];
 	for (const rawLine of rawJsonl.split(/\r?\n/)) {
 		const trimmed = rawLine.trim();
@@ -172,7 +174,7 @@ export function transcriptToLines(rawJsonl: string, maxLines = MAX_VIEW_LINES): 
 			const kept = lines.slice(0, MAX_USER_LINES);
 			out.push("[user]");
 			for (const l of kept) out.push(`  ${l}`);
-			if (lines.length > kept.length) out.push(`  … ${lines.length - kept.length}줄 더`);
+			if (lines.length > kept.length) out.push(moreLines(lines.length - kept.length));
 			continue;
 		}
 
@@ -220,14 +222,14 @@ export function transcriptToLines(rawJsonl: string, maxLines = MAX_VIEW_LINES): 
 			const kept = lines.slice(0, MAX_TOOL_RESULT_LINES);
 			out.push(head);
 			for (const l of kept) out.push(`  ${l}`);
-			if (lines.length > kept.length) out.push(`  … ${lines.length - kept.length}줄 더`);
+			if (lines.length > kept.length) out.push(moreLines(lines.length - kept.length));
 		}
 	}
 
 	if (out.length > maxLines && maxLines >= 2) {
 		const kept = out.slice(-(maxLines - 1));
 		const omitted = out.length - kept.length;
-		return [`… 이전 ${omitted}줄 생략`, ...kept];
+		return [language === "en" ? `… ${omitted} earlier line(s) omitted` : `… 이전 ${omitted}줄 생략`, ...kept];
 	}
 	return out;
 }
@@ -237,11 +239,12 @@ export type SessionViewLoadResult =
 	| { status: "missing"; lines: string[] }
 	| { status: "error"; lines: string[] };
 
-export function loadSessionViewLines(filePath: string | undefined, opts?: { maxBytes?: number; maxLines?: number }): SessionViewLoadResult {
+export function loadSessionViewLines(filePath: string | undefined, opts?: { maxBytes?: number; maxLines?: number; language?: UiLanguage }): SessionViewLoadResult {
 	const tail = readSessionTail(filePath, opts?.maxBytes ?? MAX_TAIL_BYTES);
-	if (tail.status === "missing") return { status: "missing", lines: [MSG_NO_SESSION] };
-	if (tail.status === "error") return { status: "error", lines: [MSG_READ_ERROR] };
-	return { status: "ok", lines: transcriptToLines(tail.text, opts?.maxLines ?? MAX_VIEW_LINES) };
+	const language = opts?.language ?? getUiLanguage();
+	if (tail.status === "missing") return { status: "missing", lines: [language === "en" ? "No session transcript found." : MSG_NO_SESSION] };
+	if (tail.status === "error") return { status: "error", lines: [language === "en" ? "Could not read the session transcript." : MSG_READ_ERROR] };
+	return { status: "ok", lines: transcriptToLines(tail.text, opts?.maxLines ?? MAX_VIEW_LINES, language) };
 }
 
 // ---------------------------------------------------------------------------------------------

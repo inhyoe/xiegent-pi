@@ -100,7 +100,7 @@ test("empty args notify once and send nothing", async () => {
 		const notices = await runHandler(command, args);
 		assert.deepEqual(
 			notices,
-			[["clarify: give the request text after /clarify.", "info"]],
+			[["/clarify 뒤에 요청 내용을 입력하세요.", "info"]],
 			`empty args must notify exactly once, got ${JSON.stringify(notices)}`,
 		);
 		assert.deepEqual(sent, [], `empty args must not send, got ${JSON.stringify(sent)}`);
@@ -113,15 +113,15 @@ const REQUIRED_SNIPPETS = [
 	"[xiegent-clarify]",
 	"Clarify the request below until it is clear",
 	"Always start reply with verdict block.",
-	"명확한가: 예/아니오 - N/10",
-	"부족한 것:",
-	"스스로 채운 것:",
+	"Clear: yes/no - N/10",
+	"Missing:",
+	"Filled in:",
 	"1-4 per round",
 	"ask_user",
 	"questions",
 	"Design doc path: docs/specs/YYYY-MM-DD-<slug>-design.md",
 	"## Clarifications",
-	"스킵",
+	"Skip",
 ];
 // 구 지시문의 '턴당 1개' 규칙은 폐지됐다: 경계선만 라운드당 1~4개를 묻는다.
 const REMOVED_SNIPPETS = ["announce the defaults in one line and proceed", "한 번에 질문 하나", "ONE question per turn", "exactly ONE question"];
@@ -154,7 +154,7 @@ test("any non-empty request delegates exactly once with the full protocol", asyn
 // 경계선 하나면 question, 둘 이상이면 questions 배열을 쓴다.
 // 권장안·스킵·주관식 허용이 같은 블록에 들어간다.
 const ASK_USER_BLOCK = "ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds";
-const ALL_CLEAR_BLOCK = "No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'";
+const ALL_CLEAR_BLOCK = "No boundaries: even on no, 'Questions: none - proceed as recommended'";
 
 test("the delegation embeds the ask_user questions rule after the all-Clear block", async () => {
 	const { clarifyExtension } = indexModule;
@@ -164,9 +164,9 @@ test("the delegation embeds the ask_user questions rule after the all-Clear bloc
 	const text = sent[0];
 	assert.ok(text.includes(ALL_CLEAR_BLOCK), `missing the all-Clear block: ${JSON.stringify(text)}`);
 	assert.ok(text.includes(ASK_USER_BLOCK), `missing the ask_user questions block: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("last '스킵' with default in description"), `missing the last-option skip with its default: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("title ends ' (추천)'"), `missing the recommended-title suffix: ${JSON.stringify(text)}`);
-	assert.ok(text.includes("스킵"), `missing the skip choice: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("last 'Skip' with default in description"), `missing the last-option skip with its default: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("title ends ' (recommended)'"), `missing the recommended-title suffix: ${JSON.stringify(text)}`);
+	assert.ok(text.includes("Skip"), `missing the skip choice: ${JSON.stringify(text)}`);
 	assert.ok(text.includes("freeform"), `missing the freeform allowance: ${JSON.stringify(text)}`);
 	for (const removed of REMOVED_SNIPPETS) {
 		assert.ok(!text.includes(removed), `the old one-per-turn rule must be gone, found ${JSON.stringify(removed)}: ${JSON.stringify(text)}`);

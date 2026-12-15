@@ -677,6 +677,8 @@ test("S5-2 README lists handoff under xiegent-ux; features.md documents the swit
 });
 
 test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {
+	assert.match(logic.HANDOFF_LEAD, /reply in the selected language/);
+	assert.doesNotMatch(logic.HANDOFF_LEAD, /in Korean/);
 	const pins = [
 		[logic.STATE_OPEN, 16], [logic.STATE_CLOSE, 17], [logic.HANDOFF_OPEN, 18], [logic.HANDOFF_CLOSE, 19],
 		[logic.STATE_NOTICE, 145], [logic.STATE_RECALL, 102], [logic.STATE_INCOMPLETE, 164],
@@ -684,7 +686,7 @@ test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {
 		[logic.PROMPTS_RULE, 306], [logic.SECTION_DECISIONS, 28], [logic.SECTION_REPORTS, 22],
 		[logic.SECTION_TODOS, 13], [logic.SECTION_TASKS, 43], [logic.SECTION_BG, 27], [logic.SECTION_FILES, 29],
 		[logic.EMPTY_MARKER, 6], [logic.UNAVAILABLE_MARKER, 13], [logic.EMPTY_TEXT_PLACEHOLDER, 7],
-		[logic.OVERLONG_PLACEHOLDER, 22], [logic.SUMMARY_TRUNCATED_TAIL, 49], [logic.HANDOFF_LEAD, 417],
+		[logic.OVERLONG_PLACEHOLDER, 22], [logic.SUMMARY_TRUNCATED_TAIL, 49], [logic.HANDOFF_LEAD, 432],
 		[logic.COMPACT_FALLBACK_WARN, 82], [logic.OVERFLOW_FALLBACK_WARN, 152],
 		[logic.CARRY_UNAVAILABLE, 28], [logic.UNKNOWN_SOURCE_PREFIX, 20], [logic.TELEGRAM_SOURCE_PREFIX, 11],
 		[logic.SHRUNK_TAIL, 14],

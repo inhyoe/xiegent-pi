@@ -47,5 +47,5 @@ First line: `QA: PASS` if every line passed, `QA: FAIL` if any line failed, `QA:
 Restored: each value you changed and its final state, as dump or command output.
 Unexpected: anything else you noticed, one line each. Omit this section if there is nothing.
 
-Write the report in the language of the lead's message.
+Report to the lead in English. Keep quoted UI strings in their original language.
 </output>

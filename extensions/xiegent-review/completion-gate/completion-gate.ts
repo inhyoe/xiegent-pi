@@ -1039,11 +1039,11 @@ export function checkCompletionReport(input: GateInput): GateVerdict {
 const REASON_TEXT: Record<GateReason, string> = {
 	"user-check": "There are items handed off to the user to check (direct verification, needs checking, or could not capture/reproduce)",
 	"unverified-item":
-		"There is an unverified item or a row whose real path was not checked. If '미확인' (unverified) appears only in a verbatim quote of another agent or tool output and you verified that item on the real path, keep the status and move only the quote into a fenced code block outside the table. For anything not verified on the real path, do not fence it even if quoted; change the status to '미확인'",
+		"There is an unverified item or a row whose real path was not checked. If 'Unverified' appears only in a verbatim quote of another agent or tool output and you verified that item on the real path, keep the status and move only the quote into a fenced code block outside the table. For anything not verified on the real path, do not fence it even if quoted; change the status to 'Unverified'",
 	"proxy-only": "There is a claim verified only through a proxy path",
-	"no-status": "The report has no '상태: 완료|미확인|진행 중' line",
-	"no-ledger": "There is no per-claim verification table ('실경로'/'프록시')",
-	"check-rewrite": "This turn blamed a failure on checks or environment (script, argv, quotes, harness) without a '실패 원인 근거:' line",
+	"no-status": "The report has no 'Status: Done|Unverified|In progress' line",
+	"no-ledger": "There is no per-claim verification table ('Real path'/'Proxy')",
+	"check-rewrite": "This turn blamed a failure on checks or environment (script, argv, quotes, harness) without a 'Failure cause evidence:' line",
 };
 
 /** 사유 목록을 Stop 훅 reason 한 건으로. 사유가 없으면 undefined. */
@@ -1052,7 +1052,7 @@ export function completionGateFollowup(reasons: GateReason[]): string | undefine
 	return [
 		`${COMPLETION_GATE_MARKER} Your final report claimed completion without meeting the completion criteria:`,
 		...reasons.map((r) => `- ${REASON_TEXT[r]}.`),
-		"A real path ('실경로') is the exact path the user actually uses (the TUI screen the user sees, the real installed build, the exact command the user runs); agy -p, unit tests, and ad-hoc spawn scripts are proxies ('프록시').",
-		"Action: verify on the real path now if possible, or rewrite the report with '상태: 미확인 (남은 확인: <what and where>)'. Include a '| 주장 | 실경로 또는 프록시 | 근거 |' row for each claim. For any failure attributed to checks, show evidence in a '실패 원인 근거: <cause> — <evidence>' line, or investigate it again as a product bug if you have no evidence.",
+		"A real path is the exact path the user actually uses (the TUI screen the user sees, the real installed build, the exact command the user runs); agy -p, unit tests, and ad-hoc spawn scripts are proxies.",
+		"Action: verify on the real path now if possible, or rewrite the report with 'Status: Unverified (Remaining: <what and where>)'. Include a '| Claim | Verification path | Evidence |' row for each claim. For any failure attributed to checks, show evidence in a 'Failure cause evidence: <cause> — <evidence>' line, or investigate it again as a product bug if you have no evidence.",
 	].join("\n");
 }

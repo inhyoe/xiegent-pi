@@ -13,8 +13,10 @@ import { isOff } from "../../shared/flags.ts";
 import { isOrcaAvailable } from "../../shared/orca-install.ts";
 import { isOrcaWorker } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import {
 	DEFAULT_SEND_TIMEOUT_MS,
+	HUB_TEXT,
 	MAX_BODY_BYTES,
 	QUESTION_HUB_ENV,
 	RECENT_HASH_TTL_MS,
@@ -87,6 +89,7 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 	const platform = opts.platform ?? process.platform;
 	const home = opts.home ?? os.homedir();
 	const agentDir = opts.agentDir ?? resolveAgentDir(env, home);
+	const language = () => getUiLanguage(agentDir);
 	const files: QuestionHubFs = opts.fs ?? {
 		readFileSync: (filePath, encoding) => fs.readFileSync(filePath, encoding),
 	};
@@ -110,20 +113,21 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		if (taskDepth(env) >= 1 || isOrcaWorker(env) || !hasOrcaTerminalHandle(env)) return;
 		const registered = isQuestionHubActive(env, { agentDir, home, platform, orcaAvailable, fs: files });
 		pi.registerCommand("question-hub-status", {
-			description: "Check local Orca question relay configuration (sends nothing)",
+			get description() { return HUB_TEXT[language()].description; },
 			handler: async (_args, ctx) => {
 				try {
 					const cwd = directory(ctx);
 					const config = resolveActive(cwd);
+					const labels = HUB_TEXT[language()];
 					const message = !config
 						? isProjectExcluded(cwd, env, agentDir, files)
-							? "Orca 질문 알림 꺼짐: 이 폴더는 excludeProjects·excludePaths 제외 대상입니다."
-							: "Orca 질문 알림 꺼짐. Orca 실행 파일, 봇 설정과 scope를 확인하세요."
+							? labels.excluded
+							: labels.off
 						: !registered
-							? "Orca 질문 알림 설정을 찾았습니다. 이 세션에서 /reload를 실행해 적용하세요."
+							? labels.reload
 							: !resolveBin(env, platform)
-								? "Orca 질문 알림을 보낼 호환 실행 파일을 찾지 못했습니다."
-								: `Orca 질문 알림: ${config.scope === "decisions" ? "결정 요청만" : "질문과 결정 요청"}. 수신이나 승인을 확인한 상태는 아닙니다.`;
+								? labels.missing
+								: labels[config.scope];
 					ctx.ui.notify(message, "info");
 				} catch { /* Checking status sends nothing. */ }
 			},
@@ -158,8 +162,9 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				recent.delete(oldest);
 			}
 		};
+
 		const relay = (
-			bot: string, cwd: string, source: QuestionSource, headline: string, questionText: string, keys: string[],
+			bot: string, cwd: string, headline: string, body: string, keys: string[],
 		): void => {
 			const bin = resolveBin(env, platform);
 			if (!bin) return;
@@ -180,8 +185,7 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				if (result.ok) remember(keys, now(), ledger);
 			};
 			const result = sendQuestionToOrca({
-				bin, bot, subject: buildSubject(path.basename(cwd) || cwd, headline),
-				body: formatQuestionBody({ cwd, terminalHandle: (env.ORCA_TERMINAL_HANDLE ?? "").trim(), source, questionText }),
+				bin, bot, subject: buildSubject(path.basename(cwd) || cwd, headline), body,
 				timeoutMs, exec: opts.exec, tmpRoot: opts.tmpRoot,
 			});
 			if (result instanceof Promise) {
@@ -193,15 +197,18 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		/** Do not record a later question as sent when a long first one would truncate it out of the same body. */
 		const relayBatch = (
 			bot: string, cwd: string, source: QuestionSource, parts: { headline: string; text: string; keys: string[] }[],
+			locale = language(),
 		) => {
 			if (!parts.length) return;
-			const fixed = formatQuestionBody({ cwd, terminalHandle: (env.ORCA_TERMINAL_HANDLE ?? "").trim(), source, questionText: "" });
-			const budget = MAX_BODY_BYTES - Buffer.byteLength(fixed);
+			// Use one language snapshot for both the byte budget and every body in this batch.
+			const terminalHandle = (env.ORCA_TERMINAL_HANDLE ?? "").trim();
+			const body = (questionText: string) => formatQuestionBody({ cwd, source, questionText, terminalHandle, language: locale });
+			const budget = MAX_BODY_BYTES - Buffer.byteLength(body(""));
 			let batch: typeof parts = [];
 			let bytes = 0;
 			const flush = () => {
 				if (!batch.length) return;
-				relay(bot, cwd, source, batch[0].headline, batch.map(p => p.text).join("\n\n"), batch.flatMap(p => p.keys));
+				relay(bot, cwd, batch[0].headline, body(batch.map(p => p.text).join("\n\n")), batch.flatMap(p => p.keys));
 				batch = [];
 				bytes = 0;
 			};
@@ -232,16 +239,18 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				const { bot } = config;
 				if (isDesignGateQuestion(event.input, cwd)) return;
 				const time = now();
+				// Keep the existing deduplication key independent of the display language.
 				const askKey = (q: AskUserQuestion) => targetKey(bot, cwd, "ask_user", formatAskUserQuestions([q]));
 				const pending = new Map<string, AskUserQuestion>();
 				for (const question of parseAskUserInput(event.input)) {
 					const key = askKey(question);
 					if (!wasSent(key, time)) pending.set(key, question);
 				}
+				const locale = language();
 				relayBatch(bot, cwd, "ask_user", [...pending].map(([key, q]) => ({
-					headline: q.question, text: formatAskUserQuestions([q]),
+					headline: q.question, text: formatAskUserQuestions([q], locale),
 					keys: [key, targetKey(bot, cwd, "decision", decisionText(q.question))],
-				})));
+				})), locale);
 			} catch {
 				// Best-effort mirror only. Success/failure both leave the native question and its hooks intact.
 			}

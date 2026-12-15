@@ -28,7 +28,7 @@ const WORK_REQUEST =
 
 // First line of the injected instructions with the gate off (no clarify_verdict tool to name).
 const INJECTED_FIRST_LINE =
-	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
+	"Unclear request: write 'Clear: no - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
 
 /** Wires the extension on a fake pi and returns the before_agent_start handler. */
 function wireInjection(extension, ...extensionArgs) {
@@ -186,7 +186,7 @@ test("gate-off injection names no tool; gate-on injection names clarify_verdict 
 		onContent.includes("no verdict line and no clarify_verdict call"),
 		`gate-on injection must tell a clear request to skip the verdict call: ${JSON.stringify(onContent)}`,
 	);
-	for (const demand of ["First action", "to clarify_verdict", "Gate blocks", "submit '명확한가"]) {
+	for (const demand of ["First action", "to clarify_verdict", "Gate blocks", "submit 'Clear:"]) {
 		assert.ok(
 			!onContent.includes(demand),
 			`gate-on injection must not order a verdict submission (${demand}): ${JSON.stringify(onContent)}`,

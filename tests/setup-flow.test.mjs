@@ -1210,7 +1210,7 @@ test("보안 Notes 1: XIEGENT_ORCA_WORKER=on 리드에서는 명령·핸들러 0
 		});
 		assert.equal(leadRegistered, true);
 		assert.equal(leadFake.commands.size, 2);
-		assert.equal(leadFake.handlers.size, 2);
+		assert.deepEqual([...leadFake.handlers.keys()].sort(), ["input", "session_shutdown", "session_start"]);
 
 		// 깨질 입력 1: XIEGENT_ORCA_WORKER=on인 리드 프로세스(PI_TASK_DEPTH=0) -> 명령·핸들러 0개
 		const orcaWorkerFake = makeFakePi();

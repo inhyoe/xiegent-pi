@@ -476,7 +476,7 @@ test("[#181] 20 eligible turns keep one full block per context, including after 
 	const gate = emptyClarifyGateState();
 	const w = clarifyWire({ gate }, { gateWiring: true });
 	const full = `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`;
-	assert.ok(full.includes("명확한가: 아니오 - N/10"));
+	assert.ok(full.includes("Clear: no - N/10"));
 	assert.ok(full.includes("Await explicit approval"));
 	for (let i = 0; i < 20; i++) {
 		assert.equal(w.turn("스킵", "user"), undefined);

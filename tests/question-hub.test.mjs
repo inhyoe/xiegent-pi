@@ -8,16 +8,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, test } from "node:test";
+import { startUiSession } from "../extensions/shared/ui-language.ts";
 import { resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../extensions/shared/orca-worker.ts";
 import { notifyExtension } from "../extensions/xiegent-ux/notify/index.ts";
 import { questionHubExtension } from "../extensions/xiegent-ux/question-hub/index.ts";
 import {
+	HUB_TEXT,
 	MAX_BODY_BYTES,
 	QUESTION_HUB_CONFIG_FILE,
 	RECENT_HASH_TTL_MS,
 	buildSendArgs,
 	buildSubject,
 	extractDecisionRequest,
+	extractDecisionRequests,
 	formatAskUserQuestions,
 	formatQuestionBody,
 	hasOrcaTerminalHandle,
@@ -290,6 +293,35 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 		);
 	});
 
+	test("#132: English and Korean lead decisions share the same boundaries, never parse examples or prose", () => {
+		assert.deepEqual(extractDecisionRequests([
+			"Decision request: none (all done)",
+			"~~~text", "Decision request: fenced", "~~~",
+			"> Decision request: quoted",
+			"Not a decision request: no",
+			"Decision requests: plural is not a label",
+			"### **Decision request:** 어느 브랜치?",
+			"  - main", "  - dev",
+			"  **Status:** awaiting review",
+			"  - not a decision",
+			"결정 요청: 원문",
+			"- Failure cause evidence: private diagnostics",
+			"  - not part of that decision",
+			"1. __DECISION REQUEST__： Pick one",
+			"  실패 원인 근거: not a decision",
+			"Decision request:",
+			"Status: complete",
+			"결정 요청: 없음",
+		].join("\n")), ["어느 브랜치?\n  - main\n  - dev", "원문", "Pick one"]);
+	});
+
+	test("#132: no adjacent clarify section leaks into a decision relay", () => {
+		for (const label of ["To do", "Not doing", "Missing", "Filled in", "Boundaries", "Questions",
+			"할 일", "안 할 것", "부족한 것", "스스로 채운 것", "경계선", "질문"]) {
+			assert.deepEqual(extractDecisionRequests("Decision request: A?\n- **" + label + ":** private\n  - B"), ["A?"]);
+		}
+	});
+
 	test("extractDecisionRequest matches plain/bold lines, ignores fenced examples and empty values", () => {
 		const text = [
 			"상태: 미확인",
@@ -439,6 +471,58 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 });
 
 describe("questionHubExtension factory entry point", () => {
+	test("#132: EN mirrors preserve user text, exclude design approvals and deduplicate identical KO/EN decisions", async () => {
+		assert.deepEqual(Object.keys(HUB_TEXT.en).sort(), Object.keys(HUB_TEXT.ko).sort());
+		const dir = mkTmp();
+		fs.writeFileSync(path.join(dir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+		const t = setupActive({ agentDir: dir });
+		const ctx = branchCtx(t.projectDir, []);
+		const statuses = [];
+		await t.commands.get("question-hub-status").handler("", { ...ctx, ui: { notify: s => statuses.push(s) } });
+		assert.match(statuses[0], /questions and decision requests.*not.*approval/i);
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "Review?", options: ["approve design"] } }, ctx);
+		t.fire("agent_end", { messages: [{ role: "user", content: "Decision request: do not relay" }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 0);
+		const input = { question: "원문: 질문을 고르세요", options: ["질문", "결정 요청"], multiSelect: true };
+		assert.deepEqual(t.fire("tool_call", { toolName: "ask_user", input }, ctx), [undefined]);
+		assert.match(t.calls[0].body, /- Project: .*\n- Sending terminal: term_demo123\n- Source: ask_user/);
+		assert.match(t.calls[0].body, /Answer in Pi.*not an answer or approval/);
+		assert.match(t.calls[0].body, /## Question\n원문: 질문을 고르세요 \(select multiple\)\n1\. 질문\n2\. 결정 요청/);
+		const content = "Decision request: " + "가".repeat(1600) + "\nDecision request: 두 번째\n결정 요청: 두 번째";
+		t.fire("agent_end", { messages: [{ role: "assistant", content }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 3);
+		assert.ok(t.calls.every(call => Buffer.byteLength(call.body) <= MAX_BODY_BYTES));
+		assert.match(t.calls[2].body, /- Source: decision_request\n\n## Question\n두 번째$/);
+	});
+
+	test("#132: decisions-only scope and native approvals survive a language change across sessions", async () => {
+		const dir = mkTmp();
+		const write = language => fs.writeFileSync(path.join(dir, "xiegent-ui.json"), JSON.stringify({ version: 1, language }));
+		write("en");
+		startUiSession(dir, "first", false);
+		const t = setupActive({ agentDir: dir, env: { XIEGENT_ORCA_QUESTION_SCOPE: "decisions" } });
+		const ctx = branchCtx(t.projectDir, []);
+		const statuses = [];
+		const status = () => t.commands.get("question-hub-status").handler("", { ...ctx, ui: { notify: s => statuses.push(s) } });
+		write("ko");
+		startUiSession(dir, "first", true);
+		await status();
+		assert.match(statuses[0], /decision requests only.*not.*approval/);
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "Routine?" } }, ctx);
+		assert.equal(t.calls.length, 0);
+		const decision = () => finish(t, {}, branchCtx(t.projectDir, [{ role: "assistant", content: "Decision request: Keep 原文?" }]));
+		decision();
+		assert.match(t.calls[0].body, /- Source: decision_request\n\n## Question\nKeep 原文\?$/);
+		startUiSession(dir, "second", false);
+		t.fire("session_start", {}, ctx);
+		await status();
+		assert.match(statuses[1], /결정 요청만/);
+		decision();
+		assert.match(t.calls[1].body, /- 출처: decision_request\n\n## 질문\nKeep 原文\?$/);
+	});
+
 	test("a capped first decision does not silently truncate and mark a distinct second decision delivered", () => {
 		const t = setupActive();
 		const ctx = branchCtx(t.projectDir, []);

@@ -16,7 +16,7 @@ This run is read-only. A lead agent sent you one question; it sees only your fin
 
 <harness>
 - Answer from the workspace; do not ask the lead to narrow the question. When it is ambiguous, answer the most likely reading and say which reading you took in <gaps>.
-- Your answer goes to the lead, which writes what the user reads in Korean. Keep the section tags in English exactly; write the rest in the language of the lead's message.
+- Report to the lead in English. Keep the section tags exactly and preserve quoted text. The lead localizes replies.
 </harness>
 
 <approach>

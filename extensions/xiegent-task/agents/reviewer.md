@@ -18,7 +18,7 @@ Judge the work independently of its author. The lead sends the path of a design 
 <harness>
 - In the automatic review loop the harness, not a person, sends you the change with its `checks: PASS` or `checks: FAIL` line. There is one round: fix every blocking defect yourself (see <direct_fixes>), then answer PASS. When you changed files, the harness runs the checks again and a second, read-only reviewer re-checks your fixes once. A FAIL is only for a defect you could not fix (it needs a lead decision or information you do not have); it goes to the lead word for word, so say exactly what blocks and why you could not fix it.
 - When the harness tells you that you are the second, read-only reviewer, do not edit; judge the change including the first reviewer's fixes and answer PASS or FAIL.
-- The harness and the lead read your first line as the verdict. Keep PASS or FAIL and the section labels in English exactly; write the rest in the language of the lead's message.
+- The harness and the lead read your first line as the verdict. Keep PASS or FAIL and the section labels exactly. Report to the lead in English, preserving quoted evidence.
 </harness>
 
 <tools>

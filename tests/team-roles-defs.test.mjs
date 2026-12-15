@@ -326,9 +326,9 @@ test("the setup skill and the models.json template name only the providers the r
 	}
 
 	const skill = fs.readFileSync(path.join(repoRoot, "skills", "xiegent-setup", "SKILL.md"), "utf8");
-	const line = skill.split(/\r?\n/).find((l) => l.includes("실제로 쓰는 공급자"));
+	const line = skill.split(/\r?\n/).find((l) => l.startsWith("The providers used by "));
 	assert.ok(line, "SKILL.md has the provider sentence");
-	const from = line.indexOf("곳이다:");
+	const from = line.indexOf(" are:");
 	assert.ok(from >= 0, line);
 	const list = line.slice(from, line.indexOf(".", from));
 	assert.deepEqual([...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort(), [...used].sort());

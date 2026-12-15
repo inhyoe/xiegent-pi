@@ -25,6 +25,7 @@ import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
 import { isOrcaWorker } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
 import { anchorUserText } from "../continue/continue.ts";
 import { longTurnNotice } from "./long-turn.ts";
@@ -66,6 +67,7 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			if (isOrcaWorker()) return undefined;
 			if (event?.message?.role === "assistant") {
 				longTurn = longTurnNotice(event.message) ?? longTurn;
+				if (getUiLanguage() !== "ko") return undefined;
 				const text = messageText(event.message);
 				if (needsKoreanRewrite(text) || hasEnglishAside(text)) {
 					drifted = true;
@@ -83,7 +85,7 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			if (isOrcaWorker()) return undefined;
 			const out = composeToolResult(
 				{ noticed, drifted, driftCount, lastDriftText, longTurn },
-				{ content: event.content, readAnchor: () => anchorUserText(branchMessages(ctx.sessionManager.getBranch())) },
+				{ language: getUiLanguage(), content: event.content, readAnchor: () => anchorUserText(branchMessages(ctx.sessionManager.getBranch())) },
 			);
 			({ noticed, drifted, driftCount, lastDriftText, longTurn } = out.state);
 			if (!out.content) return undefined;
@@ -106,7 +108,7 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 			const { userPrompt, reply } = turn;
 			if (userPrompt.trimStart().startsWith(REPLYCHECK_MARKER)) return;
 			if (!reply) return;
-			const followup = decideFollowup(reply, anchorUserText(messages), pendingWakeups());
+			const followup = decideFollowup(reply, anchorUserText(messages), pendingWakeups(), getUiLanguage());
 			if (followup && claimFollowup(settleKey(ctx), "replycheck")) pi.sendUserMessage(followup);
 		} catch {
 			// Notification-only: ignore.

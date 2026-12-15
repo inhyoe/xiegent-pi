@@ -21,7 +21,7 @@ Among the team's children you are the only one who commits and pushes. The lead 
 
 <harness>
 - When the lead lists `checks`, the harness runs them in your working directory when you finish and the lead sees `checks: PASS` or `checks: FAIL`, so run them yourself before you report.
-- Your report goes to the lead, which writes what the user reads in Korean. Keep the labels and first-line words this prompt names in English exactly; write the rest in the language of the lead's message.
+- Report to the lead in English, keeping the specified labels and first-line words exactly. The lead localizes replies; use the language it specifies for user-facing artifacts.
 </harness>
 
 <committing>

@@ -312,6 +312,21 @@ function wire(opts = {}) {
 	return { ...f, calls, allCalls, writes, fs, compiles, queries, runSync };
 }
 
+test("#132: ask and completion fallback notifications use EN without rewriting user content", () => {
+	const agentDir = tmpDir("xg-notify-en-");
+	fs.writeFileSync(path.join(agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const { fire, writes } = wire({ platform: "linux", env: { PI_CODING_AGENT_DIR: agentDir } });
+	const ask = question => fire("tool_call", { toolName: "ask_user", input: { question } });
+	assert.deepEqual(ask("질문: 승인?"), [undefined]);
+	ask(undefined);
+	fire("agent_settled", {}, {});
+	assert.deepEqual(writes, [
+		encodeOsc777("xiegent: Answer needed", "질문: 승인?"),
+		encodeOsc777("xiegent: Answer needed", "An answer is needed"),
+		encodeOsc777("xiegent", "Task finished"),
+	]);
+});
+
 test("R1: 리드의 ask_user tool_call이 'xiegent: 답변 필요'로 한 번 울리고 막지 않는다", () => {
 	const { fire, calls } = wire();
 	const results = fire("tool_call", { toolName: "ask_user", input: { question: "승인할까요?" } });

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset XIEGENT_LANGUAGE XIEGENT_UI_START
+export CI=1
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -16,21 +18,90 @@ cat > "$tmp/bin/pi" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$PI_LOG"
 if [ "${1:-}" = --version ]; then echo 99.0.0; fi
+if [ "${1:-}" = install ]; then
+  case "${SMOKE_INSTALL_EVENT:-}" in
+    fail) exit 33 ;;
+    change) printf '%s\n' '{"version":1,"language":"ko","concurrent":true}' > "$PI_CODING_AGENT_DIR/xiegent-ui.json" ;;
+  esac
+fi
 FAKE
 chmod +x "$tmp/bin/pi"
+# Both translations must use the same named parameters. Public bootstrap has no external catalog.
+node - "$REPO/scripts/get.sh" "$REPO/install.sh" "$REPO/scripts/get.ps1" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const seen = new Set();
+for (const file of process.argv.slice(2, 4)) {
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes("xg_say ")) continue;
+    const pair = /xg_say ([a-z-]+) "([^"]+)" "([^"]+)"/.exec(line);
+    assert.ok(pair, "missing bilingual pair: " + line);
+    const [, key, en, ko] = pair;
+    assert.ok(!seen.has(key), key);
+    seen.add(key);
+    const names = text => (text.match(/\$[A-Za-z_][A-Za-z_0-9]*/g) ?? []).sort();
+    assert.deepEqual(names(en), names(ko), key);
+    assert.doesNotMatch(en, /[가-힣]/, key);
+    assert.match(ko, /[가-힣]/, key);
+  }
+}
+assert.ok(seen.has("done") && seen.has("installed"));
+assert.doesNotMatch(fs.readFileSync(process.argv[4], "utf8"), /[^\x00-\x7F]/);
+NODE
+assert_ui() {
+  node - "$1" "$2" <<'NODE'
+const fs = require("node:fs"), assert = require("node:assert/strict");
+const file = require("node:path").join(process.argv[2], "xiegent-ui.json");
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink());
+if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o600);
+const root = JSON.parse(fs.readFileSync(file, "utf8"));
+assert.equal(root.version, 1);
+assert.equal(root.language, process.argv[3]);
+NODE
+}
+# Shell validation, legacy fallback and cancellation must happen before writing the target.
+(
+  export PI_CODING_AGENT_DIR="$tmp/invalid-agent" PI="$tmp/bin/pi"
+  if XIEGENT_LANGUAGE=fr bash "$REPO/install.sh" > "$tmp/refused-ui.log" 2>&1; then exit 1; fi
+  [ ! -e "$PI_CODING_AGENT_DIR" ]
+  if SMOKE_INSTALL_EVENT=fail XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/failed.log" 2>&1; then exit 1; fi
+  [ ! -e "$PI_CODING_AGENT_DIR/xiegent-ui.json" ]
+  [ "$(bash "$REPO/scripts/get.sh" --xiegent-ui-probe)" = ko:missing ]
+  export PI_CODING_AGENT_DIR="$tmp/unsafe-agent"
+  mkdir -p "$PI_CODING_AGENT_DIR"
+  ui="$PI_CODING_AGENT_DIR/xiegent-ui.json"
+  printf '%s' 'not-json' > "$ui"
+  if XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/refused-ui.log" 2>&1; then exit 1; fi
+  [ "$(cat "$ui")" = not-json ]
+  [ ! -e "$PI_CODING_AGENT_DIR/models.json" ]
+  mv "$ui" "$tmp/ui-source"
+  printf '%s' '{"version":1,"language":"ko"}' > "$tmp/ui-source"
+  MSYS=winsymlinks:nativestrict ln -s "$tmp/ui-source" "$ui"
+  if XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/refused-ui.log" 2>&1; then exit 1; fi
+  [ -L "$ui" ]
+  [ "$(cat "$tmp/ui-source")" = '{"version":1,"language":"ko"}' ]
+  export PI_CODING_AGENT_DIR="$tmp/concurrent-agent"
+  if SMOKE_INSTALL_EVENT=change XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/concurrent.log" 2>&1; then exit 1; fi
+  grep -Fq 'could not save xiegent-ui.json' "$tmp/concurrent.log"
+  grep -Fq '"concurrent":true' "$PI_CODING_AGENT_DIR/xiegent-ui.json"
+  if grep -Fq 'done.' "$tmp/concurrent.log"; then exit 1; fi
+)
+: > "$PI_LOG"
 for run in 1 2; do
   PI="$tmp/bin/pi" bash "$REPO/install.sh" > "$tmp/run-$run.log"
-  grep -Fq 'done.' "$tmp/run-$run.log"
+  grep -Fq '설치가 끝났습니다.' "$tmp/run-$run.log"
 done
+assert_ui "$PI_CODING_AGENT_DIR" ko
 for file in xiegent-task.json APPEND_SYSTEM.md xiegent-memory.json xiegent-clarify.json; do
   [ -L "$PI_CODING_AGENT_DIR/$file" ]
   [ "$(readlink "$PI_CODING_AGENT_DIR/$file")" = "$REPO/config/$file" ]
-  grep -Fq "ok      $PI_CODING_AGENT_DIR/$file" "$tmp/run-2.log"
+  grep -Fq "확인    $PI_CODING_AGENT_DIR/$file" "$tmp/run-2.log"
 done
 [ -f "$PI_CODING_AGENT_DIR/models.json" ]
 [ -f "$HOME/CLAUDE.md" ] && [ ! -L "$HOME/CLAUDE.md" ]
 cmp -s "$REPO/config/CLAUDE.md" "$HOME/CLAUDE.md"
-grep -Fq "kept    " "$tmp/run-2.log"
+grep -Fq "유지    " "$tmp/run-2.log"
 [ -f "$PI_CODING_AGENT_DIR/mcp.json" ] && [ ! -L "$PI_CODING_AGENT_DIR/mcp.json" ]
 [ -f "$PI_CODING_AGENT_DIR/settings.json" ] && [ ! -L "$PI_CODING_AGENT_DIR/settings.json" ]
 if command -v cygpath >/dev/null 2>&1; then
@@ -73,7 +144,7 @@ mkdir -p "$tmp/home3" "$tmp/profile3"
   homedir="$(node -p 'require("os").homedir().replace(/\\/g, "/")')"
   agent="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
   PI="$tmp/bin/pi" bash "$REPO/install.sh" > "$tmp/run-3.log"
-  grep -Fq 'done.' "$tmp/run-3.log"
+  grep -Fq '설치가 끝났습니다.' "$tmp/run-3.log"
   for file in xiegent-task.json APPEND_SYSTEM.md xiegent-memory.json xiegent-clarify.json; do
     [ -L "$agent/$file" ] || { echo "run 3: $file is not linked in the agent folder pi reads ($agent)" >&2; exit 1; }
     [ "$(readlink "$agent/$file")" = "$REPO/config/$file" ]
@@ -83,6 +154,7 @@ mkdir -p "$tmp/home3" "$tmp/profile3"
   if command -v cygpath >/dev/null 2>&1; then
     [ ! -e "$tmp/home3/CLAUDE.md" ] || { echo "run 3: CLAUDE.md should not be written to HOME when USERPROFILE differs" >&2; exit 1; }
   fi
+  assert_ui "$agent" ko
   [ -f "$agent/mcp.json" ] && [ -f "$agent/settings.json" ]
 )
 # get.sh (one-line install). The source is a local clone of this repo, so nothing touches the network.
@@ -94,6 +166,52 @@ unset XIEGENT_PRIVATE_REPO
 export XIEGENT_SOURCE="$tmp/upstream" XIEGENT_REF=smoke
 target="$tmp/space home/xiegent-pi"
 get() { env -u PI bash "$REPO/scripts/get.sh"; }
+: > "$PI_LOG"
+# English bootstrap, unchanged reinstall, explicit switch to Korean. Never use a real pi.
+(
+  export PI_CODING_AGENT_DIR="$tmp/english agent" XIEGENT_DIR="$tmp/english source"
+  if XIEGENT_LANGUAGE=invalid get > "$tmp/bad-get.log" 2>&1; then exit 1; fi
+  [ ! -e "$XIEGENT_DIR" ]
+  [ ! -e "$PI_CODING_AGENT_DIR" ]
+  [ "$(bash "$REPO/scripts/get.sh" --xiegent-ui-probe)" = ask:missing ]
+  if bash "$REPO/scripts/get.sh" --xiegent-choice en changed > "$tmp/changed-get.log" 2>&1; then exit 1; fi
+  [ ! -e "$XIEGENT_DIR" ]
+  [ ! -e "$PI_CODING_AGENT_DIR" ]
+  XIEGENT_LANGUAGE=en get > "$tmp/en-install.log"
+  grep -Fq 'done. Log in' "$tmp/en-install.log"
+  grep -Fq 'Installation complete.' "$tmp/en-install.log"
+  if grep -Fq '설치가 끝났습니다.' "$tmp/en-install.log"; then exit 1; fi
+  assert_ui "$PI_CODING_AGENT_DIR" en
+  ui="$PI_CODING_AGENT_DIR/xiegent-ui.json"
+  printf '%s' '{"version":1,"language":"en","custom":{"n":42}}' > "$ui"
+  cp "$ui" "$tmp/english-original"
+  # Pipe input is not a language selection. The saved value must win.
+  printf 'ko\n' | get > "$tmp/en-update.log"
+  grep -Fq 'Updating ' "$tmp/en-update.log"
+  grep -Fq 'done. Log in' "$tmp/en-update.log"
+  cmp "$ui" "$tmp/english-original"
+  XIEGENT_LANGUAGE=ko PI="$tmp/bin/pi" bash "$REPO/install.sh" > "$tmp/ko-update.log"
+  grep -Fq '설치가 끝났습니다.' "$tmp/ko-update.log"
+  assert_ui "$PI_CODING_AGENT_DIR" ko
+  grep -Fq '"n": 42' "$ui"
+)
+# Exercise the actual controlling terminal with a downloaded (piped) bootstrap.
+if [ "$(uname -s)" = Linux ] && command -v script >/dev/null && command -v timeout >/dev/null; then
+  (
+    export REPO PI="$tmp/bin/pi" PI_CODING_AGENT_DIR="$tmp/interactive agent" XIEGENT_DIR="$tmp/interactive source"
+    unset CI
+    if printf 'q\n' | timeout 20 script -qec 'cat "$REPO/scripts/get.sh" | bash' /dev/null > "$tmp/cancel.log"; then exit 1; fi
+    grep -Fq '1) English' "$tmp/cancel.log"
+    [ ! -e "$XIEGENT_DIR" ]
+    [ ! -e "$PI_CODING_AGENT_DIR" ]
+    printf '1\n' | timeout 45 script -qec 'cat "$REPO/scripts/get.sh" | bash' /dev/null > "$tmp/interactive.log"
+    [ "$(grep -Fo '1) English' "$tmp/interactive.log" | wc -l)" -eq 1 ]
+    grep -Fq 'done. Log in' "$tmp/interactive.log"
+    assert_ui "$PI_CODING_AGENT_DIR" en
+    timeout 45 script -qec 'bash "$REPO/install.sh"' /dev/null </dev/null > "$tmp/interactive-update.log"
+    if grep -Fq '1) English' "$tmp/interactive-update.log"; then exit 1; fi
+  )
+fi
 : > "$PI_LOG"
 # An installed but too-old Node must be rejected by the bootstrap before clone or install.
 mkdir -p "$tmp/old-node"
@@ -110,7 +228,7 @@ fi
 grep -Fq 'Node.js 22.19.0 이상' "$tmp/old.err"
 [ ! -e "$tmp/too-old" ] && [ ! -s "$PI_LOG" ]
 XIEGENT_DIR="$target" get > "$tmp/get-1.log"
-grep -Fq 'done.' "$tmp/get-1.log"
+grep -Fq '설치가 끝났습니다.' "$tmp/get-1.log"
 grep -Fq '/skill:xiegent-setup' "$tmp/get-1.log"
 [ "$(git -C "$target" rev-parse HEAD)" = "$(git -C "$tmp/upstream" rev-parse HEAD)" ]
 [ "$(grep -Fxc "install $target" "$PI_LOG")" -eq 1 ]
@@ -119,7 +237,7 @@ echo update > "$tmp/upstream/smoke-update.txt"
 ugit add smoke-update.txt
 ugit commit --quiet -m update
 XIEGENT_DIR="$target" get > "$tmp/get-2.log"
-grep -Fq 'done.' "$tmp/get-2.log"
+grep -Fq '설치가 끝났습니다.' "$tmp/get-2.log"
 [ "$(cat "$target/smoke-update.txt")" = update ]
 [ "$(git -C "$target" rev-parse HEAD)" = "$(git -C "$tmp/upstream" rev-parse HEAD)" ]
 # Refusals exit 1, say why on stderr, and leave the folder as it was.
@@ -128,7 +246,7 @@ expect_refusal() { # <folder> <stderr text>
   XIEGENT_DIR="$1" get > "$tmp/refused.log" 2> "$tmp/refused.err" || rc=$?
   [ "$rc" -eq 1 ] || { echo "get.sh should have refused (exit 1, got $rc): $2" >&2; exit 1; }
   grep -Fq "$2" "$tmp/refused.err" || { echo "get.sh refused without saying '$2'" >&2; cat "$tmp/refused.err" >&2; exit 1; }
-  ! grep -Fq 'done.' "$tmp/refused.log"
+  if grep -Fq '설치가 끝났습니다.' "$tmp/refused.log"; then exit 1; fi
 }
 before="$(git -C "$target" rev-parse HEAD)"
 echo more > "$tmp/upstream/smoke-more.txt"
@@ -181,7 +299,9 @@ if command -v cygpath >/dev/null && command -v powershell.exe >/dev/null; then
   # Run from the temp folder: PowerShell writes Microsoft/Windows/PowerShell/ModuleAnalysisCache under the current folder when LOCALAPPDATA is empty.
   (cd "$tmp" && XIEGENT_DIR="$tmp/windows ps/xiegent-pi" PI=pi powershell.exe -NoProfile -File "$(cygpath -w "$REPO/scripts/get.ps1")" > "$tmp/ps.log")
   [ -d "$tmp/windows ps/xiegent-pi/.git" ]
-  grep -Fq 'done.' "$tmp/ps.log"
+  # Redirected Windows PowerShell 5.1 output can use a legacy code page.
+  grep -Fq '/skill:xiegent-setup' "$tmp/ps.log"
+  assert_ui "$PI_CODING_AGENT_DIR" ko
 fi
 # A missing pi fails before anything is cloned.
 if XIEGENT_DIR="$tmp/nopi" PI=no-such-pi-for-smoke bash "$REPO/scripts/get.sh" > /dev/null 2> "$tmp/nopi.err"; then echo "get.sh should have failed without pi" >&2; exit 1; fi

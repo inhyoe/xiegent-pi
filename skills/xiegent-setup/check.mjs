@@ -1,11 +1,134 @@
-// xiegent 설치 상태 검사 스크립트 (의존성 없음, node 내장만).
-// 사용법: node skills/xiegent-setup/check.mjs [--json]
-// 설계: docs/specs/2026-10-27-setup-tidy-clarify-design.md 1절
+// Setup diagnostics. Built-in Node modules only; no Pi imports.
+// Usage: node skills/xiegent-setup/check.mjs [--json]
+// Design: docs/specs/2026-10-27-setup-tidy-clarify-design.md, section 1.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Keep the version diagnostic usable on old Node builds without TypeScript support.
+const { readUiLanguage } = process.features?.typescript
+  ? await import("../../extensions/shared/ui-language.ts")
+  : { readUiLanguage: () => "ko" };
+
+export const DIAGNOSTIC_MESSAGES = {
+  nodeVersion: { ko: "Node 버전", en: "Node version" },
+  nodeVersionUnknown: { ko: "버전을 알 수 없음: {version}", en: "Unrecognized version: {version}" },
+  installNode: {
+    ko: "Node {minimum} 이상을 설치하세요 (package.json engines 참조)",
+    en: "Install Node {minimum} or later (see engines in package.json)",
+  },
+  meetsMinimum: { ko: "{version} (>= {minimum} 요구 충족)", en: "{version} (meets the minimum of {minimum})" },
+  requiresMinimum: { ko: "{version} (>= {minimum} 필요)", en: "{version} (requires {minimum} or later)" },
+  upgradeNode: { ko: "Node {minimum} 이상으로 업그레이드하세요", en: "Upgrade Node to {minimum} or later" },
+  piExecutable: { ko: "pi 실행 파일", en: "Pi executable" },
+  foundBinary: { ko: "{command} 발견: {path}", en: "Found {command}: {path}" },
+  missingBinaries: { ko: "{commands} 모두 없음", en: "None found: {commands}" },
+  piBolt: { ko: "pi를 먼저 설치하세요. Pi-Bolt 사용자는 PI=pi-bolt 로 실행하세요", en: "Install Pi first. For Pi-Bolt, set PI=pi-bolt." },
+  readError: { ko: "{file} 읽기 실패 ({message})", en: "Could not read {file} ({message})" },
+  manifestParseError: { ko: "config/packages.json 파싱 실패 ({message})", en: "Could not parse config/packages.json ({message})" },
+  manifestShape: { ko: "config/packages.json 형식이 객체가 아님", en: "config/packages.json is not an object" },
+  piVersion: { ko: "pi 버전", en: "Pi version" },
+  checkManifest: { ko: "저장소의 config/packages.json을 확인하세요", en: "Check config/packages.json in the repository" },
+  invalidMinPi: {
+    ko: "config/packages.json의 minPiVersion이 유효하지 않음: {version}",
+    en: "Invalid minPiVersion in config/packages.json: {version}",
+  },
+  checkMinPi: { ko: "config/packages.json의 minPiVersion을 확인하세요", en: "Check minPiVersion in config/packages.json" },
+  noPiVersion: {
+    ko: "pi 실행 파일이 없어 버전을 확인할 수 없음",
+    en: "Cannot check the Pi version without the Pi executable",
+  },
+  installPi: { ko: "pi를 먼저 설치하세요", en: "Install Pi first" },
+  piVersionError: { ko: "pi --version 실행 실패 ({message})", en: "pi --version failed ({message})" },
+  runPiVersion: { ko: "pi --version 실행 상태를 확인하세요", en: "Check whether pi --version runs" },
+  emptyOutput: { ko: "(빈 출력)", en: "(empty output)" },
+  unknownPiVersion: { ko: "pi 버전을 해석할 수 없음: {output}", en: "Unrecognized Pi version: {output}" },
+  checkPiVersion: { ko: "pi --version 출력을 확인하세요", en: "Check the output of pi --version" },
+  belowMinimum: { ko: "{version} (< 최소 요구 {minimum})", en: "{version} (below the minimum of {minimum})" },
+  upgradePi: {
+    ko: "pi update --self 로 pi를 {minimum} 이상으로 업데이트하세요",
+    en: "Run pi update --self to update Pi to {minimum} or later",
+  },
+  noGit: { ko: "git 없음", en: "git not found" },
+  installGit: {
+    ko: "git을 설치하세요 (gh는 clone 안내에만 쓰이므로 없어도 됨)",
+    en: "Install git. gh is optional and used only for cloning.",
+  },
+  noGh: {
+    ko: "git 발견: {git}, gh 없음 (clone 안내에만 필요)",
+    en: "Found git: {git}; gh not found (only needed for cloning)",
+  },
+  linkMissing: { ko: "{name}: 링크 없음", en: "{name}: missing link" },
+  notLink: { ko: "{name}: 심볼릭 링크가 아님", en: "{name}: not a symlink" },
+  unreadableLink: { ko: "{name}: 링크 대상 읽기 실패", en: "{name}: could not read the link target" },
+  otherTarget: { ko: "{name}: 다른 곳을 가리킴 ({target})", en: "{name}: points elsewhere ({target})" },
+  configLinks: { ko: "설정 심볼릭 링크", en: "Configuration symlinks" },
+  linksOk: { ko: "4개 링크가 config/를 가리킴 ({names})", en: "All four links point to config/ ({names})" },
+  rerunInstall: { ko: "install.sh를 다시 실행하세요: bash \"{install}\"", en: "Run the installer again: bash \"{install}\"" },
+  fileMissing: { ko: "{file} 없음", en: "Missing: {file}" },
+  jsonError: { ko: "JSON 파싱 실패: {message}", en: "Could not parse JSON: {message}" },
+  repairModels: {
+    ko: "models.json을 고치거나 config/models.example.json과 비교하세요",
+    en: "Repair models.json or compare it with config/models.example.json",
+  },
+  badMode: { ko: "파싱 가능하나 권한이 {mode} (600 권장)", en: "Valid JSON, permissions {mode} (600 recommended)" },
+  modeUnknown: { ko: "파싱 가능하나 권한 확인 실패", en: "Valid JSON, but could not check permissions" },
+  modelsOk: { ko: "존재 + 파싱 가능 + 권한 600", en: "Present, valid JSON, permissions 600" },
+  configUnreadable: { ko: "{name}: 읽기·파싱 실패 ({message})", en: "{name}: could not read or parse ({message})" },
+  linkedConfig: { ko: "링크된 설정 JSON", en: "Linked JSON configuration" },
+  configOk: { ko: "{files} 파싱 가능", en: "Valid JSON: {files}" },
+  duplicates: { ko: "중복 사본", en: "Duplicate copies" },
+  noCopies: { ko: "agentDir에 같은 이름의 사본 없음", en: "No duplicate copies in the agent directory" },
+  duplicateTools: { ko: "도구가 두 번 로드됨: {tools}", en: "Tools loaded twice: {tools}" },
+  checkCopies: {
+    ko: "{agentDir}/extensions/ 및 skills/ 아래 같은 이름의 사본을 지우세요 (install.sh 경고와 동일 기준)",
+    en: "Remove duplicate copies under {agentDir}/extensions/ and skills/ (same check as install.sh)",
+  },
+  packageRegistered: { ko: "pi 패키지 등록", en: "Pi package registration" },
+  showPackages: { ko: "pi에서 패키지 목록을 확인하세요", en: "Check the package list in Pi" },
+  settingsError: { ko: "settings.json 파싱 실패 ({message})", en: "Could not parse settings.json ({message})" },
+  noPackageList: { ko: "settings.json에서 packages 형식을 찾지 못함", en: "No package list found in settings.json" },
+  repoRegistered: { ko: "packages에서 저장소 경로 확인: {repo}", en: "Found the repository in packages: {repo}" },
+  repoNotRegistered: { ko: "packages에서 저장소 경로({repo})를 찾지 못함", en: "Repository not found in packages: {repo}" },
+  syncPackages: {
+    ko: "pi에서 /xiegent-sync 를 실행하거나 bash \"{install}\" 를 실행하세요",
+    en: "Run /xiegent-sync in Pi or bash \"{install}\"",
+  },
+  companionPackages: { ko: "표준 패키지 동기화", en: "Companion package sync" },
+  manifestPackageList: { ko: "config/packages.json의 packages가 배열이 아님", en: "packages in config/packages.json is not an array" },
+  invalidSpecs: {
+    ko: "config/packages.json에 유효하지 않은 패키지 스펙 {count}개: {specs}",
+    en: "Invalid package specs in config/packages.json: {count} ({specs})",
+  },
+  checkSpecs: { ko: "config/packages.json의 패키지 스펙을 확인하세요", en: "Check the package specs in config/packages.json" },
+  noSettings: {
+    ko: "{file} 없음 (표준 패키지 {count}개 미설치)",
+    en: "Missing: {file} (companion packages not installed: {count})",
+  },
+  noPackageArray: { ko: "settings.json에서 packages 배열을 찾지 못함", en: "No packages array found in settings.json" },
+  missing: { ko: "누락 {count}개({packages})", en: "Missing: {count} ({packages})" },
+  pinMismatch: { ko: "핀 불일치 {count}개({packages})", en: "Pin mismatch: {count} ({packages})" },
+  optionMismatch: { ko: "옵션 불일치 {count}개({packages})", en: "Option mismatch: {count} ({packages})" },
+  matched: { ko: "표준 패키지 {count}개 모두 일치", en: "All companion packages match ({count})" },
+  memory: { ko: "메모리 저장소", en: "Memory store" },
+  memoryOk: { ko: "{dir} 존재", en: "Found {dir}" },
+  memoryFirstRun: {
+    ko: "{dir} 없음 — 첫 실행 때 자동 생성됨",
+    en: "{dir} is missing; it will be created on first use",
+  },
+  checkError: { ko: "검사 오류", en: "Diagnostic error" },
+  failedCheck: { ko: "검사 중 오류 발생: {message}", en: "Check failed: {message}" },
+  fix: { ko: "고치는 법", en: "Fix" },
+};
+
+function diagnosticText(language, key, values) {
+  return DIAGNOSTIC_MESSAGES[key][language].replace(/\{([a-zA-Z]+)\}/g, (_, name) => {
+    if (!values || !Object.hasOwn(values, name)) throw new Error("Missing diagnostic parameter: " + name);
+    return String(values[name]);
+  });
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_DIR = path.resolve(HERE, "..", "..");
@@ -137,14 +260,14 @@ function unwrapWindowsCmdJs(binPath) {
       }
     }
   } catch {
-    // 해석 불가
+    // No usable shim.
   }
   if (path.basename(binPath).toLowerCase() === "pi.cmd") {
     const launcher = path.join(dir, "pi-launcher.js");
     try {
       if (fs.statSync(launcher).isFile()) return launcher;
     } catch {
-      // 없음
+      // No launcher.
     }
   }
   return null;
@@ -181,7 +304,7 @@ function defaultWhich(cmd, env) {
         fs.accessSync(full, fs.constants.X_OK);
         if (fs.statSync(full).isFile()) return full;
       } catch {
-        // 다음 후보 계속
+        // Try the next candidate.
       }
     }
   }
@@ -196,11 +319,16 @@ function parseNodeVersion(v) {
 
 function resolveOpts(opts = {}) {
   const env = opts.env ?? process.env;
-  const home = env.HOME ?? os.homedir();
+  const home = (process.platform === "win32" && env.USERPROFILE) || env.HOME || os.homedir();
+  const agentDir = opts.agentDir ?? (env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent"));
+  // Setup pins the active session; a standalone run sees the latest private setting.
+  const pinned = env.XIEGENT_DIAGNOSTIC_LANGUAGE;
+  const language = pinned === "en" || pinned === "ko" ? pinned : readUiLanguage(agentDir);
   return {
     env,
-    agentDir:
-      opts.agentDir ?? env.PI_CODING_AGENT_DIR ?? path.join(home, ".pi/agent"),
+    agentDir,
+    language,
+    t: (key, values) => diagnosticText(language, key, values),
     repoDir: opts.repoDir ?? DEFAULT_REPO_DIR,
     home,
     which: opts.which ?? ((cmd) => defaultWhich(cmd, env)),
@@ -217,9 +345,9 @@ function checkNodeVersion(o) {
     return {
       id: "node-version",
       status: "fail",
-      label: "Node 버전",
-      detail: `버전을 알 수 없음: ${raw}`,
-      fix: `Node ${MIN_NODE_VERSION} 이상을 설치하세요 (package.json engines 참조)`,
+      label: o.t("nodeVersion"),
+      detail: o.t("nodeVersionUnknown", { version: raw }),
+      fix: o.t("installNode", { minimum: MIN_NODE_VERSION }),
     };
   }
   const ok =
@@ -229,16 +357,16 @@ function checkNodeVersion(o) {
     return {
       id: "node-version",
       status: "pass",
-      label: "Node 버전",
-      detail: `${raw} (>= ${MIN_NODE_VERSION} 요구 충족)`,
+      label: o.t("nodeVersion"),
+      detail: o.t("meetsMinimum", { version: raw, minimum: MIN_NODE_VERSION }),
     };
   }
   return {
     id: "node-version",
     status: "fail",
-    label: "Node 버전",
-    detail: `${raw} (>= ${MIN_NODE_VERSION} 필요)`,
-    fix: `Node ${MIN_NODE_VERSION} 이상으로 업그레이드하세요`,
+    label: o.t("nodeVersion"),
+    detail: o.t("requiresMinimum", { version: raw, minimum: MIN_NODE_VERSION }),
+    fix: o.t("upgradeNode", { minimum: MIN_NODE_VERSION }),
   };
 }
 
@@ -263,16 +391,16 @@ function checkPiBinary(o) {
     return {
       id: "pi-binary",
       status: "pass",
-      label: "pi 실행 파일",
-      detail: `${res.cmd} 발견: ${res.found}`,
+      label: o.t("piExecutable"),
+      detail: o.t("foundBinary", { command: res.cmd, path: res.found }),
     };
   }
   return {
     id: "pi-binary",
     status: "fail",
-    label: "pi 실행 파일",
-    detail: `${res.candidates.join(", ")} 모두 없음`,
-    fix: "pi를 먼저 설치하세요. Pi-Bolt 사용자는 PI=pi-bolt 로 실행하세요",
+    label: o.t("piExecutable"),
+    detail: o.t("missingBinaries", { commands: res.candidates.join(", ") }),
+    fix: o.t("piBolt"),
   };
 }
 
@@ -282,16 +410,16 @@ function readPackagesManifest(o) {
   try {
     raw = fs.readFileSync(file, "utf8");
   } catch (e) {
-    return { ok: false, error: `${file} 읽기 실패 (${e.message})` };
+    return { ok: false, error: o.t("readError", { file, message: e.message }) };
   }
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (e) {
-    return { ok: false, error: `config/packages.json 파싱 실패 (${e.message})` };
+    return { ok: false, error: o.t("manifestParseError", { message: e.message }) };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false, error: "config/packages.json 형식이 객체가 아님" };
+    return { ok: false, error: o.t("manifestShape") };
   }
   return { ok: true, manifest: parsed };
 }
@@ -302,9 +430,9 @@ function checkPiVersion(o) {
     return {
       id: "pi-version",
       status: "warn",
-      label: "pi 버전",
+      label: o.t("piVersion"),
       detail: loaded.error,
-      fix: "저장소의 config/packages.json을 확인하세요",
+      fix: o.t("checkManifest"),
     };
   }
   const minRaw = loaded.manifest.minPiVersion;
@@ -313,9 +441,9 @@ function checkPiVersion(o) {
     return {
       id: "pi-version",
       status: "warn",
-      label: "pi 버전",
-      detail: `config/packages.json의 minPiVersion이 유효하지 않음: ${String(minRaw)}`,
-      fix: "config/packages.json의 minPiVersion을 확인하세요",
+      label: o.t("piVersion"),
+      detail: o.t("invalidMinPi", { version: String(minRaw) }),
+      fix: o.t("checkMinPi"),
     };
   }
 
@@ -328,9 +456,9 @@ function checkPiVersion(o) {
       return {
         id: "pi-version",
         status: "warn",
-        label: "pi 버전",
-        detail: "pi 실행 파일이 없어 버전을 확인할 수 없음",
-        fix: "pi를 먼저 설치하세요",
+        label: o.t("piVersion"),
+        detail: o.t("noPiVersion"),
+        fix: o.t("installPi"),
       };
     }
     try {
@@ -348,9 +476,9 @@ function checkPiVersion(o) {
       return {
         id: "pi-version",
         status: "warn",
-        label: "pi 버전",
-        detail: `pi --version 실행 실패 (${e?.message ?? e})`,
-        fix: "pi --version 실행 상태를 확인하세요",
+        label: o.t("piVersion"),
+        detail: o.t("piVersionError", { message: e?.message ?? e }),
+        fix: o.t("runPiVersion"),
       };
     }
   }
@@ -360,25 +488,25 @@ function checkPiVersion(o) {
     return {
       id: "pi-version",
       status: "warn",
-      label: "pi 버전",
-      detail: `pi 버전을 해석할 수 없음: ${rawVersion.trim() || "(빈 출력)"}`,
-      fix: "pi --version 출력을 확인하세요",
+      label: o.t("piVersion"),
+      detail: o.t("unknownPiVersion", { output: rawVersion.trim() || o.t("emptyOutput") }),
+      fix: o.t("checkPiVersion"),
     };
   }
   if (compareSemver(parsed, minParsed) >= 0) {
     return {
       id: "pi-version",
       status: "pass",
-      label: "pi 버전",
-      detail: `${parsed.raw} (>= ${minParsed.raw} 요구 충족)`,
+      label: o.t("piVersion"),
+      detail: o.t("meetsMinimum", { version: parsed.raw, minimum: minParsed.raw }),
     };
   }
   return {
     id: "pi-version",
     status: "warn",
-    label: "pi 버전",
-    detail: `${parsed.raw} (< 최소 요구 ${minParsed.raw})`,
-    fix: `pi update --self 로 pi를 ${minParsed.raw} 이상으로 업데이트하세요`,
+    label: o.t("piVersion"),
+    detail: o.t("belowMinimum", { version: parsed.raw, minimum: minParsed.raw }),
+    fix: o.t("upgradePi", { minimum: minParsed.raw }),
   };
 }
 
@@ -400,8 +528,8 @@ function checkGitGh(o) {
       id: "git-gh",
       status: "fail",
       label: "git / gh",
-      detail: "git 없음",
-      fix: "git을 설치하세요 (gh는 clone 안내에만 쓰이므로 없어도 됨)",
+      detail: o.t("noGit"),
+      fix: o.t("installGit"),
     };
   }
   if (!gh) {
@@ -409,7 +537,7 @@ function checkGitGh(o) {
       id: "git-gh",
       status: "warn",
       label: "git / gh",
-      detail: `git 발견: ${git}, gh 없음 (clone 안내에만 필요)`,
+      detail: o.t("noGh", { git }),
     };
   }
   return {
@@ -429,41 +557,41 @@ function checkConfigSymlinks(o) {
     try {
       stat = fs.lstatSync(linkPath);
     } catch {
-      problems.push(`${name}: 링크 없음`);
+      problems.push(o.t("linkMissing", { name }));
       continue;
     }
     if (!stat.isSymbolicLink()) {
-      problems.push(`${name}: 심볼릭 링크가 아님`);
+      problems.push(o.t("notLink", { name }));
       continue;
     }
     let target;
     try {
       target = fs.readlinkSync(linkPath);
     } catch {
-      problems.push(`${name}: 링크 대상 읽기 실패`);
+      problems.push(o.t("unreadableLink", { name }));
       continue;
     }
     const resolved = path.normalize(
       path.resolve(path.dirname(linkPath), target),
     );
     if (resolved !== path.normalize(expected)) {
-      problems.push(`${name}: 다른 곳을 가리킴 (${target})`);
+      problems.push(o.t("otherTarget", { name, target }));
     }
   }
   if (problems.length === 0) {
     return {
       id: "config-symlinks",
       status: "pass",
-      label: "설정 심볼릭 링크",
-      detail: `4개 링크가 config/를 가리킴 (${LINKED_FILES.join(", ")})`,
+      label: o.t("configLinks"),
+      detail: o.t("linksOk", { names: LINKED_FILES.join(", ") }),
     };
   }
   return {
     id: "config-symlinks",
     status: "fail",
-    label: "설정 심볼릭 링크",
+    label: o.t("configLinks"),
     detail: problems.join("; "),
-    fix: `install.sh를 다시 실행하세요: bash "${path.join(o.repoDir, "install.sh")}"`,
+    fix: o.t("rerunInstall", { install: path.join(o.repoDir, "install.sh") }),
   };
 }
 
@@ -477,8 +605,8 @@ function checkModelsJson(o) {
       id: "models-json",
       status: "fail",
       label: "models.json",
-      detail: `${file} 없음`,
-      fix: `install.sh를 다시 실행하세요: bash "${path.join(o.repoDir, "install.sh")}"`,
+      detail: o.t("fileMissing", { file }),
+      fix: o.t("rerunInstall", { install: path.join(o.repoDir, "install.sh") }),
     };
   }
   try {
@@ -488,8 +616,8 @@ function checkModelsJson(o) {
       id: "models-json",
       status: "fail",
       label: "models.json",
-      detail: `JSON 파싱 실패: ${e.message}`,
-      fix: "models.json을 고치거나 config/models.example.json과 비교하세요",
+      detail: o.t("jsonError", { message: e.message }),
+      fix: o.t("repairModels"),
     };
   }
   try {
@@ -499,7 +627,7 @@ function checkModelsJson(o) {
         id: "models-json",
         status: "warn",
         label: "models.json",
-        detail: `파싱 가능하나 권한이 ${mode.toString(8)} (600 권장)`,
+        detail: o.t("badMode", { mode: mode.toString(8) }),
         fix: `chmod 600 "${file}"`,
       };
     }
@@ -508,14 +636,14 @@ function checkModelsJson(o) {
       id: "models-json",
       status: "warn",
       label: "models.json",
-      detail: "파싱 가능하나 권한 확인 실패",
+      detail: o.t("modeUnknown"),
     };
   }
   return {
     id: "models-json",
     status: "pass",
     label: "models.json",
-    detail: "존재 + 파싱 가능 + 권한 600",
+    detail: o.t("modelsOk"),
   };
 }
 
@@ -526,23 +654,23 @@ function checkLinkedConfigJson(o) {
     try {
       JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (e) {
-      problems.push(`${name}: 읽기·파싱 실패 (${e.message})`);
+      problems.push(o.t("configUnreadable", { name, message: e.message }));
     }
   }
   if (problems.length === 0) {
     return {
       id: "linked-config-json",
       status: "pass",
-      label: "링크된 설정 JSON",
-      detail: `${LINKED_JSON_FILES.join(", ")} 파싱 가능`,
+      label: o.t("linkedConfig"),
+      detail: o.t("configOk", { files: LINKED_JSON_FILES.join(", ") }),
     };
   }
   return {
     id: "linked-config-json",
     status: "fail",
-    label: "링크된 설정 JSON",
+    label: o.t("linkedConfig"),
     detail: problems.join("; "),
-    fix: `install.sh를 다시 실행하세요: bash "${path.join(o.repoDir, "install.sh")}"`,
+    fix: o.t("rerunInstall", { install: path.join(o.repoDir, "install.sh") }),
   };
 }
 
@@ -583,16 +711,16 @@ function checkDuplicateCopies(o) {
     return {
       id: "duplicate-copy",
       status: "pass",
-      label: "중복 사본",
-      detail: "agentDir에 같은 이름의 사본 없음",
+      label: o.t("duplicates"),
+      detail: o.t("noCopies"),
     };
   }
   return {
     id: "duplicate-copy",
     status: "warn",
-    label: "중복 사본",
-    detail: `도구가 두 번 로드됨: ${dups.join(", ")}`,
-    fix: `${o.agentDir}/extensions/ 및 skills/ 아래 같은 이름의 사본을 지우세요 (install.sh 경고와 동일 기준)`,
+    label: o.t("duplicates"),
+    detail: o.t("duplicateTools", { tools: dups.join(", ") }),
+    fix: o.t("checkCopies", { agentDir: o.agentDir }),
   };
 }
 
@@ -605,9 +733,9 @@ function checkPackageRegistered(o) {
     return {
       id: "package-registered",
       status: "warn",
-      label: "pi 패키지 등록",
-      detail: `${file} 없음`,
-      fix: "pi에서 패키지 목록을 확인하세요",
+      label: o.t("packageRegistered"),
+      detail: o.t("fileMissing", { file }),
+      fix: o.t("showPackages"),
     };
   }
   let parsed;
@@ -617,9 +745,9 @@ function checkPackageRegistered(o) {
     return {
       id: "package-registered",
       status: "warn",
-      label: "pi 패키지 등록",
-      detail: `settings.json 파싱 실패 (${e.message})`,
-      fix: "pi에서 패키지 목록을 확인하세요",
+      label: o.t("packageRegistered"),
+      detail: o.t("settingsError", { message: e.message }),
+      fix: o.t("showPackages"),
     };
   }
   const packages = parsed?.packages;
@@ -627,9 +755,9 @@ function checkPackageRegistered(o) {
     return {
       id: "package-registered",
       status: "warn",
-      label: "pi 패키지 등록",
-      detail: "settings.json에서 packages 형식을 찾지 못함",
-      fix: "pi에서 패키지 목록을 확인하세요",
+      label: o.t("packageRegistered"),
+      detail: o.t("noPackageList"),
+      fix: o.t("showPackages"),
     };
   }
   const want = path.normalize(o.repoDir);
@@ -650,7 +778,7 @@ function checkPackageRegistered(o) {
         const real = fs.realpathSync(abs);
         if (wantReal && samePath(real, wantReal)) return true;
       } catch {
-        // 존재하지 않는 경로면 무시
+        // Ignore missing entries.
       }
       return false;
     }
@@ -661,29 +789,29 @@ function checkPackageRegistered(o) {
     return {
       id: "package-registered",
       status: "pass",
-      label: "pi 패키지 등록",
-      detail: `packages에서 저장소 경로 확인: ${want}`,
+      label: o.t("packageRegistered"),
+      detail: o.t("repoRegistered", { repo: want }),
     };
   }
   return {
     id: "package-registered",
     status: "warn",
-    label: "pi 패키지 등록",
-    detail: `packages에서 저장소 경로(${want})를 찾지 못함`,
-    fix: "pi에서 패키지 목록을 확인하세요",
+    label: o.t("packageRegistered"),
+    detail: o.t("repoNotRegistered", { repo: want }),
+    fix: o.t("showPackages"),
   };
 }
 
 function checkCompanionPackages(o) {
-  const fixText = `pi에서 /xiegent-sync 를 실행하거나 bash "${path.join(o.repoDir, "install.sh")}" 를 실행하세요`;
+  const fixText = o.t("syncPackages", { install: path.join(o.repoDir, "install.sh") });
   const loaded = readPackagesManifest(o);
   if (!loaded.ok) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
+      label: o.t("companionPackages"),
       detail: loaded.error,
-      fix: "저장소의 config/packages.json을 확인하세요",
+      fix: o.t("checkManifest"),
     };
   }
   const expectedRaw = loaded.manifest.packages;
@@ -691,9 +819,9 @@ function checkCompanionPackages(o) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
-      detail: "config/packages.json의 packages가 배열이 아님",
-      fix: "저장소의 config/packages.json을 확인하세요",
+      label: o.t("companionPackages"),
+      detail: o.t("manifestPackageList"),
+      fix: o.t("checkManifest"),
     };
   }
 
@@ -727,9 +855,9 @@ function checkCompanionPackages(o) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
-      detail: `config/packages.json에 유효하지 않은 패키지 스펙 ${invalidSpecs.length}개: ${invalidSpecs.join(", ")}`,
-      fix: "config/packages.json의 패키지 스펙을 확인하세요",
+      label: o.t("companionPackages"),
+      detail: o.t("invalidSpecs", { count: invalidSpecs.length, specs: invalidSpecs.join(", ") }),
+      fix: o.t("checkSpecs"),
     };
   }
 
@@ -741,8 +869,8 @@ function checkCompanionPackages(o) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
-      detail: `${settingsFile} 없음 (표준 패키지 ${expected.length}개 미설치)`,
+      label: o.t("companionPackages"),
+      detail: o.t("noSettings", { file: settingsFile, count: expected.length }),
       fix: fixText,
     };
   }
@@ -753,8 +881,8 @@ function checkCompanionPackages(o) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
-      detail: `settings.json 파싱 실패 (${e.message})`,
+      label: o.t("companionPackages"),
+      detail: o.t("settingsError", { message: e.message }),
       fix: fixText,
     };
   }
@@ -762,8 +890,8 @@ function checkCompanionPackages(o) {
     return {
       id: "companion-packages",
       status: "warn",
-      label: "표준 패키지 동기화",
-      detail: "settings.json에서 packages 배열을 찾지 못함",
+      label: o.t("companionPackages"),
+      detail: o.t("noPackageArray"),
       fix: fixText,
     };
   }
@@ -800,22 +928,22 @@ function checkCompanionPackages(o) {
   }
 
   const problems = [];
-  if (missing.length > 0) problems.push(`누락 ${missing.length}개(${missing.join(", ")})`);
-  if (pinMismatch.length > 0) problems.push(`핀 불일치 ${pinMismatch.length}개(${pinMismatch.join(", ")})`);
-  if (optionMismatch.length > 0) problems.push(`옵션 불일치 ${optionMismatch.length}개(${optionMismatch.join(", ")})`);
+  if (missing.length > 0) problems.push(o.t("missing", { count: missing.length, packages: missing.join(", ") }));
+  if (pinMismatch.length > 0) problems.push(o.t("pinMismatch", { count: pinMismatch.length, packages: pinMismatch.join(", ") }));
+  if (optionMismatch.length > 0) problems.push(o.t("optionMismatch", { count: optionMismatch.length, packages: optionMismatch.join(", ") }));
 
   if (problems.length === 0) {
     return {
       id: "companion-packages",
       status: "pass",
-      label: "표준 패키지 동기화",
-      detail: `표준 패키지 ${expected.length}개 모두 일치`,
+      label: o.t("companionPackages"),
+      detail: o.t("matched", { count: expected.length }),
     };
   }
   return {
     id: "companion-packages",
     status: "warn",
-    label: "표준 패키지 동기화",
+    label: o.t("companionPackages"),
     detail: problems.join("; "),
     fix: fixText,
   };
@@ -833,19 +961,22 @@ function checkMemoryStore(o) {
     return {
       id: "memory-store",
       status: "pass",
-      label: "메모리 저장소",
-      detail: `${dir} 존재`,
+      label: o.t("memory"),
+      detail: o.t("memoryOk", { dir }),
     };
   }
   return {
     id: "memory-store",
     status: "info",
-    label: "메모리 저장소",
-    detail: `${dir} 없음 — 첫 실행 때 자동 생성됨`,
+    label: o.t("memory"),
+    detail: o.t("memoryFirstRun", { dir }),
   };
 }
 
-// 어떤 검사도 예외로 죽지 않게 감싼다. 읽기 실패는 해당 항목 warn/fail로 바꾼다.
+// Remember the locale for formatHuman(runChecks(...)) without adding metadata to JSON results.
+const runLanguages = new WeakMap();
+
+// An individual diagnostic failure should not stop the remaining checks.
 export function runChecks(opts = {}) {
   const o = resolveOpts(opts);
   const checks = [
@@ -861,18 +992,20 @@ export function runChecks(opts = {}) {
     checkCompanionPackages,
     checkMemoryStore,
   ];
-  return checks.map((fn) => {
+  const results = checks.map((fn) => {
     try {
       return fn(o);
     } catch (e) {
       return {
         id: "unknown",
         status: "warn",
-        label: "검사 오류",
-        detail: `검사 중 오류 발생: ${e?.message ?? e}`,
+        label: o.t("checkError"),
+        detail: o.t("failedCheck", { message: e?.message ?? e }),
       };
     }
   });
+  runLanguages.set(results, o.language);
+  return results;
 }
 
 const STATUS_MARKS = {
@@ -882,12 +1015,12 @@ const STATUS_MARKS = {
   info: "INFO",
 };
 
-export function formatHuman(results) {
+export function formatHuman(results, language = runLanguages.get(results) ?? "ko") {
   return results
     .map((r) => {
       const mark = STATUS_MARKS[r.status] ?? r.status;
       const head = `[${mark}] ${r.label}${r.detail ? `: ${r.detail}` : ""}`;
-      if (r.fix) return `${head}\n  고치는 법: ${r.fix}`;
+      if (r.fix) return `${head}\n  ${DIAGNOSTIC_MESSAGES.fix[language]}: ${r.fix}`;
       return head;
     })
     .join("\n");

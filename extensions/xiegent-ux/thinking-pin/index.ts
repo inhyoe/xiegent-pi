@@ -16,6 +16,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import { withCodexFast } from "./codex-fast.ts";
 
 export const THINKING_PIN_KEY = Symbol.for("xiegent.thinkingPin.v1");
@@ -225,7 +226,7 @@ function notifyWarnOnce(state: SessionState, ctx: unknown): void {
 		const notify = ctx.ui.notify;
 		if (typeof notify !== "function") return;
 		state.warned = true;
-		(notify as (t: string, l: string) => void).call(ctx.ui, DISABLED_WARN, "warning");
+		(notify as (t: string, l: string) => void).call(ctx.ui, getUiLanguage() === "en" ? "Xiegent stopped removing thinking blocks for this session after a signature error." : DISABLED_WARN, "warning");
 	} catch {
 		// Warning-only: ignore.
 	}

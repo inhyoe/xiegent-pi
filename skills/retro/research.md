@@ -1,16 +1,16 @@
-# retro 리서치
+# Retro rationale
 
-## 상위목표
-같은 실수가 다시 나지 않게 한다. 회고는 교훈을 쌓는 기록이 아니라, 그 실수를 낸 곳(원인 위치)을 고치는 출발점이다.
+## Goal
+Prevent repeat mistakes by repairing the place that produced them, rather than accumulating reminders.
 
-## 근거
-- 2026-11-11 측정: global rules 8,127자(범위 상한 8,000자), 규칙 35줄 중 8줄에 "재발" 표시. 규칙을 적어도 같은 실수가 다시 났다.
-- paperthin(MIT, LilMGenius/paperthin 커밋 1306ea4)의 `re0-memo`: 같은 실수를 다루는 규칙이 이미 있으면 그 규칙은 작동하지 않은 것이고, 처방은 두 번째 규칙이 아니라 빠진 트리거·검사·단계이거나 그 규칙의 범위를 넓히는 것이다. 처방마다 전제와 가장 싼 반증 실험을 적는다.
-- paperthin `backprop`: 교훈은 그것을 읽어야 할 곳 하나에 넣고, 메모는 근거로 남긴다.
-- 2026-12-09 분석: 회고 처방이 하루 31건(12-08), 회고 노트 260개, 게이트 거절 586회 이상/2주로 규칙·검사가 늘며 작업 시간이 늘었다. 다른 하네스는 규칙 크기에 상한을 둔다(Claude Code CLAUDE.md 200줄 권장, GSD STATE.md 100줄). 그래서 처방은 기존 규칙·검사 수정·삭제를 먼저 검토하고, 새 검사는 시간 비용을 적고, 1회성 실수는 처방 없음을 허용한다.
-- 이전 설계: `docs/specs/2026-11-03-retro-gate-design.md` (지시만으로는 회고가 지켜지지 않아 저장 전 차단).
+## Evidence
+- 2026-11-11: global rules reached 8,127 characters (the then-applicable 8,000-character cap); 8 of 35 lines were marked as repeated failures.
+- paperthin (MIT, LilMGenius/paperthin 1306ea4), `re0-memo`: an existing rule about the same mistake failed to work. Fix the missing trigger, check or step, or broaden the rule. Record an assumption and the cheapest falsification experiment.
+- paperthin, `backprop`: put the lesson where the responsible agent reads it and retain the note as evidence.
+- 2026-12-09: 31 prescriptions on Dec 8, 260 retro notes, and at least 586 gate rejections over two weeks. Review existing checks before adding one; estimate the cost of additions; allow observation for a first-time slip.
+- Original design: `docs/specs/2026-11-03-retro-gate-design.md`.
 
-## 스펙 결정
-- 설계: `docs/specs/2026-11-11-retro-backprop-design.md` R1~R3.
-- 형식은 기존 3항목에 원인 위치·처방·반증을 더한 5항목. 해제는 1~4번 바늘로만 판정한다(품질 채점은 비목표).
-- 기존 줄이 있으면 rules add를 하지 않는다. xiegent 자체가 원인 위치면 라이브 checkout이 아니라 worktree·PR로 고친다.
+## Contract
+- `docs/specs/2026-11-11-retro-backprop-design.md`, R1–R3.
+- Five items: the first four release the gate; it does not grade quality.
+- Do not append a duplicate rule. If Xiegent is the owner path, fix it in a worktree and PR, never in the live copy.

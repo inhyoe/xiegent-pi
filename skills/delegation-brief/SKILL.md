@@ -3,119 +3,119 @@ name: delegation-brief
 description: Before task, Agent, resume, task_send or steer_subagent, fill the matching brief. Empty fields block delegation. Not for replies to the user.
 ---
 
-# 위임 양식
-역할 블록을 복사해 모든 칸을 채운다. 칸 이름은 줄 맨 앞, 내용은 그 뒤나 다음 줄에 쓴다. 해당 없으면 `없음 - 이유`. 자식은 대화를 모르므로 필요한 정보만 짧게 준다. 긴 맥락(로그·사양·이전 보고)은 파일로 두고 `mustRead`로 넘긴다. 근거: `research.md`, 거절 대응: `usage.md`. 필드와 명령 한도: `extensions/xiegent-task/`의 `pre-guards.ts`, `checks.ts`.
+# Delegation briefs
+Copy the role template. Start each label on its own line; fill every field on that line or below. Use `none - reason` only if inapplicable. Workers lack conversation history; keep briefs short. Long context (logs, specs, previous reports) belongs in a file passed via `mustRead`. See `research.md` for rationale, `usage.md` for refusals, and `extensions/xiegent-task/{pre-guards,checks}.ts` for limits.
 
-## 공통 양식 (debugger, devops, qa)
-
-```text
-[목적]
-[확인된 사실]
-[범위]
-[예산]
-[종료 조건]
-[출력 계약]
-```
-
-## 구현 양식 (backend, frontend)
+## Common (debugger, devops, qa)
 
 ```text
-[목적]
-[요구사항 원문]
-[확인된 사실]
-[범위]
-[깨질 입력]
-[시험]
-[실행 환경]
-[예산]
-[종료 조건]
-[출력 계약]
+[Purpose]
+[Verified facts]
+[Scope]
+[Budget]
+[Stop conditions]
+[Output contract]
 ```
-`checks` 1~5개(각 200자·12단어 이내): 변경 모듈·공유 진입점의 시험만. CI가 전체 시험을 돌리면 전체 실행은 checks와 작업 중 모두 금지(devops 제외).
 
-## 조사 양식 (explore, librarian)
+## Implementation (backend, frontend)
 
 ```text
-[목적]
-[확인된 사실]
-[범위]
-[증거 조건]
-[예산]
-[종료 조건]
-[출력 계약]
+[Purpose]
+[Requirements]
+[Verified facts]
+[Scope]
+[Edge cases]
+[Tests]
+[Environment]
+[Budget]
+[Stop conditions]
+[Output contract]
 ```
+Give 1–5 `checks` (≤200 characters and ≤12 words each) covering the changed module and shared entry points only. Where CI runs all tests, never run the full suite in checks or during the task (except devops).
 
-## 문서 양식 (planner, designer)
+## Research (explore, librarian)
 
 ```text
-[목적]
-[요구사항 원문]
-[정해진 구조]
-[확인된 사실]
-[범위]
-[예산]
-[종료 조건]
-[출력 계약]
+[Purpose]
+[Verified facts]
+[Scope]
+[Evidence criteria]
+[Budget]
+[Stop conditions]
+[Output contract]
 ```
 
-## 리뷰 양식 (reviewer, security-reviewer)
+## Documents (planner, designer)
 
 ```text
-[목적]
-[확인된 사실]
-[범위]
-[승인 기준]
-[예산]
-[종료 조건]
-[출력 계약]
+[Purpose]
+[Requirements]
+[Fixed structure]
+[Verified facts]
+[Scope]
+[Budget]
+[Stop conditions]
+[Output contract]
 ```
-리뷰에는 설계 이유·대화 요약·리드 판단을 넣지 않는다(`docs/prompt-standards.md` §7). 설계·코드 재확인의 `[범위]` 첫머리에 이전 지적과 수정 위치(path:line), 이어 다음 문장을 쓴다. “재확인 범위는 위 고친 곳과 그 수정 때문에 생길 수 있는 모순뿐이다. 그 밖에서 새로 찾은 것은 막는 결함일 때만 FAIL로 쓰고 나머지는 Notes로 쓴다.”
 
-## 칸마다 쓰는 것
-- `[목적]`: 정할 것·만들 것 한 문장과 사용자 원문.
-- `[확인된 사실]`: 이번 턴에 원문을 확인한 path:line만. 옛 메모·하위 보고 등 미확인은 `추정`. 로그인·브라우저가 필요한 일(qa 포함, 양식 무관)은 인증 프로필과 브라우저 규칙(종류·프로필·자동화 허용 범위)도 여기 그대로 쓴다. 자식이 기억에서 찾게 두지 않는다. 끝에 그대로 붙인다: "아래 사실은 리드가 확인했다. 다시 찾지 말고 그대로 쓴다. 코드와 달라 보이면 고치지 말고 보고에 적는다."
-- `[범위]`: cwd와 worktree 여부, 확인한 절대 경로(`files`와 일치), 금지 영역.
-- `[예산]`: 분과 탐색·수정 횟수, 초과 시 중단·부족한 점 보고. 실행 상한(`config/xiegent-task.json`의 `timeoutMinutes`, 지금 20분)의 70% 이하(지금 14분). 큰 일은 단계별로, 외부 호출 반복 실측은 리드가 `bg_run`으로 한다.
-- 구현 예산은 `bg_run`으로 시험 파일별 시간을 먼저 재어 기재한다. 시험 3개 초과 또는 자동 리뷰(`XIEGENT_AUTO_REVIEW=on`, 기본 꺼짐) 상한 45분 < 시험 합×3+구현 시간이면 요구사항 하나·시험 1~2개씩 나눈다. 공용 시험 기반 변경은 첫 작업으로 분리한다.
-- `[종료 조건]`: 완료 기준과 이후 금지(더 다듬기·CI/파일 대기·sleep). 문서 역할은 “뼈대를 먼저 write하고 절마다 edit(한 번에 60줄 이하)”와 참고 문서 줄 범위.
-- `[출력 계약]`: 첫 줄·절·길이·증거(출력 끝 줄, path:line, 화면).
-- `[요구사항 원문]`: 사용자 원문 또는 사양 경로와 해당 SHALL·Scenario 전부. 분할해도 생략하지 않는다. 문서 역할은 clarify Q/A 원문(`- Q: … → A: …`), 해당 rules와 초안 형식도 준다.
-- `[정해진 구조]`: 층·파일·계약·우선순위·예외. “바꾸지 말고, 더 나은 안은 남은 결정으로만 적는다.”
-- `[깨질 입력]`: 허용 목록·잠금·소유권 설계와 거부 사례 3~5개(빈 값·손상, 해당 시 링크·경합·비밀·비신뢰 입력). 위험 사례는 셸 대신 시험 파일로.
-- `[시험]`: 원문 기준별 실제 진입점·파일→되돌리면 실패할 단언→증거와 예상 위험. 미실행: `NOT RUN`(명령·사유). 전체 시험은 허용 시 1회. 원본 도구로 편집본 렌더 증명·파생본 내보내기.
-- `[실행 환경]`: 로컬·CI(해당 시 Windows) 경로·대소문자·명령줄·런타임·PATH 제약(Pi-Bolt process.execPath≠Node). 이식: `git diff --no-index --text`와 제어문자 수 비교. Windows→WSL/Linux는 git checkout(LF). 리드가 실행한 명령만 그대로 준다.
-- `[증거 조건]`: "인용하는 파일은 이번 실행에서 연 것만. 행 번호는 도구 출력 번호만. 못 연 것은 '미확인'. 필터 무결과는 부재 증거가 아니다. 끝에 읽은 파일 목록을 적는다."
-- `[승인 기준]`: 사양·요구 번호나 목록, 차단 결함의 정의, CI와 같은 검사, 생성물 등 별도 대상.
-
-## 수정 재지시 양식 (fix)
+## Review (reviewer, security-reviewer)
 
 ```text
-[Finding 원문]
-[재현 프로브]
-[고칠 범위]
-[완료 조건]
+[Purpose]
+[Verified facts]
+[Scope]
+[Acceptance criteria]
+[Budget]
+[Stop conditions]
+[Output contract]
 ```
-리뷰·checks 실패 뒤 같은 구현자에게 지적과 재현 명령 원문, 해당 파일·함수만, 기대 결과와 checks 통과를 요구한다. 자동 리뷰도 같다.
+Omit rationale, chat history and lead opinion (docs/prompt-standards.md §7). For design/code rechecks, start `[Scope]` with previous findings and fixes (path:line), then: “Recheck only the fixes above and inconsistencies they could cause. Outside these, FAIL only for new blockers; put the rest in Notes.”
 
-## 후속 양식 (follow-up)
+## Field guidance
+- `[Purpose]`: one sentence on what to decide or build, plus the user's original request.
+- `[Verified facts]`: only path:line checked against the source this turn. Mark unverified prior notes and child reports as assumptions. For login/browser tasks (including QA, any form), copy the auth profile and browser rules (type, profile, permitted automation); never rely on worker memory. Append: “The lead verified these facts. Use as given. Report apparent discrepancies with code instead of correcting them.”
+- `[Scope]`: cwd, worktree status, verified absolute paths matching `files`, off-limits areas.
+- `[Budget]`: minutes, exploration/edit limits, stop and report gaps if exceeded. Stay within the harness cap (`config/xiegent-task.json` → `timeoutMinutes`, currently 20 minutes) × 70% = 14 minutes. Stage large jobs. The lead times repeated external calls with `bg_run`.
+- For implementation, first time and list each test file via `bg_run`. If >3 tests or 3× total test time + implementation exceeds the 45-minute auto-review cap (`XIEGENT_AUTO_REVIEW=on`, off by default), split by requirement with 1–2 tests each. Split shared test infrastructure into the first task.
+- `[Stop conditions]`: completion criteria and what not to do afterward (polish, wait for CI/files, sleep). For document roles, include reference line ranges and “write the skeleton first, then edit by section (≤60 lines per edit).”
+- `[Output contract]`: first line, sections, size, evidence (output tail, path:line, screenshots). Reports to the lead are in English. State the target language for any user-facing artifact.
+- `[Requirements]`: verbatim user text or spec path and all relevant SHALLs and Scenarios, even when split. For document roles include original clarify Q/A (`- Q: … → A: …`), applicable rules and draft format.
+- `[Fixed structure]`: layers, files, contracts, precedence and exceptions. “Do not change them; put alternatives only under open decisions.”
+- `[Edge cases]`: allowlist, locking and ownership design; 3–5 rejection cases (empty, corrupt; where relevant links, races, secrets, untrusted input). Risky cases belong in test files, not shell commands.
+- `[Tests]`: for each original criterion, actual entry point/file → assertion that would fail on reversal → evidence and expected risk. If unrun, `NOT RUN` (command and reason). Full suite once only if allowed. Prove rendering of the edited source and export derivatives with the original tool.
+- `[Environment]`: local and CI (including Windows where relevant) paths, case sensitivity, shell, runtime and PATH constraints (Pi-Bolt process.execPath ≠ Node). For ports compare `git diff --no-index --text` and control character counts. Windows → WSL/Linux: git checkout (LF). Copy only commands the lead ran.
+- `[Evidence criteria]`: “Cite only files opened this run. Use only line numbers shown by tools. Mark unopened items unverified. Empty filtered results do not prove absence. End with files read.”
+- `[Acceptance criteria]`: requirement IDs or list, definition of blocker, CI-equivalent checks, additional targets such as generated files.
+
+## Repair (fix)
 
 ```text
-[목적]
-[범위]
-[종료 조건]
-[출력 계약]
+[Finding]
+[Reproduction]
+[Fix scope]
+[Completion criteria]
 ```
-범위 연장·방향 변경용. resume·task_send·steer_subagent는 수정 또는 후속 양식을 완성한다. 최초 files 밖이면 새 task. task-question 답변만 예외.
+After failed review/checks, send the same implementer the verbatim finding and reproduction command. Limit edits to the cited files/functions. Require the expected result and passing checks. This includes auto-review.
 
-## Agent 도구
-Explore는 조사, Plan은 문서, 나머지는 공통. resume은 위 후속 규칙을 따른다. 내부 지시를 검사할 수 없는 SubagentWorkflow 대신 `tasks` 묶음을 쓴다.
+## Continue (follow-up)
 
-## 보내기 전 점검 (검사가 못 보는 것)
-1. 새 메시지·세션이면 계획과 담당 재등록. 지시는 한국어(식별자·명령·경로·인용 제외), 60줄 이하, 한 호출 1~2건. 호출 사이 한 줄 안내. 묶음 거절 시 걸린 항목만 고친다.
-2. 가드 모드 변경·불필요한 재탐색 지시를 뺀다. debugger의 기기 명령은 qa로. 규칙 변경은 새 개념과 옛 표현을 파일 전체·설명·시험에서 찾아 맞추고 찾은 줄과 변경 줄을 보고시킨다.
-3. 호출 경로가 바뀌면 호출자·가짜·목록/개수 단언까지 검색해 시험·checks·files에 넣는다. 동기 IO·git·spawn 추가 시 해당 경로의 동기성 시험도 포함한다.
-4. 핵심 스킬은 `mustRead`에 절대 경로로 준다: 시험 tdd(구현 역할 자동), 검증 verify-and-stop, 진단 diagnosing-bugs, 지침 writing-for-agents, PR pr, 기기 device-qa(iPhone flow.md), UI는 지정 스킬. 자식은 스킬 목록을 못 본다. 구현의 시험 위치는 `[시험]`에 쓴다.
-5. read·읽기가 있는 줄의 .md 경로는 필수 읽기로 등록되므로 비밀 파일은 범주로만 쓴다. `skills/<이름>/SKILL.md`보다 research.md와 usage.md를 먼저 준비한다.
+```text
+[Purpose]
+[Scope]
+[Stop conditions]
+[Output contract]
+```
+For extensions and course changes. Complete a repair or continuation form for resume, task_send and steer_subagent. Start a new task outside the initial `files`. Only task-question answers are exempt.
 
-## 결과를 받을 때
-도구 수·읽은 경로를 주장 범위와 대조하고, 완료는 보고문이 아니라 작업 전후 상태(디프·출력·화면)를 직접 비교해 판정한다. 예산을 크게 넘겼다면 빠진 칸을 다음 지시에서 보완한다.
+## Agent tool
+Use research for Explore, documents for Plan, common for others. Resume follows the rules above. Use `tasks` batches instead of SubagentWorkflow, whose internal prompts cannot be checked.
+
+## Before sending (manual checks)
+1. Re-register plan and owners for new messages/sessions. Use English instructions and labels, ≤60 lines, 1–2 tasks per call. Preserve identifiers, commands, paths and quotes. Older Korean labels remain accepted; resolve conflicting values before sending. Give a one-line update between calls. Fix only rejected items in a batch.
+2. Remove guard-mode changes and redundant searches. Assign debugger device commands to QA. For rule changes, search all files, descriptions and tests for the new concept and old wording; align them and report matched and changed lines.
+3. For changed call paths, find callers, fakes and list/count assertions; include in tests, checks and files. Test synchronous behavior on paths adding synchronous IO, git or spawn.
+4. Workers cannot see the skill list. Pass core skills as absolute paths via `mustRead`: tdd (automatic for implementation), verify-and-stop, diagnosing-bugs, writing-for-agents, pr, device-qa (iPhone flow.md), designated UI skill as applicable. Put implementation test locations in `[Tests]`.
+5. Markdown paths on lines containing “read” or “읽기” become required reads. Refer to secret files only by category. Prepare research.md and usage.md before skills/<name>/SKILL.md.
+
+## On receipt
+Check tool counts and paths read against the claimed scope. Judge completion by comparing actual states (diff, output, screen), not the report. If way over budget, fill the missed field in the next brief.

@@ -1,3 +1,3 @@
-# wayfinder 사용법
+# Using wayfinder
 
-한 세션에 길을 정할 수 없는 일을 `/wayfinder <아이디어>`로 시작한다. 다음 세션에는 `/wayfinder <지도 경로>`로 돌아와 막히지 않은 결정 티켓 하나를 해결한다. 실행이 아니라 결정이 끝나면 인계한다. 출처: `research.md`.
+For work that needs more than one session to choose a direction, start with `/wayfinder <idea>`. Return with `/wayfinder <map path>` next session and resolve one unblocked decision ticket. Hand off when decisions are complete, not after implementation. Source: `research.md`.

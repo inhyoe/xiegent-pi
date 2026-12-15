@@ -4,48 +4,48 @@ description: Resolve ambiguous requests before acting; auto-injected or explicit
 ---
 
 # Clarify
-자동 주입은 판정 제출을 요구하지 않는다: 불명확하면 `ask_user`로 묻고, 명확하면 판정 줄도 `clarify_verdict` 호출도 없이 바로 진행한다. 판정 블록은 불명확해서 물을 때와 `/clarify` 명시 호출에서만 쓴다. 슬래시·시스템 메시지, 단답, 하위 요청은 자동 주입 제외(`XIEGENT_CLARIFY=off`로 끔).
-**`/clarify` 명시 호출(게이트 도구를 쓰는 실행)의 첫 행동: 어떤 도구보다 먼저 `clarify_verdict`에 판정 줄을 제출하고 같은 줄을 답 첫머리에 쓴다.** `XIEGENT_CLARIFY_GATE=off`면 텍스트만 쓴다.
-질문형 제안이면 보이는 첫 줄은 답이고 판정 줄은 그 아래에 쓴다(`clarify_verdict` 선제출은 그대로). 게이트가 켜진 `/clarify` 실행은 먼저 `clarify_verdict`에 판정 줄을 제출한다. 예/아니오와 달라지는 점을 답하고, 크거나 되돌리기 어려운 수정만 착수 여부를 묻는다. 나머지는 진행해 보고한다.
-목표 없이 도구·수단부터 말하면 `focus-lens`로 상위목표를 확정한 뒤 돌아온다.
+Auto-injection requires no submission: ask with `ask_user` if unclear; otherwise proceed without a verdict line or `clarify_verdict` call. Use the verdict block only when asking about ambiguity or on explicit `/clarify`. Slash and system messages, short replies and worker requests are not auto-injected. Disable with `XIEGENT_CLARIFY=off`.
+**On explicit `/clarify` with the gate tool, submit the verdict line to `clarify_verdict` before any other tool and repeat it at the top of the reply.** With `XIEGENT_CLARIFY_GATE=off`, use text only.
+For a question-form proposal, answer on the first visible line and put the verdict below it (still submit `clarify_verdict` first). Answer yes or no and describe what changes. Ask whether to start only for large or hard-to-reverse changes; otherwise proceed and report.
+For means without a goal, agree on the goal through `focus-lens` first.
 
-## 1단계: 명확도 평가 (5축)
-저장소·문맥을 읽고 직접 판단한다. 목표(무엇·왜), 범위·비목표, 입출력 예시(예 하나와 산출 형식), 제약·금지, 검증(끝 기준) 각각 요청에서 확정되면 Clear 2, 방향만 있거나 직접 보완하면 Partial 1, 없으면 Missing 0. 형식 미지정은 Clear가 아니다.
-판정과 점수는 맞아야 한다. 예는 10/10만, 아니오는 0~9/10이다. 게이트는 점수가 없거나 어긋난 판정 줄을 받지 않는다.
-명확한 요청·해석이 하나인 사실 질문은 바로 실행한다. 경계선이 하나도 없으면 '아니오 - N/10'이어도 질문 없이 같은 턴에 추천안으로 진행하고 `질문: 없음 - 추천안으로 진행`을 쓴다.
+## Step 1: Score clarity (five axes)
+Inspect the repository and context. Score goal (what and why), scope and non-goals, I/O examples (one example and output format), constraints and prohibitions, and verification (done criteria). Each gets Clear 2 if specified by the request, Partial 1 for a direction or inferred detail, Missing 0 if absent. Unspecified format is not Clear.
+The verdict and score must match: yes only for 10/10, no for 0–9/10. Missing or inconsistent scores do not pass. Emit English protocol lines even for localized replies. Preserve legacy Korean verdicts in saved data; resolve conflicts before submission.
+Proceed directly for clear requests and unambiguous factual questions. With no boundaries, even on 'no - N/10' proceed as recommended this turn without asking; write `Questions: none - proceed as recommended` when showing a verdict.
 
-## 2단계: 구체화 (경계선 라운드)
-판정 블록을 쓸 때는 저장소 확인 후 다시 매긴 판정을 답 첫머리에 둔다(질문형 제안은 답 다음). 등급 이름은 쓰지 않는다.
+## Step 2: Clarify boundaries
+After inspecting the repository, re-score and lead with the verdict block (after the answer for a question-form proposal). Do not show grade names. Localize user-facing prose and options, not protocol lines.
 ```
-명확한가: 아니오 - 7/10
-할 일:
-1. <작업> → 끝 기준: <확인 방법>
-안 할 것: <제외 또는 없음>
-부족한 것: <미확정 축마다 요청 근거와 이유>
-스스로 채운 것: <보완한 선택·좁힌 조사 범위>(추정)
-경계선: <결정 지점 또는 없음>
-질문: <경계선만 또는 없음 - 추천안으로 진행>
+Clear: no - 7/10
+To do:
+1. <task> → done when: <verification>
+Not doing: <exclusions or none>
+Missing: <request evidence and reason for each non-Clear axis>
+Filled in: <inferred choice or narrowed research scope> (assumption)
+Boundaries: <decision points or none>
+Questions: <boundaries only or none - proceed as recommended>
 ```
-- '할 일'은 판정 줄 바로 다음에 번호 목록으로 쓴다. 번호마다 무엇을 하는지와 끝났다고 아는 방법을 한 줄로 쓰고, 요청 문구를 복사하지 않으며, 저장소·문맥으로 채운 부분은 (추정)으로 표시한다. 바로 아래에 '안 할 것:' 한 줄을 쓴다. 사용자는 번호를 짚어 해석을 바로잡는다. 게이트는 이 목록을 검사하지 않는다.
-- 명시 호출에서 다 채워졌으면 `명확한가: 예 - 10/10`, `할 일:` 목록, `질문: 없음 - 추천안으로 진행` 세 가지를 쓰고 수행한다.
-- 형식 지적 뒤에는 요청과 열·절을 대조해 불필요한 항목을 뺀다.
+- Put the numbered 'To do:' list immediately below the verdict. Describe each task and how to verify it on one line, not copied from the request. Mark repository/context inferences (assumption). Follow with one 'Not doing:' line. Users can correct an item by number. The gate does not check this list.
+- On explicit all-Clear, write `Clear: yes - 10/10`, the `To do:` list and `Questions: none - proceed as recommended`, then proceed.
+- After feedback on format, check columns and sections against the request and remove extras.
 
-### 경계선이란
-답에 따라 제품 방향·공개·배포·삭제·결제·외부 전송 등 되돌리기 어려운 작업이 달라지는 경우다. 파일·GLOSSARY.md·ADR에서 확인할 사실, 이름·위치·형식·기본값은 직접 정한다. 상품명·금액 해석이 조사 범위만 달라지면 추천한 해석을 (추정)으로 적고 조사한다.
-1. **라운드에 1~4개만.** 선행 결정부터 `ask_user`의 `question`(1개) 또는 `questions`(독립 2~4개)로 묻는다. 도구가 없을 때만 채팅. 남은 것은 `다음 라운드: …`로 알린다.
-2. context 첫 문장에 답이 바꾸는 일, 이어 판정 요약을 쓴다. 입출력 예시 축에 경계선이 있을 때만 구체적인 경계 사례로 묻는다. “권장안대로 하면 '예'를 고르면 됩니다”를 붙인다. 근거 있는 선택지만: 이유 있는 ` (추천)` 먼저, 대안 1~2개, 기본값을 밝힌 `스킵` 마지막. 직접 입력 허용.
-3. 답마다 열린 경계선을 다시 세고 없으면 3단계로 간다. 라운드는 최대 2번이다. 스킵·무응답·라운드 소진 시 보고서 형식처럼 되돌릴 수 있는 선택에만 기본값을 적용하고 한 줄로 알린다.
-4. 게시·배포·삭제·결제·외부 전송 등 필수 승인이 필요한 작업은 명시적 승인 전에는 보류한다. 스킵이나 답변 부재는 승인이 아니다. 승인과 무관한 부분만 계속한다.
+### What is a boundary?
+The answer changes product direction or a hard-to-reverse action. Check files, GLOSSARY.md and ADRs yourself. Decide names, locations, formats and defaults. If product names or amounts affect research scope only, mark the recommended interpretation (assumption) and investigate.
+1. **1–4 per round.** Ask prerequisites first using `ask_user`: `question` for one or `questions` for 2–4 independent items. Use chat only if unavailable. List leftovers as “Next round: …”.
+2. Start context with what the answer changes, followed by the verdict summary. Ask about a concrete edge case only when I/O examples pose a boundary. Say how to accept the recommendation. Offer only supported choices: recommended first with a reason and a “ (recommended)” suffix, 1–2 alternatives, “Skip” last with its default. Allow freeform answers.
+3. Recount open boundaries after each answer; go to step 3 if none. At most two rounds. On Skip, silence or round limit, use defaults only for reversible choices such as report format and say so in one line.
+4. Hold required approvals (publish, deploy, delete, pay, send externally) until explicit consent. A skip or missing reply is not approval. Continue independent work only.
 
-## 3단계: 산출물 크기
-quick(요청 자체가 명세)은 채팅, small은 합의 한 줄. project(여러 파일·단계·사람)는 `xiegent-clarify.json`의 designDir(기본 `docs/specs`)에 `YYYY-MM-DD-<slug>-design.md` 하나를 쓴다.
-- 합의 즉시 `## Clarifications` 아래 `### Session YYYY-MM-DD`, `- Q: … → A: …`로 기록한다. Requirement마다 SHALL과 Scenario(WHEN/THEN)를 쓴다. 제외 항목을 사용자 목표와 대조해 누락 없이 포함하고 불가능한 것은 사유와 함께 미리 밝힌다.
-- 설계와 승인 요약에 대상/구현 직후 동작/사용자 조치/미확인 전제 표를 넣고 동작하지 않을 대상은 착수 전 `ask_user`로 묻는다.
-- 가드·보안·동시성·프로세스·다중 역할 설계는 승인 전 reviewer에게 문서 경로와 인용 파일만 넘긴다. 의역이 다르면 문서를 고친다.
-- HARD-GATE는 project 규모(설계 문서가 필요한 일)에만 적용한다. 승인 전 탐색·설계만, 제품 코드·뼈대·의존성 설치 금지. quick·small은 설계 승인만 생략하며 필수 승인은 그대로다.
+## Step 3: Size the deliverable
+quick (request is the spec): finish in chat. small: one-line agreement. project (multiple files, stages or people): one `YYYY-MM-DD-<slug>-design.md` in designDir from `xiegent-clarify.json` (default `docs/specs`).
+- Record agreements immediately under `## Clarifications` with `### Session YYYY-MM-DD`, `- Q: … → A: …`. For each Requirement include SHALL and Scenario (WHEN/THEN). Check exclusions against the goal; cover all needs and disclose any impossibility and reason up front.
+- Include a table of targets, immediate behavior, user action and unverified assumptions in the design and approval summary. Ask via `ask_user` about unsupported targets before starting.
+- For guards, security, concurrency, processes or multiple roles, send only the design path and cited files to a reviewer before approval. Correct the document if the paraphrase differs.
+- HARD-GATE applies only to project work requiring a design. Before approval: exploration and design only, no product code, scaffolding or dependency installs. quick and small skip only design approval; mandatory approvals still apply.
 
-## 4단계: builder-check
-할 일 번호마다 확인 근거와 판정을 보고한다. Answered는 충족, Minor는 사소한 차이로 진행. Theirs는 내 판단 밖이고 되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 두 라운드가 끝나면 보고의 결정 요청에 남기고 해당 작업은 보류한다.
+## Step 4: builder-check
+Give evidence and a verdict for each numbered item. Answered meets the request. Minor is a small difference; proceed. Theirs is a hard-to-reverse decision outside your authority. Ask if rounds remain; after two rounds, leave it under `Decision request:` and hold that work.
 
 ## Red flags
-되돌리기 어려운 경계선이 있는데 질문 없이 진행하거나, 반대로 가벼운 선택까지 승인받으려 하면 2단계 기준을 다시 적용한다.
+If proceeding past a hard-to-reverse boundary without asking or seeking approval for minor choices, reapply step 2.

@@ -16,6 +16,7 @@ import { findOrcaBin, isOrcaAvailable } from "../../shared/orca-install.ts";
 import { isOrcaWorker } from "../../shared/orca-worker.ts";
 import { redactText } from "../../shared/redact.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import type { UiLanguage } from "../../shared/ui-language.ts";
 
 export const QUESTION_HUB_ENV = "XIEGENT_QUESTION_HUB";
 const QUESTION_BOT_ENV = "XIEGENT_ORCA_QUESTION_BOT";
@@ -32,6 +33,32 @@ export interface QuestionHubSettings {
 }
 
 export type QuestionSource = "ask_user" | "decision_request";
+
+// Only fixed UI strings belong here. Never translate the source, terminal, question or option labels.
+export const HUB_TEXT = {
+	ko: {
+		project: "프로젝트", terminal: "발신 터미널", source: "출처", question: "질문", multi: "복수 선택",
+		answer: "Pi 화면에서 답하세요. 이 알림 자체는 답변이나 승인이 아닙니다.",
+		description: "로컬 Orca 질문 알림 설정 확인 (전송하지 않음)",
+		excluded: "Orca 질문 알림 꺼짐: 이 폴더는 excludeProjects·excludePaths 제외 대상입니다.",
+		off: "Orca 질문 알림 꺼짐. Orca 실행 파일, 봇 설정과 scope를 확인하세요.",
+		reload: "Orca 질문 알림 설정을 찾았습니다. 이 세션에서 /reload를 실행해 적용하세요.",
+		missing: "Orca 질문 알림을 보낼 호환 실행 파일을 찾지 못했습니다.",
+		decisions: "Orca 질문 알림: 결정 요청만. 수신이나 승인을 확인한 상태는 아닙니다.",
+		all: "Orca 질문 알림: 질문과 결정 요청. 수신이나 승인을 확인한 상태는 아닙니다.",
+	},
+	en: {
+		project: "Project", terminal: "Sending terminal", source: "Source", question: "Question", multi: "select multiple",
+		answer: "Answer in Pi. This notification is not an answer or approval.",
+		description: "Check local Orca question relay configuration (sends nothing)",
+		excluded: "Orca question relay is off: this folder is excluded by excludeProjects or excludePaths.",
+		off: "Orca question relay is off. Check the Orca executable, bot settings and scope.",
+		reload: "Orca question relay settings found. Run /reload in this session to apply them.",
+		missing: "No compatible executable found for the Orca question relay.",
+		decisions: "Orca relay: decision requests only. This does not confirm delivery or approval.",
+		all: "Orca relay: questions and decision requests. This does not confirm delivery or approval.",
+	},
+} satisfies Record<UiLanguage, Record<string, string>>;
 
 interface AskUserOption {
 	label: string;
@@ -59,12 +86,19 @@ const TRUNCATED_SUFFIX = "\n...(truncated)";
 const TRUNCATED_SUFFIX_BYTES = Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
 const WIN_CMD_OR_BAT_RE = /\.(?:cmd|bat)$/i;
 const ORCA_MAIL_PROMPT_RE = /^You have\b[^\n]*\borchestration message/i;
-const DECISION_REQUEST_LINE_RE = /^\s*(?:(?:#{1,6}\s+)|(?:[-*]\s*)|(?:\d+[.)]\s*))?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]\s*(.*)$/;
+const DECISION_REQUEST_LINE_RE = /^\s*(?:#{1,6}\s+|[-*+]\s*|\d+[.)]\s*)?(?:\*\*|__)?(?:결정\s*요청|decision\s+request)(?:\*\*|__)?\s*[:：]\s*(.*)$/i;
 // 빈 표시 단독, 또는 빈 표시 바로 뒤에 괄호·대시·콜론으로 시작하는 부가설명만 붙은 경우(`없음 (모두 완료)`,
 // `없음 — 추가 조치 불필요`, `none (all done)`). `없음인지 확인해 주세요`처럼 문장이 이어지면 빈 항목이 아니다.
 const DECISION_EMPTY_RE = /^(?:없음|없습니다|none|n\/a|-|—)\.?(?:\s*(?:[(（[]|[-–—:：]\s)[^\n]*)?$/i;
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
-const SECTION_BOUNDARY_RE = /^\s*(?:#{1,6}\s|---+\s*$|\*{3,}\s*$|(?:\*\*|__)?(?:상태|실패\s*원인\s*근거)(?:\*\*|__)?\s*[:：])/;
+// Stop before adjacent report/clarify fields, even when they look like indented answer options.
+const SECTION_BOUNDARY_RE = new RegExp(
+	String.raw`^\s*(?:#{1,6}\s|---+\s*$|\*{3,}\s*$|(?:[-*+•]\s+|\d+[.)]\s*)?(?:\*\*|__)?` +
+		String.raw`(?:상태|status|실패\s*원인\s*근거|failure[\s-]cause\s+evidence|` +
+		String.raw`할 일|안 할 것|부족한 것|스스로 채운 것|경계선|질문|to do|not doing|missing|filled in|boundaries|questions)` +
+		String.raw`(?:\*\*|__)?\s*[:：])`,
+	"i",
+);
 const FOLLOWUP_ITEM_RE = /^\s*(?:[-*•]\s+|\d+[.)]\s+|\s{2,}\S)/;
 
 function readEnvCaseInsensitive(
@@ -423,12 +457,12 @@ export function isDesignGateQuestion(input: unknown, cwd: string): boolean {
 }
 
 /** `ask_user` 질문 목록을 읽기 좋은 마크다운 본문 텍스트로 정리한다. */
-export function formatAskUserQuestions(questions: readonly AskUserQuestion[]): string {
+export function formatAskUserQuestions(questions: readonly AskUserQuestion[], language: UiLanguage = "ko"): string {
 	return questions
 		.map((q, idx) => {
 			const prefix = questions.length > 1 ? `Q${idx + 1}. ` : "";
 			const header = q.header ? `[${q.header}] ` : "";
-			const lines = [`${prefix}${header}${q.question}${q.multiSelect ? " (복수 선택)" : ""}`];
+			const lines = [`${prefix}${header}${q.question}${q.multiSelect ? ` (${HUB_TEXT[language].multi})` : ""}`];
 			if (q.options.length > 0) {
 				q.options.forEach((opt, i) => {
 					lines.push(opt.description ? `${i + 1}. ${opt.label} — ${opt.description}` : `${i + 1}. ${opt.label}`);
@@ -440,7 +474,7 @@ export function formatAskUserQuestions(questions: readonly AskUserQuestion[]): s
 }
 
 /**
- * 마지막 assistant 응답에서 `결정 요청:` 줄(앞뒤 마크다운 강조 허용)을 추출한다.
+ * 마지막 assistant 응답에서 `결정 요청:` / `Decision request:` 줄(앞뒤 마크다운 강조 허용)을 추출한다.
  * 코드 펜스 안의 예시는 무시하고, `결정 요청: 없음` 같은 빈 항목은 제외한다.
  */
 export function extractDecisionRequests(text: string): string[] {
@@ -537,15 +571,17 @@ export function formatQuestionBody(params: {
 	source: QuestionSource;
 	questionText: string;
 	maxBytes?: number;
+	language?: UiLanguage;
 }): string {
+	const labels = HUB_TEXT[params.language ?? "ko"];
 	const projectName = path.basename(params.cwd) || "unknown";
 	const sections = [
-		`- 프로젝트: ${sanitizeAndCapText(projectName, 128)}`,
-		`- 발신 터미널: ${sanitizeAndCapText(params.terminalHandle, 128)}`,
-		`- 출처: ${params.source}`,
+		`- ${labels.project}: ${sanitizeAndCapText(projectName, 128)}`,
+		`- ${labels.terminal}: ${sanitizeAndCapText(params.terminalHandle, 128)}`,
+		`- ${labels.source}: ${params.source}`,
 		"",
-		...(params.source === "ask_user" ? ["Pi 화면에서 답하세요. 이 알림 자체는 답변이나 승인이 아닙니다.", ""] : []),
-		"## 질문",
+		...(params.source === "ask_user" ? [labels.answer, ""] : []),
+		`## ${labels.question}`,
 		params.questionText,
 	];
 	return sanitizeAndCapText(sections.join("\n"), params.maxBytes ?? MAX_BODY_BYTES);

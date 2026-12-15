@@ -3,12 +3,12 @@ name: "guard-runtime-input-review"
 description: Check shell guards against runtime arguments; plan entry-point regression tests.
 ---
 
-# 셸 가드의 실행 시 입력 검토
-자체 가드를 바꾸기 전 다음을 확인한다.
+# Review shell guard runtime inputs
+Before changing this project's guard:
 
-1. 판정 함수·호출자·도구 이벤트·재진입 경로와 기존 소스 검사 시험을 검색한다. 원문, 토큰, 확장 후 인자, stdin을 구분한다.
-2. 규칙마다 허용·거부 사례와 정상 입력 제한 사유를 적는다. 변수 옵션, stdin 기반 xargs 옵션, 줄 이어짐, 산술식 내부 명령 치환을 포함한다. 민감 명령의 동적 인자·xargs 대상·산술식 실행은 명시적 허용 목록만 인정하고 파서가 못 보는 값은 거부한다.
-3. 실제 쓰기·전송 없이 문자열 판정값만 관찰한다(`node --test .probe/probe2.mjs`, 같은 폴더 probe3·4). 관찰은 구현 통과가 아니다.
-4. 문서 경로·인용 파일·기준만 보내 독립 설계 검토 PASS를 받는다. 검토 중 동시 편집 금지. 재검토는 이전 지적과 수정으로 생긴 충돌만 본다.
-5. 공개 판정 함수에서 실패→통과를 확인하고 이벤트 핸들러와 bg_run을 시험한다. 소스 검사 변경은 기존 보장 유지 방법을 설계에 명시한다.
-6. 전체 시험은 한 번. 타이밍만 실패하면 해당 파일을 한 번 직렬 재실행해 보고한다. 관찰·함수·실제 진입점 증거를 구분하고 설명 없는 동적 허용이 없어야 끝낸다.
+1. Find the decision function, callers, tool events, re-entry paths and source-inspection tests. Distinguish raw text, tokens, expanded arguments and stdin.
+2. For each rule list allowed and denied cases and justify restrictions on ordinary input. Cover variable options, stdin-based xargs options, line continuations and command substitutions inside arithmetic. Require explicit allowlists for sensitive dynamic arguments, xargs targets and arithmetic execution. Reject values the parser cannot determine.
+3. Observe only string decisions without writing or transmitting (`node --test .probe/probe2.mjs`, also probe3 and probe4 there). Observations alone do not prove implementation.
+4. Obtain an independent design-review PASS using only the document path, cited files and criteria. No concurrent edits during review. Recheck previous findings and contradictions introduced by fixes only.
+5. Show failing then passing tests through the public decision function. Test event handlers and bg_run. If source-inspection tests change, document how existing guarantees are maintained.
+6. Run the full suite once. For timing-only failures rerun that file serially once and report. Separate observation, function and entry-point evidence. Finish only when no dynamic allowance is unexplained.

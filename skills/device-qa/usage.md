@@ -1,11 +1,11 @@
-# device-qa 사용법
+# Using device-qa
 
-설치된 Android 앱의 체크리스트용이다. 구현·단위 시험·디자인 판단은 제외한다.
+For checklist testing of an installed Android app. Not for implementation, unit tests or design judgment.
 
-1. 앱 지도·기기 별칭·점검표를 받고 바꿀 설정의 현재 값을 기록한다.
-2. 화면 크기에 맞춰 덤프 라벨로 조작하고 2초마다 다음 화면을 확인한다. 못 찾거나 시간 초과면 통과가 아니다.
-3. 독립 영역만 별도 headless 에뮬레이터에서 검증한다. 하드웨어 GPU와 profile·release 빌드를 쓰고 결제는 실기기에서만 본다.
-4. 덤프 실패 시 멈춘다. idle state 오류면 애니메이션 배율 0을 안내한다. 화면은 축소본부터 보고 0바이트면 재시도하거나 기기에 저장 후 가져온다.
-5. 설정을 복원하고 덤프로 증명한다. 항목별 판정과 덤프·화면·로그 근거를 적는다. 막힌 항목은 BLOCKED와 필요한 것 하나, 나머지는 NOT RUN으로 기록한다.
+1. Obtain the app map, device alias and checklist. Record the original value of every setting to be changed.
+2. Use labels from the UI dump and the actual screen dimensions. Check for the next screen every two seconds. Not found or timed out is not a pass.
+3. Use separate headless emulators only for independent areas. Use hardware GPU and profile or release builds. Inspect payments only on real devices.
+4. Stop if the dump fails. For an idle-state error, recommend setting animation scale to zero. Inspect reduced screenshots first. If a screenshot has zero bytes, retry or save on the device and retrieve it.
+5. Restore settings and prove it with a dump. Give each verdict and its dump, screenshot or log evidence. Mark blocked items BLOCKED with the one thing needed, and untested items NOT RUN.
 
-출력: 첫 줄 `QA: PASS|FAIL|BLOCKED|PARTIAL` + 결과 표 + 원상 복구 증거.
+Output: first line `QA: PASS|FAIL|BLOCKED|PARTIAL`, results table and evidence of restoration.

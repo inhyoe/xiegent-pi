@@ -117,6 +117,11 @@ async function boot(w, { logins = ALL, config = SHIPPED_CONFIG, sid = "session-o
 	return {
 		commands,
 		notes,
+		start: (reason) => {
+			if (reason === "new") sid = "another-session";
+			const event = { reason };
+			return Promise.all((handlers.session_start ?? []).map((h) => h(event, ctx)));
+		},
 		customCalls: () => customCalls,
 		/** Runs `/mapping <args>` and returns the live screen. */
 		async open(args = "", terminalRows = rows) {
@@ -485,4 +490,47 @@ test("UI review: d on the last included candidate keeps the cursor on it", async
 	assert.match(at(), /^›\s+3 Sonnet 5\.5/);
 	s.press("⎋", "⎋");
 	await s.done;
+});
+
+test("English /mapping shows the same stage, scope, preview and explicit confirmation at terminal widths", async () => {
+	const w = world();
+	fs.writeFileSync(path.join(w.agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const b = await boot(w);
+	const s = await b.open("backend");
+	const checkWidth = () => {
+		for (const width of [32, 60, 80, 100]) {
+			const lines = s.lines(width);
+			assert.ok(lines.every((line) => W(line) <= width));
+			assert.doesNotMatch(lines.join(""), /[가-힣]/);
+		}
+	};
+	checkWidth();
+	s.press(...RAISE, "⏎");
+	checkWidth();
+	assert.match(s.text(), /this session only/);
+	s.press("⏎");
+	checkWidth();
+	assert.match(s.text(), /Confirm save/);
+	assert.match(s.text(), /Before: both stages Sol · Neon 1:1/);
+	assert.match(s.text(), /After\s*: both stages Sol · Neon · Sonnet 5\.5 1:1:1/);
+	assert.match(s.text(), /running tasks unchanged/);
+	assert.equal(fs.existsSync(w.file), false);
+	s.press("⏎");
+	assert.match(s.text(), /Applies to this session's next new tasks/);
+	s.press("⎋");
+	await s.done;
+	assert.equal(fs.existsSync(w.file), false);
+	const bad = await b.open("not-a-role");
+	await bad.done;
+	assert.match(b.notes.at(-1), /Unknown role/);
+	assert.doesNotMatch(b.notes.at(-1), /[가-힣]/);
+	const handler = b.commands.mapping.handler;
+	assert.doesNotMatch(b.commands.mapping.description, /[가-힣]/);
+	fs.writeFileSync(path.join(w.agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "ko" }));
+	await b.start("reload");
+	assert.doesNotMatch(b.commands.mapping.description, /[가-힣]/);
+	await b.start("new");
+	assert.match(b.commands.mapping.description, /역할별/);
+	assert.equal(b.commands.mapping.handler, handler);
+	await b.stop();
 });

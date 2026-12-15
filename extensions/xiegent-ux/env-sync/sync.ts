@@ -12,6 +12,8 @@ import {
 	packageEntrySpec,
 	packageId,
 } from "../../shared/portable-env.ts";
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
+import { syncText, type SyncText } from "./messages.ts";
 
 const DEFAULT_REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const RESOURCE_FILTER_KEYS = ["extensions", "skills", "prompts", "themes"] as const;
@@ -362,10 +364,10 @@ function resolvePiCommand(opts: EnvSyncResolvedOpts): { command: string; prefixA
 	return { command: "pi", prefixArgs: [] };
 }
 
-function normalizeExecResult(res: ExecFileOutput): { ok: true; stdout: string } | { ok: false; error: string } {
+function normalizeExecResult(res: ExecFileOutput, t: SyncText): { ok: true; stdout: string } | { ok: false; error: string } {
 	if (typeof res === "string") return { ok: true, stdout: res };
 	if (typeof res.status === "number" && res.status !== 0) {
-		return { ok: false, error: (res.stderr ?? "").trim() || `종료 코드 ${res.status}` };
+		return { ok: false, error: (res.stderr ?? "").trim() || t("exitCode", { code: res.status }) };
 	}
 	return { ok: true, stdout: res.stdout ?? "" };
 }
@@ -374,6 +376,7 @@ function runExec(
 	opts: EnvSyncResolvedOpts,
 	args: readonly string[],
 	timeout: number,
+	t: SyncText,
 ): { ok: true; stdout: string } | { ok: false; error: string } | Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
 	const inv = resolvePiCommand(opts);
 	const execOpts: ExecFileOptions = { encoding: "utf8", timeout, shell: false };
@@ -382,11 +385,11 @@ function runExec(
 			const out = opts.execFile(inv.command, [...inv.prefixArgs, ...args], execOpts);
 			if (isPromiseLike<ExecFileOutput>(out)) {
 				return out.then(
-					(val) => normalizeExecResult(val),
+					(val) => normalizeExecResult(val, t),
 					(err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
 				);
 			}
-			return normalizeExecResult(out);
+			return normalizeExecResult(out, t);
 		} catch (err) {
 			return { ok: false, error: err instanceof Error ? err.message : String(err) };
 		}
@@ -490,41 +493,41 @@ interface LoadedManifest {
 	invalidSpecs: string[];
 }
 
-function loadManifest(repoDir: string): LoadedManifest {
+function loadManifest(repoDir: string, t: SyncText): LoadedManifest {
 	const manifestPath = path.join(repoDir, "config", "packages.json");
 	let raw: string;
 	try {
 		raw = fs.readFileSync(manifestPath, "utf8");
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `config/packages.json 읽기 실패 (${msg})`, packages: [], invalidSpecs: [] };
+		return { ok: false, error: t("readFailed", { file: "config/packages.json", reason: msg }), packages: [], invalidSpecs: [] };
 	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `config/packages.json 파싱 실패 (${msg})`, packages: [], invalidSpecs: [] };
+		return { ok: false, error: t("parseFailed", { file: "config/packages.json", reason: msg }), packages: [], invalidSpecs: [] };
 	}
 	if (!isRecord(parsed)) {
-		return { ok: false, error: "config/packages.json 형식이 객체가 아님", packages: [], invalidSpecs: [] };
+		return { ok: false, error: t("badManifest"), packages: [], invalidSpecs: [] };
 	}
-	return manifestFromParsed(parsed);
+	return manifestFromParsed(parsed, t);
 }
 
-function manifestFromParsed(parsed: Record<string, unknown>): LoadedManifest {
+function manifestFromParsed(parsed: Record<string, unknown>, t: SyncText): LoadedManifest {
 	const minRaw = typeof parsed.minPiVersion === "string" ? parsed.minPiVersion : undefined;
 	const minParsed = minRaw ? parseSemver(minRaw) ?? undefined : undefined;
 	if (!minParsed) {
 		return {
 			ok: false,
-			error: `config/packages.json의 minPiVersion이 유효하지 않음 (${String(parsed.minPiVersion)})`,
+			error: t("badVersion", { value: String(parsed.minPiVersion) }),
 			packages: [],
 			invalidSpecs: [],
 		};
 	}
 	if (!Array.isArray(parsed.packages)) {
-		return { ok: false, error: "config/packages.json의 packages가 배열이 아님", packages: [], invalidSpecs: [] };
+		return { ok: false, error: t("badPackages", { file: "config/packages.json" }), packages: [], invalidSpecs: [] };
 	}
 	const packages: ManifestPackage[] = [];
 	const invalidSpecs: string[] = [];
@@ -575,19 +578,19 @@ function manifestFromParsed(parsed: Record<string, unknown>): LoadedManifest {
 /**
  * The public list as the manifest used when no override is given: same entries, same validation.
  */
-function packageEntryManifest(minPiVersion: string | undefined, packages: readonly PackageEntry[]): LoadedManifest {
+function packageEntryManifest(minPiVersion: string | undefined, packages: readonly PackageEntry[], t: SyncText = syncText("ko")): LoadedManifest {
 	const raw = {
 		...(minPiVersion === undefined ? {} : { minPiVersion }),
 		packages: packages.map((entry) => (typeof entry === "string" ? entry : { ...entry })),
 	};
-	return manifestFromParsed(raw);
+	return manifestFromParsed(raw, t);
 }
 
 /** R7.3: an effective manifest replaces `config/packages.json`; without one the old load happens. */
-function manifestFor(opts: EnvSyncResolvedOpts): LoadedManifest {
+function manifestFor(opts: EnvSyncResolvedOpts, t: SyncText): LoadedManifest {
 	const override = opts.manifestOverride;
-	if (override === undefined) return loadManifest(opts.repoDir);
-	return packageEntryManifest(override.minPiVersion, override.packages);
+	if (override === undefined) return loadManifest(opts.repoDir, t);
+	return packageEntryManifest(override.minPiVersion, override.packages, t);
 }
 
 function readJsonFile(file: string): unknown {
@@ -678,7 +681,7 @@ interface LoadedSettings {
 	packages: unknown[];
 }
 
-function loadSettings(agentDir: string): LoadedSettings {
+function loadSettings(agentDir: string, t: SyncText): LoadedSettings {
 	const settingsPath = path.join(agentDir, "settings.json");
 	let raw: string;
 	try {
@@ -689,20 +692,20 @@ function loadSettings(agentDir: string): LoadedSettings {
 			return { missing: true, packages: [] };
 		}
 		const msg = err instanceof Error ? err.message : String(err);
-		return { missing: false, error: `settings.json 읽기 실패 (${msg})`, packages: [] };
+		return { missing: false, error: t("readFailed", { file: "settings.json", reason: msg }), packages: [] };
 	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		return { missing: false, error: `settings.json 파싱 실패 (${msg})`, packages: [] };
+		return { missing: false, error: t("parseFailed", { file: "settings.json", reason: msg }), packages: [] };
 	}
 	if (!isRecord(parsed)) {
-		return { missing: false, error: "settings.json 최상위가 객체가 아님", packages: [] };
+		return { missing: false, error: t("badSettings"), packages: [] };
 	}
 	if (parsed.packages !== undefined && !Array.isArray(parsed.packages)) {
-		return { missing: false, error: "settings.json의 packages가 배열이 아님", rawObj: parsed, packages: [] };
+		return { missing: false, error: t("badPackages", { file: "settings.json" }), rawObj: parsed, packages: [] };
 	}
 	return { missing: false, rawObj: parsed, packages: Array.isArray(parsed.packages) ? parsed.packages : [] };
 }
@@ -710,13 +713,14 @@ function loadSettings(agentDir: string): LoadedSettings {
 function interpretPiVersion(
 	rawOutcome: { ok: true; stdout: string } | { ok: false; error: string },
 	minParsed: ParsedSemver | undefined,
+	t: SyncText,
 ): PiVersionInfo {
 	if (!rawOutcome.ok) {
 		return { status: "unknown", reason: rawOutcome.error };
 	}
 	const parsed = parseSemver(rawOutcome.stdout);
 	if (!parsed) {
-		return { status: "unknown", raw: rawOutcome.stdout.trim(), reason: "버전 형식 해석 불가" };
+		return { status: "unknown", raw: rawOutcome.stdout.trim(), reason: t("versionFormat") };
 	}
 	if (!minParsed) {
 		return { status: "ok", raw: parsed.raw, parsed: parsed.raw };
@@ -808,84 +812,86 @@ function evaluateDrift(manifest: LoadedManifest, settings: LoadedSettings, piVer
 	};
 }
 
-export function checkEnvDrift(opts: EnvSyncResolvedOpts): DriftReport | Promise<DriftReport> {
-	const manifest = manifestFor(opts);
-	const settings = loadSettings(opts.agentDir);
+export function checkEnvDrift(opts: EnvSyncResolvedOpts, language = getUiLanguage(opts.agentDir)): DriftReport | Promise<DriftReport> {
+	const t = syncText(language);
+	const manifest = manifestFor(opts, t);
+	const settings = loadSettings(opts.agentDir, t);
 
 	if (opts.piVersion !== undefined) {
-		const piInfo = interpretPiVersion({ ok: true, stdout: opts.piVersion }, manifest.minParsed);
+		const piInfo = interpretPiVersion({ ok: true, stdout: opts.piVersion }, manifest.minParsed, t);
 		return evaluateDrift(manifest, settings, piInfo);
 	}
 
-	const rawRes = runExec(opts, ["--version"], EXEC_TIMEOUT_MS);
+	const rawRes = runExec(opts, ["--version"], EXEC_TIMEOUT_MS, t);
 	if (isPromiseLike<{ ok: true; stdout: string } | { ok: false; error: string }>(rawRes)) {
-		return rawRes.then((outcome) => evaluateDrift(manifest, settings, interpretPiVersion(outcome, manifest.minParsed)));
+		return rawRes.then((outcome) => evaluateDrift(manifest, settings, interpretPiVersion(outcome, manifest.minParsed, t)));
 	}
-	return evaluateDrift(manifest, settings, interpretPiVersion(rawRes, manifest.minParsed));
+	return evaluateDrift(manifest, settings, interpretPiVersion(rawRes, manifest.minParsed, t));
 }
 
-function summarizeLabels(labels: readonly string[]): string {
+function summarizeLabels(labels: readonly string[], t: SyncText): string {
 	if (labels.length <= 3) return labels.join(", ");
-	return `${labels.slice(0, 3).join(", ")} 외 ${labels.length - 3}개`;
+	return t("more", { labels: labels.slice(0, 3).join(", "), count: labels.length - 3 });
 }
 
 function singleLine(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
 }
 
-export function formatSessionStartNotice(report: DriftReport): string | undefined {
+export function formatSessionStartNotice(report: DriftReport, language: UiLanguage = "ko"): string | undefined {
+	const t = syncText(language);
 	if (!report.ok) {
-		return `[xiegent-sync] ${singleLine(report.manifestError ?? "config/packages.json 오류")} — /xiegent-sync --check 로 확인`;
+		return `[xiegent-sync] ${t("checkHint", { reason: singleLine(report.manifestError ?? t("manifestError")) })}`;
 	}
 	const parts: string[] = [];
 	if (report.settingsError) {
-		parts.push(`settings.json 주의(${singleLine(report.settingsError)})`);
+		parts.push(t("settingsWarning", { reason: singleLine(report.settingsError) }));
 	}
 	if (report.invalidSpecs.length > 0) {
-		parts.push(`비정상 스펙 ${report.invalidSpecs.length}개`);
+		parts.push(t("invalid", { count: report.invalidSpecs.length }));
 	}
 	if (report.missing.length > 0) {
-		parts.push(`누락 패키지 ${report.missing.length}개(${summarizeLabels(report.missing.map((m) => m.label))})`);
+		parts.push(t("missing", { count: report.missing.length, labels: summarizeLabels(report.missing.map((m) => m.label), t) }));
 	}
 	if (report.pinMismatch.length > 0) {
-		parts.push(`핀 불일치 ${report.pinMismatch.length}개(${summarizeLabels(report.pinMismatch.map((m) => m.expected.label))})`);
+		parts.push(t("pins", { count: report.pinMismatch.length, labels: summarizeLabels(report.pinMismatch.map((m) => m.expected.label), t) }));
 	}
 	if (report.optionMismatch.length > 0) {
-		parts.push(`옵션 불일치 ${report.optionMismatch.length}개(${summarizeLabels(report.optionMismatch.map((m) => m.expected.label))})`);
+		parts.push(t("options", { count: report.optionMismatch.length, labels: summarizeLabels(report.optionMismatch.map((m) => m.expected.label), t) }));
 	}
 	if (report.piVersion.status === "outdated") {
-		parts.push(`pi 구버전(${report.piVersion.raw ?? "?"} < ${report.minPiVersion ?? "?"})`);
+		parts.push(t("outdated", { version: report.piVersion.raw ?? "?", min: report.minPiVersion ?? "?" }));
 	} else if (report.piVersion.status === "unknown") {
-		parts.push(`pi 버전 확인 불가(${singleLine(report.piVersion.reason ?? "오류")})`);
+		parts.push(t("unknown", { reason: singleLine(report.piVersion.reason ?? t("error")) }));
 	}
 	if (parts.length === 0) return undefined;
-	return `[xiegent-sync] ${parts.join(" · ")} — /xiegent-sync 로 동기화`;
+	return `[xiegent-sync] ${t("syncHint", { details: parts.join(" · ") })}`;
 }
 
-export function formatCheckSummary(report: DriftReport): string {
+export function formatCheckSummary(report: DriftReport, language: UiLanguage = "ko"): string {
+	const t = syncText(language);
 	if (!report.ok) {
-		return `[xiegent-sync] 진단 실패: ${report.manifestError ?? "config/packages.json 오류"}`;
+		return `[xiegent-sync] ${t("checkFailed", { reason: report.manifestError ?? t("manifestError") })}`;
 	}
 	const lines: string[] = [];
 	const piText =
 		report.piVersion.status === "ok"
 			? `${report.piVersion.raw} (>= ${report.minPiVersion})`
 			: report.piVersion.status === "outdated"
-				? `${report.piVersion.raw} (< 최소 ${report.minPiVersion}, pi update --self 권장)`
-				: `확인 불가 (${report.piVersion.reason ?? "오류"})`;
-	lines.push(`[xiegent-sync] 진단: pi ${piText}`);
-	if (report.settingsError) lines.push(`- settings.json 오류: ${report.settingsError}`);
-	if (report.settingsMissing) lines.push("- settings.json 없음 (동기화 시 생성됨)");
-	if (report.invalidSpecs.length > 0) lines.push(`- 거부된 스펙(${report.invalidSpecs.length}): ${report.invalidSpecs.join(", ")}`);
-	if (report.missing.length > 0) lines.push(`- 누락 패키지(${report.missing.length}): ${report.missing.map((m) => m.source).join(", ")}`);
-	if (report.pinMismatch.length > 0) {
-		lines.push(`- 핀 불일치(${report.pinMismatch.length}): ${report.pinMismatch.map((m) => `${m.actualSource} -> ${m.expected.source}`).join(", ")}`);
-	}
-	if (report.optionMismatch.length > 0) {
-		lines.push(`- 옵션 불일치(${report.optionMismatch.length}): ${report.optionMismatch.map((m) => m.expected.source).join(", ")}`);
-	}
+				? t("checkOutdated", { version: report.piVersion.raw ?? "?", min: report.minPiVersion ?? "?" })
+				: t("checkUnknown", { reason: report.piVersion.reason ?? t("error") });
+	lines.push(`[xiegent-sync] ${t("check", { version: piText })}`);
+	if (report.settingsError) lines.push(`- ${t("settingsError", { reason: report.settingsError })}`);
+	if (report.settingsMissing) lines.push(`- ${t("settingsMissing")}`);
+	const list = (key: "checkInvalid" | "checkMissing" | "checkPins" | "checkOptions", items: string[]) => {
+		if (items.length > 0) lines.push(`- ${t(key, { count: items.length, items: items.join(", ") })}`);
+	};
+	list("checkInvalid", report.invalidSpecs);
+	list("checkMissing", report.missing.map((m) => m.source));
+	list("checkPins", report.pinMismatch.map((m) => `${m.actualSource} -> ${m.expected.source}`));
+	list("checkOptions", report.optionMismatch.map((m) => m.expected.source));
 	if (!report.hasDrift) {
-		lines.push(`- 표준 패키지 ${report.expectedPackages.length}개 모두 동기화됨 (로컬/사용자 패키지 ${report.preservedCount}개 보존)`);
+		lines.push(`- ${t("checkOk", { count: report.expectedPackages.length, preserved: report.preservedCount })}`);
 	}
 	return lines.join("\n");
 }
@@ -926,23 +932,24 @@ function writeSettingsAtomically(agentDir: string, nextObj: Record<string, unkno
 export async function applyEnvSync(
 	opts: EnvSyncResolvedOpts,
 ): Promise<{ level: "info" | "warning" | "error"; message: string; changed?: number }> {
-	const manifest = manifestFor(opts);
+	const t = syncText(getUiLanguage(opts.agentDir));
+	const manifest = manifestFor(opts, t);
 	if (!manifest.ok) {
-		return { level: "error", message: `[xiegent-sync] 실패: ${manifest.error ?? "config/packages.json 오류"}` };
+		return { level: "error", message: `[xiegent-sync] ${t("syncFailed", { reason: manifest.error ?? t("manifestError") })}` };
 	}
-	const initialSettings = loadSettings(opts.agentDir);
+	const initialSettings = loadSettings(opts.agentDir, t);
 	if (initialSettings.error) {
 		return {
 			level: "error",
-			message: `[xiegent-sync] 중단: ${initialSettings.error} (데이터 보호를 위해 settings.json을 수정하지 않음)`,
+			message: `[xiegent-sync] ${t("stopped", { reason: initialSettings.error })}`,
 		};
 	}
 
 	const rawPi =
 		opts.piVersion !== undefined
 			? { ok: true as const, stdout: opts.piVersion }
-			: await runExec(opts, ["--version"], EXEC_TIMEOUT_MS);
-	const piInfo = interpretPiVersion(rawPi, manifest.minParsed);
+			: await runExec(opts, ["--version"], EXEC_TIMEOUT_MS, t);
+	const piInfo = interpretPiVersion(rawPi, manifest.minParsed, t);
 	const initialReport = evaluateDrift(manifest, initialSettings, piInfo);
 
 	const installTargets: ManifestPackage[] = [
@@ -954,20 +961,20 @@ export async function applyEnvSync(
 
 	for (const pkg of installTargets) {
 		if (!isValidPackageSpec(pkg.source)) {
-			failedInstalls.push({ spec: pkg.source, reason: "허용 목록 검증 거부" });
+			failedInstalls.push({ spec: pkg.source, reason: t("rejected") });
 			continue;
 		}
-		const res = await runExec(opts, ["install", pkg.source], INSTALL_TIMEOUT_MS);
+		const res = await runExec(opts, ["install", pkg.source], INSTALL_TIMEOUT_MS, t);
 		if (res.ok) installed.push(pkg.source);
 		else failedInstalls.push({ spec: pkg.source, reason: res.error });
 	}
 	const failedSet = new Set(failedInstalls.map((f) => f.spec));
 
-	const currentSettings = loadSettings(opts.agentDir);
+	const currentSettings = loadSettings(opts.agentDir, t);
 	if (currentSettings.error) {
 		return {
 			level: "error",
-			message: `[xiegent-sync] 설치 후 settings.json 읽기 오류: ${currentSettings.error}`,
+			message: `[xiegent-sync] ${t("afterInstall", { reason: currentSettings.error })}`,
 		};
 	}
 
@@ -1023,25 +1030,31 @@ export async function applyEnvSync(
 	}
 
 	const summary: string[] = [];
-	if (installed.length > 0) summary.push(`설치/갱신 ${installed.length}개`);
-	if (aligned.length > 0) summary.push(`옵션 정렬 ${aligned.length}개${backupPath ? ` (백업: ${path.basename(backupPath)})` : ""}`);
-	if (manifest.invalidSpecs.length > 0) summary.push(`허용 목록 거부 ${manifest.invalidSpecs.length}개(${manifest.invalidSpecs.join(", ")})`);
-	if (failedInstalls.length > 0) summary.push(`실패 ${failedInstalls.length}개(${failedInstalls.map((f) => `${f.spec}: ${f.reason}`).join("; ")})`);
-	if (summary.length === 0) summary.push("이미 동기화됨");
+	if (installed.length > 0) summary.push(t("installed", { count: installed.length }));
+	if (aligned.length > 0) {
+		const backup = backupPath ? ` (${t("backup", { file: path.basename(backupPath) })})` : "";
+		summary.push(t("aligned", { count: aligned.length }) + backup);
+	}
+	if (manifest.invalidSpecs.length > 0) summary.push(t("skipped", { count: manifest.invalidSpecs.length, items: manifest.invalidSpecs.join(", ") }));
+	if (failedInstalls.length > 0) {
+		const items = failedInstalls.map((f) => `${f.spec}: ${f.reason}`).join("; ");
+		summary.push(t("failed", { count: failedInstalls.length, items }));
+	}
+	if (summary.length === 0) summary.push(t("inSync"));
 
 	const hints: string[] = [];
 	if (installed.length > 0 || settingsChanged) {
-		hints.push("/reload 실행 (의존 패키지 변경 시 pi-bolt 완전 재시작 필요)");
+		hints.push(t("reload"));
 	}
 	if (piInfo.status === "outdated") {
-		hints.push(`pi 구버전(${piInfo.raw} < ${manifest.minPiVersion}) — 'pi update --self' 실행 권장`);
+		hints.push(t("update", { details: t("outdated", { version: piInfo.raw ?? "?", min: manifest.minPiVersion ?? "?" }) }));
 	} else if (piInfo.status === "unknown") {
-		hints.push(`pi 버전 확인 불가(${piInfo.reason ?? "오류"})`);
+		hints.push(t("unknown", { reason: piInfo.reason ?? t("error") }));
 	}
 
 	const level: "info" | "warning" | "error" =
 		failedInstalls.length > 0 ? "error" : manifest.invalidSpecs.length > 0 || piInfo.status !== "ok" ? "warning" : "info";
-	const suffix = hints.length > 0 ? `\n안내: ${hints.join(" / ")}` : "";
+	const suffix = hints.length > 0 ? `\n${t("hints", { details: hints.join(" / ") })}` : "";
 	const changed = new Set([...installed, ...aligned].map((spec) => parsePackageIdentity(spec)?.id ?? spec)).size;
 	return { level, message: `[xiegent-sync] ${summary.join(" · ")}${suffix}`, changed };
 }
@@ -1059,11 +1072,12 @@ export function buildExportCandidates(
 	repoDir: string,
 	opts: { privateOverlay?: { packages: PackageEntry[] } } = {},
 ): { ok: true; candidates: string[]; routedCandidates?: Array<{ spec: string; target: "public" | "private" }> } | { ok: false; error: string } {
-	const manifest = loadManifest(repoDir);
+	const t = syncText(getUiLanguage(agentDir));
+	const manifest = loadManifest(repoDir, t);
 	if (!manifest.ok) {
-		return { ok: false, error: manifest.error ?? "config/packages.json 오류" };
+		return { ok: false, error: manifest.error ?? t("manifestError") };
 	}
-	const settings = loadSettings(agentDir);
+	const settings = loadSettings(agentDir, t);
 	if (settings.error) {
 		return { ok: false, error: settings.error };
 	}

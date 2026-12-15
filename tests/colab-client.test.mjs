@@ -414,6 +414,30 @@ test("U1 colabStatusLine: 4 states (on, off, blocked, released) plus starting/st
 	}
 });
 
+test("#132: Colab EN status preserves all six states, CU math, platform hints and safe display fields", () => {
+	const lines = {
+		on: "GPU online · idle release in 43 min · ~98 CU (2/h)",
+		off: "GPU disconnected · Jev checks, local search",
+		blocked: "GPU connection blocked · run colab down, then up",
+		released: "GPU released (45 min idle) · start with csearch up",
+		starting: "GPU starting… (PID 4242)",
+		stopping: "GPU stopping… (PID 4243)",
+	};
+	const pi = { platform: "pi", language: "en" };
+	const agy = { platform: "agy", language: "en" };
+	for (const [name, status] of Object.entries(LINE_STATES)) {
+		assert.equal(colabStatusLine(status, pi), lines[name]);
+		assert.equal(colabStatusLine(status, { platform: "pi", language: "ko" }), LINE_WANT[name].pi);
+	}
+	assert.equal(colabStatusLine(LINE_STATES.off, agy), lines.off + " — start with /colab-gpu");
+	assert.equal(colabStatusLine(LINE_STATES.released, agy), "GPU released (45 min idle) — start with /colab-gpu");
+	assert.equal(colabStatusLine({ ...LINE_STATES.on, gpu: "L4", others: [{ name: "eval", gpu: "A100" }, { name: "bad\n" }] }, pi),
+		"GPU: L4 online + A100(eval) · idle release in 43 min · ~98 CU (2/h)");
+	assert.equal(colabStatusLine({ state: "on", remainingMin: NaN, gpu: "bad\n" }, pi), "GPU online");
+	assert.equal(colabStatusLine({ state: "released", idleStopMin: 0 }, pi), lines.off);
+	assert.equal(colabStatusLine({ state: "starting", pid: "untrusted" }, pi), "GPU starting…");
+});
+
 test("U1 colabStatusLine: per state the platforms differ only in the turn-on hint", () => {
 	for (const [name, status] of Object.entries(LINE_STATES)) {
 		const pi = colabStatusLine(status, { platform: "pi" });

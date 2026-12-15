@@ -3,7 +3,7 @@
  *
  * - `session_start`: checks `config/packages.json` vs `settings.json` and `pi --version` once per
  *   session (no duplicate notice across `/reload` within the same session) and shows a single-line
- *   Korean notification when drifted. Silent when in sync; errors never break a turn.
+ *   localized notification when drifted. Silent when in sync; errors never break a turn.
  * - `/xiegent-sync [--check | --export]`: diagnoses drift (`--check`), installs missing/pin-mismatched
  *   packages via `execFile(..., { shell: false })` and atomically aligns option entries like
  *   `context-mode` after backing up `settings.json` (preserving user/local packages), or exports
@@ -19,6 +19,8 @@ import {
 	resolvePrivateDir,
 } from "../../shared/portable-env.ts";
 import { isChild } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
+import { syncText } from "./messages.ts";
 import {
 	type DriftReport,
 	type EnvSyncOptions,
@@ -124,9 +126,10 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 				};
 				if (alreadyNotified()) return;
 
+				const language = getUiLanguage(resolved.agentDir);
 				const finish = (report: DriftReport): void => {
 					if (alreadyNotified()) return;
-					const notice = formatSessionStartNotice(report);
+					const notice = formatSessionStartNotice(report, language);
 					if (!notice) return;
 					factoryNotified = true;
 					if (sessionKey) rememberNotified(sharedState.notifiedKeys, sessionKey);
@@ -142,7 +145,7 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 					const run = async (): Promise<void> => {
 						try {
 							await awaitStartupReady(sid, resolved.startupTimeoutMs);
-							finish(await checkEnvDrift(layeredOpts()));
+							finish(await checkEnvDrift(layeredOpts(), language));
 						} catch {
 							/* drift notice never breaks a turn */
 						}
@@ -151,7 +154,7 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 					return undefined;
 				}
 
-				const result = checkEnvDrift(layeredOpts());
+				const result = checkEnvDrift(layeredOpts(), language);
 				if (isPromiseLike<DriftReport>(result)) {
 					return result.then(finish, () => {
 						/* never break a turn */
@@ -165,13 +168,17 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 		});
 
 		pi.registerCommand("xiegent-sync", {
-			description: "Check or sync xiegent standard packages and minimum pi version (/xiegent-sync [--check|--export])",
+			get description() {
+				return syncText(getUiLanguage(resolved.agentDir))("description");
+			},
 			handler: async (args: string, ctx: any) => {
+				const language = getUiLanguage(resolved.agentDir);
+				const t = syncText(language);
 				try {
 					const trimmed = (args ?? "").trim();
 					if (trimmed === "--check") {
-						const report = await checkEnvDrift(layeredOpts());
-						safeNotify(ctx, formatCheckSummary(report), report.hasDrift ? "warning" : "info");
+						const report = await checkEnvDrift(layeredOpts(), language);
+						safeNotify(ctx, formatCheckSummary(report, language), report.hasDrift ? "warning" : "info");
 						return;
 					}
 					if (trimmed === "--export") {
@@ -183,20 +190,16 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 										privateOverlay: { packages: layered.manifestOverride.packages },
 									});
 						if (!res.ok) {
-							safeNotify(ctx, `[xiegent-sync] --export 실패: ${res.error}`, "error");
+							safeNotify(ctx, `[xiegent-sync] ${t("exportFailed", { reason: res.error })}`, "error");
 							return;
 						}
 						if (res.candidates.length === 0) {
-							safeNotify(
-								ctx,
-								"[xiegent-sync] --export: 추가 후보 없음 (settings.json의 유효한 npm:/git: 패키지가 모두 config/packages.json에 포함됨)",
-								"info",
-							);
+							safeNotify(ctx, `[xiegent-sync] ${t("exportEmpty")}`, "info");
 							return;
 						}
 						safeNotify(
 							ctx,
-							`[xiegent-sync] --export 후보 ${res.candidates.length}개:\n${JSON.stringify(res.candidates, null, 2)}`,
+							`[xiegent-sync] ${t("exportList", { count: res.candidates.length })}\n${JSON.stringify(res.candidates, null, 2)}`,
 							"info",
 						);
 						return;
@@ -206,9 +209,9 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 						safeNotify(ctx, outcome.message, outcome.level);
 						return;
 					}
-					safeNotify(ctx, "[xiegent-sync] 사용법: /xiegent-sync [--check | --export]", "warning");
+					safeNotify(ctx, `[xiegent-sync] ${t("usage")}`, "warning");
 				} catch (err) {
-					safeNotify(ctx, `[xiegent-sync] 오류: ${err instanceof Error ? err.message : String(err)}`, "error");
+					safeNotify(ctx, `[xiegent-sync] ${t("error")}: ${err instanceof Error ? err.message : String(err)}`, "error");
 				}
 			},
 		});

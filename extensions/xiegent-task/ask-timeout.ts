@@ -18,7 +18,7 @@ export const ASK_TIMEOUT_DEFAULT_MS = 600_000;
 
 /** Appended to an ask_user result that carries no answer (timeout or cancel): do only what can be undone. */
 export const ASK_NO_ANSWER_NOTE =
-	"[xiegent] No answer (timed out or cancelled). Proceed with the recommended option only for reversible work; do not perform hard-to-reverse actions (deploy, making public, delete, external upload, payment, merge) and leave them under '결정 요청:' in the report.";
+	"[xiegent] No answer (timed out or cancelled). Proceed with the recommended option only for reversible work; do not perform hard-to-reverse actions (deploy, making public, delete, external upload, payment, merge) and leave them under 'Decision request:' in the report.";
 
 /** What the blocked call must do instead, quoted in the block reason. */
 export const ASK_TIMEOUT_HINT = "Call again with timeout (e.g. 300000) and state the default in the description. Proceed with the default when time expires.";
