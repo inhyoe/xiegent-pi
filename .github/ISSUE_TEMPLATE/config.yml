@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 보안 취약점
+    url: https://github.com/inhyoe/xiegent-pi/security/advisories/new
+    about: 취약점은 공개 이슈 대신 GitHub Security Advisories로 비공개 보고합니다.
