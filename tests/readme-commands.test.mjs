@@ -85,8 +85,11 @@ test("missingCommands: const-registered and skill commands pass, unknown fails w
 	assert.deepEqual(fmt(missingCommands(cmds, names, skillExists)), ["/no-such-cmd (README.md:5)"]);
 });
 
-test("every README backtick command exists", () => {
-	const names = registered();
-	const cmds = readmeCommands(fs.readFileSync(path.join(ROOT, "README.md"), "utf8"));
-	assert.deepEqual(fmt(missingCommands(cmds, names, skillExists)), []);
-});
+for (const file of ["README.md", "README.ko.md"]) {
+	test(`every ${file} backtick command exists`, () => {
+		const names = registered();
+		const cmds = readmeCommands(fs.readFileSync(path.join(ROOT, file), "utf8"));
+		assert.ok(cmds.length > 0, `${file} names at least one slash command`);
+		assert.deepEqual(fmt(missingCommands(cmds, names, skillExists)).map((s) => s.replace("(README.md:", `(${file}:`)), []);
+	});
+}

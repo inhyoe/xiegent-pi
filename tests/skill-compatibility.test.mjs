@@ -123,12 +123,20 @@ test("installation docs count only manifest skills and distinguish the optional 
 	assert.deepEqual([...new Set([...listed, ...optional])].sort(), tracked.sort());
 	assert.equal(listed.length + optional.length, tracked.length);
 	assert.deepEqual(manuallyInvoked.map((file) => path.basename(path.dirname(file))).sort(), ["dev-team", "promote", "wayfinder"]);
-	const readme = read("README.md");
-	for (const count of [tracked.length, listed.length, listed.length - manuallyInvoked.length, manuallyInvoked.length, optional.length]) {
-		assert.ok(readme.includes(count + "개"), "README should document the skill count " + count);
+	const readme = read("README.ko.md");
+	const english = read("README.md");
+	const [total, byDefault, listedInPrompt, direct, extra] = [tracked.length, listed.length, listed.length - manuallyInvoked.length, manuallyInvoked.length, optional.length];
+	for (const count of [total, byDefault, listedInPrompt, direct, extra]) {
+		assert.ok(readme.includes(count + "개"), "README.ko.md should document the skill count " + count);
+	}
+	// the English README states the same five numbers in one sentence each
+	for (const phrase of [total + " skills ship", "the " + byDefault + " skills registered by default", listedInPrompt + " appear in the model's skill description list", "the " + direct + " skills", "The other " + extra + " skills"]) {
+		assert.ok(english.includes(phrase), "README.md should state " + phrase);
 	}
 	assert.ok(listed.includes(path.normalize("skills/domain-modeling/SKILL.md")));
 	assert.doesNotMatch(readme, /^보관한 스킬:.*\bdomain-modeling\b/m);
+	assert.match(english, /^Archived skills: .*review-page/m);
+	assert.doesNotMatch(english, /^Archived skills:.*\bdomain-modeling\b/m);
 });
 
 test("OpenAI role-routing docs describe the bundled Codex refs without promising use", () => {

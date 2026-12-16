@@ -286,7 +286,7 @@ test("A2-1: the shipped config names no GPT or OpenAI model", () => {
 	}
 });
 
-test("README.md provider table lists exactly the providers the role mapping uses, and its fallback claim matches the config (D6)", () => {
+test("README.ko.md provider table lists exactly the providers the role mapping uses, and its fallback claim matches the config (D6)", () => {
 	// Catches: a dropped provider row coming back, a provider the config needs
 	// with no row, or the anthropic row claiming a fallback for roles that have none (frontend, designer).
 	const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8"));
@@ -295,9 +295,9 @@ test("README.md provider table lists exactly the providers the role mapping uses
 	for (const entry of Object.values(config.agents)) {
 		for (const id of [entry.model, ...(entry.fallback ?? [])]) if (id) used.add(id.split("/")[0]);
 	}
-	const lines = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").split(/\r?\n/);
+	const lines = fs.readFileSync(path.join(repoRoot, "README.ko.md"), "utf8").split(/\r?\n/);
 	const start = lines.findIndex((line) => line.startsWith("| 공급자 | 쓰는 곳 |"));
-	assert.ok(start >= 0, "README.md has the provider table (header row | 공급자 | 쓰는 곳 |)");
+	assert.ok(start >= 0, "README.ko.md has the provider table (header row | 공급자 | 쓰는 곳 |)");
 	const rows = [];
 	for (const line of lines.slice(start + 2)) {
 		if (!line.startsWith("|")) break;
@@ -309,9 +309,32 @@ test("README.md provider table lists exactly the providers the role mapping uses
 	assert.deepEqual(noFallback.sort(), ["designer", "frontend"], "the README sentence below names exactly these roles");
 	assert.equal(Object.keys(config.agents).length - noFallback.length, 9, "the README sentence below says 아홉");
 	const anthropic = rows.find(([provider]) => provider === "`anthropic`");
-	assert.ok(anthropic, "README.md has an anthropic row");
+	assert.ok(anthropic, "README.ko.md has an anthropic row");
 	assert.ok(!anthropic[1].includes("모든 역할"), "no fallback claim for every role");
 	assert.ok(anthropic[1].includes("frontend·designer를 뺀 아홉 역할의 대체"), anthropic[1]);
+});
+
+test("README.md (English) provider table lists exactly the providers the role mapping uses, and its fallback claim matches the config", () => {
+	const { config } = parseTaskConfig(JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8")));
+	const used = new Set();
+	for (const entry of Object.values(config.agents)) {
+		for (const id of [entry.model, ...(entry.fallback ?? [])]) if (id) used.add(id.split("/")[0]);
+	}
+	const lines = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").split(/\r?\n/);
+	const start = lines.findIndex((line) => line.startsWith("| Provider | Used for |"));
+	assert.ok(start >= 0, "README.md has the provider table (header row | Provider | Used for |)");
+	const rows = [];
+	for (const line of lines.slice(start + 2)) {
+		if (!line.startsWith("|")) break;
+		rows.push(line.split("|").slice(1, -1).map((cell) => cell.trim()));
+	}
+	assert.deepEqual(rows.map(([provider]) => provider.replace(/`/g, "")).sort(), [...used].sort());
+	const noFallback = Object.keys(config.agents).filter((role) => !(config.agents[role].fallback ?? []).length);
+	assert.equal(Object.keys(config.agents).length - noFallback.length, 9, "the README sentence below says nine");
+	const anthropic = rows.find(([provider]) => provider === "`anthropic`");
+	assert.ok(anthropic, "README.md has an anthropic row");
+	assert.ok(!/all roles|every role/.test(anthropic[1]), "no fallback claim for every role");
+	assert.ok(anthropic[1].includes("fallback for the nine roles other than frontend·designer"), anthropic[1]);
 });
 
 test("the setup skill and the models.json template name only the providers the role mapping uses (D6)", () => {
@@ -357,10 +380,10 @@ const MODEL_NAMES = {
 	"deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
 };
 
-const modelTableRows = (file) => {
+const modelTableRows = (file, header = "| 모델 | 맡는 역할 |") => {
 	const lines = fs.readFileSync(path.join(repoRoot, file), "utf8").split(/\r?\n/);
-	const start = lines.findIndex((line) => line.startsWith("| 모델 | 맡는 역할 |"));
-	assert.ok(start >= 0, `${file} has the model table (header row | 모델 | 맡는 역할 |)`);
+	const start = lines.findIndex((line) => line.startsWith(header));
+	assert.ok(start >= 0, `${file} has the model table (header row ${header})`);
 	const rows = [];
 	for (const line of lines.slice(start + 2)) {
 		if (!line.startsWith("|")) break;
@@ -376,19 +399,32 @@ const modelTableRows = (file) => {
 };
 
 // The primary roles are the part before the first "("; a bare "... 대체" cell is a fallback-only row.
-const primaryRoles = (cell) => {
+const primaryRoles = (cell, fallbackOnly = /대체$/) => {
 	const cut = cell.indexOf("(");
-	if (cut < 0 && /대체$/.test(cell)) return null;
+	if (cut < 0 && fallbackOnly.test(cell)) return null;
 	return (cut < 0 ? cell : cell.slice(0, cut))
 		.split("·")
 		.map((role) => role.trim())
 		.filter(Boolean);
 };
 
-test("README.md and docs/models.md model tables name each role's configured model", () => {
+test("README.md (English) model table names each role's configured model", () => {
+	const { config } = parseTaskConfig(JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8")));
+	const rows = modelTableRows("README.md", "| Model | Roles |");
+	for (const [role, entry] of Object.entries(config.agents)) {
+		const model = entry.model ?? "";
+		const fragment = Object.keys(MODEL_NAMES).find((id) => model.includes(id));
+		assert.ok(fragment, `no model name in this test's mapping matches ${role}'s configured model "${model}"`);
+		const found = rows.filter(([, roles]) => (primaryRoles(roles, /fallback$/) ?? []).includes(role));
+		assert.equal(found.length, 1, `README.md: exactly one row lists ${role} as a primary role, found ${found.length}`);
+		assert.ok(found[0][0].startsWith(MODEL_NAMES[fragment]), `README.md: ${role} runs on ${model}, so its row must start with ${MODEL_NAMES[fragment]} (row says ${found[0][0]})`);
+	}
+});
+
+test("README.ko.md and docs/models.md model tables name each role's configured model", () => {
 	const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8"));
 	const { config } = parseTaskConfig(raw);
-	for (const file of ["README.md", path.join("docs", "models.md")]) {
+	for (const file of ["README.ko.md", path.join("docs", "models.md")]) {
 		const rows = modelTableRows(file);
 		for (const [role, entry] of Object.entries(config.agents)) {
 			const model = entry.model ?? "";

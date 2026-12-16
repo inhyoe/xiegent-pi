@@ -666,8 +666,10 @@ test("S5-1 XIEGENT_HANDOFF=off and child sessions register no handlers", () => {
 });
 
 test("S5-2 README lists handoff under xiegent-ux; features.md documents the switches in one 452-byte line", () => {
-	const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-	assert.ok(readme.includes("`xiegent-ux`(visual·clarify·notify·handoff)"), "README xiegent-ux list must include handoff");
+	for (const file of ["README.md", "README.ko.md"]) {
+		const readme = fs.readFileSync(path.join(ROOT, file), "utf8");
+		assert.ok(readme.includes("`xiegent-ux`(visual·clarify·notify·handoff)"), `${file} xiegent-ux list must include handoff`);
+	}
 	const features = fs.readFileSync(path.join(ROOT, "docs", "features.md"), "utf8");
 	assert.ok(features.includes("XIEGENT_HANDOFF=off"));
 	assert.ok(features.includes("XIEGENT_HANDOFF_AT"));

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Terminal-Bench 4.0: six tasks, pass or fail</title>
+<style>
+html,body{margin:0;padding:0;background:#fff}
+body{position:relative;width:1200px;height:800px;color:#1f2328;font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif}
+h1{position:absolute;left:48px;top:34px;margin:0;font-size:30px;line-height:38px;font-weight:700}
+.sub{position:absolute;left:48px;top:82px;font-size:19px;line-height:28px;color:#424a53;white-space:nowrap}
+table{position:absolute;left:48px;top:140px;width:1104px;border-collapse:collapse;table-layout:fixed}
+th,td{padding:0 0 0 4px;text-align:left;vertical-align:middle;white-space:nowrap}
+col.t{width:456px}col.c{width:324px}
+thead th{height:52px;font-size:18px;font-weight:700;border-bottom:2px solid #1f2328}
+tr.grp td{height:36px;font-size:14px;font-weight:700;color:#424a53;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid #d0d7de}
+tr.row td{height:55px;font-size:18px;border-bottom:1px solid #d0d7de}
+tr.row td:first-child{font-weight:600}
+tr.tot td{height:72px;font-size:30px;font-weight:700;border-top:2px solid #1f2328}
+tr.tot td:first-child{font-size:18px}
+.sw{display:inline-block;width:16px;height:16px;box-sizing:border-box;margin-right:10px;vertical-align:-2px;border:2px solid var(--c);background:var(--c)}
+.sw.f{background:#fff}
+.pass{font-weight:700}
+.fail{color:#57606a}
+.notes{position:absolute;left:48px;top:708px;width:1104px;font-size:14px;line-height:22px;color:#424a53}
+.notes p{margin:0 0 8px}
+</style></head><body>
+<h1>Terminal-Bench 4.0: six tasks, pass or fail</h1>
+<div class="sub">Lead model Claude Opus 5.5 in both columns.</div>
+<table>
+<colgroup><col class="t"><col class="c"><col class="c"></colgroup>
+<thead><tr><th>Task</th><th><span class="sw" style="--c:#0969da"></span>pi + xiegent</th><th><span class="sw" style="--c:#6e7781"></span>Claude Code + ECC</th></tr></thead>
+<tbody>
+<tr class="grp"><td colspan="3">Pilot, time limit 3,600 s</td></tr>
+<tr class="row"><td>heat-pump-warranty</td><td class="fail"><span class="sw f" style="--c:#0969da"></span>fail</td><td class="fail"><span class="sw f" style="--c:#6e7781"></span>fail</td></tr>
+<tr class="row"><td>biped-contact-dynamics</td><td class="pass"><span class="sw" style="--c:#0969da"></span>pass</td><td class="fail"><span class="sw f" style="--c:#6e7781"></span>fail (timeout)</td></tr>
+<tr class="row"><td>freecad-impeller</td><td class="fail"><span class="sw f" style="--c:#0969da"></span>fail</td><td class="fail"><span class="sw f" style="--c:#6e7781"></span>fail</td></tr>
+<tr class="grp"><td colspan="3">Team, time limit 7,200 s</td></tr>
+<tr class="row"><td>shadow-relay</td><td class="pass"><span class="sw" style="--c:#0969da"></span>pass</td><td class="pass"><span class="sw" style="--c:#6e7781"></span>pass</td></tr>
+<tr class="row"><td>intrastat-meldung</td><td class="pass"><span class="sw" style="--c:#0969da"></span>pass</td><td class="pass"><span class="sw" style="--c:#6e7781"></span>pass</td></tr>
+<tr class="row"><td>atrx-vep-crispr</td><td class="fail"><span class="sw f" style="--c:#0969da"></span>fail</td><td class="fail"><span class="sw f" style="--c:#6e7781"></span>fail</td></tr>
+<tr class="tot"><td>Solved</td><td>3 / 6</td><td>2 / 6</td></tr>
+</tbody>
+</table>
+<div class="notes">
+<p>Filled square: pass. Outlined square: fail. &ldquo;timeout&rdquo;: the run hit the time limit of its group.</p>
+<p>Raw records: bench/harbor/records/pilot.json, team.json.</p>
+</div>
+</body></html>

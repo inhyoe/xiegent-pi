@@ -885,9 +885,10 @@ test("5-3: reload keeps the log; a new session id empties it; missing sessionMan
 
 test("5-4: the features line, exactly once, right after the retro bullet; README untouched", () => {
 	const features = fs.readFileSync(path.join(HERE, "..", "docs", "features.md"), "utf8");
-	const readme = fs.readFileSync(path.join(HERE, "..", "README.md"), "utf8");
 	assert.equal(features.split("XIEGENT_MEMORY_CONSENT=off").length - 1, 1);
-	assert.equal(readme.includes("XIEGENT_MEMORY_CONSENT"), false);
+	for (const file of ["README.md", "README.ko.md"]) {
+		assert.equal(fs.readFileSync(path.join(HERE, "..", file), "utf8").includes("XIEGENT_MEMORY_CONSENT"), false, file);
+	}
 	const line =
 		"- **xiegent-memory 동의 확인**: '사용자 지시/결정' 표식은 이번 세션에 사용자가 말한 근거가 있을 때만 남기고, 없으면 '에이전트 제안'으로 바꾸어 저장합니다. 같은 규칙이 3번 깨지면 구조 수정을 제안합니다. 끄려면 `XIEGENT_MEMORY_CONSENT=off`를 씁니다.";
 	assert.equal(Buffer.byteLength(line), 327);
