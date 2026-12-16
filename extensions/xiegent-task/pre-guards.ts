@@ -204,14 +204,67 @@ export function briefFollowupMissing(prompt: string): string[] {
 	return [...fixMissing, ...followMissing];
 }
 const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
-// Briefs are written in English now, so the same exclusions must read as exclusions there too.
-const SCOPE_NEGATION_EN_RE = /\b(?:do(?:es)?\s+not|don't|doesn't|never|must\s+not|mustn't|should\s+not|shouldn't|without\s+(?:touching|changing|editing|modifying|writing)|except(?:\s+for)?|excluding|excluded?|other\s+than|rather\s+than|instead\s+of|read[\s-]?only|only\s+read|unchanged|untouched|as[\s-]is|out\s+of\s+scope|off[\s-]limits|leave\b[^.]*\balone)\b/i;
+// Briefs are written in English now, so the same exclusions must read as exclusions there too. English names the write
+// and the exclusion in one sentence more often ("Edit b.ts instead of a.ts"), so only the part an exclusion governs is skipped.
+const EN_EDIT = "(?:touch|chang|edit|modif|writ|alter|updat|delet|remov|rewr|refactor|mov|renam|creat|add|includ)\\w*";
+/** The excluded path follows the phrase: "do not touch X", "instead of X", "except X". */
+const SCOPE_EXCLUDES_AFTER_EN_RE = new RegExp(`\\b(?:(?:do(?:es)?\\s+not|don't|doesn't|never|must\\s+not|mustn't|should\\s+not|shouldn't)\\s+(?:be\\s+)?${EN_EDIT}|without\\s+${EN_EDIT}|except(?:\\s+for)?|exclud(?:e|es|ing)|other\\s+than|rather\\s+than|instead\\s+of|only\\s+read)\\b`, "gi");
+/** The excluded path precedes the phrase: "X unchanged", "X is out of scope". */
+const SCOPE_EXCLUDES_BEFORE_EN_RE = /\b(?:read[\s-]?only|unchanged|untouched|as[\s-]is|(?:out\s+of|not\s+in)\s+scope|off[\s-]limits|excluded)\b/gi;
+const SCOPE_LEAVE_ALONE_EN_RE = /\bleav(?:e|ing)\b[^;]*?\balone\b/gi;
+const SCOPE_WRITE_VERB_EN = "(?:edit|updat|rewr|modif|chang|fix|add|creat|writ|delet|remov|refactor|implement|mov|renam|replac|patch|extend|adjust)\\w*";
+const SCOPE_WRITE_VERB_EN_RE = new RegExp(`\\b${SCOPE_WRITE_VERB_EN}`, "i");
+const SCOPE_NEXT_WRITE_EN_RE = new RegExp(`(?:,|\\band\\b)\\s*(?:then\\s+|also\\s+)*${SCOPE_WRITE_VERB_EN}`, "i");
+/**
+ * The [start, end) parts of one sentence that an English exclusion governs. `paths` holds where its path tokens start.
+ * A clause ends at `;` or "but". An exclusion covers the paths on its usual side (the other side when none is there),
+ * and stops where a write begins: backwards at "keep"/"leave", or at a join (`,` or "and") that follows a write verb;
+ * forwards at a join that a write verb follows.
+ */
+function englishScopeExclusions(sentence: string, paths: readonly number[]): [number, number][] {
+	const ranges: [number, number][] = [];
+	const ends = [...sentence.matchAll(/;|\bbut\b/gi)].map((m) => [m.index, m.index + m[0].length]);
+	ends.push([sentence.length, sentence.length]);
+	let off = 0;
+	for (const [end, next] of ends) {
+		const clause = sentence.slice(off, end);
+		const base = off;
+		const pathIn = (a: number, b: number): boolean => paths.some((p) => p >= base + a && p < base + b);
+		const backStart = (at: number): number => {
+			const kept = [...clause.slice(0, at).matchAll(/\b(?:keep|leav)(?:e|ing|s)?\b/gi)].pop();
+			if (kept) return kept.index;
+			let start = 0;
+			for (const join of clause.matchAll(/,|\band\b/gi)) {
+				if (join.index >= at) break;
+				if (SCOPE_WRITE_VERB_EN_RE.test(clause.slice(start, join.index))) start = join.index + join[0].length;
+			}
+			return start;
+		};
+		const forwardEnd = (from: number): number => {
+			const write = SCOPE_NEXT_WRITE_EN_RE.exec(clause.slice(from));
+			return write ? from + write.index : clause.length;
+		};
+		const cover = (at: number, to: number, after: boolean): void => {
+			const before: [number, number] = [backStart(at), to], behind: [number, number] = [at, forwardEnd(to)];
+			const [first, second] = after ? [behind, before] : [before, behind];
+			const [a, b] = pathIn(after ? to : first[0], after ? first[1] : at) ? first : second;
+			ranges.push([base + a, base + b]);
+		};
+		for (const m of clause.matchAll(SCOPE_EXCLUDES_AFTER_EN_RE)) cover(m.index, m.index + m[0].length, true);
+		for (const m of clause.matchAll(SCOPE_EXCLUDES_BEFORE_EN_RE)) cover(m.index, m.index + m[0].length, false);
+		for (const m of clause.matchAll(SCOPE_LEAVE_ALONE_EN_RE)) ranges.push([base + m.index, base + m.index + m[0].length]);
+		off = next;
+	}
+	return ranges;
+}
 /**
  * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [Scope]/[Fix scope] outside them
- * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
- * or exclude (SCOPE_NEGATION_RE, SCOPE_NEGATION_EN_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and exclusions count as paths;
+ * a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * A Korean sentence that negates or excludes (SCOPE_NEGATION_RE) is skipped whole. In English only the part the exclusion governs is
+ * skipped (englishScopeExclusions), so a write named in the same sentence is still judged.
  * Returns the paths outside.
- * shortcut: a bare file name (`index.ts`) is never judged, and a sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
+ * shortcut: a bare file name (`index.ts`) is never judged, and a Korean sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
  */
 export function followupScopeViolations(prompt: string, files: readonly string[] | undefined, cwd: string, platform: string = process.platform): string[] {
 	if (!files?.length) return [];
@@ -229,10 +282,16 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 			if (fenced) continue;
 			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
 			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
-				if (SCOPE_NEGATION_RE.test(sentence) || SCOPE_NEGATION_EN_RE.test(sentence)) continue;
+				if (SCOPE_NEGATION_RE.test(sentence)) continue;
+				const found: { tok: string; at: number }[] = [];
 				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
 					const tok = m[0].replace(/\.+$/, "");
-					if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) || !/[\\/]/.test(tok)) continue;
+					if (/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) && /[\\/]/.test(tok)) found.push({ tok, at: m.index });
+				}
+				if (!found.length) continue;
+				const excluded = englishScopeExclusions(sentence, found.map((f) => f.at));
+				for (const { tok, at } of found) {
+					if (excluded.some(([a, b]) => at >= a && at < b)) continue;
 					const n = norm(tok);
 					if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
 				}

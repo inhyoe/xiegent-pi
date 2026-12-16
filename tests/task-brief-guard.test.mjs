@@ -660,6 +660,20 @@ test("follow-up scope: English exclusions are not judged either, and a real Engl
 	assert.deepEqual(outside("Update docs/notes.md with the unexpected result."), ["docs/notes.md"], "a word that only contains a negation is not one");
 });
 
+test("follow-up scope: an English sentence that names a write and an exclusion is still judged for the write", () => {
+	assert.deepEqual(outside("Edit extensions/b.ts instead of extensions/a.ts"), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Update extensions/b.ts and keep extensions/a.ts unchanged."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts, do not modify extensions/a.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not touch extensions/a.ts, but edit extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("other/c.ts stays unchanged; rewrite extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts and other/c.ts, leaving other/d.ts untouched"), ["extensions/b.ts", "other/c.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts so it does not import extensions/a.ts"), ["extensions/b.ts"], "a negation that is not about editing excludes nothing");
+	assert.deepEqual(outside("Do not touch extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts, do not modify extensions/b.ts or other/c.ts."), []);
+	assert.deepEqual(outside("extensions/b.ts and other/c.ts are read-only."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts rather than extensions/b.ts"), []);
+});
+
 test("follow-up scope: case is ignored only on win32", () => {
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "win32"), []);
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "linux"), ["Extensions/A.ts"]);
