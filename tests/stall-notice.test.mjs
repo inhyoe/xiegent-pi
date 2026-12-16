@@ -399,8 +399,21 @@ function countExactLines(text, line) {
 	return text.split(/\r?\n/).filter((l) => l === line).length;
 }
 
-test("Scenario 5-2 (B): README B and features B lines exist exactly once, in place, with exact bytes", () => {
+test("Scenario 5-2 (B, English): README.md keeps the same stall line exactly once, in place, in the auto-work section", () => {
 	const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+	const prev = "- Backs up files changed each turn and sends an OS notification when the work finishes.";
+	const b = "- Notifies the lead once if a sub-agent produces no output for more than 5 minutes.";
+	assert.equal(countExactLines(readme, b), 1, "English stall line exactly once as a whole line");
+	const at = findExactLine(readme, prev);
+	assert.ok(at >= 0, "the English backup line exists");
+	assert.equal(findExactLine(readme, b), at + 2, "stall line is right after the search line, which follows the backup line");
+	const section = findExactLine(readme, "## What it does automatically");
+	assert.ok(section >= 0 && section < at, "the stall line is inside the auto-work section");
+	assert.ok(b.includes(String(STALL_AFTER_MS / 60_000)), "the 5 of '5 minutes' is STALL_AFTER_MS / 60000");
+});
+
+test("Scenario 5-2 (B): README B and features B lines exist exactly once, in place, with exact bytes", () => {
+	const readme = fs.readFileSync(path.join(ROOT, "README.ko.md"), "utf8");
 	const features = fs.readFileSync(path.join(ROOT, "docs", "features.md"), "utf8");
 
 	assert.equal(countExactLines(readme, README_B), 1, "README B exactly once as a whole line");

@@ -476,6 +476,24 @@ test("CLI scripts/public-defaults-apply.mjs applies defaults to isolated home an
 	assert.deepEqual(mtimes2, mtimes1);
 });
 
+test("CLI scripts/public-defaults-apply.mjs treats a blank PI_CODING_AGENT_DIR as unset and uses ~/.pi/agent", (t) => {
+	const { root, homedir } = makeTmpEnv(t);
+	const run = (agentDirValue) =>
+		execFileSync(process.execPath, [APPLY_SCRIPT], {
+			cwd: root,
+			env: { ...process.env, HOME: homedir, USERPROFILE: homedir, PI_CODING_AGENT_DIR: agentDirValue },
+			encoding: "utf8",
+			windowsHide: true,
+		});
+	run("   ");
+	assert.ok(fs.existsSync(path.join(homedir, ".pi", "agent", "settings.json")), "blank value falls back to the default agent folder");
+	assert.deepEqual(fs.readdirSync(root).sort(), ["agent", "home"], "no folder named by the blank value appears in the working directory");
+	// positive control: a real value is used as given
+	const custom = path.join(root, "custom");
+	run(custom);
+	assert.ok(fs.existsSync(path.join(custom, "settings.json")), "a non-blank value is used");
+});
+
 test("install.sh invokes public-defaults-apply.mjs after portable-env-apply.mjs and before pi install", () => {
 	const sh = fs.readFileSync(INSTALL_SH, "utf8");
 	const overlayIdx = sh.indexOf("portable-env-apply.mjs");

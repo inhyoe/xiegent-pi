@@ -170,7 +170,7 @@ test("the installer smoke matrix proves the exact Node floor pinned by the Pi SD
 	const min = pinnedFloor.slice(2);
 	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8");
 	assert.ok(install.split(/\r?\n/).some((line) => line.trim() === 'node-version: "' + min + '"'));
-	for (const doc of ["README.md", "docs/install-for-agents.md", "scripts/get.sh"]) {
+	for (const doc of ["README.md", "README.ko.md", "docs/install-for-agents.md", "scripts/get.sh"]) {
 		assert.ok(fs.readFileSync(path.join(repo, doc), "utf8").includes("Node.js " + min), doc);
 	}
 	assert.match(install, /python3 -B skills\/device-qa\/scripts\/test_ui\.py/);
@@ -201,7 +201,7 @@ test("CodeQL scans JavaScript and TypeScript without a build and can upload the 
 	const codeql = fs.readFileSync(path.join(repo, ".github/workflows/codeql.yml"), "utf8").replace(/\r\n/g, "\n");
 	assert.match(codeql, /group: \$\{\{ github\.event_name == 'pull_request' && format\('codeql-pr-\{0\}', github\.event\.pull_request\.number\) \|\| format\('codeql-run-\{0\}', github\.run_id\) \}\}/);
 	assert.match(codeql, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
-	assert.match(codeql, /actions\/checkout@v4/);
+	assert.match(codeql, /actions\/checkout@v7/);
 	assert.match(codeql, /github\/codeql-action\/init@v4/);
 	assert.match(codeql, /github\/codeql-action\/analyze@v4/);
 	assert.match(codeql, /languages: javascript-typescript/);
