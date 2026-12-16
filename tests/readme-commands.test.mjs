@@ -1,4 +1,4 @@
-// README.md names slash commands in backticks: each must exist (extensions registerCommand or a skill),
+// Every README language version (README.md, .ko, .ja, .zh-cn) names slash commands in backticks: each must exist (extensions registerCommand or a skill),
 // or be a pi built-in. Only a lone `/name` token at the start of a backtick pair counts (not paths/URLs).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -85,7 +85,7 @@ test("missingCommands: const-registered and skill commands pass, unknown fails w
 	assert.deepEqual(fmt(missingCommands(cmds, names, skillExists)), ["/no-such-cmd (README.md:5)"]);
 });
 
-for (const file of ["README.md", "README.ko.md"]) {
+for (const file of ["README.md", "README.ko.md", "README.ja.md", "README.zh-cn.md"]) {
 	test(`every ${file} backtick command exists`, () => {
 		const names = registered();
 		const cmds = readmeCommands(fs.readFileSync(path.join(ROOT, file), "utf8"));

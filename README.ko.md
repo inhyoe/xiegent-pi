@@ -162,7 +162,7 @@ CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합
 
 ### Google AI Ultra (Gemini 4)
 
-Google AI Ultra 개인 구독으로 Gemini 4(Hydrogen·Neon·Carbon)를 쓰려면 공식 pi 1.9.0 이상에서 `/login google-ai-ultra`를 씁니다. Google이 허용한 앱 목록에 Pi는 있고 Pi-Bolt는 없습니다([목록](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), 2027-01-09까지 시범). Pi-Bolt는 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380)이 병합되고 Pi-Bolt 전용 OAuth 클라이언트가 생기기 전까지 이 로그인을 못 씁니다([이슈 #381](https://github.com/opensec-git/Pi-Bolt/issues/381)). 그때까지는 공식 pi를 권장합니다. pi의 로그인 정보를 Pi-Bolt에서 쓰면 Google 정책상 이 기능의 접근이 영구히 막힐 수 있습니다.
+Google AI Ultra 개인 구독으로 Gemini 4(Hydrogen·Neon·Carbon)를 쓰려면 공식 pi 1.9.0 이상에서 `/login google-ai-ultra`를 씁니다. Google이 허용한 앱 목록에 Pi는 있고 Pi-Bolt는 없습니다([목록](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), 2027-01-09까지 시범). Pi-Bolt는 Google이 허용한 Pi-Bolt 전용 OAuth 클라이언트가 생기기 전까지 이 로그인을 못 씁니다([이슈 #381](https://github.com/opensec-git/Pi-Bolt/issues/381), 2026-12-16 기준 열림). 이전에 이 로그인을 옮기려던 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380)은 2026-12-10에 병합되지 않고 닫혔습니다. 그때까지는 공식 pi를 권장합니다. pi의 로그인 정보를 Pi-Bolt에서 쓰면 Google 정책상 이 기능의 접근이 영구히 막힐 수 있습니다.
 
 ## 첫 요청
 

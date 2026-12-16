@@ -170,7 +170,7 @@ With fewer subscriptions you have two options.
 <details>
 <summary>Google AI Ultra (Gemini 4)</summary>
 
-To use Gemini 4 (Hydrogen, Neon, Carbon) with a personal Google AI Ultra subscription, run `/login google-ai-ultra` on official pi 1.9.0 or later. Pi is on Google's list of allowed apps and Pi-Bolt is not ([list](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), pilot until 2027-01-09). Pi-Bolt cannot use this login until [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380) is merged and a Pi-Bolt-specific OAuth client exists ([issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381)). Until then official pi is recommended. Using pi's login in Pi-Bolt may get access to this feature blocked permanently under Google's policy.
+To use Gemini 4 (Hydrogen, Neon, Carbon) with a personal Google AI Ultra subscription, run `/login google-ai-ultra` on official pi 1.9.0 or later. Pi is on Google's list of allowed apps and Pi-Bolt is not ([list](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), pilot until 2027-01-09). Pi-Bolt cannot use this login until a Pi-Bolt-specific OAuth client approved by Google exists ([issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381), open as of 2026-12-16). [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380), which earlier tried to move this login to Pi-Bolt, was closed without being merged on 2026-12-10. Until then official pi is recommended. Using pi's login in Pi-Bolt may get access to this feature blocked permanently under Google's policy.
 
 </details>
 

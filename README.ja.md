@@ -172,7 +172,7 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
 <details>
 <summary>Google AI Ultra (Gemini 4)</summary>
 
-個人の Google AI Ultra サブスクリプションで Gemini 4(Hydrogen、Neon、Carbon)を使うには、公式 pi 1.9.0 以上で `/login google-ai-ultra` を実行します。Google が許可したアプリの一覧に Pi はあり、Pi-Bolt はありません([一覧](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)、2027-01-09 までは試験実施)。Pi-Bolt では、[PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380) がマージされ、Pi-Bolt 専用の OAuth クライアントができるまでこのログインを使えません([issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381))。それまでは公式 pi をお勧めします。pi のログイン情報を Pi-Bolt で使うと、Google のポリシーによりこの機能へのアクセスが永久にブロックされるかもしれません。
+個人の Google AI Ultra サブスクリプションで Gemini 4(Hydrogen、Neon、Carbon)を使うには、公式 pi 1.9.0 以上で `/login google-ai-ultra` を実行します。Google が許可したアプリの一覧に Pi はあり、Pi-Bolt はありません([一覧](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)、2027-01-09 までは試験実施)。Pi-Bolt は、Google が許可した Pi-Bolt 専用の OAuth クライアントができるまでこのログインを使えません([issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381)、2026-12-16 時点でオープン)。以前このログインを Pi-Bolt へ移そうとした [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380) は、2026-12-10 にマージされずに閉じられました。それまでは公式 pi をお勧めします。pi のログイン情報を Pi-Bolt で使うと、Google のポリシーによりこの機能へのアクセスが永久にブロックされるかもしれません。
 
 </details>
 

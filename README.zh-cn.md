@@ -172,7 +172,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 <details>
 <summary>Google AI Ultra（Gemini 4）</summary>
 
-要用个人 Google AI Ultra 订阅使用 Gemini 4（Hydrogen、Neon、Carbon），请在官方 pi 1.9.0 或更高版本中运行 `/login google-ai-ultra`。Google 的允许应用名单里有 pi，没有 Pi-Bolt（[名单](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)，试行期到 2027-01-09）。在 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380) 合并、并且存在 Pi-Bolt 专用的 OAuth 客户端（[issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381)）之前，Pi-Bolt 无法使用这个登录。在此之前建议使用官方 pi。在 Pi-Bolt 中使用 pi 的登录，按照 Google 的政策，可能导致这项功能的访问被永久封锁。
+要用个人 Google AI Ultra 订阅使用 Gemini 4（Hydrogen、Neon、Carbon），请在官方 pi 1.9.0 或更高版本中运行 `/login google-ai-ultra`。Google 的允许应用名单里有 pi，没有 Pi-Bolt（[名单](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)，试行期到 2027-01-09）。在 Google 允许的 Pi-Bolt 专用 OAuth 客户端出现之前，Pi-Bolt 无法使用这个登录（[issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381)，截至 2026-12-16 仍处于打开状态）。此前想把这个登录移到 Pi-Bolt 的 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380) 已于 2026-12-10 未合并即被关闭。在此之前建议使用官方 pi。在 Pi-Bolt 中使用 pi 的登录，按照 Google 的政策，可能导致这项功能的访问被永久封锁。
 
 </details>
 
