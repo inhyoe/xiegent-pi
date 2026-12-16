@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Terminal-Bench 4.0 shadow-relay: output and input tokens</title>
+<style>
+html,body{margin:0;padding:0;background:#fff}
+body{position:relative;width:1200px;height:620px;color:#1f2328;font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif}
+.a{position:absolute;white-space:nowrap}
+h1{position:absolute;left:48px;top:34px;margin:0;font-size:30px;line-height:38px;font-weight:700}
+.sub{left:48px;top:82px;font-size:19px;line-height:28px;color:#424a53}
+.g{position:absolute;left:0;width:1200px;height:170px}
+.sec{left:48px;top:0;font-size:14px;line-height:20px;font-weight:700;color:#424a53;text-transform:uppercase;letter-spacing:.04em}
+.name{left:48px;font-size:18px;line-height:22px;font-weight:700}
+.name small{display:block;font-size:13px;line-height:18px;font-weight:400;color:#57606a}
+.bar{left:310px;height:36px;width:calc(var(--v)*var(--k));background:var(--c)}
+.val{left:calc(310px + var(--v)*var(--k) + 12px);height:36px;line-height:36px;font-size:22px;font-weight:700}
+.val small{margin-left:12px;font-size:14px;font-weight:400;color:#424a53}
+.zero{top:28px;height:108px;left:309px;width:2px;background:#1f2328}
+.axis{top:136px;left:310px;width:700px;height:2px;background:#1f2328}
+.mark{top:138px;height:6px;width:1px;left:calc(310px + var(--t)*var(--k));background:#1f2328}
+.tick{top:148px;width:100px;margin-left:-50px;left:calc(310px + var(--t)*var(--k));text-align:center;font-size:13px;line-height:18px;color:#57606a}
+.time{position:absolute;left:48px;top:536px;margin:0;font-size:20px;line-height:28px;font-weight:700}
+.notes{position:absolute;left:48px;top:580px;width:1104px;font-size:14px;line-height:22px;color:#424a53}
+.notes p{margin:0}
+</style></head><body>
+<h1>Terminal-Bench 4.0, shadow-relay: tokens used</h1>
+<div class="a sub">Both runs passed the task. Lead model Claude Opus 5.5.</div>
+
+<div class="g" style="top:146px;--k:.0015px">
+<div class="a sec">Output tokens, lead + sub-agents</div>
+<div class="a zero"></div><div class="a axis"></div><div class="a mark" style="--t:0"></div><div class="a mark" style="--t:100000"></div><div class="a mark" style="--t:200000"></div><div class="a mark" style="--t:300000"></div><div class="a mark" style="--t:400000"></div>
+<div class="a name" style="top:34px">pi + xiegent<small>lead 27,177 + sub-agents 54,286</small></div>
+<div class="a bar" style="top:36px;--v:81463;--c:#0969da"></div>
+<div class="a val" style="top:36px;--v:81463">81,463<small>4.7&times; fewer</small></div>
+<div class="a name" style="top:90px">Claude Code + ECC<small>lead 130,106 + sub-agents 251,529</small></div>
+<div class="a bar" style="top:92px;--v:381635;--c:#6e7781"></div>
+<div class="a val" style="top:92px;--v:381635">381,635</div>
+<div class="a tick" style="--t:0">0</div><div class="a tick" style="--t:100000">100,000</div><div class="a tick" style="--t:200000">200,000</div><div class="a tick" style="--t:300000">300,000</div><div class="a tick" style="--t:400000">400,000</div>
+</div>
+
+<div class="g" style="top:344px;--k:.00015px">
+<div class="a sec">Lead-session input tokens, cache included</div>
+<div class="a zero"></div><div class="a axis"></div><div class="a mark" style="--t:0"></div><div class="a mark" style="--t:1000000"></div><div class="a mark" style="--t:2000000"></div><div class="a mark" style="--t:3000000"></div><div class="a mark" style="--t:4000000"></div>
+<div class="a name" style="top:34px">pi + xiegent<small>lead session, Claude Opus 5.5</small></div>
+<div class="a bar" style="top:36px;--v:1490609;--c:#0969da"></div>
+<div class="a val" style="top:36px;--v:1490609">1,490,609<small>2.7&times; fewer</small></div>
+<div class="a name" style="top:90px">Claude Code + ECC<small>lead session, Claude Opus 5.5</small></div>
+<div class="a bar" style="top:92px;--v:4061450;--c:#6e7781"></div>
+<div class="a val" style="top:92px;--v:4061450">4,061,450</div>
+<div class="a tick" style="--t:0">0</div><div class="a tick" style="--t:1000000">1,000,000</div><div class="a tick" style="--t:2000000">2,000,000</div><div class="a tick" style="--t:3000000">3,000,000</div><div class="a tick" style="--t:4000000">4,000,000</div>
+</div>
+
+<p class="time">Agent time: 1,644 s vs 1,475 s. Both passed.</p>
+
+<div class="notes">
+<p>Terminal-Bench 4.0 shadow-relay &middot; same task, same lead model Claude Opus 5.5 &middot; method and raw data in the README</p>
+</div>
+</body></html>

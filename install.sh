@@ -10,6 +10,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A direct checkout and a piped bootstrap use the same choice and file rules.
 source "$REPO/scripts/get.sh" --xiegent-install-functions
 xg_requested_language
+# Stops with the Node.js 22.19 guidance when node is missing or older, so node is present below.
 xg_check_node
 xg_choose_language
 export XIEGENT_LANGUAGE="$xg_language"
@@ -26,10 +27,8 @@ trap xg_unsaved_language_hint EXIT
 # pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), which can differ from Git Bash's HOME.
 if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
 	AGENT="$PI_CODING_AGENT_DIR"
-elif command -v node >/dev/null 2>&1; then
-	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
 else
-	AGENT="$HOME/.pi/agent"
+	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
 fi
 PI="${PI:-pi}"
 mkdir -p "$AGENT"
@@ -77,17 +76,8 @@ for src in "$REPO/skills"/*/; do
 done
 shopt -u nullglob
 
-if command -v node >/dev/null 2>&1; then
-	node --experimental-strip-types "$REPO/scripts/portable-env-apply.mjs"
-else
-	xg_say missing-overlay "note    node not found; the private overlay is applied on the next session start." "참고    node가 없어 개인 설정은 다음 세션 시작 시 적용합니다."
-fi
-
-if command -v node >/dev/null 2>&1; then
-	node --experimental-strip-types "$REPO/scripts/public-defaults-apply.mjs"
-else
-	xg_say missing-defaults "note    node not found; skipped public defaults." "참고    node가 없어 기본 설정 적용을 건너뜁니다."
-fi
+node --experimental-strip-types "$REPO/scripts/portable-env-apply.mjs"
+node --experimental-strip-types "$REPO/scripts/public-defaults-apply.mjs"
 
 "$PI" install "$REPO"
 
@@ -98,7 +88,7 @@ node_path() {
 PKG_MANIFEST_HOST="$(node_path "$REPO/config/packages.json")"
 SETTINGS_HOST="$(node_path "$AGENT/settings.json")"
 
-if [ -f "$REPO/config/packages.json" ] && command -v node >/dev/null 2>&1; then
+if [ -f "$REPO/config/packages.json" ]; then
 	PI_RAW_VER="$("$PI" --version 2>/dev/null || true)"
 	node - "$PKG_MANIFEST_HOST" "$PI_RAW_VER" <<'NODE'
 const fs = require("node:fs");

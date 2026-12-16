@@ -7,7 +7,7 @@ const ko = process.env.XIEGENT_LANGUAGE === "ko";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoDir = path.resolve(here, "..");
 const homedir = os.homedir();
-const envAgentDir = process.env.PI_CODING_AGENT_DIR;
+const envAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
 const agentDir = envAgentDir || path.join(homedir, ".pi", "agent");
 
 try {

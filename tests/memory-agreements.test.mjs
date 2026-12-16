@@ -395,8 +395,13 @@ test("3-1: the third 지적 notifies once, in the save result, and never blocks"
 	const out = await pointOut(h, "또 질문으로 끝내다니 제대로 해라", RULE);
 	const notice =
 		'[xiegent-agreements] 이 규칙이 3번 깨졌습니다: "대기 질문으로 끝내지 않는다". 이번 보고 첫머리에 이 사실을 알리고, 문장 규칙을 더 쓰는 대신 가드·코드로 막는 구조 수정을 제안하세요. 작업은 멈추지 않아도 됩니다.';
-	assert.equal(out.content.at(-1).text, agreementNotice(RULE, "en"));
-	assert.match(out.content.at(-1).text, /The task can continue\./);
+	assert.equal(
+		out.content.at(-1).text,
+		'[xiegent-agreements] This rule was broken three times: "대기 질문으로 끝내지 않는다". Say so at the start of the report and propose a structural check instead of adding a rule. The task can continue.',
+	);
+	assert.equal(Buffer.byteLength(out.content.at(-1).text), 211);
+	assert.equal(agreementNotice(RULE, "ko"), notice);
+	assert.equal(Buffer.byteLength(agreementNotice(RULE, "ko")), 286);
 	const ledger = readLedger(home);
 	assert.equal(ledger.entries[0].n, 3);
 	assert.equal(ledger.entries[0].notified, true);

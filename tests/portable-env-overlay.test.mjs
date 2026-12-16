@@ -1087,8 +1087,11 @@ test("install.sh: guards portable-env-apply.mjs with command -v node after links
 	assert.ok(lastLinkIdx > 0);
 	assert.ok(guardIdx > lastLinkIdx, "portable-env-apply.mjs must run after config link calls");
 	assert.ok(piInstallIdx > guardIdx, "portable-env-apply.mjs must run before pi install lines");
-	assert.match(sh, /if\s+command\s+-v\s+node\s+>/);
-	assert.match(sh, /next session start/i);
+	// xg_check_node stops the install when node is missing or older than 22.19, so no node-missing branch may follow it.
+	const checkIdx = sh.search(/^xg_check_node$/m);
+	assert.ok(checkIdx > 0 && checkIdx < guardIdx, "xg_check_node must run before portable-env-apply.mjs");
+	assert.doesNotMatch(sh, /node not found/i);
+	assert.match("note    node not found; skipped", /node not found/i, "positive control: the pattern catches the removed branch");
 
 	try {
 		execFileSync("bash", ["-n"], { input: sh.replace(/\r\n/g, "\n"), encoding: "utf8" });

@@ -1,6 +1,6 @@
 # Installing Xiegent for a user
 
-Use this procedure for a requested installation or update. For instructions to show the user, see the [English](../README.en.md) and [Korean](../README.md) guides.
+Use this procedure for a requested installation or update. For instructions to show the user, see the [English](../README.md) and [Korean](../README.ko.md) guides.
 
 ## 1. Protect the user's files and credentials
 
