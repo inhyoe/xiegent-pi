@@ -47,16 +47,16 @@ Same in both runs (7):
 - Run date: 2026-11-13
 
 Different (2):
-- Instruction prefix: The instruction prefixes had the same structure but used different role names. Each is one sentence placed before the task instruction that tells the lead to use planning, test-first implementation and review roles ([`bench/harbor/bench_common.py`](bench/harbor/bench_common.py), `TEAM_PREFIXES`).
+- Instruction prefix: The instruction prefixes had the same structure but used different role names. Each is one sentence placed before the task instruction that tells the lead to use planning, test-first implementation and review roles. The two prefix sentences are in the `prefixes` field of the data file.
 - Models: each tool picked its models from its own settings. Models that responded: xiegent — Claude Opus 5.5, Claude Sonnet 5.5, Muse, GPT-6.1 Sol; ECC — Claude Opus 5.5, Claude Sonnet 5.5.
 
 Versions: xiegent `b1776e1`, pi 1.5.2, Claude Code 2.1.323.
 
 Token counts: output tokens add the lead and sub-agent sessions (xiegent 27,177 + 54,286, ECC 130,106 + 251,529). Input tokens are the harbor `AgentContext` value of the lead session in each run, cache included.
 
-Why the headline has no cost: the xiegent `cost_usd` of this run ($1.19) is read by harbor from the lead pi session only and leaves out the sub-agent calls, while the ECC figure ($3.68) is the total, so the two use different bases.
+Why the headline has no cost: the xiegent `cost_usd` of this run is read by harbor from the lead pi session only and leaves out the sub-agent calls, while the ECC figure is the total, so the two use different bases.
 
-Raw data: [`bench/harbor/records/team.json`](bench/harbor/records/team.json), the `pi-xiegent` and `claude-ecc` shadow-relay entries.
+Raw data: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json), the `pi-xiegent` and `claude-ecc` shadow-relay entries.
 
 **Official comparison: six tasks.** Same lead model (Claude Opus 5.5), six Terminal-Bench 4.0 tasks, one run per task and column.
 
@@ -79,7 +79,7 @@ Limits and how to read this:
 - The first three (pilot) had a 3,600 s limit, the last three 7,200 s. Records marked invalid or held because of install or login problems are left out of the count.
 - Models that responded across the six tasks: xiegent — Claude Opus 5.5, DeepSeek V4.1 Flash Fast, Claude Sonnet 5.5, Muse, GPT-6.1 Sol; ECC — Claude Opus 5.5, Claude Sonnet 5.5.
 - Costs are not compared in this table: the xiegent `cost_usd` is read by harbor from the lead pi session only, while the ECC figure is the Claude Code total, so the two use different bases.
-- Both columns used Claude Opus 5.5 as the lead model, xiegent commit `b1776e1b`, run date 2026-11-13. Raw data is `pilot.json` and `team.json` in [`bench/harbor/records/`](bench/harbor/records/); the design is in [docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md](docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md).
+- Both columns used Claude Opus 5.5 as the lead model, xiegent commit `b1776e1`, run date 2026-11-13. Raw data: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json).
 
 </details>
 

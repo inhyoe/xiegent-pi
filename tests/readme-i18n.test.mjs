@@ -1,5 +1,6 @@
-// The README language versions share one language-switch line, one benchmark layout, and the numbers in
-// bench/harbor/records: the headline shadow-relay table (team.json) and the six-task table (pilot.json, team.json).
+// The README language versions share one language-switch line, one benchmark layout, and the numbers in the public data file
+// docs/benchmarks/terminal-bench-2026-11-13.json (exported from the local benchmark records, which are not in the public repository):
+// the headline shadow-relay table and the six-task table.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,17 +11,18 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LANG_LINE = "[English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-cn.md)";
 const FILES = ["README.md", "README.ko.md", "README.ja.md", "README.zh-cn.md"];
 const WORDS = {
-	"README.md": { pass: "pass", fail: "fail", min: "min", sec: " s", fewer: "× fewer", official: "official comparison", method: "How this was measured", same: "Same in both runs (7):", different: "Different (2):", modelsRow: "Models that responded", sep: ", ", picked: "each tool picked its models from its own settings.", responded: (x, e) => `Models that responded: xiegent — ${x}; ECC — ${e}.`, sixModels: (x, e) => `Models that responded across the six tasks: xiegent — ${x}; ECC — ${e}.`, claim: /sub-agents? Claude|sub-agent models|for sub-tasks/i, roles: "The instruction prefixes had the same structure but used different role names.", vague: /same instructions/i, below: "same task, same lead model (Claude Opus 5.5), same task instructions", install: "## Requirements", why: "## Why xiegent", noRuns: /one run|1 run|statistical|left out|invalid|held|prefix/i, allSame: /all (?:the )?conditions were (?:the )?same/i, agentTime: "agent time" },
-	"README.ko.md": { pass: "통과", fail: "실패", min: "분", sec: "초", fewer: "배 적음", official: "공식 비교", method: "측정 방법", same: "두 실행에서 같았던 것(7개):", different: "달랐던 것(2개):", modelsRow: "응답한 모델", sep: "·", picked: "각 도구가 자기 설정으로 모델을 골랐습니다.", responded: (x, e) => `응답한 모델: xiegent는 ${x}, ECC는 ${e}입니다.`, sixModels: (x, e) => `여섯 과제에서 응답한 모델: xiegent는 ${x}, ECC는 ${e}입니다.`, claim: /하위 에이전트 (?:모델|Claude)|하위 작업에/, roles: "앞 문장의 구조는 같았지만 역할 이름은 달랐습니다.", vague: /같은 지시문/, below: "같은 과제·같은 리드 모델(Claude Opus 5.5)·같은 과제 지시문 원문", install: "## 준비물", why: "## 왜 xiegent", noRuns: /1회|통계적|뺐|무효|보류|앞부분/, allSame: /조건이 모두 같았/, agentTime: "에이전트 시간" },
-	"README.ja.md": { pass: "合格", fail: "不合格", min: "分", sec: "秒", fewer: "倍少ない", official: "公式比較", method: "測定方法", same: "2つの実行で同じもの(7):", different: "違うもの(2):", modelsRow: "応答したモデル", sep: "、", picked: "それぞれのツールが自分の設定でモデルを選びました。", responded: (x, e) => `応答したモデル: xiegent は ${x}、ECC は ${e} です。`, sixModels: (x, e) => `6課題で応答したモデル: xiegent は ${x}、ECC は ${e} です。`, claim: /サブエージェント(?:のモデル| Claude)|サブタスクに/, roles: "前置きの文は同じ構造でしたが、役割名は異なりました。", vague: /同じ指示/, below: "同じ課題・同じリードモデル(Claude Opus 5.5)・同じ課題の指示文", install: "## 必要なもの", why: "## なぜ xiegent なのか", noRuns: /1回|統計的|除外|無効|保留|前置き/, allSame: /(?:すべて|全て)の条件が同じ/, agentTime: "エージェント時間" },
-	"README.zh-cn.md": { pass: "通过", fail: "未通过", min: "分钟", sec: "秒", fewer: "倍更少", official: "官方对比", method: "测量方法", same: "两次运行中相同的条件（7项）：", different: "不同的条件（2项）：", modelsRow: "作出响应的模型", sep: "、", picked: "各工具按自己的设置选择模型。", responded: (x, e) => `作出响应的模型：xiegent 为 ${x}；ECC 为 ${e}。`, sixModels: (x, e) => `六个任务中作出响应的模型：xiegent 为 ${x}；ECC 为 ${e}。`, claim: /子智能体(?:模型| Claude)|子任务还/, roles: "指令前缀的句式相同，但角色名称不同。", vague: /相同指令/, below: "相同任务、相同主模型（Claude Opus 5.5）、相同的任务指令原文", install: "## 环境要求", why: "## 为什么选择 xiegent", noRuns: /1次|统计|排除|无效|搁置|前缀/, allSame: /所有条件(?:都)?(?:相同|一致)/, agentTime: "智能体用时" },
+	"README.md": { pass: "pass", fail: "fail", min: "min", sec: " s", fewer: "× fewer", official: "official comparison", method: "How this was measured", same: "Same in both runs (7):", different: "Different (2):", modelsRow: "Models that responded", sep: ", ", costWhy: "Why the headline has no cost: the xiegent `cost_usd` of this run is read by harbor from the lead pi session only and leaves out the sub-agent calls, while the ECC figure is the total, so the two use different bases.", picked: "each tool picked its models from its own settings.", responded: (x, e) => `Models that responded: xiegent — ${x}; ECC — ${e}.`, sixModels: (x, e) => `Models that responded across the six tasks: xiegent — ${x}; ECC — ${e}.`, claim: /sub-agents? Claude|sub-agent models|for sub-tasks/i, roles: "The instruction prefixes had the same structure but used different role names.", vague: /same instructions/i, below: "same task, same lead model (Claude Opus 5.5), same task instructions", install: "## Requirements", why: "## Why xiegent", noRuns: /one run|1 run|statistical|left out|invalid|held|prefix/i, allSame: /all (?:the )?conditions were (?:the )?same/i, agentTime: "agent time" },
+	"README.ko.md": { pass: "통과", fail: "실패", min: "분", sec: "초", fewer: "배 적음", official: "공식 비교", method: "측정 방법", same: "두 실행에서 같았던 것(7개):", different: "달랐던 것(2개):", modelsRow: "응답한 모델", sep: "·", costWhy: "헤드라인에 비용이 없는 이유: 이 실행의 xiegent `cost_usd`는 harbor가 리드 pi 세션만 읽은 값이라 하위 에이전트 호출 비용이 빠져 있고, ECC 값은 총액이어서 기준이 다릅니다.", picked: "각 도구가 자기 설정으로 모델을 골랐습니다.", responded: (x, e) => `응답한 모델: xiegent는 ${x}, ECC는 ${e}입니다.`, sixModels: (x, e) => `여섯 과제에서 응답한 모델: xiegent는 ${x}, ECC는 ${e}입니다.`, claim: /하위 에이전트 (?:모델|Claude)|하위 작업에/, roles: "앞 문장의 구조는 같았지만 역할 이름은 달랐습니다.", vague: /같은 지시문/, below: "같은 과제·같은 리드 모델(Claude Opus 5.5)·같은 과제 지시문 원문", install: "## 준비물", why: "## 왜 xiegent", noRuns: /1회|통계적|뺐|무효|보류|앞부분/, allSame: /조건이 모두 같았/, agentTime: "에이전트 시간" },
+	"README.ja.md": { pass: "合格", fail: "不合格", min: "分", sec: "秒", fewer: "倍少ない", official: "公式比較", method: "測定方法", same: "2つの実行で同じもの(7):", different: "違うもの(2):", modelsRow: "応答したモデル", sep: "、", costWhy: "最初の表にコストがない理由: この実行の xiegent の `cost_usd` は harbor がリードの pi セッションだけから読み取った値で、サブエージェントの呼び出しが含まれません。ECC の値は合計なので、基準が違います。", picked: "それぞれのツールが自分の設定でモデルを選びました。", responded: (x, e) => `応答したモデル: xiegent は ${x}、ECC は ${e} です。`, sixModels: (x, e) => `6課題で応答したモデル: xiegent は ${x}、ECC は ${e} です。`, claim: /サブエージェント(?:のモデル| Claude)|サブタスクに/, roles: "前置きの文は同じ構造でしたが、役割名は異なりました。", vague: /同じ指示/, below: "同じ課題・同じリードモデル(Claude Opus 5.5)・同じ課題の指示文", install: "## 必要なもの", why: "## なぜ xiegent なのか", noRuns: /1回|統計的|除外|無効|保留|前置き/, allSame: /(?:すべて|全て)の条件が同じ/, agentTime: "エージェント時間" },
+	"README.zh-cn.md": { pass: "通过", fail: "未通过", min: "分钟", sec: "秒", fewer: "倍更少", official: "官方对比", method: "测量方法", same: "两次运行中相同的条件（7项）：", different: "不同的条件（2项）：", modelsRow: "作出响应的模型", sep: "、", costWhy: "首屏表格不含费用的原因：这次运行 xiegent 的 `cost_usd` 是 harbor 只从主 pi 会话中读取的值，不含子智能体调用，而 ECC 的数字是总额，两者口径不同。", picked: "各工具按自己的设置选择模型。", responded: (x, e) => `作出响应的模型：xiegent 为 ${x}；ECC 为 ${e}。`, sixModels: (x, e) => `六个任务中作出响应的模型：xiegent 为 ${x}；ECC 为 ${e}。`, claim: /子智能体(?:模型| Claude)|子任务还/, roles: "指令前缀的句式相同，但角色名称不同。", vague: /相同指令/, below: "相同任务、相同主模型（Claude Opus 5.5）、相同的任务指令原文", install: "## 环境要求", why: "## 为什么选择 xiegent", noRuns: /1次|统计|排除|无效|搁置|前缀/, allSame: /所有条件(?:都)?(?:相同|一致)/, agentTime: "智能体用时" },
 };
 const ANCHOR = "how-this-was-measured";
 const IMAGES = ["hero", "bench-shadow-relay", "bench-six-tasks"];
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8").replace(/\r\n/g, "\n");
-const recordsOf = (file) => JSON.parse(fs.readFileSync(path.join(ROOT, "bench", "harbor", "records", file), "utf8"));
-// invalid and held records are install or login problems; the README says they are left out of the count
-const records = [...recordsOf("pilot.json"), ...recordsOf("team.json")].filter((r) => r.outcome === "pass" || r.outcome === "fail");
+const DATA_PATH = "docs/benchmarks/terminal-bench-2026-11-13.json";
+const DATA = JSON.parse(fs.readFileSync(path.join(ROOT, DATA_PATH), "utf8"));
+// invalid and held records are install or login problems; the README says they are left out of the count (the data file has none)
+const records = DATA.records.filter((r) => r.outcome === "pass" || r.outcome === "fail");
 const tasks = [...new Set(records.map((r) => r.task))];
 const CELLS = ["pi-xiegent", "claude-ecc"];
 const cell = (task, name) => {
@@ -29,19 +31,9 @@ const cell = (task, name) => {
 	return found[0];
 };
 const solved = (name) => tasks.filter((t) => cell(t, name).outcome === "pass").length;
-// display names of the models_responded ids of one record, in record order
-const shown = (r, sep) => r.models_responded.map((id) => {
-	const m = id.split("/").pop();
-	const c = /^claude-(\w+)-(\d+)-(\d+)$/.exec(m);
-	if (c) return `Claude ${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}.${c[3]}`;
-	const g = /^gpt-([\d.]+)-(\w+)$/.exec(m);
-	if (g) return `GPT-${g[1]} ${g[2][0].toUpperCase()}${g[2].slice(1)}`;
-	const d = /^deepseek-v([\d.]+)-flash-fast$/.exec(m);
-	if (d) return `DeepSeek V${d[1]} Flash Fast`;
-	if (m.startsWith("muse")) return "Muse";
-	throw new Error(`unmapped model id ${id}`);
-}).join(sep);
-// models that responded in the valid records of one cell, over all six tasks (pilot.json, then team.json), first seen first
+// the data file lists the models that responded as display names, in record order
+const shown = (r, sep) => r.models_responded.join(sep);
+// models that responded in the valid records of one cell, over all six tasks (data file order), first seen first
 const sixShown = (name, sep) => shown({ models_responded: [...new Set(records.filter((r) => r.cell === name).flatMap((r) => r.models_responded ?? []))] }, sep);
 // The result word is the cell's first word. includes() would read 不合格 as 合格 and 未通过 as 通过.
 const leadWord = (c) => c.replace(/^\*+/, "").split(/[\s·(（]/)[0];
@@ -78,7 +70,7 @@ test("README language versions have the same number of benchmark table rows (hea
 	assert.deepEqual(counts, FILES.map(() => tasks.length + 3), FILES.join(", "));
 });
 
-test("benchmark table rows match bench/harbor/records in every language", () => {
+test("benchmark table rows match the public benchmark data file in every language", () => {
 	assert.deepEqual([solved("pi-xiegent"), solved("claude-ecc")], [3, 2], "the totals the README headline states");
 	for (const file of FILES) {
 		const text = read(file);
@@ -96,8 +88,8 @@ test("benchmark table rows match bench/harbor/records in every language", () => 
 		});
 		const last = rows[rows.length - 1];
 		CELLS.forEach((name, col) => assert.ok(last[1 + col].includes(`${solved(name)}/${tasks.length}`), `${file}: ${name} solved count in "${last[1 + col]}"`));
-		assert.ok(text.includes("bench/harbor/records/"), `${file}: links the raw records`);
-		assert.ok(text.split("\n").includes(`- ${w.sixModels(sixShown("pi-xiegent", w.sep), sixShown("claude-ecc", w.sep))}`), `${file}: the six-task limits list names the models that responded in each column, as built from pilot.json and team.json`);
+		assert.ok(text.includes(`](${DATA_PATH})`), `${file}: links the public data file`);
+		assert.ok(text.split("\n").includes(`- ${w.sixModels(sixShown("pi-xiegent", w.sep), sixShown("claude-ecc", w.sep))}`), `${file}: the six-task limits list names the models that responded in each column, as built from the data file`);
 	}
 });
 
@@ -112,21 +104,16 @@ test("result words are compared as the cell's first word, so a failure is never 
 	assert.ok("不合格 · 18分".includes("合格") && "未通过 · 18分钟".includes("通过"), "positive control: includes() cannot tell these apart, the first-word compare can");
 });
 
-// Headline: shadow-relay in team.json, both pass, both columns got a prefix sentence of the same structure. Token counts add the
+// Headline: shadow-relay in the data file, both pass, both columns got a prefix sentence of the same structure. Token counts add the
 // lead and sub-agent sessions for both columns. The xiegent cost_usd is the lead session only, so cost is not in the headline.
-test("headline table matches the shadow-relay records in team.json in every language, one line below it links the method fold, and the fold keeps every condition", () => {
-	const shadow = (name) => {
-		const found = recordsOf("team.json").filter((r) => r.task === "terminal-bench/shadow-relay" && r.cell === name);
-		assert.equal(found.length, 1, `team.json has one shadow-relay record for ${name}`);
-		return found[0];
-	};
-	const xg = shadow("pi-xiegent");
-	const ecc = shadow("claude-ecc");
+test("headline table matches the shadow-relay records in the data file in every language, one line below it links the method fold, and the fold keeps every condition", () => {
+	const xg = cell("terminal-bench/shadow-relay", "pi-xiegent");
+	const ecc = cell("terminal-bench/shadow-relay", "claude-ecc");
 	assert.deepEqual([xg.outcome, ecc.outcome], ["pass", "pass"], "both runs pass");
 	assert.deepEqual([xg.usage_scope, ecc.usage_scope], ["lead+child", "lead+child"], "both count lead and sub-agent sessions");
 	assert.deepEqual([xg.limit_seconds, ecc.limit_seconds], [7200, 7200]);
-	assert.deepEqual(xg.models_responded, ["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "muse-sdk/muse-wonder-full-1.0-contributor", "openai-codex-2/gpt-6.1-sol"]);
-	assert.deepEqual(ecc.models_responded, ["claude-opus-5-5", "claude-sonnet-5-5"]);
+	assert.deepEqual(xg.models_responded, ["Claude Opus 5.5", "Claude Sonnet 5.5", "Muse", "GPT-6.1 Sol"]);
+	assert.deepEqual(ecc.models_responded, ["Claude Opus 5.5", "Claude Sonnet 5.5"]);
 	assert.ok(xg.agent_seconds > ecc.agent_seconds, "xiegent took longer: the README states both times without a ratio");
 	const num = (n) => Math.round(n).toLocaleString("en-US");
 	const ratio = (a, b) => (a / b).toFixed(1);
@@ -173,7 +160,7 @@ test("headline table matches the shadow-relay records in team.json in every lang
 		assert.ok(fold.indexOf(w.roles) > fold.indexOf(w.different) && fold.indexOf(w.picked) > fold.indexOf(w.different), `${file}: the role-name difference and the model choice are both listed under Different`);
 		assert.ok(fold.includes(w.responded(shown(xg, w.sep), shown(ecc, w.sep))), `${file}: the fold states which models responded in each run`);
 		assert.ok(!w.claim.test(fold), `${file}: the fold does not assign a model list to the sub-agents`);
-		for (const needle of [w.different, w.same, w.picked, w.roles, "bench/harbor/records/team.json", "bench/harbor/bench_common.py", "TEAM_PREFIXES", ...tokens, `$${xg.cost_usd.toFixed(2)}`, `$${ecc.cost_usd.toFixed(2)}`, "docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md", w.official, xg.started_at.slice(0, 10), num(xg.limit_seconds), "reasoning_effort", "xhigh", xg.versions.xiegent.slice(0, 7), `pi ${xg.versions.pi}`, `Claude Code ${ecc.versions.claude}`, xg.versions.harbor.slice(0, 7), "team.json", "pilot.json", "bench/harbor/records/"]) {
+		for (const needle of [w.different, w.same, w.picked, w.roles, `](${DATA_PATH})`, "`prefixes`", ...tokens, w.costWhy, w.official, xg.started_at.slice(0, 10), num(xg.limit_seconds), "reasoning_effort", "xhigh", xg.versions.xiegent, `pi ${xg.versions.pi}`, `Claude Code ${ecc.versions.claude}`, xg.versions.harbor]) {
 			assert.ok(fold.includes(needle), `${file}: method fold has "${needle}"`);
 		}
 		assert.ok(!w.allSame.test(text), `${file}: never says all conditions were the same`);
@@ -204,8 +191,7 @@ test("the shadow-relay and six-task pictures carry no run count and the six-task
 	for (const name of ["bench-shadow-relay", "bench-six-tasks"]) assert.ok(!bad.test(read(`docs/images/src/${name}.html`)), `${name}.html`);
 	const shadowHtml = read("docs/images/src/bench-shadow-relay.html").replaceAll("&middot;", "\u00b7");
 	assert.ok(shadowHtml.includes("same task, same lead model Claude Opus 5.5 \u00b7 method and raw data in the README"), "the one-line condition text");
-	const team = recordsOf("team.json").filter((r) => r.task === "terminal-bench/shadow-relay");
-	const [xg, ecc] = ["pi-xiegent", "claude-ecc"].map((name) => team.find((r) => r.cell === name));
+	const [xg, ecc] = ["pi-xiegent", "claude-ecc"].map((name) => cell("terminal-bench/shadow-relay", name));
 	const num = (n) => Math.round(n).toLocaleString("en-US");
 	for (const text of [num(xg.lead_usage.output + xg.child_usage.output), num(ecc.lead_usage.output + ecc.child_usage.output), num(xg.lead_usage.input), num(ecc.lead_usage.input), "4.7&times; fewer", "2.7&times; fewer", `Agent time: ${num(xg.agent_seconds)} s vs ${num(ecc.agent_seconds)} s. Both passed.`]) {
 		assert.ok(shadowHtml.includes(text), `bench-shadow-relay.html shows "${text}"`);
@@ -218,6 +204,30 @@ test("the shadow-relay and six-task pictures carry no run count and the six-task
 	}
 });
 
+// bench/ and docs/specs/ are private folders (.gitignore, scripts/public-check.mjs), so a link to them breaks on GitHub and CI has no such files.
+test("READMEs and image sources link the public data file and never a path under bench/ or docs/specs/", () => {
+	const privatePath = /\bbench\/|docs\/specs\//;
+	assert.ok(privatePath.test("bench/harbor/records/team.json") && privatePath.test("docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md"), "positive control: the pattern catches both private folders");
+	assert.ok(!privatePath.test(DATA_PATH), "negative control: the public data path is not matched");
+	for (const file of [...FILES, ...IMAGES.map((n) => `docs/images/src/${n}.html`)]) assert.ok(!privatePath.test(read(file)), `${file} has no bench/ or docs/specs/ path`);
+	assert.ok(read("docs/images/src/bench-six-tasks.html").includes(DATA_PATH), "the six-task picture names the public data file as its raw data");
+});
+
+test("the public data file holds pass and fail records with the allowed fields only, and its two prefixes differ in role names", () => {
+	const allowed = ["task", "cell", "outcome", "started_at", "agent_seconds", "limit_seconds", "lead_usage", "child_usage", "usage_scope", "models_responded", "versions"];
+	assert.deepEqual(Object.keys(DATA), ["source", "prefixes", "records"]);
+	assert.equal(DATA.records.length, 12, "six tasks, two columns");
+	for (const r of DATA.records) {
+		assert.deepEqual(Object.keys(r), allowed, `${r.task} ${r.cell}: no field outside the allowed list (no cost, digest, precheck, note)`);
+		assert.ok(["pass", "fail"].includes(r.outcome), `${r.task} ${r.cell}: pass or fail only`);
+		assert.deepEqual(Object.keys(r.child_usage), ["output"], `${r.task} ${r.cell}: child usage is the output count`);
+	}
+	const [ecc, xg] = [DATA.prefixes["claude-ecc"], DATA.prefixes["pi-xiegent"]];
+	assert.ok(/planner/.test(ecc) && /tdd-guide/.test(ecc) && /code-reviewer/.test(ecc), "the ECC prefix names planner, tdd-guide and code-reviewer");
+	assert.ok(/planner role/.test(xg) && /backend role/.test(xg) && /reviewer role/.test(xg) && xg.startsWith("/skill:dev-team"), "the xiegent prefix names planner, backend and reviewer roles");
+	assert.notEqual(ecc, xg, "the two prefixes are different texts");
+});
+
 test("English README keeps the review markers `[막음]` and `[Nit]` as written and explains them in English", () => {
 	const text = read("README.md");
 	assert.ok(text.includes("`[막음]`") && text.includes("`[Nit]`"), "both real markers appear");
@@ -227,7 +237,8 @@ test("English README keeps the review markers `[막음]` and `[Nit]` as written 
 });
 
 // The xiegent cost_usd is the lead session only and the ECC cost_usd is a total, so neither the headline table nor the six-task
-// table shows a cost; the method fold names the reason.
+// table shows a cost, and no README shows any dollar amount (the public data file has no cost fields); the method fold names the reason.
+// shortcut: the reason sentence is pinned word for word per language, reword it in WORDS and the four READMEs together.
 test("READMEs and image sources carry no hype word, and the headline table, the six-task table and their images carry no cost figure", () => {
 	const cost = /\$\s?\d/;
 	const hype = /revolutionary|blazing|next-gen|cutting-edge|game-chang|혁명적|초고속|차세대/i;
@@ -240,7 +251,9 @@ test("READMEs and image sources carry no hype word, and the headline table, the 
 		assert.ok(six.includes("|") && !cost.test(six), `${file}: the six-task table has no dollar amount`);
 		const headline = text.slice(text.indexOf("<!-- headline:start -->"), text.indexOf("<!-- headline:end -->"));
 		assert.ok(headline.includes("|") && !cost.test(headline), `${file}: the headline table has no dollar amount`);
-		assert.ok(cost.test(methodFold(text, WORDS[file])), `${file}: positive control, the method fold names the cost basis with amounts`);
+		assert.ok(!cost.test(text), `${file}: no dollar amount anywhere: ${/.{20}\$\s?\d.{10}/.exec(text)?.[0]}`);
+		assert.ok(methodFold(text, WORDS[file]).includes(WORDS[file].costWhy), `${file}: the method fold keeps the reason the two columns' costs are not compared`);
+		assert.ok(cost.test(`${WORDS[file].costWhy} ($1.19)`), `${file}: positive control, the pattern catches the reason sentence with an amount`);
 	}
 	assert.ok(!cost.test(read("docs/images/src/bench-six-tasks.html")) && !cost.test(read("docs/images/src/bench-shadow-relay.html")), "the two benchmark pictures have no dollar amount");
 });

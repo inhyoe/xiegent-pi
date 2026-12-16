@@ -48,16 +48,16 @@
 - 実行日: 2026-11-13
 
 違うもの(2):
-- 指示文の前置き: 前置きの文は同じ構造でしたが、役割名は異なりました。どちらも課題の指示文の前に置いた1文で、計画、テスト優先の実装、レビューの役割を使うよう伝えています([`bench/harbor/bench_common.py`](bench/harbor/bench_common.py) の `TEAM_PREFIXES`)。
+- 指示文の前置き: 前置きの文は同じ構造でしたが、役割名は異なりました。どちらも課題の指示文の前に置いた1文で、計画、テスト優先の実装、レビューの役割を使うよう伝えています。2つの前置きの原文はデータファイルの `prefixes` にあります。
 - モデル: それぞれのツールが自分の設定でモデルを選びました。応答したモデル: xiegent は Claude Opus 5.5、Claude Sonnet 5.5、Muse、GPT-6.1 Sol、ECC は Claude Opus 5.5、Claude Sonnet 5.5 です。
 
 バージョン: xiegent `b1776e1`、pi 1.5.2、Claude Code 2.1.323。
 
 トークンの集計: 出力トークンは、リードとサブエージェントのセッションを足した値です(xiegent 27,177 + 54,286、ECC 130,106 + 251,529)。入力トークンは、どちらの実行も harbor `AgentContext` のリードセッションの値で、キャッシュを含みます。
 
-最初の表にコストがない理由: この実行の xiegent の `cost_usd`($1.19)は harbor がリードの pi セッションだけから読み取った値で、サブエージェントの呼び出しが含まれません。ECC の値($3.68)は合計なので、基準が違います。
+最初の表にコストがない理由: この実行の xiegent の `cost_usd` は harbor がリードの pi セッションだけから読み取った値で、サブエージェントの呼び出しが含まれません。ECC の値は合計なので、基準が違います。
 
-元データ: [`bench/harbor/records/team.json`](bench/harbor/records/team.json) にある `pi-xiegent` と `claude-ecc` の shadow-relay の項目。
+元データ: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json) にある `pi-xiegent` と `claude-ecc` の shadow-relay の項目。
 
 **公式比較: 6課題。** リードモデルは同じ(Claude Opus 5.5)、Terminal-Bench 4.0 の6課題で、課題と列ごとに1回の実行です。
 
@@ -80,7 +80,7 @@
 - 最初の3課題(パイロット)の制限時間は3,600秒、残りの3課題は7,200秒でした。インストールやログインの問題で無効または保留とした記録は、集計から除外しています。
 - 6課題で応答したモデル: xiegent は Claude Opus 5.5、DeepSeek V4.1 Flash Fast、Claude Sonnet 5.5、Muse、GPT-6.1 Sol、ECC は Claude Opus 5.5、Claude Sonnet 5.5 です。
 - コストはこの表では比較しません。xiegent の `cost_usd` は harbor がリードの pi セッションだけから読み取った値で、ECC の値は Claude Code の合計です。基準が違います。
-- どちらの列もリードモデルは Claude Opus 5.5、xiegent のコミットは `b1776e1b`、実行日は 2026-11-13 です。元データは [`bench/harbor/records/`](bench/harbor/records/) の `pilot.json` と `team.json`、設計は [docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md](docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md) にあります。
+- どちらの列もリードモデルは Claude Opus 5.5、xiegent のコミットは `b1776e1`、実行日は 2026-11-13 です。元データは [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json) にあります。
 
 </details>
 

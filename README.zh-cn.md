@@ -48,16 +48,16 @@
 - 运行日期：2026-11-13
 
 不同的条件（2项）：
-- 指令前缀：指令前缀的句式相同，但角色名称不同。它是放在任务指令之前的一句话，要求主智能体使用计划、测试优先实现和评审角色（[`bench/harbor/bench_common.py`](bench/harbor/bench_common.py) 中的 `TEAM_PREFIXES`）。
+- 指令前缀：指令前缀的句式相同，但角色名称不同。它是放在任务指令之前的一句话，要求主智能体使用计划、测试优先实现和评审角色。两句前缀的原文在数据文件的 `prefixes` 字段中。
 - 模型：各工具按自己的设置选择模型。作出响应的模型：xiegent 为 Claude Opus 5.5、Claude Sonnet 5.5、Muse、GPT-6.1 Sol；ECC 为 Claude Opus 5.5、Claude Sonnet 5.5。
 
 版本：xiegent `b1776e1`，pi 1.5.2，Claude Code 2.1.323。
 
 token 统计：输出 token 是主智能体与子智能体会话相加的值（xiegent 27,177 + 54,286，ECC 130,106 + 251,529）。输入 token 在两次运行中都是 harbor `AgentContext` 的主会话值，含缓存。
 
-首屏表格不含费用的原因：这次运行 xiegent 的 `cost_usd`（$1.19）是 harbor 只从主 pi 会话中读取的值，不含子智能体调用，而 ECC 的数字（$3.68）是总额，两者口径不同。
+首屏表格不含费用的原因：这次运行 xiegent 的 `cost_usd` 是 harbor 只从主 pi 会话中读取的值，不含子智能体调用，而 ECC 的数字是总额，两者口径不同。
 
-原始数据：[`bench/harbor/records/team.json`](bench/harbor/records/team.json) 里 `pi-xiegent` 和 `claude-ecc` 的 shadow-relay 条目。
+原始数据：[`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json) 里 `pi-xiegent` 和 `claude-ecc` 的 shadow-relay 条目。
 
 **官方对比：六个任务。** 主模型相同（Claude Opus 5.5），六个 Terminal-Bench 4.0 任务，每个任务每列各运行1次。
 
@@ -80,7 +80,7 @@ token 统计：输出 token 是主智能体与子智能体会话相加的值（x
 - 前三个（试运行）的时间限制是 3,600秒，后三个是 7,200秒。因安装或登录问题被标为无效或搁置的记录，不计入统计。
 - 六个任务中作出响应的模型：xiegent 为 Claude Opus 5.5、DeepSeek V4.1 Flash Fast、Claude Sonnet 5.5、Muse、GPT-6.1 Sol；ECC 为 Claude Opus 5.5、Claude Sonnet 5.5。
 - 本表不比较费用：xiegent 的 `cost_usd` 由 harbor 只从主 pi 会话中读取，而 ECC 的数字是 Claude Code 的总额，两者口径不同。
-- 两列都用 Claude Opus 5.5 作主模型，xiegent 提交 `b1776e1b`，运行日期 2026-11-13。原始数据是 [`bench/harbor/records/`](bench/harbor/records/) 中的 `pilot.json` 和 `team.json`；设计见 [docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md](docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md)。
+- 两列都用 Claude Opus 5.5 作主模型，xiegent 提交 `b1776e1`，运行日期 2026-11-13。原始数据见 [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json)。
 
 </details>
 

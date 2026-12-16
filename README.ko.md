@@ -47,16 +47,16 @@
 - 실행일: 2026-11-13
 
 달랐던 것(2개):
-- 지시문 앞 문장: 앞 문장의 구조는 같았지만 역할 이름은 달랐습니다. 각 칸이 과제 지시문 앞에 붙인 한 문장으로, 계획·테스트 우선 구현·리뷰 역할을 쓰라는 내용입니다([`bench/harbor/bench_common.py`](bench/harbor/bench_common.py)의 `TEAM_PREFIXES`).
+- 지시문 앞 문장: 앞 문장의 구조는 같았지만 역할 이름은 달랐습니다. 각 칸이 과제 지시문 앞에 붙인 한 문장으로, 계획·테스트 우선 구현·리뷰 역할을 쓰라는 내용입니다. 두 앞 문장 원문은 데이터 파일의 `prefixes`에 있습니다.
 - 모델: 각 도구가 자기 설정으로 모델을 골랐습니다. 응답한 모델: xiegent는 Claude Opus 5.5·Claude Sonnet 5.5·Muse·GPT-6.1 Sol, ECC는 Claude Opus 5.5·Claude Sonnet 5.5입니다.
 
 버전: xiegent `b1776e1`, pi 1.5.2, Claude Code 2.1.323.
 
 토큰 집계: 출력 토큰은 리드와 하위 에이전트 세션을 더한 값입니다(xiegent 27,177 + 54,286, ECC 130,106 + 251,529). 입력 토큰은 두 실행 모두 harbor `AgentContext`의 리드 세션 값이며 캐시를 포함합니다.
 
-헤드라인에 비용이 없는 이유: 이 실행의 xiegent `cost_usd`($1.19)는 harbor가 리드 pi 세션만 읽은 값이라 하위 에이전트 호출 비용이 빠져 있고, ECC 값($3.68)은 총액이어서 기준이 다릅니다.
+헤드라인에 비용이 없는 이유: 이 실행의 xiegent `cost_usd`는 harbor가 리드 pi 세션만 읽은 값이라 하위 에이전트 호출 비용이 빠져 있고, ECC 값은 총액이어서 기준이 다릅니다.
 
-원자료: [`bench/harbor/records/team.json`](bench/harbor/records/team.json)에 있는 `pi-xiegent`·`claude-ecc` shadow-relay 항목.
+원자료: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json)에 있는 `pi-xiegent`·`claude-ecc` shadow-relay 항목.
 
 **공식 비교: 과제 6개.** 같은 리드 모델(Claude Opus 5.5), Terminal-Bench 4.0 과제 6개, 과제당 1회: pi + xiegent는 3개, Claude Code + ECC는 2개를 통과했습니다.
 
@@ -79,7 +79,7 @@
 - 앞의 3개(시범)는 제한 시간 3,600초, 뒤의 3개는 7,200초입니다. 설치·로그인 문제로 무효(invalid)·보류(held)가 된 기록은 집계에서 뺐습니다.
 - 여섯 과제에서 응답한 모델: xiegent는 Claude Opus 5.5·DeepSeek V4.1 Flash Fast·Claude Sonnet 5.5·Muse·GPT-6.1 Sol, ECC는 Claude Opus 5.5·Claude Sonnet 5.5입니다.
 - 이 표에서는 비용을 비교하지 않습니다. xiegent 칸의 `cost_usd`는 harbor가 리드 pi 세션만 읽은 값이고 ECC 칸은 Claude Code 총액이라 기준이 다릅니다.
-- 두 칸 모두 리드 모델은 Claude Opus 5.5, xiegent 커밋은 `b1776e1b`, 실행일은 2026-11-13입니다. 원자료는 [`bench/harbor/records/`](bench/harbor/records/)의 `pilot.json`·`team.json`, 설계는 [docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md](docs/specs/2026-11-13-ecc-vs-xiegent-bench-design.md)에 있습니다.
+- 두 칸 모두 리드 모델은 Claude Opus 5.5, xiegent 커밋은 `b1776e1`, 실행일은 2026-11-13입니다. 원자료는 [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json)에 있습니다.
 
 </details>
 
