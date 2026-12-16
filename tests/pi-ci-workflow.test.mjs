@@ -170,7 +170,7 @@ test("the installer smoke matrix proves the exact Node floor pinned by the Pi SD
 	const min = pinnedFloor.slice(2);
 	const install = fs.readFileSync(path.join(repo, ".github/workflows/install.yml"), "utf8");
 	assert.ok(install.split(/\r?\n/).some((line) => line.trim() === 'node-version: "' + min + '"'));
-	for (const doc of ["README.md", "docs/install-for-agents.md", "scripts/get.sh"]) {
+	for (const doc of ["README.md", "README.ko.md", "docs/install-for-agents.md", "scripts/get.sh"]) {
 		assert.ok(fs.readFileSync(path.join(repo, doc), "utf8").includes("Node.js " + min), doc);
 	}
 	assert.match(install, /python3 -B skills\/device-qa\/scripts\/test_ui\.py/);

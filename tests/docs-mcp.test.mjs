@@ -190,8 +190,20 @@ const FEATURES_A = "- **문서와 코드 검색**: 리드와 모든 하위 에�
 const FEATURES_B = "- **멈춘 하위 에이전트 알림**: 실행 중인 백그라운드 하위 에이전트가 5분 넘게 아무 출력도 내지 않으면 리드에게 한 번 알립니다. 여럿이면 한 알림으로 묶고, 알림은 `task_output`, `task_send`, `task_cancel`을 제안만 하며 자동으로 취소하지 않습니다. 출력이 다시 나온 뒤 또 멈추면 새로 알립니다. 끄려면 `XIEGENT_STALL_NOTICE=off`를 씁니다.";
 const hasExactLine = (text, line) => text.split(/\r?\n/).filter((l) => l === line).length === 1;
 
+test("Scenario 5-2 (English): README.md search line sits right after the backup line and before the stall line", () => {
+	const rl = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").split(/\r?\n/);
+	const a = "- Searches docs and code (context7, grep.app). The query, your IP address, and the client name and version go to those external services.";
+	const b = "- Notifies the lead once if a sub-agent produces no output for more than 5 minutes.";
+	const backup = rl.findIndex((l) => l.startsWith("- Backs up files changed each turn"));
+	assert.ok(backup >= 0);
+	assert.ok(rl.indexOf("## What it does automatically") < backup);
+	assert.equal(rl[backup + 1], a);
+	assert.equal(rl[backup + 2], b);
+	assert.equal(rl.filter((l) => l === a).length, 1);
+});
+
 test("Scenario 5-2: README A / features A lines, exact bytes and positions (B lines intact)", () => {
-	const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
+	const readme = fs.readFileSync(path.join(repoRoot, "README.ko.md"), "utf8");
 	const features = fs.readFileSync(path.join(repoRoot, "docs", "features.md"), "utf8");
 	assert.equal(B(README_A), 160);
 	assert.equal(B(FEATURES_A), 437);

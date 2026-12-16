@@ -1,22 +1,107 @@
-# Xiegent
+[English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-cn.md)
 
-[![테스트](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml)
-[![CodeQL](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml/badge.svg)](https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml)
-[![라이선스](https://img.shields.io/badge/license-Apache--2.0_%2B_SUL--1.0_parts-blue)](NOTICE.md)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen)](package.json)
+<h1 align="center"><img src="docs/images/hero.png" alt="Xiegent" width="900"></h1>
 
-pi에 붙이는 확장 묶음입니다. 요청만 하면 에이전트가 계획, 위임, 리뷰, 커밋까지 알아서 진행합니다. 외워야 할 명령은 없습니다.
+<p align="center">An extension bundle for pi. Ask for what you want and the agent plans, delegates, reviews and commits on its own. There are no commands to memorize.</p>
 
-## 준비물
+<p align="center">
+<a href="https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml"><img src="https://github.com/inhyoe/xiegent-pi/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+<a href="https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml"><img src="https://github.com/inhyoe/xiegent-pi/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+<a href="NOTICE.md"><img src="https://img.shields.io/badge/license-Apache--2.0_%2B_SUL--1.0_parts-blue" alt="License: Apache-2.0 + SUL-1.0 parts"></a>
+<a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.19-brightgreen" alt="Node.js 22.19 or later"></a>
+</p>
 
-- 공식 pi(기본). Pi-Bolt는 설치할 때 `PI=pi-bolt`를 붙일 때만 씁니다.
-- Node.js 22.19.0 이상, git
-- Windows: Git for Windows(Git Bash 포함). 설정 파일을 심볼릭 링크로 걸기 때문에 개발자 모드(설정 > 시스템 > 개발자용)를 켜거나 PowerShell을 관리자 권한으로 엽니다.
-- 모델 구독 하나 이상. 아래 표의 공급자를 다 갖추지 않아도 됩니다('구독이 적을 때' 참고).
+<p align="center"><a href="#install-new-machine">Install</a> · <a href="#benchmarks">Benchmarks</a> · <a href="docs/features.md">Docs</a></p>
 
-## 설치 (새 컴퓨터)
+## Benchmarks
 
-### 1. macOS·Linux
+### Terminal-Bench 4.0 shadow-relay
+
+<!-- headline:start -->
+| shadow-relay | pi + xiegent | Claude Code + ECC |
+|---|---|---|
+| Result | pass | pass |
+| Output tokens, lead + sub-agents | **81,463** <sub>4.7× fewer</sub> | 381,635 |
+| Lead-session input tokens (cache included) | **1,490,609** <sub>2.7× fewer</sub> | 4,061,450 |
+| Agent time | 1,644 s | 1,475 s |
+| Models that responded | Claude Opus 5.5, Claude Sonnet 5.5, Muse, GPT-6.1 Sol | Claude Opus 5.5, Claude Sonnet 5.5 |
+<!-- headline:end -->
+
+<sub>Terminal-Bench 4.0 shadow-relay, same task, same lead model (Claude Opus 5.5), same task instructions. [How this was measured](#how-this-was-measured)</sub>
+
+<p align="center"><img src="docs/images/bench-shadow-relay.png" alt="Output tokens and lead-session input tokens on Terminal-Bench 4.0 shadow-relay: pi + xiegent 81,463 and 1,490,609, Claude Code + ECC 381,635 and 4,061,450. Agent time 1,644 s and 1,475 s, both passed" width="900"></p>
+
+<a id="how-this-was-measured"></a>
+<details>
+<summary>How this was measured</summary>
+
+**The shadow-relay run above.** Terminal-Bench 4.0 `shadow-relay`, passed by both columns. It is the shadow-relay row of the official comparison below.
+
+Same in both runs (7):
+- Task: Terminal-Bench 4.0 `shadow-relay`
+- Lead model: Claude Opus 5.5
+- Thinking level: `reasoning_effort` xhigh
+- Harness: harbor `feea734`
+- Time limit: 7,200 s
+- Task instruction text and container resources
+- Run date: 2026-11-13
+
+Different (2):
+- Instruction prefix: The instruction prefixes had the same structure but used different role names. Each is one sentence placed before the task instruction that tells the lead to use planning, test-first implementation and review roles. The two prefix sentences are in the `prefixes` field of the data file.
+- Models: each tool picked its models from its own settings. Models that responded: xiegent — Claude Opus 5.5, Claude Sonnet 5.5, Muse, GPT-6.1 Sol; ECC — Claude Opus 5.5, Claude Sonnet 5.5.
+
+Versions: xiegent `b1776e1`, pi 1.5.2, Claude Code 2.1.323.
+
+Token counts: output tokens add the lead and sub-agent sessions (xiegent 27,177 + 54,286, ECC 130,106 + 251,529). Input tokens are the harbor `AgentContext` value of the lead session in each run, cache included.
+
+Why the headline has no cost: the xiegent `cost_usd` of this run is read by harbor from the lead pi session only and leaves out the sub-agent calls, while the ECC figure is the total, so the two use different bases.
+
+Raw data: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json), the `pi-xiegent` and `claude-ecc` shadow-relay entries.
+
+**Official comparison: six tasks.** Same lead model (Claude Opus 5.5), six Terminal-Bench 4.0 tasks, one run per task and column.
+
+<p align="center"><img src="docs/images/bench-six-tasks.png" alt="Pass or fail on six Terminal-Bench 4.0 tasks, with the time limit of each group. pi + xiegent 3/6, Claude Code + ECC 2/6" width="900"></p>
+
+<!-- bench:start -->
+| Task | pi + xiegent | Claude Code + ECC |
+|---|---|---|
+| heat-pump-warranty | fail · 18 min | fail · 24 min |
+| biped-contact-dynamics | **pass · 60 min** | fail (timed out) · 60 min |
+| freecad-impeller | fail · 10 min | fail · 30 min |
+| shadow-relay | pass · 27 min | pass · 25 min |
+| intrastat-meldung | pass · 30 min | pass · 37 min |
+| atrx-vep-crispr | fail · 17 min | fail · 19 min |
+| **Passed** | **3/6** | **2/6** |
+<!-- bench:end -->
+
+Limits and how to read this:
+- Six tasks, one run each, so this is not a statistical result.
+- The first three (pilot) had a 3,600 s limit, the last three 7,200 s. Records marked invalid or held because of install or login problems are left out of the count.
+- Models that responded across the six tasks: xiegent — Claude Opus 5.5, DeepSeek V4.1 Flash Fast, Claude Sonnet 5.5, Muse, GPT-6.1 Sol; ECC — Claude Opus 5.5, Claude Sonnet 5.5.
+- Costs are not compared in this table: the xiegent `cost_usd` is read by harbor from the lead pi session only, while the ECC figure is the Claude Code total, so the two use different bases.
+- Both columns used Claude Opus 5.5 as the lead model, xiegent commit `b1776e1`, run date 2026-11-13. Raw data: [`docs/benchmarks/terminal-bench-2026-11-13.json`](docs/benchmarks/terminal-bench-2026-11-13.json).
+
+</details>
+
+## Why xiegent
+
+- **Plans before it edits.** If the work changes files, it makes a plan first.
+- **Delegates by role.** It splits the work among sub-agents for design, implementation, review and research, each on the model assigned to its role, and retries with another model if one fails.
+- **Reviewed before it commits.** Commit, merge and cherry-pick are blocked until a reviewer has checked the change, and the review can come from a different model family (`impl_model`).
+- **Stops risky commands.** Force push and editing the installed copy directly are blocked.
+- **Remembers corrections.** What it learned and what you corrected goes into memory, and it recalls that when a similar situation comes up.
+- **Asks first, hides secrets.** If a request is vague it asks before working, and secrets in tool output are masked.
+
+## Requirements
+
+- Official pi (default). Pi-Bolt is used only when you add `PI=pi-bolt` at install time.
+- Node.js 22.19.0 or later, git
+- Windows: Git for Windows (includes Git Bash). The config files are symlinked, so turn on Developer Mode (Settings > System > For developers) or open PowerShell as administrator.
+- At least one model subscription. You do not need every provider in the table below (see 'With fewer subscriptions').
+
+## Install (new machine)
+
+### 1. macOS and Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.sh | bash
@@ -28,184 +113,202 @@ curl -fsSL https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.
 irm https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.ps1 | iex
 ```
 
-### 3. AI에게 맡기기
+### 3. Let an AI do it
 
-쓰고 있는 AI 에이전트에게 아래 한 문장을 붙여 넣습니다.
+Paste this one sentence to the AI agent you use.
 
 ```text
 Install xiegent-pi by following https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/docs/install-for-agents.md
 ```
 
-### 4. 업데이트
+### 4. Update
 
-같은 줄을 다시 실행합니다. 설치 폴더에 커밋하지 않은 변경이 있거나 fast-forward가 되지 않으면 아무것도 지우지 않고 이유를 알려 준 뒤 멈춥니다.
+Run the same line again. If the install folder has uncommitted changes or cannot fast-forward, nothing is deleted: the script says why and stops.
 
-위 명령은 `~/xiegent-pi`에 저장소를 받고 `install.sh`를 실행합니다. `pi`가 없으면 Pi-Bolt가 있어도 설치하지 않고 공식 pi 설치를 안내한 뒤 멈춥니다. 환경변수로 바꿀 수 있습니다(모두 선택).
-- `XIEGENT_DIR`: 설치 폴더(기본 `~/xiegent-pi`)
-- `XIEGENT_REF`: 받을 브랜치나 태그(기본 `main`)
-- `PI`: 쓸 실행 파일(기본 `pi`. Pi-Bolt를 쓰려면 `PI=pi-bolt`)
-- `XIEGENT_PRIVATE_REPO`: 개인 저장소(비공개, `계정/저장소` 또는 URL). `~/.xiegent/memory`가 없을 때만 거기에 받습니다. 기억과 개인 설정(문체, 모델 배치, 개인 패키지, 외부 스킬, MCP)이 함께 옵니다. 설치 뒤 `/xiegent-setup`이 같은 일을 묻고 하므로 이 변수는 호환용 수동 경로입니다.
+The commands above clone the repository into `~/xiegent-pi` and run `install.sh`. If `pi` is missing, the script does not install Pi-Bolt even if it is present; it points you to the official pi install and stops.
 
-macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소> bash`처럼 `bash` 앞에, Windows는 `$env:XIEGENT_PRIVATE_REPO = '<계정>/<저장소>'`를 먼저 실행해 넘깁니다.
+<details>
+<summary>Environment variables and what install.sh does</summary>
 
-### 설치 뒤
+All of these are optional.
+- `XIEGENT_DIR`: install folder (default `~/xiegent-pi`)
+- `XIEGENT_REF`: branch or tag to fetch (default `main`)
+- `PI`: executable to use (default `pi`; use `PI=pi-bolt` for Pi-Bolt)
+- `XIEGENT_PRIVATE_REPO`: your private repository (`account/repo` or a URL). It is fetched only when `~/.xiegent/memory` does not exist, and brings memory and personal settings (writing style, model placement, personal packages, external skills, MCP). `/xiegent-setup` asks and does the same after install, so this variable is a manual path kept for compatibility.
 
-1. 아래 표를 보고 가진 구독에 로그인합니다. ChatGPT 구독(Codex)은 pi에서 `/login openai-codex`입니다.
-2. pi를 다시 시작하거나 `/reload`를 실행한 뒤 `/xiegent-setup`을 실행합니다(`/skill:xiegent-setup`을 입력해도 같은 흐름입니다). 다음 순서로 묻습니다.
-   1. 진단: 설치 상태를 확인합니다.
-   2. 개인 저장소: `~/.xiegent/memory`가 없을 때만 `비공개 저장소가 있나요?`라고 묻고, 있다고 하면 GitHub `계정/저장소`만 받아 gh 로그인으로 받아 옵니다. 토큰은 묻지 않습니다.
-   3. 모델 추천: 로그인한 구독으로 역할별 모델 추천 표를 보여 주고, 승인하면 차이만 `~/.pi/agent/role-model-table.json`에 저장합니다.
-   4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트(스킬 7개와 텔레그램 묶음)에서 고른 것만 설치합니다. `impeccable`은 외부 엔진 다운로드와 사용 핑이 있어 고르기 전에 안내합니다.
+On macOS and Linux pass it before `bash`, as in `curl -fsSL <url> | XIEGENT_PRIVATE_REPO=<account>/<repo> bash`. On Windows run `$env:XIEGENT_PRIVATE_REPO = '<account>/<repo>'` first.
 
-| 공급자 | 쓰는 곳 | 준비 |
+`install.sh` does the following.
+- Links `config/xiegent-task.json` (role-to-model mapping), `config/xiegent-memory.json`, `config/xiegent-clarify.json` and `config/APPEND_SYSTEM.md` into `~/.pi/agent`.
+- Copies the example `models.json` only when none exists.
+- Installs the pi packages listed in `config/packages.json` (such as `npm:pi-ask-user`).
+- Registers this repository as a pi package.
+- If `~/.xiegent/memory/overlay` exists, lays your personal settings over the public ones. Without node, it does this at the start of the next session.
+
+CI runs an isolated install smoke check on Linux, macOS and Windows.
+
+</details>
+
+### After install
+
+1. Log in to the subscriptions you have, using the table below. For a ChatGPT subscription (Codex), run `/login openai-codex` in pi.
+2. Restart pi or run `/reload`, then run `/xiegent-setup` (typing `/skill:xiegent-setup` gives the same flow). It asks in this order:
+   1. Diagnosis: checks the install state.
+   2. Private repository: only when `~/.xiegent/memory` does not exist, it asks `Do you have a private repository?`. If you do, it takes just the GitHub `account/repo` and fetches it with your gh login. It never asks for a token.
+   3. Model recommendation: shows a role-to-model table for the subscriptions you are logged in to, and on approval saves only the differences to `~/.pi/agent/role-model-table.json`.
+   4. Extra skills: installs only what you pick from the `Install extra skills?` checklist (7 skills and a Telegram bundle). `impeccable` downloads an external engine and sends a usage ping, so it is explained before you choose.
+
+| Provider | Used for | Setup |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, 그리고 frontend·designer를 뺀 아홉 역할의 대체(Sonnet 5.5·Opus 5.5) | pi에서 `/login` |
-| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast), 기억 반성·정리, Jev 분류(작업 난이도·가벼운 요청 판정) | pi에서 `/login`. 없으면 역할은 `fallback`(Sonnet 5.5)으로, Jev는 OpenCode Zen 무료 모델, Vercel AI Gateway 순서로 넘어갑니다 |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, and fallback for the nine roles other than frontend·designer (Sonnet 5.5·Opus 5.5) | `/login` in pi |
+| `commandcode` | explore·librarian·devops·qa (DeepSeek V4.1 Flash Fast), memory reflection and tidying, Jev classification (task difficulty and light-request detection) | `/login` in pi. Without it, roles use `fallback` (Sonnet 5.5) and Jev moves to OpenCode Zen free models, then Vercel AI Gateway |
 
-구독이 적을 때는 두 가지 길이 있습니다.
-- 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
-- 로그인한 구독으로 역할을 맞춥니다. `/xiegent-setup`의 모델 추천 단계(로그인을 바꾼 뒤에는 `/xiegent-recommend-models`)가 로그인한 모델을 고릅니다. 손으로 정할 때는 차이만 `~/.pi/agent/role-model-table.json`(필요하면 `~/.pi/agent/xiegent-task.json`)에 둡니다. 설치가 `xiegent-task.json`을 배포 파일의 링크로 걸기 때문에, 링크를 따라 `config/xiegent-task.json`을 고치면 업데이트가 멈춥니다. 링크는 지우고 바꿀 키만 담은 새 파일로 바꾼 뒤 고칩니다([자세히](skills/xiegent-setup/SKILL.md)). 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
+With fewer subscriptions you have two options.
+- Leave it as is. If a model from a provider you are not logged in to fails, the next model in that role's `fallback` list takes over.
+- Match the roles to what you are logged in to. The model recommendation step of `/xiegent-setup` (or `/xiegent-recommend-models` after you change logins) picks logged-in models. To set it by hand, put only the differences in `~/.pi/agent/role-model-table.json` (and `~/.pi/agent/xiegent-task.json` if needed). Install links `xiegent-task.json` to the shipped file, so editing `config/xiegent-task.json` through the link stops updates. Remove the link, replace it with a new file holding only the keys you change, then edit ([details](skills/xiegent-setup/SKILL.md)). An empty `model` inherits the current session's model and thinking.
 
-CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합니다.
+<details>
+<summary>Google AI Ultra (Gemini 4)</summary>
 
-`install.sh`는 다음 일을 합니다.
-- `config/xiegent-task.json`(역할별 모델 매핑), `config/xiegent-memory.json`, `config/xiegent-clarify.json`, `config/APPEND_SYSTEM.md`를 `~/.pi/agent`에 링크합니다.
-- `models.json`이 없을 때만 예시 파일을 복사합니다.
-- `config/packages.json`에 적힌 pi 패키지(`npm:pi-ask-user` 등)를 설치합니다.
-- 이 저장소를 pi 패키지로 등록합니다.
-- `~/.xiegent/memory/overlay`가 있으면 개인 설정을 공개 설정 위에 덮습니다. node가 없으면 다음 세션 시작 때 덮습니다.
+To use Gemini 4 (Hydrogen, Neon, Carbon) with a personal Google AI Ultra subscription, run `/login google-ai-ultra` on official pi 1.9.0 or later. Pi is on Google's list of allowed apps and Pi-Bolt is not ([list](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), pilot until 2027-01-09). Pi-Bolt cannot use this login until a Pi-Bolt-specific OAuth client approved by Google exists ([issue #381](https://github.com/opensec-git/Pi-Bolt/issues/381), open as of 2026-12-16). [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380), which earlier tried to move this login to Pi-Bolt, was closed without being merged on 2026-12-10. Until then official pi is recommended. Using pi's login in Pi-Bolt may get access to this feature blocked permanently under Google's policy.
 
-### Google AI Ultra (Gemini 4)
+</details>
 
-Google AI Ultra 개인 구독으로 Gemini 4(Hydrogen·Neon·Carbon)를 쓰려면 공식 pi 1.9.0 이상에서 `/login google-ai-ultra`를 씁니다. Google이 허용한 앱 목록에 Pi는 있고 Pi-Bolt는 없습니다([목록](https://aistudio.google.com/docs/google-ai-plan-in-other-apps), 2027-01-09까지 시범). Pi-Bolt는 [PR #380](https://github.com/opensec-git/Pi-Bolt/pull/380)이 병합되고 Pi-Bolt 전용 OAuth 클라이언트가 생기기 전까지 이 로그인을 못 씁니다([이슈 #381](https://github.com/opensec-git/Pi-Bolt/issues/381)). 그때까지는 공식 pi를 권장합니다. pi의 로그인 정보를 Pi-Bolt에서 쓰면 Google 정책상 이 기능의 접근이 영구히 막힐 수 있습니다.
+## First request
 
-## 첫 요청
+Talk to pi as usual. For example: `Summarize this repository's structure in one paragraph`
 
-pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문단으로 요약해 줘`
+- If the request is vague, it asks first and offers choices.
+- If the work changes files, it makes a plan first.
+- While sub-agents run, one progress line each appears under the input box. Press `↓` on an empty input box to open the agent list.
+- When the work finishes, you get an OS notification.
 
-- 요청이 모호하면 선택지와 함께 먼저 묻습니다.
-- 파일을 바꾸는 일이면 계획을 먼저 세웁니다.
-- 하위 에이전트가 돌면 입력창 아래에 한 줄씩 진행 상황이 보입니다. 입력창이 비었을 때 `↓`를 누르면 에이전트 목록이 열립니다.
-- 작업이 끝나면 OS 알림이 옵니다.
+## Switches
 
-## 자주 찾는 끄기
+<details>
+<summary>Environment variables that turn features off</summary>
 
-| 끄고 싶은 것 | 환경변수 |
+| To turn off | Environment variable |
 |---|---|
-| 작업 완료·질문 OS 알림 | `XIEGENT_NOTIFY=off` |
-| 요청 명확화 판정과 질문 | `XIEGENT_CLARIFY=off` |
-| 지적 뒤 회고 저장 강제 | `XIEGENT_RETRO=off` 또는 `~/.pi/agent/xiegent-retro.json`의 `"enabled": false` (비어 있지 않은 `XIEGENT_RETRO` 우선) |
-| 작업별 자동 리뷰 켜기(기본 꺼짐) | `XIEGENT_AUTO_REVIEW=on` |
-| 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
-| 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
-| 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
-| Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`). T2 `claude` 워커가 따르는 역할 파일(`~/.claude/agents/<역할>.md`)은 Xiegent-Agy 플러그인이 만들고 Xiegent-Pi는 읽기만 합니다. Xiegent-Pi만 설치했으면 이 파일이 없어 모든 역할이 T1(`task`)으로 돕니다 | `XIEGENT_THREE_TIER=off` |
-| agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
-| 세션 대화·자료 자동 위키(ai-docs) 반영 | `XIEGENT_WIKI=off` |
+| OS notification when work finishes or a question is asked | `XIEGENT_NOTIFY=off` |
+| Request-clarity check and questions | `XIEGENT_CLARIFY=off` |
+| Forced retrospective save after a correction | `XIEGENT_RETRO=off`, or `"enabled": false` in `~/.pi/agent/xiegent-retro.json` (a non-empty `XIEGENT_RETRO` wins) |
+| Turn on automatic per-task review (off by default) | `XIEGENT_AUTO_REVIEW=on` |
+| The end-review gate that blocks commit, merge, cherry-pick and devops delegation without a review | `XIEGENT_END_REVIEW=off` |
+| Requiring a plan before file changes | `XIEGENT_PARALLEL_GATE=off` |
+| Correction of non-Korean replies and chained permission questions | `XIEGENT_REPLYCHECK=off` |
+| 3-tier rules, received only by the Orca window lead (mode B): Orca `claude` and `antigravity` worker placement, `config/three-tier.md`. The role files the T2 `claude` workers follow (`~/.claude/agents/<role>.md`) are made by the Xiegent-Agy plugin and only read by Xiegent-Pi. If you installed only Xiegent-Pi these files are absent and every role runs as T1 (`task`) | `XIEGENT_THREE_TIER=off` |
+| Length check on agy (`antigravity`) worker briefs (a `--spec-file` over 800 UTF-16 units is replaced by a short brief plus a full-text file, and a long inline `--spec` is blocked) | `XIEGENT_AGY_SPEC=off` |
+| Automatic wiki (ai-docs) updates from session conversation and material | `XIEGENT_WIKI=off` |
 
-환경변수는 pi를 시작하기 전에 정합니다. macOS·Linux는 셸 설정 파일에 `export XIEGENT_NOTIFY=off`를 넣고, Windows는 `setx XIEGENT_NOTIFY off`를 실행한 뒤 pi를 다시 시작합니다. 나머지 기능의 끄는 법은 [docs/features.md](docs/features.md)에 있습니다.
+Set environment variables before starting pi. On macOS and Linux put `export XIEGENT_NOTIFY=off` in your shell config file; on Windows run `setx XIEGENT_NOTIFY off`, then restart pi. How to turn off the other features is in [docs/features.md](docs/features.md).
 
-## 자동으로 하는 일
+</details>
 
-- 일을 나눠 하위 에이전트(설계, 구현, 리뷰, 조사)에게 맡기고, 실패하면 다른 모델로 다시 시도합니다.
-- 구현 작업에 검사 명령(`checks`)을 붙이면, 자식이 끝날 때 하네스가 허용 목록 안의 명령을 직접 실행해 완료 알림에 `checks: PASS/FAIL`을 넣습니다.
-- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘이 편집 없이 동시에 검토하고(B가 없으면 A 단독. 기본 표의 리뷰어가 2026-12-09부터 Opus·Fable뿐이라 둘 다 Anthropic이므로 기본 표에서는 B를 고르지 못해 A 단독입니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
-- 파일을 바꾸기 전에 계획을 세우고, 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
-- 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
-- 기억 저장소에 비공개 원격이 있으면 세션 시작 때 받아 오고 Pi-Bolt·패키지 버전을 다른 PC와 맞추며, 기억을 저장한 뒤 올립니다. 공개 저장소나 비공개로 확인되지 않은 원격으로는 올리지 않고, 로그인 정보는 PC마다 `/login`합니다.
-- 요청이 모호하면 먼저 묻고, 도구 출력 속 시크릿은 가립니다.
-- 리드의 질문(`ask_user`)에 시간 제한이 없으면 10분을 넣습니다. 답이 없으면 되돌릴 수 있는 일만 추천안으로 진행하고, 배포·삭제·병합처럼 되돌리기 어려운 일은 결정 요청으로 남깁니다.
-- 턴마다 바뀌는 파일을 백업하고, 작업이 끝나면 OS 알림을 보냅니다.
-- 문서와 코드 검색(context7, grep.app)을 씁니다. 검색어와 함께 IP 주소, 클라이언트 이름과 버전이 외부 서비스로 나갑니다.
-- 5분 넘게 출력이 없는 하위 에이전트가 있으면 리드에게 한 번 알립니다.
-- `codegraph`가 `PATH`에 설치되어 있으면 git 저장소의 로컬 그래프 인덱스를 백그라운드에서 준비하고(텔레메트리 끔), `explore`·`debugger`·`planner`·`reviewer`가 호출 흐름 탐색에 먼저 쓴 뒤 부족하면 `grep`/`read`로 이어갑니다.
-- 하위 `librarian`은 웹 검색 `keenable_search`(Keenable)를 씁니다. `KEENABLE_API_KEY`(환경변수 또는 `~/.xiegent/secrets/web-search.env`)가 있으면 키로(월 10만 건 무료), 없으면 키 없는 엔드포인트로(IP당 시간당 1,000건) 부르고, 검색어가 Keenable로 나갑니다.
-- Reflection 직후 세션 대화와 사용자가 넣은 자료(`raw/`)를 기억 저장소 `wiki/` 페이지로 자동 정리하고, Recall과 `memory` 도구로 찾아 씁니다(`XIEGENT_WIKI=off`로 끔).
+## What it does automatically
 
-기능별 동작, 설정, 끄는 법은 [docs/features.md](docs/features.md)에 있습니다.
+- Splits the work and hands it to sub-agents (design, implementation, review, research), and retries with another model if one fails.
+- When you attach a check command (`checks`) to an implementation task, the harness itself runs allow-listed commands when the child finishes and puts `checks: PASS/FAIL` in the completion notice.
+- Only when `XIEGENT_AUTO_REVIEW=on` (off by default), `backend`/`frontend` work (after the deterministic `checks` pass) and `planner` work (design documents) is reviewed in parallel, without edits, by two reviewers from different companies (with no B, A reviews alone; the default table's reviewers are only Opus and Fable since 2026-12-09, both Anthropic, so the default table cannot pick a B and A reviews alone). `[Nit]` findings (minor, not blocking) stay in the completion notice only. Only the merged `[막음]` findings (the marker for a blocking finding; the label stays in Korean) are fixed by A, then go through `checks` and B's re-check of the relevant findings and changed lines at most twice, and the lead gets `PASS` or the remaining blocking reasons (a first line of `BLOCKED` is passed on at once; interim reports are not). By default it is off, and once all implementation is done one reviewer reviews the whole change. Commit, merge, cherry-pick and devops delegation without a review are blocked; turn that off with `XIEGENT_END_REVIEW=off`. For a review from a different model family use the reviewer task's `impl_model` argument.
+- Makes a plan before changing files, and blocks risky commands (force push, editing the installed copy directly, and so on).
+- Saves what it learned and what you corrected into memory, and recalls it when a similar situation comes up.
+- If the memory store has a private remote, pulls it at session start, syncs Pi-Bolt and package versions with your other PCs, and pushes after saving memory. It never pushes to a public repository or a remote not confirmed private, and you run `/login` on each PC for credentials.
+- Asks first when a request is vague, and masks secrets in tool output.
+- If a lead question (`ask_user`) has no time limit, adds 10 minutes. With no answer it proceeds only with what can be undone, using the recommended option; hard-to-undo work such as deploy, delete and merge is left as a decision request.
+- Backs up files changed each turn and sends an OS notification when the work finishes.
+- Searches docs and code (context7, grep.app). The query, your IP address, and the client name and version go to those external services.
+- Notifies the lead once if a sub-agent produces no output for more than 5 minutes.
+- If `codegraph` is installed on your `PATH`, prepares a local graph index of the git repository in the background (telemetry off); `explore`, `debugger`, `planner` and `reviewer` use it first to trace call flow, then continue with `grep`/`read` if it falls short.
+- The sub-agent `librarian` uses the web search `keenable_search` (Keenable). With `KEENABLE_API_KEY` (environment variable or `~/.xiegent/secrets/web-search.env`) it calls with the key (100,000 free searches a month), without it with the keyless endpoint (1,000 per hour per IP), and the query goes to Keenable.
+- Right after Reflection, tidies the session conversation and material you added (`raw/`) into memory-store `wiki/` pages automatically, and finds them again through Recall and the `memory` tool (turn off with `XIEGENT_WIKI=off`).
 
-## 역할별 모델
+Per-feature behavior, settings and how to turn each off are in [docs/features.md](docs/features.md).
 
-값의 기준은 `config/xiegent-task.json`입니다. 아래 점수는 모델을 고른 근거이며, 열마다 한 기관이 발표한 값입니다(2026-11-12 확인). Vals 열은 모든 모델을 같은 하네스로 재고, AA 열은 모델마다 에이전트와 effort가 다릅니다.
+## Models by role
 
-| 모델 | 맡는 역할 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
+The source of truth is `config/xiegent-task.json`. The scores below are why each model was chosen; each column is one publisher's figure (checked 2026-11-12). The Vals column measures every model with the same harness, while in the AA column the agent and effort differ per model.
+
+| Model | Roles | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
-| Claude Opus 5.5 | 리드·planner·backend·reviewer·debugger (security-reviewer 대체) | 65.2 | 61.7 |
+| Claude Opus 5.5 | Lead·planner·backend·reviewer·debugger (fallback for security-reviewer) | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer (planner·backend·reviewer·debugger·explore·librarian·devops·qa 대체) | 64.1 | 59.3 |
-| DeepSeek V4.1 Flash (1017판) | explore·librarian·devops·qa | 31.8 | 46.3 |
+| Claude Sonnet 5.5 | frontend·designer (fallback for planner·backend·reviewer·debugger·explore·librarian·devops·qa) | 64.1 | 59.3 |
+| DeepSeek V4.1 Flash (1017 build) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
-점수의 출처, 점수만으로 정하지 않은 이유, 모델별 준비와 대체 순서는 [docs/models.md](docs/models.md)에 있습니다.
+Where the scores come from, why scores alone did not decide, and per-model setup and fallback order are in [docs/models.md](docs/models.md).
 
-리드와 하위 세션에는 그 세션 모델이 자주 틀리는 부분을 적은 주의 문구가 들어갑니다(하위는 대체 모델로 넘어가면 그 모델의 문구). 문구는 [config/model-prompts.md](config/model-prompts.md), 줄마다의 근거(독립 출처 2개 이상)는 [docs/model-prompts-evidence.md](docs/model-prompts-evidence.md)에 있고, `XIEGENT_MODEL_NOTES=off`로 끕니다.
+The lead and sub-sessions get a caution note listing what that session's model often gets wrong (a sub-agent that falls back to another model gets that model's note). The notes are in [config/model-prompts.md](config/model-prompts.md), the evidence for each line (at least two independent sources) is in [docs/model-prompts-evidence.md](docs/model-prompts-evidence.md), and `XIEGENT_MODEL_NOTES=off` turns them off.
 
-## 사용자가 직접 할 일
+## What you do yourself
 
-에이전트가 대신할 수 없는 일만 적었습니다. 필요할 때 에이전트가 알려 줍니다.
+Only what the agent cannot do for you is listed. The agent tells you when it is needed.
 
-- 디자인 승인: 에이전트가 물으면 답합니다.
-- `/skill-drafts approve <이름>`: 에이전트가 만든 스킬 초안을 설치합니다.
-- `/xiegent-recommend-models`: 로그인을 바꾼 뒤 역할별 모델 추천 표를 다시 보고, 승인한 차이만 저장합니다.
-- `/rewind`: 최근 턴 목록을 봅니다. `/rewind <번호>`로 그 턴 이후 에이전트가 `edit`/`write`로 바꾼 파일을 되돌립니다(확인 후 실행, bash로 바뀐 파일은 제외).
+- Design approval: answer when the agent asks.
+- `/skill-drafts approve <name>`: installs a skill draft the agent wrote.
+- `/xiegent-recommend-models`: after changing logins, review the role-to-model recommendation again and save only the differences you approve.
+- `/rewind`: lists recent turns. `/rewind <number>` restores the files the agent changed with `edit`/`write` after that turn (runs after confirmation; files changed through bash are not included).
 
-## 업데이트
+## Update
 
-위 설치 절에서 사용한 OS별 한 줄 명령을 다시 실행한 뒤, pi에서 `/reload`를 실행합니다.
+Run the one-line command for your OS from the install section above again, then run `/reload` in pi.
 
-## 구조
+## Layout
 
-| 경로 | 내용 |
+<details>
+<summary>Folders and skills</summary>
+
+| Path | Contents |
 |---|---|
-| `extensions/` | 주요 확장 6묶음(`package.json`의 `pi.extensions`에 Orca 보조 3개와 역할 모델 추천도 등록): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(기억·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. 역할 프롬프트는 `extensions/xiegent-task/agents/`에 있습니다. `xiegent-guardrails`는 live 체크아웃 편집 차단·`/readonly`·push 전 검증을, `xiegent-replycheck`는 한국어가 아닌 답과 연쇄 허락 질문을 한 번 교정하고, 영어가 대부분인 도구 결과 끝에 "한국어로 쓴다"는 알림을 모델 요청마다 최대 한 번 붙입니다. 앞 목록에 없는 하위 모듈도 있습니다: `xiegent-ux`의 bg(`bg_run`·`bg_stop`)·git-lifecycle, `xiegent-guard`의 noninteractive·write-guard |
-| `xiegent-agy` | Antigravity CLI(agy)용 플러그인은 별도 비공개 저장소로 분리되었습니다 |
-| `skills/accessibility/` | WCAG 2.2 기준 접근성 점검·명세 (addyosmani/web-quality-skills) |
-| `skills/caveman-explore/` | 읽기 전용 코드 위치 찾기: 첫 턴에 검색을 넓게 내고 읽은 줄만 인용 (JuliusBrussee/caveman) |
-| `skills/clarify/` | 질문·요청이 오면 명확도를 먼저 판정하고 구체화한 뒤 실행 |
-| `skills/delegation-brief/` | 하위 작업 지시문의 역할별 고정 양식(칸이 비면 `task` 호출이 거절됨) |
-| `skills/dev-team/` | 팀 모드 절차 |
-| `skills/diagnosing-bugs/` | 가설보다 재현 루프(시험·curl·CLI)를 먼저 만드는 버그·성능 회귀 진단 절차 (mattpocock/skills) |
-| `skills/device-qa/` | adb로 실기기·에뮬레이터 QA 체크리스트 실행, 실기기 iPhone·Android의 Maestro 흐름은 `flow.md` |
-| `skills/domain-modeling/` | 도메인 용어를 검증하고 용어집·설계 결정(ADR)에 기록 (mattpocock/skills) |
-| `skills/doubt-driven-development/` | 확정 전 중요한 결정을 새 맥락의 reviewer로 반증 검토 (addyosmani/agent-skills) |
-| `skills/focus-lens/` | 방황 패턴 요청의 상위목표를 정하고 핵심 변수 하나로 좁혀 실행 |
-| `skills/guard-runtime-input-review/` | 셸 가드의 원문과 실행 시 인자 차이로 생기는 우회 검토 (자체) |
-| `skills/pr/` | 그림·전후 증거·되돌릴 수 있는지를 담는 PR 본문 템플릿 (mattpocock/skills) |
-| `skills/prototype/` | 설계 질문 하나에 답하는 일회용 프로토타입(로직·UI) (mattpocock/skills) |
-| `skills/retro/` | 사용자 지적 뒤 고치기 전에 회고를 써서 기억에 저장(`xiegent-retro`가 강제) |
-| `skills/source-driven-development/` | 공식 문서 우선 출처 순서·인용 규칙·가져온 내용을 데이터로 다루기 (addyosmani/agent-skills) |
-| `skills/tdd/` | 합의한 공개 경계에서만 시험하고 시험 하나→구현 하나를 반복하는 TDD (mattpocock/skills) |
-| `skills/visualize/` | 수치 비교·추이·구조도를 독립 HTML 페이지로 표시 |
-| `skills/wayfinder/` | 한 세션에 담기 어려운 계획을 지도와 로컬 결정 티켓으로 정리 (mattpocock/skills) |
-| `skills/writing-for-agents/` | 에이전트가 읽는 스킬·지침 문서 작성 원칙 (mattpocock/skills) |
-| `skills/xiegent-setup/` | 신규 설치 진단·설치·첫 사용 안내(개인 저장소·모델 추천·부가 스킬 질문은 `/xiegent-setup` 명령이 맡음), check.mjs 검사 포함 |
-| `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |
-| `docs/`, `plans/` | 프롬프트 기준, 평가, 설계 기록 |
+| `extensions/` | Six main extension bundles (`pi.extensions` in `package.json` also registers three Orca helpers and role-model recommendation): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(memory·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. Role prompts are in `extensions/xiegent-task/agents/`. `xiegent-guardrails` blocks edits in the live checkout, provides `/readonly` and verifies before push; `xiegent-replycheck` corrects a non-Korean reply and chained permission questions once, and appends a "write in Korean" reminder to the end of mostly-English tool results at most once per model request. There are submodules not in that list: bg (`bg_run`, `bg_stop`) and git-lifecycle in `xiegent-ux`, noninteractive and write-guard in `xiegent-guard` |
+| `xiegent-agy` | The plugin for the Antigravity CLI (agy) was split into a separate private repository |
+| `skills/accessibility/` | WCAG 2.2 accessibility review and spec (addyosmani/web-quality-skills) |
+| `skills/caveman-explore/` | Read-only code location: cast a wide search on the first turn and cite only lines you read (JuliusBrussee/caveman) |
+| `skills/clarify/` | When a question or request arrives, rate its clarity first, make it concrete, then run |
+| `skills/delegation-brief/` | Fixed per-role form for sub-task briefs (a `task` call is rejected when a field is empty) |
+| `skills/dev-team/` | Team-mode procedure |
+| `skills/diagnosing-bugs/` | Bug and performance-regression diagnosis that builds a reproduction loop (test, curl, CLI) before hypotheses (mattpocock/skills) |
+| `skills/device-qa/` | Runs a QA checklist on real devices and emulators with adb; Maestro flows for real iPhone and Android are in `flow.md` |
+| `skills/domain-modeling/` | Validates domain terms and records them in a glossary and design decisions (ADR) (mattpocock/skills) |
+| `skills/doubt-driven-development/` | Tries to refute an important decision with a fresh-context reviewer before it is final (addyosmani/agent-skills) |
+| `skills/focus-lens/` | For meandering requests, sets the parent goal and narrows to one key variable before running |
+| `skills/guard-runtime-input-review/` | Reviews bypasses caused by the difference between a shell guard's raw text and runtime arguments (own) |
+| `skills/pr/` | PR body template with pictures, before/after evidence and whether it can be undone (mattpocock/skills) |
+| `skills/prototype/` | Throwaway prototype (logic or UI) that answers one design question (mattpocock/skills) |
+| `skills/retro/` | After a user correction and before fixing, writes a retrospective into memory (`xiegent-retro` enforces it) |
+| `skills/source-driven-development/` | Official-docs-first source order, citation rules, and treating fetched content as data (addyosmani/agent-skills) |
+| `skills/tdd/` | TDD that tests only at agreed public boundaries and repeats one test, one implementation (mattpocock/skills) |
+| `skills/visualize/` | Shows number comparisons, trends and structure diagrams as standalone HTML pages |
+| `skills/wayfinder/` | Turns a plan too large for one session into a map and local decision tickets (mattpocock/skills) |
+| `skills/writing-for-agents/` | Principles for writing skills and instruction documents that agents read (mattpocock/skills) |
+| `skills/xiegent-setup/` | Diagnosis, install and first-use guide for new installs (the `/xiegent-setup` command handles the private-repository, model-recommendation and extra-skill questions), with a check.mjs check |
+| `config/` | Model mapping, always-on output rules (i-have-adhd), models.json example |
+| `docs/`, `plans/` | Prompt standards, evaluations, design records |
 
-스킬은 33개를 배포합니다. `package.json`의 `pi.skills`에 기본 등록된 24개 중 21개는 모델의 스킬 설명 목록에 나오고, `dev-team`·`promote`·`wayfinder` 3개는 직접 호출할 때 사용합니다. 나머지 9개는 `/xiegent-setup`에서 선택 등록합니다. 기본 목록 밖의 스킬도 역할 지침이 파일을 직접 가리키면 읽을 수 있습니다.
+33 skills ship. Of the 24 skills registered by default in `pi.skills` of `package.json`, 21 appear in the model's skill description list, and the 3 skills `dev-team`, `promote` and `wayfinder` are for direct invocation. The other 9 skills are registered optionally in `/xiegent-setup`. A skill outside the default list can still be read when a role instruction points to its file directly.
 
-자식 에이전트는 스킬 목록 없이 뜹니다. 대신 역할 프롬프트가 맞는 스킬을 절대 경로로 가리킵니다(debugger→diagnosing-bugs, backend·frontend→tdd, devops→pr, planner·reviewer→writing-for-agents, qa→device-qa, explore→caveman-explore, librarian→source-driven-development, designer→accessibility, security-reviewer→guard-runtime-input-review). 리드는 그 밖의 스킬을 지시문에 경로로 넣습니다.
+Child agents start without a skill list. Instead, the role prompt points to the matching skill by absolute path (debugger→diagnosing-bugs, backend·frontend→tdd, devops→pr, planner·reviewer→writing-for-agents, qa→device-qa, explore→caveman-explore, librarian→source-driven-development, designer→accessibility, security-reviewer→guard-runtime-input-review). The lead puts any other skill into the brief by path.
 
-보관한 스킬: review-page, check-my-project, visual-my-project, setup-project는 쓰는 일이 거의 없어 2026-11-17에 뺐고, flow-device-qa는 `skills/device-qa/flow.md`로 합쳤습니다. 되살리려면 `git checkout 9ff58c0 -- skills/<이름>`을 쓰고, 그 스킬 전용 시험도 같은 커밋에서 가져옵니다.
+Archived skills: review-page, check-my-project, visual-my-project and setup-project were rarely used and were removed on 2026-11-17, and flow-device-qa was merged into `skills/device-qa/flow.md`. To bring one back use `git checkout 9ff58c0 -- skills/<name>`, and fetch that skill's own tests from the same commit.
 
-외부 스킬은 신뢰된 출처(예: `anthropics/skills`)에서만 가져오며, 원격 참조 대신 특정 커밋에 고정해 `skills/<name>/`로 복사합니다.
-스킬 폴더 안에 원본 저장소 URL·고정 커밋 SHA·라이선스를 기록하고(필요 시 `NOTICE.md`에도 반영), `scripts/`가 있으면 반입 전에 스크립트 전문을 직접 읽고 검토합니다.
-반입한 스킬도 `tests/skills-spec.test.mjs` 규격 검사를 통과해야 합니다.
+External skills are taken only from trusted sources (for example `anthropics/skills`), pinned to a specific commit instead of a remote reference, and copied into `skills/<name>/`. Record the original repository URL, pinned commit SHA and license inside the skill folder (and in `NOTICE.md` when needed), and if there is a `scripts/` folder, read the full scripts yourself before importing. An imported skill must also pass the `tests/skills-spec.test.mjs` spec check.
 
-서드파티 출처는 `NOTICE.md`에 정리했습니다.
+</details>
 
-## 라이선스 (License)
+Third-party sources are listed in `NOTICE.md`.
 
-이 저장소는 [Apache License 2.0](LICENSE)(SPDX: `Apache-2.0`)으로 공개합니다. 저작권 표시는 [LICENSE](LICENSE)의 `Copyright (c) 2026 inhyoe (https://github.com/inhyoe)`입니다. 쉽게 말하면 이렇습니다.
+## License
 
-- **되는 것**: 사용, 수정, 배포. 개인·단체·회사의 상업적 사용도 포함합니다.
-- **지켜야 하는 것**: 복사본에는 [LICENSE](LICENSE)를 함께 둡니다. 파일을 고쳤으면 그 사실을 알리고, 기존의 저작권·특허·상표·출처 고지([NOTICE.md](NOTICE.md) 포함)는 그대로 둡니다.
-- **상표**: 저작권자([inhyoe](https://github.com/inhyoe))의 이름이나 표장을, 작품의 출처를 설명하는 범위를 넘어 보증이나 홍보에 쓰지 않습니다.
-- 이 설명은 요약일 뿐이고, 정확한 조건은 [LICENSE](LICENSE) 본문이 정합니다.
+This repository is released under the [Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`). The copyright notice is `Copyright (c) 2026 inhyoe (https://github.com/inhyoe)` in [LICENSE](LICENSE). In plain terms:
 
-### 서드파티 자료
+- **Allowed**: use, modification and distribution, including commercial use by individuals, organizations and companies.
+- **Required**: keep [LICENSE](LICENSE) with any copy. If you changed a file, say so, and keep the existing copyright, patent, trademark and attribution notices (including [NOTICE.md](NOTICE.md)).
+- **Trademarks**: do not use the name or marks of the copyright holder ([inhyoe](https://github.com/inhyoe)) for endorsement or promotion beyond describing where the work comes from.
+- This explanation is only a summary; the text of [LICENSE](LICENSE) decides the exact terms.
 
-다른 프로젝트에서 가져온 자료는 원래 라이선스를 그대로 따르며, 이 저장소의 Apache-2.0으로 바꾸지 않았습니다. 파일별 목록은 [NOTICE.md](NOTICE.md)에 있습니다. MIT 전문은 NOTICE.md(ponytail, mattpocock/skills)와 일부 스킬 폴더의 `LICENSE.md`에 있고, 나머지는 각 원본 저장소의 라이선스를 따릅니다.
+### Third-party material
 
-- **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent)에서 가져온 에이전트 프롬프트(`explore`, `librarian`), `plans/retired/*`, `xiegent-task`·`visualize`의 설계. SUL-1.0은 재배포를 무료·비상업적 사용으로 제한합니다.
+Material taken from other projects keeps its original license and was not changed to this repository's Apache-2.0. A per-file list is in [NOTICE.md](NOTICE.md). The full MIT text is in NOTICE.md (ponytail, mattpocock/skills) and in the `LICENSE.md` of some skill folders; the rest follows the license of each original repository.
+
+- **SUL-1.0**: the agent prompts taken from [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) (`explore`, `librarian`), `plans/retired/*`, and the designs of `xiegent-task` and `visualize`. SUL-1.0 limits redistribution to free, non-commercial use.
 - **Apache-2.0**: [anthropics/skills](https://github.com/anthropics/skills), [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
-- **MIT**: pi `examples/extensions/subagent`, [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)(worktree 격리), pi-warden(Ryan Gapac), [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd), [obra/superpowers](https://github.com/obra/superpowers), [github/spec-kit](https://github.com/github/spec-kit), [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills), [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills), [mattpocock/skills](https://github.com/mattpocock/skills)
+- **MIT**: pi `examples/extensions/subagent`, [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) (worktree isolation), pi-warden (Ryan Gapac), [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd), [obra/superpowers](https://github.com/obra/superpowers), [github/spec-kit](https://github.com/github/spec-kit), [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills), [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills), [mattpocock/skills](https://github.com/mattpocock/skills)

@@ -1067,7 +1067,7 @@ test("Scenario 6-4(e) & 6-4(f): pre-.codegraph spawn error writes no marker and 
 test("Scenario 7-1: explore.md, debugger.md keep frontmatter tools unchanged and carry codegraph_explore/fallback/citation rules + README line", () => {
 	const explore = fs.readFileSync(path.join(repoRoot, "extensions", "xiegent-task", "agents", "explore.md"), "utf8").replace(/\r\n/g, "\n");
 	const dbg = fs.readFileSync(path.join(repoRoot, "extensions", "xiegent-task", "agents", "debugger.md"), "utf8").replace(/\r\n/g, "\n");
-	const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").replace(/\r\n/g, "\n");
+	const readme = fs.readFileSync(path.join(repoRoot, "README.ko.md"), "utf8").replace(/\r\n/g, "\n");
 
 	assert.equal(explore.split("\n")[3], "tools: read, grep, find, ls");
 	assert.equal(dbg.split("\n")[3], "tools: read, grep, find, ls, bash");
@@ -1096,7 +1096,13 @@ test("Scenario 7-1: explore.md, debugger.md keep frontmatter tools unchanged and
 	const expectedReadmeLine =
 		"- `codegraph`가 `PATH`에 설치되어 있으면 git 저장소의 로컬 그래프 인덱스를 백그라운드에서 준비하고(텔레메트리 끔), `explore`·`debugger`·`planner`·`reviewer`가 호출 흐름 탐색에 먼저 쓴 뒤 부족하면 `grep`/`read`로 이어갑니다.";
 	const autoSection = readme.slice(readme.indexOf("## 자동으로 하는 일"), readme.indexOf("## 역할별 모델"));
-	assert.ok(autoSection.split("\n").includes(expectedReadmeLine), "README.md must include the Requirement 7 line under ## 자동으로 하는 일");
+	assert.ok(autoSection.split("\n").includes(expectedReadmeLine), "README.ko.md must include the Requirement 7 line under ## 자동으로 하는 일");
+
+	const en = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").replace(/\r\n/g, "\n");
+	const enAuto = en.slice(en.indexOf("## What it does automatically"), en.indexOf("## Models by role"));
+	const enLine = enAuto.split("\n").find((l) => l.includes("`codegraph`"));
+	assert.ok(enLine, "README.md must include the codegraph line under ## What it does automatically");
+	for (const needle of ["`PATH`", "telemetry", "`explore`", "`debugger`", "`planner`", "`reviewer`", "`grep`/`read`"]) assert.ok(enLine.includes(needle), `${needle} in: ${enLine}`);
 });
 
 // ---------------------------------------------------------------- Scenario 8-1
