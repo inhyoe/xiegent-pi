@@ -37,14 +37,14 @@ const ROLES = ["reviewer", "security-reviewer", "debugger"];
 
 const spawnLog = path.join(tmp, "spawns.log");
 process.env.XG_SPAWN_LOG = spawnLog;
-const spawns = () =>
-	fs.existsSync(spawnLog)
-		? fs
-				.readFileSync(spawnLog, "utf8")
-				.split("\n")
-				.filter(Boolean)
-				.map((l) => JSON.parse(l))
-		: [];
+// The fake child appends one line per spawn while `until` polls this file, so the last line can be half
+// written: parse only lines that already end in a newline.
+const spawns = () => {
+	if (!fs.existsSync(spawnLog)) return [];
+	const lines = fs.readFileSync(spawnLog, "utf8").split("\n");
+	lines.pop();
+	return lines.filter(Boolean).map((l) => JSON.parse(l));
+};
 const fakeChild = path.join(tmp, "fake-pi.mjs");
 fs.writeFileSync(
 	fakeChild,
