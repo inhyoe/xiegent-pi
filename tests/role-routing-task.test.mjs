@@ -266,7 +266,7 @@ test("T2: mode A, backend hard with every login starts Astra and skips nothing (
 test("T3: mode A, backend without `hard`: Sonnet with anthropic, Sol without", async () => {
 	const plain = await run({ jobs: [{ role: "backend" }], providers: WITH_OPENAI });
 	assert.deepEqual(plain.spawned.map((s) => s.model), [SONNET]);
-	assert.match(plain.logs.join("\n"), /skipped [^;]*gemini-4-neon[^;]*: agy-write-not-enabled/);
+	assert.match(plain.logs.join("\n"), /skipped [^;]*gemini-4-neon[^;]*: agy-no-write-scope/);
 	assert.deepEqual((await run({ jobs: [{ role: "backend" }], providers: NO_ANTHROPIC })).spawned.map((s) => s.model), [SOL]);
 });
 

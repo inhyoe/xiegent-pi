@@ -1250,30 +1250,112 @@ test("review-fix: a dangling link of unknown type is warned and recorded as unkn
 	assert.equal(r3.out.trim().split(/\r?\n/).pop(), "restore finished.");
 });
 
-test("review-fix: if renaming over a link fails twice and the removed link cannot be restored, the error says it was removed", () => {
-	const h = makeHome();
-	assert.equal(backup(h, ["--scope", "claude"]).code, 0);
-	const claudeMd = path.join(h.cl, "CLAUDE.md");
-	const ghost = path.join(h.root, "gone-claude.md");
-	fs.rmSync(claudeMd);
-	fs.symlinkSync(ghost, claudeMd, "file");
-	const d = driver(
-		h,
-		"fail-rename-link-twice",
-		`const origRename = fs.renameSync;
-const origSymlink = fs.symlinkSync;
+// Exercise the copy shipped in a backup. Injected EPERM, not a real Windows lock.
+function restoreOverLink(h, inject) {
+	const d = driver(h, "fail-rename-link", `const dst = ${JSON.stringify(path.join(h.plugin, "plugin.json"))};
+const origRename = fs.renameSync;
+fs.symlinkSync = () => { throw new Error("do not reconstruct the link"); };
+let attempts = 0;
+const busy = () => { throw Object.assign(new Error("injected busy file"), { code: "EPERM" }); };
 fs.renameSync = (a, b) => {
-  if (String(b).endsWith("CLAUDE.md")) throw Object.assign(new Error("EPERM: injected rename failure"), { code: "EPERM" });
+  if (b === dst) {
+    attempts++;
+    ${inject}
+  }
   return origRename(a, b);
 };
-fs.symlinkSync = (...args) => {
-  if (String(args[1]).endsWith("CLAUDE.md")) throw Object.assign(new Error("EPERM: injected symlink restore failure"), { code: "EPERM" });
-  return origSymlink(...args);
-};
-const deps = {};`,
-	);
-	const r = run(h, ["restore", "--home", h.home, "--scope", "claude"], d);
+const deps = {};`);
+	return run(h, ["restore", "--home", h.home, "--scope", "agy"], d);
+}
+
+function brokenPluginLink(kind) {
+	const h = makeHome();
+	assert.equal(backup(h, ["--scope", "agy"]).code, 0);
+	const dst = path.join(h.plugin, "plugin.json");
+	const ghost = path.join(h.root, "gone");
+	fs.rmSync(dst);
+	fs.symlinkSync(ghost, dst, kind);
+	return { h, dst, target: fs.readlinkSync(dst), ino: fs.lstatSync(dst, { bigint: true }).ino };
+}
+
+for (const kind of ["file", WIN ? "junction" : "dir"]) {
+	test(`two failed replacements put the original dangling ${kind} link back, without guessing its type`, () => {
+		const { h, dst, target, ino } = brokenPluginLink(kind);
+		const r = restoreOverLink(h, "if (attempts <= 2) busy();");
+		assert.equal(r.code, 1);
+		assert.match(r.err, /could not replace .*plugin\.json \(EPERM\); it was left as it was\./);
+		assert.equal(fs.readlinkSync(dst), target);
+		assert.equal(fs.lstatSync(dst, { bigint: true }).ino, ino, "the same link, not a reconstruction");
+		assert.deepEqual(leftovers(h.home), []);
+	});
+}
+
+test("a successful retry installs the replacement and leaves no parked link", () => {
+	const { h, dst } = brokenPluginLink(WIN ? "junction" : "dir");
+	const r = restoreOverLink(h, "if (attempts === 1) busy();");
+	assert.equal(r.code, 0, r.err);
+	assert.equal(fs.lstatSync(dst).isFile(), true);
+	assert.equal(readJson(dst).name, "xiegent");
+	assert.deepEqual(leftovers(h.home), []);
+});
+
+test("if rollback also fails, report where the original link still exists", () => {
+	const { h, dst, target, ino } = brokenPluginLink("file");
+	const r = restoreOverLink(h, "busy();");
 	assert.equal(r.code, 1);
-	assert.match(r.err, /could not replace .*CLAUDE\.md \(EPERM\); the link -> .*gone-claude\.md was removed\./);
-	assert.doesNotMatch(r.err, /CLAUDE\.md.*it was left as it was/);
+	assert.match(r.err, /could not replace .*plugin\.json \(EPERM\); .*original link.*saved at/);
+	assert.doesNotMatch(r.err, /plugin\.json.*it was left as it was/);
+	assert.equal(fs.lstatSync(dst, { throwIfNoEntry: false }), undefined);
+	const saved = leftovers(h.home);
+	assert.equal(saved.length, 1);
+	const from = path.join(h.home, saved[0]);
+	assert.ok(r.err.includes(from));
+	assert.equal(fs.readlinkSync(from), target);
+	assert.equal(fs.lstatSync(from, { bigint: true }).ino, ino);
+	// A second restore after interruption must not silently prune even a now-live file link.
+	writeFile(target, "external");
+	const again = restore(h, ["--scope", "agy"]);
+	assert.equal(again.code, 1);
+	assert.match(again.err, /REFUSED .*interrupted restore/);
+	assert.ok(again.err.includes(from));
+	assert.equal(fs.readlinkSync(from), target);
+	assert.equal(fs.readFileSync(target, "utf8"), "external");
+});
+
+test("a newly occupied destination is not overwritten during rollback or in-place fallback", () => {
+	const { h, dst, target } = brokenPluginLink("file");
+	const r = restoreOverLink(h, 'if (attempts === 2) fs.writeFileSync(dst, "new"); busy();');
+	assert.equal(r.code, 1);
+	assert.equal(fs.readFileSync(dst, "utf8"), "new");
+	const saved = leftovers(h.home);
+	assert.equal(saved.length, 1);
+	assert.equal(fs.readlinkSync(path.join(h.home, saved[0])), target);
+});
+
+test("the backup reports cleanup failure without writing through the original link", () => {
+	const { h, dst, target } = brokenPluginLink("file");
+	writeFile(target, "external");
+	const r = restoreOverLink(h, 'if (attempts === 1) busy(); if (attempts === 2) fs.unlinkSync = busy;');
+	assert.equal(r.code, 1);
+	assert.match(r.err, /replacement installed; .*original link saved at/);
+	assert.equal(readJson(dst).name, "xiegent");
+	assert.equal(fs.readFileSync(target, "utf8"), "external");
+	const saved = leftovers(h.home);
+	assert.equal(saved.length, 1);
+	assert.equal(fs.readlinkSync(path.join(h.home, saved[0])), target);
+});
+
+test("a cutover interrupted at a top-level link preserves the parked link on rerun", () => {
+	const h = makeHome();
+	assert.equal(backup(h, ["--scope", "claude"]).code, 0);
+	const dst = path.join(h.cl, "CLAUDE.md");
+	const saved = `${dst}.restore-link`;
+	fs.rmSync(dst);
+	fs.symlinkSync(path.join(h.root, "ghost"), saved, "file");
+	const before = snapshot(h.home);
+	const r = restore(h, ["--scope", "claude"]);
+	assert.equal(r.code, 1);
+	assert.match(r.err, /REFUSED .*interrupted restore/);
+	assert.ok(r.err.includes(saved));
+	assert.deepEqual(snapshot(h.home), before);
 });

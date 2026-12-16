@@ -3,7 +3,9 @@
 // last change. The wording cases below are the ones agy's tests/agy-memory-notice.test.mjs uses (the two platforms say the same).
 // The extension cases drive the REAL extension factory on a fake pi against a temp memory home.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import cp, { execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -383,6 +385,39 @@ describe("recording does not hold the event loop, and records what the synchrono
 		assert.deepEqual(await summarizeCommit(ctx.home, firstRulesCommit), { notes: 0, changed: 0, archived: 0, rules: 2 });
 	});
 
+	test("a missing stdout pipe preserves the original spawn or exit error and never counts as an empty diff", async () => {
+		const original = cp.spawn;
+		try {
+			const failures = [
+				{ code: "EMFILE", want: { code: "EMFILE" } },
+				{ code: "ENFILE", want: { code: "ENFILE" } },
+				{ exit: 128, want: { code: 128, signal: null, killed: false } },
+				{ signal: "SIGTERM", want: { code: null, signal: "SIGTERM", killed: false } },
+				{ want: /stdout/ },
+			];
+			for (const { code, exit = 0, signal = null, want } of failures) {
+				const observed = [];
+				cp.spawn = () => {
+					const child = new EventEmitter();
+					child.stdout = code === "ENFILE" ? undefined : null;
+					process.nextTick(() => {
+						observed.push(child.listenerCount("error") > 0);
+						// Do not let a regression crash the test runner; record the missing listener instead.
+						if (code && child.listenerCount("error")) child.emit("error", Object.assign(new Error(code), { code }));
+						child.emit("close", signal === null ? exit : null, signal);
+					});
+					return child;
+				};
+				syncBuiltinESMExports();
+				await assert.rejects(summarizeCommit(".", "abcdef0123456789", { timeoutMs: 0 }), want);
+				assert.deepEqual(observed, [true, true], "both children handle the next-tick spawn error");
+			}
+		} finally {
+			cp.spawn = original;
+			syncBuiltinESMExports();
+		}
+	});
+
 	test("when one parallel git call fails, sibling git processes are aborted immediately and do not linger", async () => {
 		const ctx = fresh();
 		const siblingPidFile = path.join(ctx.root, "sibling.pid");
@@ -418,7 +453,11 @@ describe("recording does not hold the event loop, and records what the synchrono
 		const onUnhandled = (reason) => unhandled.push(reason);
 		process.on("unhandledRejection", onUnhandled);
 		try {
-			await assert.rejects(summarizeCommit(ctx.home, "abcdef0123456789", { timeoutMs: 8000, git: [process.execPath, siblingGit] }));
+			await assert.rejects(
+				summarizeCommit(ctx.home, "abcdef0123456789", { timeoutMs: 8000, git: [process.execPath, siblingGit] }),
+				{ code: 128, signal: null, killed: false },
+				"the original failure must not be masked by the sibling abort",
+			);
 			const pid = Number(fs.readFileSync(siblingPidFile, "utf8").trim());
 			assert.ok(Number.isInteger(pid) && pid > 0, "sibling process must have started before fast reject");
 			const deadline = Date.now() + 1500;

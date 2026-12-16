@@ -1135,3 +1135,50 @@ test("R3: single-quoted oversized title with backslashes preserves single-quoted
 	await assert.rejects(applyWikiBatch(home, { cwd, proposals: [declinedSecret], expect: {} }));
 	assert.equal(git(home, "rev-parse", "HEAD"), headAfterOk);
 });
+
+test("#145: strict 200/201 boundary; ingest repairs just the summary and keeps complete graphemes", () => {
+	const target = "wiki/topics/summary.md";
+	const parse = (text) => parseIngestProposals(JSON.stringify([{ scope: "project", target, action: "put", text }]))[0].text;
+	const exact = makePage({ summary: "가".repeat(200) }).replace(/\n/g, "\r\n");
+	assert.equal(parse(exact), exact);
+	const over = makePage({ summary: "가".repeat(201) });
+	assert.equal(validateWikiPage(target, over, { hasRawInRun: false }).ok, false);
+	assert.equal(parse(over), makePage({ summary: "가".repeat(199) + "…" }));
+	const prefix = "가".repeat(198);
+	for (const summary of [prefix + "🇰🇷", prefix + "e\u0301z", prefix + "\n  folded", JSON.stringify(prefix + " 👨‍👩‍👧")]) {
+		const page = makePage({ summary }).replace(/\n/g, "\r\n");
+		assert.equal(parse(page), makePage({ summary: prefix + "…" }).replace(/\n/g, "\r\n"));
+	}
+});
+
+test("#145: invalid or unsafe input cannot be rescued by shortening a summary; mixed history is unchanged", async () => {
+	const { home, cwd } = freshEnv();
+	const before = git(home, "rev-parse", "HEAD");
+	const good = { scope: "project", target: "wiki/topics/good.md", action: "put", text: makePage() };
+	const long = "나".repeat(201);
+	const marker = ["pass", "word", "=", "DummyFixtureValue99"].join("");
+	for (const text of [
+		makePage({ summary: long + " " + marker }),
+		makePage({ summary: JSON.stringify(long + " " + marker).replace("pass", "\\u0070ass") }),
+		makePage({ summary: long + "|invalid" }),
+		makePage({ summary: long + "\nsummary: duplicate" }),
+		makePage({ summary: long + "\ud800" }),
+		makePage({ summary: long, title: "T".repeat(81) }),
+		makePage({ summary: long, type: "decision" }),
+		makePage({ summary: long, body: "## 요약\n" + "x".repeat(12_000) }),
+	]) {
+		const proposals = parseIngestProposals(JSON.stringify([good, { ...good, target: "wiki/topics/bad.md", text }]));
+		assert.equal(proposals[1].text, text);
+		await assert.rejects(applyWikiBatch(home, { cwd, proposals, expect: {} }));
+		assert.equal(git(home, "rev-parse", "HEAD"), before);
+	}
+});
+
+test("#145: both trust outcomes must fit the page cap before a summary may be shortened", () => {
+	const target = "wiki/topics/summary.md";
+	const build = (pad) => makePage({ summary: "나".repeat(201), sources: ['"session:s1.jsonl"'], body: "## 요약\n" + "x".repeat(pad) + "\n" });
+	const parse = (text) => parseIngestProposals(JSON.stringify([{ scope: "project", target, action: "put", text }]))[0].text;
+	const pad = 12_000 - build(0).length;
+	assert.equal(parse(build(pad)), build(pad), "external would need 12,001 characters");
+	assert.notEqual(parse(build(pad - 1)), build(pad - 1), "external fits in 12,000 characters");
+});

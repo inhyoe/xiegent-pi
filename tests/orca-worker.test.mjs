@@ -358,6 +358,10 @@ test("a worker prompt or report pasted into a lead's message does not flip the l
 test("the delegation block reason does not promise that /lead-mode leaves an env worker", () => {
 	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /`\/lead-mode`/);
 	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /no Orca dispatch id/);
+	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /prompt-only/i);
+	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /ORCA_TERMINAL_HANDLE=structworker_<id>/);
+	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /neither .*lead-mode.* nor .*XIEGENT_ORCA_WORKER=off/i);
+	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /human.*new lead session.*without .*ORCA_TERMINAL_HANDLE/i);
 	assert.doesNotMatch(ORCA_WORKER_DELEGATION_BLOCK_REASON, /Humans can run `\/lead-mode` to exit worker mode/);
 	assert.match(ORCA_WORKER_DELEGATION_BLOCK_REASON, /XIEGENT_ORCA_WORKER_ALLOW_DELEGATION=on/);
 });

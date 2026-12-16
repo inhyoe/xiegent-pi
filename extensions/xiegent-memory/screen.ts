@@ -13,7 +13,7 @@
  * Limit: shapeless secrets (a bare random string with no name) are not caught.
  */
 import { Buffer } from "node:buffer";
-import { redact, redactText } from "../shared/redact.ts";
+import { hasContextCredential, redactText } from "../shared/redact.ts";
 
 export interface ScreenResult {
 	ok: boolean;
@@ -65,7 +65,7 @@ const assignedValue = (raw: string) => raw.trim().replace(/^["']+|["'`;,]+$/g, "
 /**
  * Per-rule boolean regexes mirroring the 9 token shapes of redact.ts (RULES[0..8]), gated by single-character
  * SIMD indexOf checks (`-`, `_`, `A`, `eyJ`, `b`/`B`) so texts without those literal anchors skip regex scans
- * completely. Drift against redact.ts RULES is pinned by tests/agy-memory-screen-line-starts.test.mjs.
+ * completely. Drift against redact.ts RULES is pinned by tests/memory-screen-line-starts.test.mjs.
  */
 const R_SK = /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/;
 const R_CTX = /\bctx7sk-[A-Za-z0-9_-]{16,}/;
@@ -76,7 +76,6 @@ const R_XOX = /\bxox[abprs]-[A-Za-z0-9-]{10,}/;
 const R_AIZA = /\bAIza[0-9A-Za-z_-]{35}/;
 const R_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
 const RAW_BEARER_RE = /\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/i;
-const ENV_HINT_RE = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)/;
 
 /** Exact boolean equivalent of redact.ts `redactPrivateKeys` (same scan / skip-past-invalid-END flow, no string copies). */
 function hasRawPrivateKey(text: string): boolean {
@@ -154,7 +153,8 @@ function screenNormalized(norm: string, opts?: { tokensOnly?: boolean }): Screen
 	if (opts?.tokensOnly) return { ok: true };
 	// URL_PASSWORD_RE (`://`), ENV_ASSIGN_RE (`[=:]`), and ASSIGN_RE (`[=:]`) all require ASCII "=" or ":".
 	if (norm.includes("=") || norm.includes(":")) {
-		if ((norm.includes("://") || ENV_HINT_RE.test(norm)) && redact(norm).count > 0) {
+		// The token shapes already passed above. Check only the two context rules, without masking.
+		if (hasContextCredential(norm)) {
 			return { ok: false, reason: "matches a known secret shape" };
 		}
 		for (const m of norm.matchAll(ASSIGN_RE)) {

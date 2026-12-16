@@ -198,7 +198,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/screen.ts",
       "agy": "core/memory/screen.ts",
-      "sha256": "2f7fce86feff5a54364d6645bb993f6adf1bf1d2f99bb7b35654dd2027f89183"
+      "sha256": "0c2260ead6f24bceaa3c76d5b2b907825a8ac431a173121c8bfba04a10bc95b2"
     },
     {
       "id": "core-memory-secret-paths",
@@ -380,7 +380,7 @@
       "kind": "same",
       "pi": "extensions/shared/orca-worker.ts",
       "agy": "core/shared/orca-worker.ts",
-      "sha256": "38806e6bd6dac61f83b84de829c858ae06a913834c2c1ee2a2d52d671f15a26d"
+      "sha256": "e4885e9e15652a1d459cdd326b48518a50352794acb6540588cf2f1de4fe20e0"
     },
     {
       "id": "core-shared-platform",
@@ -409,7 +409,7 @@
       "kind": "same",
       "pi": "extensions/shared/redact.ts",
       "agy": "core/shared/redact.ts",
-      "sha256": "a1296705b54d5dcc0f0b6073bd5fa594e88c0313a6c896b36221838529965755"
+      "sha256": "b7284dbbf58d6d2d8b790f9ffca7f718b2a4d927c86aff376b55b9ef47ff005e"
     },
     {
       "id": "core-shared-secret-scan",
@@ -939,14 +939,14 @@
       "kind": "same",
       "pi": "scripts/live-cutover.mjs",
       "agy": "scripts/live-cutover.mjs",
-      "sha256": "e57be02719146bdb4b11223646625749914eeefbc79b3b416def6042432e1b0f"
+      "sha256": "cfb52e6ca57d3cd9e3b50e10c5c4a0302dc85bd9250f090d030822f02e4a090d"
     },
     {
       "id": "tests-live-cutover-test",
       "kind": "same",
       "pi": "tests/live-cutover.test.mjs",
       "agy": "tests/live-cutover.test.mjs",
-      "sha256": "f3868b79c3210665bb468a1e456eaf99d423a302cfc90f2bf00046b99e3bba89"
+      "sha256": "d6a9d2dacfc65a96c2b412337e9b5712169fcd44ba0c7a57a97f2156d8ef2ed7"
     },
     {
       "id": "parity-readme",
