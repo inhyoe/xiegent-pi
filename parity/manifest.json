@@ -226,7 +226,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/store.ts",
       "agy": "core/memory/store.ts",
-      "sha256": "c0d4b98f81ab8070ea0369b4ad116afcf04b44e03d54765329a526325ee6e05c"
+      "sha256": "453959d6ad94b43482948ca03385fde9a8b5e1877a819a60c21ecc2acb5063e3"
     },
     {
       "id": "core-memory-sync-pull",

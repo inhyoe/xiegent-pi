@@ -4463,6 +4463,19 @@ function readRegularUtf8(abs: string): string | undefined {
 	}
 }
 
+/**
+ * Parsed wiki pages by folder and file name, reused while the file keeps its lstat identity (device,
+ * inode, size, mtime and ctime in ns). Recall lists every page on each prompt and each throttled
+ * edit, write and bash call, and opening, hashing and parsing all of them blocked the session for
+ * about a second at 800 pages. Every listing still lstats each file, so a link or a non-file is
+ * skipped as before. A page changed less than RACY_MS before it was read is not kept (see RACY_MS):
+ * the later of mtime and ctime counts, so a writer that restores the mtime cannot make it look settled.
+ */
+const WIKI_CACHE_DIRS_MAX = 64;
+type CachedWikiPage = { id: string; rawText: string; sha256: string; parsed: ReturnType<typeof parseWikiPageLoose> };
+const wikiPageCache = new Map<string, Map<string, CachedWikiPage>>();
+const wikiStatId = (st: fs.BigIntStats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+
 /** Lists all regular wiki pages in `scope`, skipping symlinks (R1, 10절 Note 1). */
 export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWikiPage[] {
 	const base = wikiDir(home, scope, cwd);
@@ -4480,20 +4493,33 @@ export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWi
 		} catch {
 			continue;
 		}
+		const cached = wikiPageCache.get(dir);
+		const kept = new Map<string, CachedWikiPage>();
 		for (const file of files) {
 			const target = `wiki/${folder}/${file}`;
 			const parsedTarget = parseWikiTarget(target);
 			if (!parsedTarget) continue;
 			const abs = path.join(dir, file);
-			let read: ReturnType<typeof readRegularFile>;
-			try {
-				read = readRegularFile(abs);
-			} catch {
-				continue;
+			const st = lstatIdIfAny(abs);
+			if (!st || !st.isFile()) continue;
+			const id = wikiStatId(st);
+			let page = cached?.get(file);
+			if (page?.id === id) {
+				kept.set(file, page);
+			} else {
+				const readAt = Date.now();
+				let read: ReturnType<typeof readRegularFile>;
+				try {
+					read = readRegularFile(abs);
+				} catch {
+					continue;
+				}
+				if (read.kind !== "file") continue;
+				const text = read.bytes.toString("utf8");
+				page = { id, rawText: text, sha256: sha256Hex(read.bytes), parsed: parseWikiPageLoose(text, parsedTarget.slug) };
+				if (readAt - Number(st.mtimeMs > st.ctimeMs ? st.mtimeMs : st.ctimeMs) >= RACY_MS) kept.set(file, page);
 			}
-			if (read.kind !== "file") continue;
-			const rawText = read.bytes.toString("utf8");
-			const parsed = parseWikiPageLoose(rawText, parsedTarget.slug);
+			const { parsed, rawText } = page;
 			out.push({
 				scope,
 				folder,
@@ -4503,12 +4529,17 @@ export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWi
 				title: parsed.title,
 				updated: parsed.updated,
 				summary: parsed.summary,
-				sources: parsed.sources,
+				sources: [...parsed.sources],
 				trust: parsed.trust,
 				body: parsed.body,
 				rawText,
-				sha256: sha256Hex(read.bytes),
+				sha256: page.sha256,
 			});
+		}
+		if (kept.size === 0) wikiPageCache.delete(dir);
+		else {
+			if (!wikiPageCache.has(dir) && wikiPageCache.size >= WIKI_CACHE_DIRS_MAX) wikiPageCache.clear();
+			wikiPageCache.set(dir, kept);
 		}
 	}
 	return out;
