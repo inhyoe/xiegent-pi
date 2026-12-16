@@ -32,6 +32,8 @@
  *   확장이 그 판단을 대신할 수 없어 단순함을 택했다. 의심되면 한국어로
  *   답하고 산출물만 요청 언어로 쓰면 된다.
  */
+import type { UiLanguage } from "../../shared/ui-language.ts";
+
 export const REPLYCHECK_MARKER = "[xiegent-replycheck]";
 
 const LANG_BODY = "Your last reply to the user was not in Korean. Rewrite the same content in Korean.";
@@ -39,6 +41,8 @@ const PERM_BODY =
 	"Proceed with reversible follow-up work without asking. If a user decision is strictly needed, ask once using ask_user with reasons and a recommendation.";
 export const UNSTARTED_BODY =
 	"Your last reply listed work the agent can do without starting it. Start reversible items immediately in the same turn and write '진행 중: X'.";
+const UNSTARTED_BODY_EN =
+	"Your last reply listed work the agent can do without starting it. Start reversible items immediately in the same turn and write 'In progress: X'.";
 export const DEFERRED_BODY =
 	"Your last reply ended by deferring remaining work to the next turn or later. Do not push it off to 'next'; continue now until finished.";
 
@@ -241,13 +245,13 @@ type ToolResultPart = { type: "text"; text: string };
  */
 export function composeToolResult(
 	state: ToolResultState,
-	input: { content: unknown; readAnchor: () => string | undefined },
+	input: { language?: UiLanguage; content: unknown; readAnchor: () => string | undefined },
 ): { content: unknown[] | undefined; state: ToolResultState } {
 	const next: ToolResultState = { ...state, longTurn: undefined };
 	const original = Array.isArray(input.content) ? input.content : [];
 	const lead: ToolResultPart[] = state.longTurn ? [{ type: "text", text: state.longTurn }] : [];
 	const leadOnly = () => ({ content: lead.length ? [...lead, ...original] : undefined, state: next });
-	if (!state.drifted && state.noticed) return leadOnly();
+	if (input.language === "en" || (!state.drifted && state.noticed)) return leadOnly();
 	const needsNotice = toolResultNeedsNotice(input.content);
 	const longForeign = isLongForeignResult(input.content);
 	if (!state.drifted && !needsNotice && !longForeign) return leadOnly();
@@ -327,6 +331,13 @@ const IRREVERSIBLE_KEYWORDS = [
 	"머지",
 	"merge",
 	"결제",
+	"delete",
+	"deploy",
+	"release",
+	"publish",
+	"payment",
+	"purchase",
+	"pay for",
 ];
 
 const PERM_KO = /(할까|할까요|진행할까|해드릴까|원해|괜찮을까)\s*[?？]*$/;
@@ -382,7 +393,7 @@ const OFFER_END = new RegExp(
 	`${CLAUSE_BOUNDARY}(?:원하시면|원하신다면|원하면)[^.!?。！？]*(?:하겠습니다|드리겠습니다|드릴게요|게요)[.!！\\s]*$`,
 );
 /** '결정 요청:' 줄(강조 표기 포함)은 config/completion-gate.md가 사용자 결정용으로 정한 줄이다. */
-const DECISION_REQUEST_LINE = /^(?:[-*]\s*)?(?:\*\*|__)?결정\s*요청(?:\*\*|__)?\s*[:：]/;
+const DECISION_REQUEST_LINE = /^(?:[-*]\s*)?(?:\*\*|__)?(?:결정\s*요청|Decision request)(?:\*\*|__)?\s*[:：]/i;
 
 /**
  * 마지막 비어 있지 않은 줄이 허락 구문으로 끝나거나, 사용자 행동을 조건으로
@@ -401,7 +412,7 @@ export function isPermissionAsk(reply: unknown): boolean {
 // 에이전트가 할 수 있는 일을 목록 제목으로만 적어 둔 줄(R3)과 실제 착수를 알리는 줄.
 const LISTED_AGENT_WORK_HEADING =
 	/^(?:\s*(?:#{1,6}|\d+[.)]|[-*])\s*)?(?:\*\*|__)?(?:에이전트가\s*(?:이어서\s*|바로\s*|직접\s*)?할\s*수\s*있는|(?:남은\s*)?손댈\s*일)[^\n]{0,40}?(?:\*\*|__)?\s*:?\s*$/m;
-const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?진행\s*중(?:\*\*|__)?\s*:/;
+const IN_PROGRESS_LINE = /(?:^|\n)\s*(?:[-*]\s*|\d+[.)]\s*)?(?:\*\*|__)?(?:진행\s*중|In progress)(?:\*\*|__)?\s*:/i;
 
 // 미실행 고백과, 사용자에게 백틱 셸 명령을 실행시키는 줄(R3).
 const NOT_RUN_CONFESSION = /(?:실행하|수행하|검증하|돌리|해\s?보)지\s?(?:는\s?)?않았(?:습니다|어요|다)/;
@@ -461,7 +472,7 @@ export interface ReplyVerdict {
 }
 
 /** 언어 위반, 허락 질문, 미착수 목록을 각각 판정한다. */
-export function checkReply(reply: unknown, userPrompt: unknown, wakeups = 0): ReplyVerdict {
+export function checkReply(reply: unknown, userPrompt: unknown, wakeups = 0, language: UiLanguage = "ko"): ReplyVerdict {
 	// 숫자가 아니거나 0보다 크면 이미 백그라운드 작업이 돌고 있는 것으로 보고,
 	// 음수·NaN은 안전하게 0으로 취급한다.
 	const effectiveWakeups =
@@ -471,7 +482,7 @@ export function checkReply(reply: unknown, userPrompt: unknown, wakeups = 0): Re
 				? 0
 				: 1;
 	return {
-		lang: needsKoreanRewrite(reply) && !userAskedOtherLanguage(userPrompt),
+		lang: language === "ko" && needsKoreanRewrite(reply) && !userAskedOtherLanguage(userPrompt),
 		perm: isPermissionAsk(reply) && !hasIrreversible(reply),
 		unstarted: effectiveWakeups === 0 && hasUnstartedAgentList(reply) && !hasIrreversible(reply),
 		deferred: isDeferredToLater(reply),
@@ -481,11 +492,12 @@ export function checkReply(reply: unknown, userPrompt: unknown, wakeups = 0): Re
 /** 판정을 후속 메시지 하나로: 걸린 본문을 모두 합치고, 없으면 undefined. */
 export function followupFor(
 	verdict: Partial<ReplyVerdict> & { lang: boolean; perm: boolean },
+	language: UiLanguage = "ko",
 ): string | undefined {
 	const bodies = [
-		verdict.lang && LANG_BODY,
+		language === "ko" && verdict.lang && LANG_BODY,
 		verdict.perm && PERM_BODY,
-		verdict.unstarted && UNSTARTED_BODY,
+		verdict.unstarted && (language === "ko" ? UNSTARTED_BODY : UNSTARTED_BODY_EN),
 		verdict.deferred && DEFERRED_BODY,
 	].filter(Boolean);
 	if (bodies.length === 0) return undefined;
@@ -511,9 +523,9 @@ export function isTelegramPrompt(prompt: unknown): boolean {
  * 스트리밍 중 큐잉 방식만 정할 뿐 원래 턴에 다시 붙여 주지 않는다.
  * 같은 chat/thread로 보낼 공개 경로가 없어 건너뛴다.
  */
-export function decideFollowup(reply: unknown, userPrompt: unknown, wakeups = 0): string | undefined {
+export function decideFollowup(reply: unknown, userPrompt: unknown, wakeups = 0, language: UiLanguage = "ko"): string | undefined {
 	if (isTelegramPrompt(userPrompt)) return undefined;
-	return followupFor(checkReply(reply, userPrompt, wakeups));
+	return followupFor(checkReply(reply, userPrompt, wakeups, language), language);
 }
 
 /**

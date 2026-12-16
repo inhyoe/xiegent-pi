@@ -39,6 +39,13 @@
       "reason": "ensure shell scripts use LF on Windows"
     },
     {
+      "id": "shared-ui-language",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/ui-language.ts",
+      "reason": "private Pi language preference shared by installer and session extensions"
+    },
+    {
       "id": "shared-search-nudge",
       "kind": "platform-only",
       "platform": "pi",
@@ -85,7 +92,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/design-gate/gate.ts",
       "agy": "core/guard/design-gate/gate.ts",
-      "sha256": "0e8dd86e5b47221565bcdd496289a195f17dba80056836d9da09be0b1151edae"
+      "sha256": "66e962db71bafaa25e7b69c33c57921a43101d6aab9d6b9696f92619ba89bdfc"
     },
     {
       "id": "core-guard-gate-gate",
@@ -190,7 +197,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-memory/retro/retro.ts",
       "agy": "core/memory/retro/retro.ts",
-      "piSha256": "55c6ae11b3bfc03d4994b481aa1df519a97ab8c94da3e8d801c668be520799f2",
+      "piSha256": "9b9f3f5d22e2ac67f6f8b1376de4bde832368e203f2ba90398f070b6f6ec0c38",
       "agySha256": "2f0f66122444e58777afcf1a2d1542ced7edd90527481c2901a2c34d05485819"
     },
     {
@@ -261,7 +268,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/completion-gate/completion-gate.ts",
       "agy": "core/review/completion-gate/completion-gate.ts",
-      "sha256": "7c749fbb485775f587ce46bc2a36d77bf41c9e4bb48f845d829092eabb04279c"
+      "sha256": "8030326fc42d3aa54d14c498a365603f92b269a5144c9412d1a8aa9880496cf5"
     },
     {
       "id": "core-review-continue-continue",
@@ -282,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "e0641e2591015b4b23adc99c66b0e3684b3a7d12e9dab007ae3d01fa6b99e681"
+      "sha256": "7b394eb08b7bea53baec832be710cc7651a267075c20e50e99a57959a97cad96"
     },
     {
       "id": "core-review-warden-rules",
@@ -310,7 +317,7 @@
       "kind": "same",
       "pi": "extensions/shared/colab-client.ts",
       "agy": "core/shared/colab-client.ts",
-      "sha256": "612d42d08b42763591add5e3328798d90ad4d996a2ff2667c91dc60a7b2fd108"
+      "sha256": "b5eb14086ac152e787afc9d136703c901e0ae9d628f732a11a0744cd9ec52a43"
     },
     {
       "id": "core-shared-csearch-script",
@@ -475,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "c276e9d2b4ff8b9de58c67f6425e94a52f1e0f75160a743bea596a52111a1971"
+      "sha256": "e7be98aa42bd615d6341e96f6e6b36f461b2f637d32cad7a1d987019d75a7d6b"
     },
     {
       "id": "core-task-web-search",
@@ -489,7 +496,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-ux/env-sync/sync.ts",
       "agy": "core/ux/env-sync/sync.ts",
-      "piSha256": "971f0458924d9804fd3e0c4fbbeca0d23a4f4ef6844eb41d6cd6b2c08f34a95a",
+      "piSha256": "bfdf2cae85f7b1b90a47e067d8329272ed83720ceccb27efdc905bbc7b46e810",
       "agySha256": "946a15b13fd4d4ef1703d9ab401183e2487587218fc3eb233ae3f9f66e1dc3a5"
     },
     {
@@ -504,7 +511,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/notify/notify.ts",
       "agy": "core/ux/notify/notify.ts",
-      "sha256": "117d4d7d7ed581e5f89c2cba07c3231b68f52f73e457ecf14303398da4aca61c"
+      "sha256": "d513ae9214a0682b0eb83bd53df2df7c1e61f88bf4a93b9896165b987e8d13b3"
     },
     {
       "id": "core-ux-portable-env-lock",
@@ -518,21 +525,21 @@
       "kind": "same",
       "pi": "config/APPEND_SYSTEM.md",
       "agy": "config/APPEND_SYSTEM.md",
-      "sha256": "36054485b0084a161d11cb4c83479ae5863cad0943c2a1faaf799ddb0283adf2"
+      "sha256": "6044d604c00f7df0137d4404eefc40669ec0cd867d4247b0b10f86290de1b269"
     },
     {
       "id": "config-completion-gate",
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "a923d98bec2b54697e18c13dd10200999f3fbea3f5e0d795e758c873d05bfc01"
+      "sha256": "4bceff3f1808a73623c45ab7f2de172de6e21bafd48c0e14300936300f513a86"
     },
     {
       "id": "config-model-prompts",
       "kind": "adapted",
       "pi": "config/model-prompts.md",
       "agy": "config/model-prompts.md",
-      "piSha256": "004b2a11e103f2f542e8d3caf27097d3b3e782dfc83acdeafd211a1f5ac56ae3",
+      "piSha256": "c7b284d38b66533152a91ac6d4ea250e22e1c906c3bada0dbeb5f5b7b53d5fce",
       "agySha256": "a7963b5e2523444b8bb9c4954894639f5b4c67d150ae6bfc59e9289eccaced45"
     },
     {
@@ -638,84 +645,84 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "8a7a77e0e111b108815a99b44948f6db4c50d8645d1f29ada9f945f25094d666"
+      "sha256": "238728bf4cc3f194e177dea3c4e6cf33f4ac307ff1c992fc7a359660200d21c0"
     },
     {
       "id": "skill-caveman-explore",
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "e92ea113f8545827e50fe1f27a9afaa230babd830cd01c0e096ca70fe5b1a28f"
+      "sha256": "0dac86b9f697f89db336ce737fad902da2d87b0207aa449018221f0128ee63ef"
     },
     {
       "id": "skill-device-qa",
       "kind": "same",
       "pi": "skills/device-qa",
       "agy": "skills/device-qa",
-      "sha256": "73aecc084455b688d7e64312a2bc8468cab3597454e5e7789ecbfde414d20efc"
+      "sha256": "5e1e7f65b39ea4a1f15978e1f92a0e554b69b66597487f36d1d37d131f58fc1d"
     },
     {
       "id": "skill-diagnosing-bugs",
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "7e151e3ae36dc4d72de268b5738327e6bbd823d0465a4f79adb38dc68dd2548e"
+      "sha256": "ef29327817c50a71330a3489575bf57c30afef87958d21c1af228dee50f28f70"
     },
     {
       "id": "skill-focus-lens",
       "kind": "same",
       "pi": "skills/focus-lens",
       "agy": "skills/focus-lens",
-      "sha256": "7d53eaf53932729422b4e2962da5a91756c08449198260a7d6e711ae83a5f231"
+      "sha256": "e80f329560af9ee79e761f215e9b69de6809f80f7db2c147d9133e395bd68fa8"
     },
     {
       "id": "skill-pr",
       "kind": "same",
       "pi": "skills/pr",
       "agy": "skills/pr",
-      "sha256": "fe3c35de802c56774025566a38fcfc6215f751eecfb8f735107e0c38929561c2"
+      "sha256": "42830b22414194a06ec6551bd9454fd5b42870535d516777a467f41eb9868d87"
     },
     {
       "id": "skill-prototype",
       "kind": "same",
       "pi": "skills/prototype",
       "agy": "skills/prototype",
-      "sha256": "33185770304cc4a38aa65556ac83cc9ccdbe03ba3fd0506b0b9c0215b548cdd9"
+      "sha256": "354e428fed282b0e1fadd6c75857ec75ab692bf5228520d0f46ed7a7c17d2377"
     },
     {
       "id": "skill-source-driven-development",
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "eeae260f7fd507e28a135743713662fb71a5befa4a9ab81ccb1df6139990a9d1"
+      "sha256": "832a35bfad7a406c7c69d8921467a55bbe2662bcfdceaa5e83d212bc4457309e"
     },
     {
       "id": "skill-tdd",
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "847a82225800bdea26dbe92554869ed6bafd81dae63781a36b0708655ce9f09e"
+      "sha256": "8e32c88b799b95253aac37c9d47119957c3f6788e91fc8c298d8b900907b7764"
     },
     {
       "id": "skill-visualize",
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "e170b48703959c3720e3694ea3b829b74d033a96f58919ce6e63f8f6292b156c"
+      "sha256": "5a40a174e1c794553bdbdd1c64fc498f7810accad69a248435178198f59f3fa3"
     },
     {
       "id": "skill-worklog",
       "kind": "same",
       "pi": "skills/worklog",
       "agy": "skills/worklog",
-      "sha256": "b5a38534c0d6e09cce7e3f02e73e6c7a67c3bacdb38535138cd149faf2f4401e"
+      "sha256": "cde1320ebd9c09ef2861963a9b9d573cf3f8255f8b434e57df9c45995ccc0bae"
     },
     {
       "id": "skill-writing-for-agents",
       "kind": "same",
       "pi": "skills/writing-for-agents",
       "agy": "skills/writing-for-agents",
-      "sha256": "b8bb35edf35efb3d6e420c159985979f08a3fcd9f3d632da4aaf6dda0458a591"
+      "sha256": "ebd4eed3a8df4480e866d10eb533eff40ff6622cdd2ffb15d9f067d854ea9edc"
     },
     {
       "id": "skill-clarify",

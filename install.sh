@@ -7,34 +7,39 @@ set -euo pipefail
 # nativestrict fails instead of copying (needs Windows Developer Mode or an elevated shell).
 case "$(uname -s)" in MINGW*|MSYS*) export MSYS=winsymlinks:nativestrict ;; CYGWIN*) export CYGWIN=winsymlinks:nativestrict ;; esac
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A direct checkout and a piped bootstrap use the same choice and file rules.
+source "$REPO/scripts/get.sh" --xiegent-install-functions
+xg_requested_language
+# Stops with the Node.js 22.19 guidance when node is missing or older, so node is present below.
+xg_check_node
+xg_choose_language
+export XIEGENT_LANGUAGE="$xg_language"
 # pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), which can differ from Git Bash's HOME.
 if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
 	AGENT="$PI_CODING_AGENT_DIR"
-elif command -v node >/dev/null 2>&1; then
-	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
 else
-	AGENT="$HOME/.pi/agent"
+	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
 fi
 PI="${PI:-pi}"
 mkdir -p "$AGENT"
 
 link() {
 	local src="$REPO/config/$1" dst="$AGENT/$1"
-	if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then echo "ok      $dst"; return; fi
+	if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then xg_say link-ok "ok      $dst" "확인    $dst"; return; fi
 	if [ -f "$dst" ] && [ ! -L "$dst" ]; then
 		if cmp -s <(tr -d '\r' < "$src") <(tr -d '\r' < "$dst"); then
-			rm "$dst"; echo "replace $dst (copy identical to repo)"
+			rm "$dst"; xg_say link-replace "replace $dst (copy identical to repo)" "교체    $dst (저장소와 동일한 사본)"
 		elif [ "${XIEGENT_FORCE_LINK:-0}" != 1 ]; then
-			echo "WARNING $dst is a copy with local changes; kept. git pull will not update it. Compare with $src, or rerun with XIEGENT_FORCE_LINK=1 to back it up and link."
+			xg_say link-kept "WARNING $dst is a copy with local changes; kept. git pull will not update it. Compare with $src, or rerun with XIEGENT_FORCE_LINK=1 to back it up and link." "경고    $dst 에 개인 변경이 있어 그대로 둡니다. git pull로 갱신되지 않으니 $src 와 비교하거나 XIEGENT_FORCE_LINK=1로 다시 실행해 백업 후 연결하세요."
 			return
 		fi
 	fi
-	if [ -e "$dst" ] || [ -L "$dst" ]; then mv "$dst" "$dst.bak.$(date +%s)"; echo "backup  $dst"; fi
+	if [ -e "$dst" ] || [ -L "$dst" ]; then mv "$dst" "$dst.bak.$(date +%s)"; xg_say link-backup "backup  $dst" "백업    $dst"; fi
 	if ! ln -s "$src" "$dst" || [ ! -L "$dst" ]; then
-		echo "ERROR   could not create a symlink at $dst. On Windows turn on Developer Mode (Settings > System > For developers) or run Git Bash as administrator, then rerun." >&2
+		xg_say link-error "ERROR   could not create a symlink at $dst. On Windows turn on Developer Mode (Settings > System > For developers) or run Git Bash as administrator, then rerun." "오류    $dst 에 심볼릭 링크를 만들 수 없습니다. Windows에서는 개발자 모드를 켜거나 관리자 권한으로 Git Bash에서 다시 실행하세요." >&2
 		exit 1
 	fi
-	echo "linked  $dst -> $src"
+	xg_say linked "linked  $dst -> $src" "연결    $dst -> $src"
 }
 link xiegent-task.json
 link APPEND_SYSTEM.md
@@ -42,36 +47,27 @@ link xiegent-memory.json
 link xiegent-clarify.json
 
 if [ -e "$AGENT/models.json" ]; then
-	echo "kept    $AGENT/models.json (compare with config/models.example.json)"
+	xg_say models-kept "kept    $AGENT/models.json (compare with config/models.example.json)" "유지    $AGENT/models.json (config/models.example.json과 비교하세요)"
 else
 	cp "$REPO/config/models.example.json" "$AGENT/models.json"; chmod 600 "$AGENT/models.json"
-	echo "created $AGENT/models.json from config/models.example.json"
+	xg_say models-created "created $AGENT/models.json from config/models.example.json" "생성    $AGENT/models.json (config/models.example.json 기준)"
 fi
 
 shopt -s nullglob
 for src in "$REPO/extensions"/*/; do
 	name="$(basename "$src")"
 	[ "$name" = "shared" ] && continue
-	if [ -e "$AGENT/extensions/$name" ]; then echo "WARNING $AGENT/extensions/$name also exists; remove it or the tools load twice"; fi
+	if [ -e "$AGENT/extensions/$name" ]; then xg_say extension-duplicate "WARNING $AGENT/extensions/$name also exists; remove it or the tools load twice" "경고    $AGENT/extensions/$name 도 있어 도구가 두 번 로드될 수 있습니다. 중복 설치를 확인하세요."; fi
 done
 for src in "$REPO/skills"/*/; do
 	name="$(basename "$src")"
-	if [ -e "$AGENT/skills/$name" ]; then echo "WARNING $AGENT/skills/$name also exists; remove it"; fi
-	if [ -e "$HOME/.agents/skills/$name" ]; then echo "WARNING $HOME/.agents/skills/$name also exists; pi keeps that copy and skips this package's (an identical copy is excluded automatically at session start)"; fi
+	if [ -e "$AGENT/skills/$name" ]; then xg_say skill-duplicate "WARNING $AGENT/skills/$name also exists; remove it" "경고    $AGENT/skills/$name 도 있습니다. 중복 설치를 확인하세요."; fi
+	if [ -e "$HOME/.agents/skills/$name" ]; then xg_say fallback-duplicate "WARNING $HOME/.agents/skills/$name also exists; pi keeps that copy and skips this package's (an identical copy is excluded automatically at session start)" "경고    $HOME/.agents/skills/$name 도 있습니다. pi는 해당 사본을 우선합니다. 동일 사본은 세션 시작 시 자동 제외합니다."; fi
 done
 shopt -u nullglob
 
-if command -v node >/dev/null 2>&1; then
-	node "$REPO/scripts/portable-env-apply.mjs"
-else
-	echo "note    node not found; the private overlay is applied on the next session start."
-fi
-
-if command -v node >/dev/null 2>&1; then
-	node "$REPO/scripts/public-defaults-apply.mjs"
-else
-	echo "note    node not found; skipped public defaults."
-fi
+node --experimental-strip-types "$REPO/scripts/portable-env-apply.mjs"
+node --experimental-strip-types "$REPO/scripts/public-defaults-apply.mjs"
 
 "$PI" install "$REPO"
 
@@ -82,7 +78,7 @@ node_path() {
 PKG_MANIFEST_HOST="$(node_path "$REPO/config/packages.json")"
 SETTINGS_HOST="$(node_path "$AGENT/settings.json")"
 
-if [ -f "$REPO/config/packages.json" ] && command -v node >/dev/null 2>&1; then
+if [ -f "$REPO/config/packages.json" ]; then
 	PI_RAW_VER="$("$PI" --version 2>/dev/null || true)"
 	node - "$PKG_MANIFEST_HOST" "$PI_RAW_VER" <<'NODE'
 const fs = require("node:fs");
@@ -117,11 +113,11 @@ const cmp = (a, b) => {
 const min = parseSemver(manifest.minPiVersion);
 const cur = parseSemver(rawVer);
 if (min && !cur) {
-	console.log(`WARNING could not check pi version (minPiVersion: ${min.raw}); run 'pi --version' to verify.`);
+	console.log(process.env.XIEGENT_LANGUAGE === "ko" ? `경고    pi 버전을 확인하지 못했습니다(최소 ${min.raw}). pi --version으로 확인하세요.` : `WARNING could not check pi version (minPiVersion: ${min.raw}); run 'pi --version' to verify.`);
 } else if (min && cur && cmp(cur, min) < 0) {
-	console.log(`WARNING pi version ${cur.raw} is older than minPiVersion ${min.raw}; run 'pi update --self'.`);
+	console.log(process.env.XIEGENT_LANGUAGE === "ko" ? `경고    pi 버전 ${cur.raw}이 최소 버전 ${min.raw}보다 낮습니다. pi update --self를 실행하세요.` : `WARNING pi version ${cur.raw} is older than minPiVersion ${min.raw}; run 'pi update --self'.`);
 } else if (min && cur) {
-	console.log(`ok      pi version ${cur.raw} (>= ${min.raw})`);
+	console.log(process.env.XIEGENT_LANGUAGE === "ko" ? `확인    pi 버전 ${cur.raw} (>= ${min.raw})` : `ok      pi version ${cur.raw} (>= ${min.raw})`);
 }
 NODE
 
@@ -134,7 +130,7 @@ const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 for (const entry of manifest.packages || []) {
 	const src = typeof entry === "string" ? entry : (entry && typeof entry === "object" && typeof entry.source === "string" ? entry.source : null);
 	if (!src || !isValid(src)) {
-		console.error(`WARNING skipping invalid package spec in config/packages.json: ${String(src ?? entry)}`);
+		console.error(process.env.XIEGENT_LANGUAGE === "ko" ? `경고    config/packages.json의 잘못된 패키지 항목을 건너뜁니다: ${String(src ?? entry)}` : `WARNING skipping invalid package spec in config/packages.json: ${String(src ?? entry)}`);
 		continue;
 	}
 	console.log(src);
@@ -197,11 +193,11 @@ if (existed) {
 	try {
 		settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
 	} catch (e) {
-		console.error(`WARNING skipping settings.json option alignment (invalid JSON): ${e.message}`);
+		console.error(process.env.XIEGENT_LANGUAGE === "ko" ? `경고    settings.json이 올바른 JSON이 아니어서 옵션 조정을 건너뜁니다.` : `WARNING skipping settings.json option alignment (invalid JSON): ${e.message}`);
 		process.exit(0);
 	}
 	if (!settings || typeof settings !== "object" || Array.isArray(settings) || (settings.packages !== undefined && !Array.isArray(settings.packages))) {
-		console.error("WARNING skipping settings.json option alignment (packages is not an array)");
+		console.error(process.env.XIEGENT_LANGUAGE === "ko" ? `경고    settings.json의 packages가 배열이 아니어서 옵션 조정을 건너뜁니다.` : "WARNING skipping settings.json option alignment (packages is not an array)");
 		process.exit(0);
 	}
 }
@@ -245,14 +241,28 @@ if (changed) {
 			bak = `${bak}.${n}`;
 		}
 		fs.copyFileSync(settingsPath, bak);
-		console.log(`backup  ${bak}`);
+		console.log(process.env.XIEGENT_LANGUAGE === "ko" ? `백업    ${bak}` : `backup  ${bak}`);
 	}
 	const tmp = path.join(dir, `.settings.json.tmp.${process.pid}.${Date.now()}`);
 	fs.writeFileSync(tmp, `${JSON.stringify({ ...settings, packages }, null, 2)}\n`, "utf8");
 	fs.renameSync(tmp, settingsPath);
-	console.log(`aligned ${settingsPath} (package options)`);
+	console.log(process.env.XIEGENT_LANGUAGE === "ko" ? `조정    ${settingsPath} (패키지 옵션)` : `aligned ${settingsPath} (package options)`);
 }
 NODE
 fi
 
-echo "done. Log in to the providers in pi with /login, then run /reload."
+# Commit language only after the repo, companions and their settings all succeeded.
+# The runtime store owns private writes, unknown-key preservation and the final recheck.
+if ! node --experimental-strip-types --input-type=module - "$(node_path "$REPO/extensions/shared/ui-language.ts")" "$(node_path "$AGENT")" "$xg_fingerprint" <<'NODE'
+import { pathToFileURL } from "node:url";
+const [modulePath, agentDir, fingerprint] = process.argv.slice(2);
+try {
+	const { saveUiLanguage } = await import(pathToFileURL(modulePath).href);
+	saveUiLanguage(agentDir, process.env.XIEGENT_LANGUAGE, fingerprint);
+} catch { process.exitCode = 1; }
+NODE
+then
+	xg_say ui-save-error "Error: could not save xiegent-ui.json. Check for a concurrent edit or a pending write and retry." "오류: xiegent-ui.json을 저장하지 못했습니다. 다른 변경이나 미완료 쓰기를 확인한 후 다시 실행하세요." >&2
+	exit 1
+fi
+xg_say done "done. Log in to the providers in pi with /login, then run /reload." "설치가 끝났습니다. pi에서 /login 으로 로그인한 뒤 /reload 를 실행하세요."

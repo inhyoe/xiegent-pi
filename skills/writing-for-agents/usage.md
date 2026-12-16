@@ -1,3 +1,3 @@
-# writing-for-agents 사용법
+# Using writing-for-agents
 
-리드·planner는 스킬·역할 지침·AGENTS.md·CLAUDE.md 작성 전, reviewer는 검토 전 읽는다. 출처: `research.md`.
+The lead and planner read this before writing skills, role instructions, AGENTS.md or CLAUDE.md. The reviewer reads it before review. Source: `research.md`.

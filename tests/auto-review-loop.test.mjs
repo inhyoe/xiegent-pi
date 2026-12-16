@@ -5260,7 +5260,7 @@ test("PF Finding 2: conflicting in-memory registry records for same key fail clo
 	await inst3.fire("session_shutdown", { reason: "exit" });
 });
 
-test("PF Scenario 3-1: planner spawn receives Affected existing tests (영향받는 기존 시험) instruction after Requirements in step 3", async () => {
+test("PF Scenario 3-1: planner spawn receives Affected existing tests instruction after Requirements in step 3", async () => {
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const capturedSystemPrompts = [];
@@ -5287,11 +5287,11 @@ test("PF Scenario 3-1: planner spawn receives Affected existing tests (영향받
 	assert.ok(step3Match, "planner procedure step 3 section list present in appended system prompt");
 	const step3 = step3Match[1];
 	const reqIdx = step3.indexOf("- Requirements:");
-	const affectedIdx = step3.indexOf("영향받는 기존 시험");
+	const affectedIdx = step3.indexOf("- Affected existing tests:");
 	const inputsIdx = step3.indexOf("- Inputs:");
 	assert.ok(reqIdx >= 0, "Requirements item present in step 3");
-	assert.ok(affectedIdx > reqIdx, "영향받는 기존 시험 instruction appears after Requirements in step 3");
-	assert.ok(inputsIdx > affectedIdx, "Inputs item appears after 영향받는 기존 시험 in step 3");
+	assert.ok(affectedIdx > reqIdx, "Affected existing tests instruction appears after Requirements in step 3");
+	assert.ok(inputsIdx > affectedIdx, "Inputs item appears after Affected existing tests in step 3");
 	assert.match(step3.slice(affectedIdx, inputsIdx), /grep/, "Affected existing tests instruction directs planner to grep test directories");
 	await inst.fire("session_shutdown", { reason: "exit" });
 });

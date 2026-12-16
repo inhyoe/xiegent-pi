@@ -880,7 +880,9 @@ test("Scenario 4-2: skips unsupported OS/runtime items and emits one-line summar
 	assert.equal("piBolt" in settings, false);
 	assert.equal(res7.skipped.length, 7);
 	assert.equal(res7.notice?.includes("\n"), false, "summary must be a single line");
-	assert.match(res7.notice ?? "", /^xiegent: skipped 7 unsupported items on linux \(.+ 외 2개\)$/);
+	assert.match(res7.notice ?? "", /^xiegent: skipped 7 unsupported items on linux \(.+ and 2 more\)$/);
+	const ko = await overlay.applyOverlay({ repoDir, privateDir, agentDir, homedir, ctx: mkCtx({ os: "linux", runtime: "pi", homedir }), language: "ko" });
+	assert.match(ko.notice ?? "", /^xiegent: linux에서 지원하지 않는 항목 7개를 건너뜁니다 \(.+ 외 2개\)$/);
 
 	// With the same sessionKey, noteOnce suppresses a duplicate notice
 	const res7Again = await overlay.applyOverlay({
@@ -1085,8 +1087,11 @@ test("install.sh: guards portable-env-apply.mjs with command -v node after links
 	assert.ok(lastLinkIdx > 0);
 	assert.ok(guardIdx > lastLinkIdx, "portable-env-apply.mjs must run after config link calls");
 	assert.ok(piInstallIdx > guardIdx, "portable-env-apply.mjs must run before pi install lines");
-	assert.match(sh, /if\s+command\s+-v\s+node\s+>/);
-	assert.match(sh, /next session start/i);
+	// xg_check_node stops the install when node is missing or older than 22.19, so no node-missing branch may follow it.
+	const checkIdx = sh.search(/^xg_check_node$/m);
+	assert.ok(checkIdx > 0 && checkIdx < guardIdx, "xg_check_node must run before portable-env-apply.mjs");
+	assert.doesNotMatch(sh, /node not found/i);
+	assert.match("note    node not found; skipped", /node not found/i, "positive control: the pattern catches the removed branch");
 
 	try {
 		execFileSync("bash", ["-n"], { input: sh.replace(/\r\n/g, "\n"), encoding: "utf8" });

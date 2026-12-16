@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
+	DIAGNOSTIC_MESSAGES,
 	runChecks,
 	formatHuman,
 	exitCodeFor,
@@ -390,4 +393,96 @@ test("pi-version: Windows cmd-shim(.cmd) 래퍼와 확장자 포함 PI(pi.cmd)�
 	});
 	assert.equal(byId(resBolt, "pi-version").status, "pass");
 	assert.match(byId(resBolt, "pi-version").detail, /1\.7\.0/);
+});
+
+test("setup languages preserve machine results, package diagnostics and external evidence", () => {
+	const { opts, agentDir } = setupGood({ withMemory: false });
+	const settings = path.join(agentDir, "settings.json");
+	fs.writeFileSync(settings, JSON.stringify({ packages: [opts.repoDir, "npm:context-mode", "git:github.com/inhyoe/pi-stereo-view@old"] }));
+	const args = { ...opts, nodeVersion: "v21.3.1", piVersion: "1.1.1" };
+	const ko = runChecks(args);
+	const en = runChecks({ ...args, env: { ...opts.env, XIEGENT_DIAGNOSTIC_LANGUAGE: "en" } });
+	const evidence = (items) => items.map(({ id, status }) => [id, status]);
+	assert.deepEqual(evidence(en), evidence(ko));
+	assert.equal(exitCodeFor(en), exitCodeFor(ko));
+	assert.equal(exitCodeFor(en), 1);
+	assert.match(byId(ko, "node-version").label, /버전/);
+	assert.match(byId(en, "node-version").label, /Node version/);
+	assert.match(byId(en, "pi-version").fix, /pi update --self/);
+	const companions = byId(en, "companion-packages");
+	assert.match(companions.detail, /Missing: 10/);
+	assert.match(companions.detail, /Pin mismatch: 1/);
+	assert.match(companions.detail, /Option mismatch: 1/);
+	assert.match(companions.fix, /\/xiegent-sync/);
+	assert.doesNotMatch(formatHuman(en), /[가-힣]/);
+	assert.match(formatHuman(ko), /고치는 법/);
+	const original = "테스트 {file} $& — 원문";
+	const external = runChecks({ ...args, env: { ...opts.env, XIEGENT_DIAGNOSTIC_LANGUAGE: "en" }, piVersion: original });
+	assert.ok(byId(external, "pi-version").detail.endsWith(original));
+});
+
+test("standalone diagnostics honor the pinned session or the private preference without writing it", () => {
+	const { opts, agentDir } = setupGood();
+	const pref = path.join(agentDir, "xiegent-ui.json");
+	const original = JSON.stringify({ version: 1, language: "en", extra: 2 });
+	fs.writeFileSync(pref, original);
+	const env = { ...opts.env, PI_CODING_AGENT_DIR: agentDir, XIEGENT_LANGUAGE: "ko" };
+	const read = (language) => byId(runChecks({ ...opts, agentDir: undefined, env: { ...env, XIEGENT_DIAGNOSTIC_LANGUAGE: language } }), "pi-binary").label;
+	assert.equal(read(), "Pi executable");
+	assert.equal(read("fr"), "Pi executable");
+	assert.equal(read("ko"), "pi 실행 파일");
+	assert.equal(fs.readFileSync(pref, "utf8"), original);
+	for (const invalid of ["{ broken", '{"version":2,"language":"en"}']) {
+		fs.writeFileSync(pref, invalid);
+		assert.equal(read(), "pi 실행 파일");
+		assert.equal(read("en"), "Pi executable");
+		assert.equal(fs.readFileSync(pref, "utf8"), invalid);
+	}
+	fs.unlinkSync(pref);
+	const other = path.join(agentDir, "other.json");
+	fs.writeFileSync(other, original);
+	fs.symlinkSync(other, pref);
+	assert.equal(read(), "pi 실행 파일");
+	assert.equal(fs.readFileSync(other, "utf8"), original);
+});
+
+test("diagnostic translations have paired, nonempty labels and matching named parameters", () => {
+	const placeholders = (text) => [...text.matchAll(/\{([^{}]*)\}/g)].map(([, name]) => name).sort();
+	for (const [key, messages] of Object.entries(DIAGNOSTIC_MESSAGES)) {
+		assert.deepEqual(Object.keys(messages).sort(), ["en", "ko"], key);
+		assert.ok(messages.en.trim() && messages.ko.trim(), key);
+		assert.doesNotMatch(messages.en, /[가-힣]/, key);
+		assert.deepEqual(placeholders(messages.en), placeholders(messages.ko), key);
+		for (const name of placeholders(messages.en)) assert.match(name, /^[A-Za-z]+$/, key);
+	}
+});
+
+test("setup CLI uses the persisted language for text and JSON, and reports missing tools without launching them", () => {
+	const script = fileURLToPath(new URL("../skills/xiegent-setup/check.mjs", import.meta.url));
+	const home = tmpDir("check-cli-");
+	const agentDir = path.join(home, ".pi", "agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	fs.writeFileSync(path.join(agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const env = { HOME: home, USERPROFILE: home, PATH: home, SystemRoot: process.env.SystemRoot };
+	const invoke = (args, override) => {
+		const result = spawnSync(process.execPath, [script, ...args], {
+			env: { ...env, XIEGENT_DIAGNOSTIC_LANGUAGE: override },
+			encoding: "utf8",
+			windowsHide: true,
+			timeout: 15_000,
+		});
+		assert.equal(result.status, 1, result.stderr);
+		return result.stdout;
+	};
+	const human = invoke([]);
+	assert.match(human, /\[FAIL\] Pi executable: None found: pi, pi-bolt/);
+	assert.match(human, /Fix: Install Pi first/);
+	assert.doesNotMatch(human, /고치는 법/);
+	const en = JSON.parse(invoke(["--json"]));
+	const ko = JSON.parse(invoke(["--json"], "ko"));
+	assert.equal(byId(en, "pi-binary").label, "Pi executable");
+	assert.equal(byId(ko, "pi-binary").label, "pi 실행 파일");
+	assert.deepEqual(en.map(({ id, status }) => [id, status]), ko.map(({ id, status }) => [id, status]));
+	assert.deepEqual(en.map(({ id }) => id), EXPECTED_IDS);
+	assert.deepEqual(fs.readdirSync(agentDir), ["xiegent-ui.json"]);
 });

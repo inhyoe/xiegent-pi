@@ -48,6 +48,9 @@ jobs:
           $env:XIEGENT_SOURCE = "$tmp/upstream"
           $env:XIEGENT_REF = 'smoke'
           $env:XIEGENT_DIR = "$tmp/home/xiegent-pi"
+          $env:XIEGENT_LANGUAGE = 'en'
           & ./scripts/get.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "$tmp/agent/models.json")) { throw 'get.ps1 did not finish the install' }
+          $ui = Get-Content -LiteralPath "$tmp/agent/xiegent-ui.json" -Raw | ConvertFrom-Json
+          if ($ui.version -ne 1 -or $ui.language -cne 'en') { throw 'get.ps1 did not save English' }

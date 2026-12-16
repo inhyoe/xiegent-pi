@@ -110,6 +110,22 @@ function clock(start = 1_000_000) {
 
 // ---------------------------------------------------------------- (a) pure
 
+test("#132: a confirmed automatic reload uses the session's English notice", async () => {
+	const { codeDir, agentDir } = tree();
+	fs.writeFileSync(path.join(agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const pi = fakePi();
+	const t = clock();
+	const state = { ...newState(), pendingAt: t.now() };
+	const notices = [];
+	createAutoReload({ codeDir, agentDir, now: t.now, state, env: env() })(pi.api);
+	const ctx = ctxOf({ ui: { notify: note => notices.push(note) } });
+	await pi.fire("session_start", { reason: "reload" }, ctx);
+	await pi.fire("session_start", { reason: "reload" }, ctx);
+	assert.equal(notices.length, 1);
+	assert.match(notices[0], /Automatically reloaded.*XIEGENT_AUTO_RELOAD=off/);
+	assert.equal(state.pendingAt, null);
+});
+
 test("S1 기준과 같으면 아무것도 보내지 않는다 (sendUserMessage 0회)", async () => {
 	const { codeDir, agentDir } = tree();
 	const pi = fakePi();

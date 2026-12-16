@@ -217,7 +217,7 @@ for (const scenario of ["pass", "nit", "merged", "twice", "solo"]) {
 	});
 }
 
-for (const [label, finding] of [["numbered bold", "1. **[막음]** src/a.ts:10 crash"], ["numbered", "1. [막음] src/a.ts:10 crash"], ["D3 fullwidth", "［막음］ src/a.ts:10 crash"], ["D3 quote", "> [막음] src/a.ts:10 crash"], ["D3 colon", "[막음]: src/a.ts:10 crash"], ["untagged", "- src/a.ts:10 crash"]]) {
+for (const [label, finding] of [["English blocking", "[Blocking] src/a.ts:10 crash"], ["numbered bold", "1. **[막음]** src/a.ts:10 crash"], ["numbered", "1. [막음] src/a.ts:10 crash"], ["D3 fullwidth", "［막음］ src/a.ts:10 crash"], ["D3 quote", "> [막음] src/a.ts:10 crash"], ["D3 colon", "[막음]: src/a.ts:10 crash"], ["untagged", "- src/a.ts:10 crash"]]) {
 	test(`F2: a FAIL with a Nit never passes (${label})`, async () => {
 		const report = `FAIL\n${finding}\n\`\`\`\n[막음] not a finding\n\`\`\`\n- [Nit] src/b.ts:3 rename`;
 		const w = makeWorld({ revOutputs: label === "untagged" ? [report, report] : [report, "PASS\nsrc/a.ts:10 repaired", report, "PASS\nsrc/a.ts:10 repaired", report] });

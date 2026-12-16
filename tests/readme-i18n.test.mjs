@@ -59,6 +59,26 @@ const benchRows = (text, name = "bench") => {
 		.map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
 };
 
+// The install-language note sits in the same place in every language: right under the install heading, before step 1.
+const INSTALL_HEADING = { "README.md": "## Install (new machine)", "README.ko.md": "## 설치 (새 컴퓨터)", "README.ja.md": "## インストール(新しいマシン)", "README.zh-cn.md": "## 安装（新机器）" };
+const LANGUAGE_NEEDLES = ["**English / 한국어**", "`| XIEGENT_LANGUAGE=ko bash`", "$env:XIEGENT_LANGUAGE = 'ko'", "`/xiegent-language en`", "`/xiegent-language ko`", "`xiegent-ui.json`", "`PI_CODING_AGENT_DIR`"];
+/** Needles missing from the text between the install heading and its first step. */
+const installLanguageGaps = (text, heading) => {
+	const start = text.indexOf(`\n${heading}\n`);
+	if (start < 0) return [heading];
+	const section = text.slice(start, text.indexOf("\n### 1. ", start));
+	return LANGUAGE_NEEDLES.filter((n) => !section.includes(n));
+};
+
+test("every README language version explains the install language right under the install heading, before step 1", () => {
+	for (const file of FILES) assert.deepEqual(installLanguageGaps(read(file), INSTALL_HEADING[file]), [], file);
+	const text = read("README.md");
+	assert.deepEqual(installLanguageGaps(text.replaceAll("/xiegent-language", "/language"), INSTALL_HEADING["README.md"]), ["`/xiegent-language en`", "`/xiegent-language ko`"], "negative control: a missing command is caught");
+	assert.ok(installLanguageGaps(text.replaceAll("XIEGENT_LANGUAGE", "LANG"), INSTALL_HEADING["README.md"]).length === 2, "negative control: a missing variable is caught");
+	const moved = text.replace(/(## Install \(new machine\)\n)([\s\S]*?)(### 1\. macOS and Linux\n)/, "$1\n$3$2");
+	assert.equal(installLanguageGaps(moved, INSTALL_HEADING["README.md"]).length, LANGUAGE_NEEDLES.length, "negative control: the note placed after step 1 is caught");
+});
+
 test("every README language version starts with the same four-link language switch line", () => {
 	for (const file of FILES) assert.equal(read(file).split("\n")[0], LANG_LINE, file);
 	assert.notEqual("[English](README.md)", LANG_LINE, "positive control: a shortened line is not accepted");

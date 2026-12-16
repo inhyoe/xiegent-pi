@@ -101,6 +101,13 @@ Limits and how to read this:
 
 ## Install (new machine)
 
+On a first install you pick **English / 한국어** in the terminal. If xiegent is already installed or there is no interactive terminal, the saved language is used, and without a saved language it starts in Korean. Updates do not ask again.
+
+- To set the install language in advance, on macOS and Linux replace `| bash` in the command below with `| XIEGENT_LANGUAGE=ko bash`. On Windows run `$env:XIEGENT_LANGUAGE = 'ko'` first in that PowerShell window. English is `en`. Reinstalling with this variable set overrides the saved language.
+- After install, run `/xiegent-language en` or `/xiegent-language ko` in pi and open a **new session**. A running session keeps its language. Asking for another language for one answer or document does not change the default.
+- The preference is saved in `xiegent-ui.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). A malformed or linked file is not overwritten. Keep the original, check the path and file format, then retry. To go back, run the same command with the previous value.
+- The choice covers only user-facing text and replies. Instructions between agents stay in English, and commands, paths, tool output and quoted text are not translated. If an existing personal instruction conflicts with the language, check that instruction yourself.
+
 ### 1. macOS and Linux
 
 ```bash
@@ -143,7 +150,7 @@ On macOS and Linux pass it before `bash`, as in `curl -fsSL <url> | XIEGENT_PRIV
 - Copies the example `models.json` only when none exists.
 - Installs the pi packages listed in `config/packages.json` (such as `npm:pi-ask-user`).
 - Registers this repository as a pi package.
-- If `~/.xiegent/memory/overlay` exists, lays your personal settings over the public ones. Without node, it does this at the start of the next session.
+- If `~/.xiegent/memory/overlay` exists, lays your personal settings over the public ones.
 
 CI runs an isolated install smoke check on Linux, macOS and Windows.
 
@@ -156,7 +163,7 @@ CI runs an isolated install smoke check on Linux, macOS and Windows.
    1. Diagnosis: checks the install state.
    2. Private repository: only when `~/.xiegent/memory` does not exist, it asks `Do you have a private repository?`. If you do, it takes just the GitHub `account/repo` and fetches it with your gh login. It never asks for a token.
    3. Model recommendation: shows a role-to-model table for the subscriptions you are logged in to, and on approval saves only the differences to `~/.pi/agent/role-model-table.json`.
-   4. Extra skills: installs only what you pick from the `Install extra skills?` checklist (7 skills and a Telegram bundle). `impeccable` downloads an external engine and sends a usage ping, so it is explained before you choose.
+   4. Extra skills: installs only what you pick from the `Install extra skills?` checklist (9 skills and a Telegram bundle). `impeccable` downloads an external engine and sends a usage ping, so it is explained before you choose.
 
 | Provider | Used for | Setup |
 |---|---|---|
@@ -196,7 +203,7 @@ Talk to pi as usual. For example: `Summarize this repository's structure in one 
 | Turn on automatic per-task review (off by default) | `XIEGENT_AUTO_REVIEW=on` |
 | The end-review gate that blocks commit, merge, cherry-pick and devops delegation without a review | `XIEGENT_END_REVIEW=off` |
 | Requiring a plan before file changes | `XIEGENT_PARALLEL_GATE=off` |
-| Correction of non-Korean replies and chained permission questions | `XIEGENT_REPLYCHECK=off` |
+| Correction of the reply language and chained permission questions | `XIEGENT_REPLYCHECK=off` |
 | 3-tier rules, received only by the Orca window lead (mode B): Orca `claude` and `antigravity` worker placement, `config/three-tier.md`. The role files the T2 `claude` workers follow (`~/.claude/agents/<role>.md`) are made by the Xiegent-Agy plugin and only read by Xiegent-Pi. If you installed only Xiegent-Pi these files are absent and every role runs as T1 (`task`) | `XIEGENT_THREE_TIER=off` |
 | Length check on agy (`antigravity`) worker briefs (a `--spec-file` over 800 UTF-16 units is replaced by a short brief plus a full-text file, and a long inline `--spec` is blocked) | `XIEGENT_AGY_SPEC=off` |
 | Automatic wiki (ai-docs) updates from session conversation and material | `XIEGENT_WIKI=off` |
@@ -259,7 +266,7 @@ Run the one-line command for your OS from the install section above again, then 
 
 | Path | Contents |
 |---|---|
-| `extensions/` | Six main extension bundles (`pi.extensions` in `package.json` also registers three Orca helpers and role-model recommendation): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(memory·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. Role prompts are in `extensions/xiegent-task/agents/`. `xiegent-guardrails` blocks edits in the live checkout, provides `/readonly` and verifies before push; `xiegent-replycheck` corrects a non-Korean reply and chained permission questions once, and appends a "write in Korean" reminder to the end of mostly-English tool results at most once per model request. There are submodules not in that list: bg (`bg_run`, `bg_stop`) and git-lifecycle in `xiegent-ux`, noninteractive and write-guard in `xiegent-guard` |
+| `extensions/` | Six main extension bundles (`pi.extensions` in `package.json` also registers three Orca helpers and role-model recommendation): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(memory·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. Role prompts are in `extensions/xiegent-task/agents/`. `xiegent-guardrails` blocks edits in the live checkout, provides `/readonly` and verifies before push; `xiegent-replycheck` checks the selected reply language and chained permission questions. In Korean mode it appends a Korean-reply reminder to the end of mostly-English tool results at most once per model request. There are submodules not in that list: bg (`bg_run`, `bg_stop`) and git-lifecycle in `xiegent-ux`, noninteractive and write-guard in `xiegent-guard` |
 | `xiegent-agy` | The plugin for the Antigravity CLI (agy) was split into a separate private repository |
 | `skills/accessibility/` | WCAG 2.2 accessibility review and spec (addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | Read-only code location: cast a wide search on the first turn and cite only lines you read (JuliusBrussee/caveman) |

@@ -272,6 +272,7 @@ test("loadMergedRoleModelTable: a __proto__ key in the user table pollutes nothi
 
 function agentDirWith(files) {
 	const dir = tmpDir("xg-overlay-login-");
+	fs.writeFileSync(path.join(dir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
 	for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
 	return dir;
 }

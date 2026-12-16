@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { setupMessages, formatSetupMessage } from "./ui-copy.ts";
 import { mergeOverlay } from "../shared/config-overlay.ts";
 import type { RecommendResult } from "./recommend.ts";
 
@@ -232,20 +233,21 @@ function escapePreviewCell(value: string): string {
  * Renders the confirmation preview showing changed key paths and overwritten user arrays.
  * Never includes filesystem paths, permissions, or file identifiers.
  */
-export function renderRoleDeltaPreview(plan: RoleDeltaPlan, existed: boolean): string {
+export function renderRoleDeltaPreview(plan: RoleDeltaPlan, existed: boolean, language: "ko" | "en" = "ko"): string {
+	const copy = setupMessages[language];
 	const lines: string[] = [];
-	lines.push("변경될 키:");
+	lines.push(copy.DELTA_KEYS);
 	for (const change of plan.changes) {
-		const label = change.kind === "added" ? "추가" : change.kind === "removed" ? "제거" : "변경";
+		const label = change.kind === "added" ? copy.DELTA_ADDED : change.kind === "removed" ? copy.DELTA_REMOVED : copy.DELTA_CHANGED;
 		lines.push(`- ${escapePreviewCell(change.path)} (${label})`);
 	}
 	if (plan.overwrittenKeys.length > 0) {
 		lines.push(
-			`기존 사용자 배열 덮어쓰기: ${plan.overwrittenKeys.map((k) => escapePreviewCell(k)).join(", ")}`,
+			formatSetupMessage(copy.DELTA_OVERWRITE, { keys: plan.overwrittenKeys.map((k) => escapePreviewCell(k)).join(", ") }),
 		);
 	}
 	if (plan.isEmpty && existed) {
-		lines.push("빈 차이가 되어 기존 사용자 역할 표를 제거합니다.");
+		lines.push(copy.DELTA_REMOVE);
 	}
 	return lines.join("\n");
 }
@@ -256,11 +258,15 @@ export interface ResolveAgentDirOptions {
 	homedir?: string;
 }
 
-export function resolveUserRoleTablePath(opts: ResolveAgentDirOptions = {}): string {
+/** Settings, role overrides and language must use the same profile even with an injected environment. */
+export function resolveSetupAgentDir(opts: ResolveAgentDirOptions = {}): string {
 	const env = opts.env ?? process.env;
 	const home = opts.homedir ?? os.homedir();
-	const agentDir = opts.agentDir ?? (env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent"));
-	return path.join(agentDir, USER_TABLE_FILENAME);
+	return opts.agentDir ?? (env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent"));
+}
+
+export function resolveUserRoleTablePath(opts: ResolveAgentDirOptions = {}): string {
+	return path.join(resolveSetupAgentDir(opts), USER_TABLE_FILENAME);
 }
 
 export interface UserTableSnapshot {

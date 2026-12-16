@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { UiLanguage } from "./ui-language.ts";
 
 export const COLAB_SESSION_FILE = "colab_session.json";
 /** Other csearch sessions (`<name>.json`, same keys as the default file) live here, next to the default file. */
@@ -35,8 +36,33 @@ export interface ColabCuInfo {
 	cuCheckedAt?: string;
 }
 
+// Keep wording separate from health checks: a failed tunnel is not proof that billing stopped.
+// Both platforms fall back to Jev; pi has a clickable widget while agy uses /colab-gpu.
+const COLAB_LINE_WORDING = {
+	ko: {
+		online: "켜짐",
+		idle: (min: number) => `유휴 반납까지 ${min}분`,
+		estimate: (cu: number) => `CU 약 ${cu}`,
+		off: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬",
+		blocked: "GPU 연결 막힘 · colab down 후 up 필요",
+		starting: "GPU 켜는 중…", stopping: "GPU 끄는 중…",
+		released: (min: number) => `GPU 반납됨(${min}분 유휴)`,
+		piHint: " · csearch up으로 켜기", agyHint: " — 켜려면 /colab-gpu",
+	},
+	en: {
+		online: "online",
+		idle: (min: number) => `idle release in ${min} min`,
+		estimate: (cu: number) => `~${cu} CU`,
+		off: "GPU disconnected · Jev checks, local search",
+		blocked: "GPU connection blocked · run colab down, then up",
+		starting: "GPU starting…", stopping: "GPU stopping…",
+		released: (min: number) => `GPU released (${min} min idle)`,
+		piHint: " · start with csearch up", agyHint: " — start with /colab-gpu",
+	},
+} satisfies Record<UiLanguage, Record<string, string | ((value: number) => string)>>;
+
 /** The ` · CU 약 {est} ({rate}/h)` suffix, or "" when any K3 value is missing or invalid (design R8). */
-function colabCuSuffix(cu: ColabCuInfo | undefined, nowMs: number): string {
+function colabCuSuffix(cu: ColabCuInfo | undefined, nowMs: number, language: UiLanguage): string {
 	if (!cu) return "";
 	const { cuBalance, cuRatePerHour, cuCheckedAt } = cu;
 	if (typeof cuBalance !== "number" || !Number.isFinite(cuBalance) || cuBalance < 0) return "";
@@ -46,7 +72,7 @@ function colabCuSuffix(cu: ColabCuInfo | undefined, nowMs: number): string {
 	if (!Number.isFinite(checkedMs) || !Number.isFinite(nowMs)) return "";
 	const elapsedHours = Math.max(0, (nowMs - checkedMs) / 3600_000);
 	const est = Math.round(Math.max(0, cuBalance - cuRatePerHour * elapsedHours));
-	return ` · CU 약 ${est} (${cuRatePerHour}/h)`;
+	return ` · ${COLAB_LINE_WORDING[language].estimate(est)} (${cuRatePerHour}/h)`;
 }
 
 /** A live session other than the default one, as the line names it: `A100(evalgpu)`, or `evalgpu` without a gpu. */
@@ -56,7 +82,7 @@ export interface ColabOtherSession {
 }
 
 /** `GPU: A100 켜짐 + L4(evalgpu)`: gpu and session names come only through their allow-list regexes, so a broken value is left out. */
-function colabOnPrefix(extra?: { gpu?: unknown; others?: unknown }): string {
+function colabOnPrefix(extra: { gpu?: unknown; others?: unknown } | undefined, language: UiLanguage): string {
 	const gpu = typeof extra?.gpu === "string" && COLAB_GPU_RE.test(extra.gpu) ? extra.gpu : undefined;
 	const others: string[] = [];
 	if (Array.isArray(extra?.others)) {
@@ -67,7 +93,7 @@ function colabOnPrefix(extra?: { gpu?: unknown; others?: unknown }): string {
 			others.push(otherGpu ? `${otherGpu}(${o.name})` : o.name);
 		}
 	}
-	return `${gpu ? `GPU: ${gpu}` : "GPU"} 켜짐${others.map((o) => ` + ${o}`).join("")}`;
+	return `${gpu ? `GPU: ${gpu}` : "GPU"} ${COLAB_LINE_WORDING[language].online}${others.map((o) => ` + ${o}`).join("")}`;
 }
 
 export const COLAB_ONLINE_TEXT = (
@@ -75,16 +101,17 @@ export const COLAB_ONLINE_TEXT = (
 	cu?: ColabCuInfo,
 	nowMs: number = Date.now(),
 	extra?: { gpu?: string; others?: ColabOtherSession[] },
-): string => `${colabOnPrefix(extra)} · 유휴 반납까지 ${remainingMin}분${colabCuSuffix(cu, nowMs)}`;
+	language: UiLanguage = "ko",
+): string => `${colabOnPrefix(extra, language)} · ${COLAB_LINE_WORDING[language].idle(remainingMin)}${colabCuSuffix(cu, nowMs, language)}`;
 // The status line only sees whether the loopback tunnel answers, not whether the Colab runtime
 // is running (it can be on and billing behind a dead tunnel), so the failure text says "연결 안 됨".
-export const COLAB_OFFLINE_TEXT = "GPU 연결 안 됨 · 판정 Jev, 검색 로컬";
+export const COLAB_OFFLINE_TEXT = COLAB_LINE_WORDING.ko.off;
 /** csearch writes this `tunnel_error` when ssh exits with `Already-active SSH session (HTTP 429)`. */
 export const COLAB_TUNNEL_ERROR_ALREADY_ACTIVE = "ssh-429-already-active";
 /** Only a new runtime clears Colab's stale ssh slot, so the line names the fix. */
-export const COLAB_BLOCKED_TEXT = "GPU 연결 막힘 · colab down 후 up 필요";
+export const COLAB_BLOCKED_TEXT = COLAB_LINE_WORDING.ko.blocked;
 /** The last successful health says the idle-return point has passed: the runtime was released (R8). */
-export const COLAB_RELEASED_TEXT = (idleStopMin: number): string => `GPU 반납됨(${idleStopMin}분 유휴) · csearch up으로 켜기`;
+export const COLAB_RELEASED_TEXT = (idleStopMin: number): string => COLAB_LINE_WORDING.ko.released(idleStopMin) + COLAB_LINE_WORDING.ko.piHint;
 
 /** Loopback hosts a Colab tunnel may bind to (Colab terms: no remote proxy, no public exposure). */
 export const COLAB_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -301,24 +328,8 @@ export type ColabLineStatus =
 export type ColabFailureStatus = Extract<ColabLineStatus, { state: "off" | "blocked" | "released" }>;
 
 /**
- * The only parts of the line the two platforms word differently (U1, D19); everything else is the
- * same text on both.
- * - `offJudge`: who judges while the GPU is off: Jev on both. pi falls back to Jev
- *   (`jev-fallback.ts`); agy judges with Jev too since P12 (`hooks/lib/jev.mjs`, the same providers
- *   in the same order), so the line says it the same way (spec D19). Kept per platform so a platform
- *   without a judge can drop it.
- * - `offHint` / `releasedHint`: how to turn the GPU on. pi's way is the clickable widget next to
- *   the status ("▶ GPU 켜기 (클릭)"), so its line keeps the wording it always had; agy's way is the
- *   `/colab-gpu` command.
- */
-const COLAB_LINE_WORDING: Readonly<Record<ColabStatusPlatform, { offJudge: string; offHint: string; releasedHint: string }>> = {
-	pi: { offJudge: "판정 Jev, ", offHint: "", releasedHint: " · csearch up으로 켜기" },
-	agy: { offJudge: "판정 Jev, ", offHint: " — 켜려면 /colab-gpu", releasedHint: " — 켜려면 /colab-gpu" },
-};
-
-/**
- * The GPU status line for one platform (U1). The same state gives the same Korean text on pi and agy
- * except for the judge and the turn-on hint (`COLAB_LINE_WORDING`); pi's lines are exactly
+ * The GPU status line for one platform (U1). The same state gives the same text on pi and agy
+ * except for the turn-on hint. By default, pi's Korean lines are exactly
  * `COLAB_ONLINE_TEXT`, `COLAB_OFFLINE_TEXT`, `COLAB_BLOCKED_TEXT` and `COLAB_RELEASED_TEXT`.
  *
  * `starting` and `stopping` read the same on both platforms too.
@@ -328,33 +339,36 @@ const COLAB_LINE_WORDING: Readonly<Record<ColabStatusPlatform, { offJudge: strin
  * input in this module), `on` without finite minutes drops the minutes, and a pid that is not a
  * positive safe integer is left out. An unknown platform is a caller bug and throws a `TypeError`.
  */
-export function colabStatusLine(status: ColabLineStatus, opts: { platform: ColabStatusPlatform }): string {
+export function colabStatusLine(status: ColabLineStatus, opts: { platform: ColabStatusPlatform; language?: UiLanguage }): string {
 	const platform: unknown = opts && typeof opts === "object" ? opts.platform : undefined;
 	if (platform !== "pi" && platform !== "agy") throw new TypeError('colabStatusLine: platform must be "pi" or "agy"');
-	const wording = COLAB_LINE_WORDING[platform];
+	const language = opts.language === "en" ? "en" : "ko";
+	const wording = COLAB_LINE_WORDING[language];
 	const s: Partial<Record<string, unknown>> = status && typeof status === "object" ? { ...status } : {};
 	if (s.state === "on") {
 		const min = s.remainingMin;
 		const extra = { gpu: s.gpu as string | undefined, others: s.others as ColabOtherSession[] | undefined };
-		if (typeof min !== "number" || !Number.isFinite(min)) return colabOnPrefix(extra);
+		if (typeof min !== "number" || !Number.isFinite(min)) return colabOnPrefix(extra, language);
 		const cu: ColabCuInfo = {
 			...(typeof s.cuBalance === "number" ? { cuBalance: s.cuBalance } : {}),
 			...(typeof s.cuRatePerHour === "number" ? { cuRatePerHour: s.cuRatePerHour } : {}),
 			...(typeof s.cuCheckedAt === "string" ? { cuCheckedAt: s.cuCheckedAt } : {}),
 		};
-		return COLAB_ONLINE_TEXT(Math.max(0, Math.floor(min)), cu, typeof s.nowMs === "number" ? s.nowMs : Date.now(), extra);
+		return COLAB_ONLINE_TEXT(Math.max(0, Math.floor(min)), cu, typeof s.nowMs === "number" ? s.nowMs : Date.now(), extra, language);
 	}
-	if (s.state === "blocked") return COLAB_BLOCKED_TEXT;
+	if (s.state === "blocked") return wording.blocked;
 	if (s.state === "starting" || s.state === "stopping") {
 		const pid = s.pid;
 		const pidPart = typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? ` (PID ${pid})` : "";
-		return `GPU ${s.state === "starting" ? "켜는" : "끄는"} 중…${pidPart}`;
+		return wording[s.state] + pidPart;
 	}
 	if (s.state === "released") {
 		const idle = s.idleStopMin;
-		if (typeof idle === "number" && Number.isFinite(idle) && idle > 0) return `GPU 반납됨(${idle}분 유휴)${wording.releasedHint}`;
+		if (typeof idle === "number" && Number.isFinite(idle) && idle > 0) {
+			return wording.released(idle) + (platform === "pi" ? wording.piHint : wording.agyHint);
+		}
 	}
-	return `GPU 연결 안 됨 · ${wording.offJudge}검색 로컬${wording.offHint}`;
+	return wording.off + (platform === "pi" ? "" : wording.agyHint);
 }
 
 /**

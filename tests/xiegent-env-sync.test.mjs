@@ -499,3 +499,77 @@ test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미�
 	assert.match(syncNotifs[0].msg, /설치\/갱신 1개/);
 	assert.equal(fs.readFileSync(logFile, "utf8").trim(), "install npm:pi-ide");
 });
+
+test("English env sync: startup, check, export and apply preserve command/evidence and data guards", async () => {
+	const { envSyncExtension } = await import("../extensions/xiegent-ux/env-sync/index.ts");
+	const { repoDir, agentDir } = setupEnv({
+		packagesInSettings: ["npm:local-only", "npm:context-mode", "npm:pinned@1"],
+		manifest: { minPiVersion: "1.6.0", packages: ["npm:pinned@2", "npm:missing", { source: "npm:context-mode", extensions: [] }] },
+	});
+	const file = path.join(agentDir, "settings.json");
+	const before = fs.readFileSync(file, "utf8");
+	const pref = path.join(agentDir, "xiegent-ui.json");
+	fs.writeFileSync(pref, JSON.stringify({ version: 1, language: "en" }));
+	const { startUiSession } = await import("../extensions/shared/ui-language.ts");
+	startUiSession(agentDir, "sync-en", false);
+	const calls = [];
+	const pi = fakePi();
+	envSyncExtension({
+		agentDir, repoDir, piVersion: "1.5.0", env: NO_PRIVATE, now: () => 123,
+		execFile: async (_bin, args, { shell }) => {
+			calls.push([args, shell]);
+			return args[1] === "npm:missing" ? { status: 4, stderr: "외부 {count} $&" } : "";
+		},
+	})(pi.api);
+	const { ctx, notifications } = fakeCtx();
+	const start = pi.handlers.get("session_start")[0];
+	await start({ reason: "startup" }, ctx);
+	await start({ reason: "reload" }, ctx);
+	assert.equal(notifications.length, 1);
+	assert.equal(notifications[0].level, "warning");
+	assert.match(notifications[0].msg, /Missing packages: 1.*Pin mismatches: 1.*Option mismatches: 1.*1\.5\.0 < 1\.6\.0.*\/xiegent-sync/);
+	assert.doesNotMatch(notifications[0].msg, /[가-힣\n]/);
+	const cmd = pi.commands.get("xiegent-sync");
+	assert.match(cmd.description, /Check or sync/);
+	// A settings change does not change this session.
+	fs.writeFileSync(pref, JSON.stringify({ version: 1, language: "ko" }));
+	await cmd.handler("--check", ctx);
+	assert.match(notifications.at(-1).msg, /npm:pinned@1 -> npm:pinned@2/);
+	assert.doesNotMatch(notifications.at(-1).msg, /[가-힣]/);
+	await cmd.handler("--export", ctx);
+	assert.match(notifications.at(-1).msg, /--export candidates \(1\):/);
+	assert.deepEqual(JSON.parse(notifications.at(-1).msg.split("\n").slice(1).join("\n")), ["npm:local-only"]);
+	await cmd.handler("--bad-flag", ctx);
+	assert.match(notifications.at(-1).msg, /Usage: \/xiegent-sync/);
+	assert.equal(fs.readFileSync(file, "utf8"), before);
+	assert.deepEqual(calls, []);
+	await cmd.handler("", ctx);
+	assert.deepEqual(calls, [[["install", "npm:missing"], false], [["install", "npm:pinned@2"], false]]);
+	assert.equal(notifications.at(-1).level, "error");
+	assert.match(notifications.at(-1).msg, /Installed or updated: 1.*backup: settings.json.bak.123.*npm:missing: 외부 \{count\} \$&/);
+	assert.match(notifications.at(-1).msg, /\/reload.*pi update --self/);
+	assert.equal(fs.readFileSync(path.join(agentDir, "settings.json.bak.123"), "utf8"), before);
+
+	fs.writeFileSync(file, "{ broken");
+	await cmd.handler("", ctx);
+	assert.equal(notifications.at(-1).level, "error");
+	assert.match(notifications.at(-1).msg, /Stopped: Could not parse settings.json.*not modified/);
+	assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
+	assert.equal(calls.length, 2);
+	fs.writeFileSync(path.join(repoDir, "config", "packages.json"), "{}");
+	await cmd.handler("--export", ctx);
+	assert.match(notifications.at(-1).msg, /--export failed: Invalid minPiVersion/);
+	startUiSession(agentDir, "sync-ko", false);
+	await cmd.handler("--bad-flag", ctx);
+	assert.match(notifications.at(-1).msg, /사용법: \/xiegent-sync/);
+});
+
+test("env sync locale keys have matching named placeholders", async () => {
+	const { ENV_SYNC_TEXT } = await import("../extensions/xiegent-ux/env-sync/messages.ts");
+	const fields = (text) => (text.match(/\{\w+\}/g) ?? []).sort();
+	for (const [key, pair] of Object.entries(ENV_SYNC_TEXT)) {
+		assert.deepEqual(Object.keys(pair).sort(), ["en", "ko"], key);
+		assert.deepEqual(fields(pair.en), fields(pair.ko), key);
+		assert.doesNotMatch(pair.en, /[가-힣]/, key);
+	}
+});

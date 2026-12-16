@@ -22,11 +22,10 @@ import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
 import { readSharedSnapshots, readUserPrompts, recordUserInput } from "../../shared/handoff-state.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
 import {
-	COMPACT_FALLBACK_WARN,
-	OVERFLOW_FALLBACK_WARN,
-	STATE_INCOMPLETE_WARN,
+	handoffMessages,
 	buildStructuredSummary,
 	computeCompactionThreshold,
 	effectiveHandoffAt,
@@ -134,7 +133,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			warnedAtStart = true;
 			const threshold = piThresholdOf(ctx);
 			if (threshold !== undefined && effectiveHandoffAt(handoffAt, threshold) < MIN_HANDOFF_AT) {
-				notifyWarn(ctx, formatThresholdWarn(effectiveHandoffAt(handoffAt, threshold), threshold));
+				notifyWarn(ctx, formatThresholdWarn(effectiveHandoffAt(handoffAt, threshold), threshold, getUiLanguage()));
 			}
 		} catch {
 			// Warning-only: ignore.
@@ -166,12 +165,12 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 				typeof preparation.tokensBefore !== "number" ||
 				!Number.isFinite(preparation.tokensBefore)
 			) {
-				notifyWarn(ctx, COMPACT_FALLBACK_WARN);
+				notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
 				return undefined;
 			}
 			const result = build(collectInput(isRecord(event) ? event.branchEntries : undefined, ctx));
 			if (result.overflow || result.summary === undefined) {
-				notifyWarn(ctx, OVERFLOW_FALLBACK_WARN);
+				notifyWarn(ctx, handoffMessages[getUiLanguage()].overflow);
 				return undefined;
 			}
 			return {
@@ -183,7 +182,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 				},
 			};
 		} catch {
-			notifyWarn(ctx, COMPACT_FALLBACK_WARN);
+			notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
 			return undefined;
 		}
 	});
@@ -191,7 +190,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	pi.on("session_compact_failed", (event, ctx) => {
 		try {
 			if (isRecord(event) && event.fromExtension === true && event.aborted !== true) {
-				notifyWarn(ctx, COMPACT_FALLBACK_WARN);
+				notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
 			}
 		} catch {
 			// Warning-only: ignore.
@@ -243,12 +242,12 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			const built = build(collectInput(branchEntries, ctx));
 			if (built.overflow) {
 				armed = false;
-				notifyWarn(ctx, OVERFLOW_FALLBACK_WARN);
+				notifyWarn(ctx, handoffMessages[getUiLanguage()].overflow);
 				return;
 			}
 			if (built.incomplete) {
 				armed = false;
-				notifyWarn(ctx, STATE_INCOMPLETE_WARN);
+				notifyWarn(ctx, handoffMessages[getUiLanguage()].incomplete);
 				return;
 			}
 			if (!claimFollowup(settleKey(ctx), "handoff")) return;

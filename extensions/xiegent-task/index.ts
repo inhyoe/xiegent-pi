@@ -2165,18 +2165,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// The same brief fills every delegation (R7/R8): task_send follow-ups below, and the Agent /
 	// steer_subagent / SubagentWorkflow tools of the subagents extension at the tool_call gate.
 	const briefGuardOn = (): boolean => !isOff("XIEGENT_BRIEF_GUARD") && config.briefGuard !== false;
-	// A follow-up keeps the first task's files: a path outside them in [범위]/[고칠 범위] belongs to a new task.
+	// A follow-up keeps the first task's files: a path outside them in [Scope]/[Fix scope] belongs to a new task.
 	const assertFollowupScope = (message: string, files: readonly string[] | undefined, cwd: string | undefined): void => {
 		if (!briefGuardOn() || !cwd) return;
 		const outside = followupScopeViolations(message, files, cwd);
-		if (outside.length) throw new Error(`Brief guard: [범위] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. Send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
+		if (outside.length) throw new Error(`Brief guard: [Scope] names path(s) outside the first task's files: ${outside.join(", ")}. A follow-up (task_send/resume) keeps the first task's files, so a write there is refused. Send it as a new task whose \`files\` lists them. See skills/delegation-brief/SKILL.md.`);
 	};
 	const assertFollowupBrief = (message: string, files?: readonly string[], cwd?: string): void => {
 		if (!briefGuardOn()) return;
 		const missing = briefFollowupMissing(message);
 		if (!missing.length) return assertFollowupScope(message, files, cwd);
 		throw new Error([
-			`Brief guard: a follow-up must fill one form in full (missing or empty: ${missing.map((f) => `[${f}]`).join(", ")}). Write \`없음\` with a reason when a field truly has no content, and send again. See skills/delegation-brief/SKILL.md.`,
+			`Brief guard: a follow-up must fill one form in full (missing or empty: ${missing.map((f) => `[${f}]`).join(", ")}). Write \`none\` with a reason when a field truly has no content, and send again. See skills/delegation-brief/SKILL.md.`,
 			...BRIEF_FIX_FIELDS.map((f) => `[${f}]`),
 			...BRIEF_FOLLOWUP_FIELDS.map((f) => `[${f}]`),
 		].join("\n"));
@@ -2341,7 +2341,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 
 	const csearchStartedCwds = new Set<string>();
+	let refreshMappingLanguage: ReturnType<typeof registerMapping> | undefined;
 	pi.on("session_start", (event, ctx) => {
+		try { refreshMappingLanguage?.(event, ctx); } catch { /* command help must not stop task re-adoption */ }
 		sessionCwd = ctx.cwd;
 		getCodegraphSlot().stopped = false;
 		void maybeInitCodegraphIndex({
@@ -4144,7 +4146,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const brief = isOff("XIEGENT_BRIEF_GUARD") || config.briefGuard === false ? [] : briefGuardViolations(items);
 		if (brief.length) {
 			throw new Error([
-				"Brief guard: missing or empty required field(s). Fill every field for the role (write `없음` with a reason when a field truly has no content) and call again. See skills/delegation-brief/SKILL.md.",
+				"Brief guard: missing or empty required field(s). Fill every field for the role (write `none` with a reason when a field truly has no content) and call again. See skills/delegation-brief/SKILL.md.",
 				...brief.flatMap((v) => [`- "${v.description}" (${v.role}): missing or empty: ${v.missing.map((f) => `[${f}]`).join(", ")}`, ...v.fields.map((f) => `[${f}]`)]),
 			].join("\n"));
 		}
@@ -4530,7 +4532,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		},
 	});
 
-	registerMapping(pi, createMapping({
+	refreshMappingLanguage = registerMapping(pi, createMapping({
 		loadBase: readRoleTableBase,
 		shipped: () => loadRoleModelTable(() => fs.readFileSync(roleRouting?.tablePath ?? path.join(packageRoot, "config", "role-model-table.json"), "utf8")),
 		invalidate: () => { roleTable = undefined; },

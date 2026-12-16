@@ -349,7 +349,7 @@ test("row 5 (real steps): local-only memory repo without overlay stays silent an
 	start(pi, missing.ctx);
 	await runtime.pending;
 	assert.equal(missing.notifications.length, 1);
-	assert.equal(missing.notifications[0].msg, "xiegent: missing login for anthropic — run /login");
+	assert.equal(missing.notifications[0].msg, "xiegent: 로그인 필요: anthropic — /login을 실행하세요");
 	// Same session, different notice text (auth became unreadable): still one missing-login notice per kind.
 	fs.writeFileSync(path.join(dirs.agentDir, "auth.json"), "{broken");
 	start(pi, missing.ctx);
@@ -361,7 +361,7 @@ test("row 5 (real steps): local-only memory repo without overlay stays silent an
 	start(pi, corrupt.ctx);
 	await runtime.pending;
 	assert.equal(corrupt.notifications.length, 1);
-	assert.equal(corrupt.notifications[0].msg, "xiegent: could not verify local logins — run /login if a provider fails");
+	assert.equal(corrupt.notifications[0].msg, "xiegent: 로그인 상태를 확인하지 못했습니다 — 공급자 연결에 실패하면 /login을 실행하세요");
 });
 
 test("session_start skips login warnings for roles covered by the owner's model table or a logged-in fallback", async () => {
@@ -388,7 +388,7 @@ test("session_start skips login warnings for roles covered by the owner's model 
 	fs.unlinkSync(path.join(dirs.agentDir, "role-model-table.json"));
 	start(pi, ctx);
 	await runtime.pending;
-	assert.deepEqual(notifications, [{ msg: "xiegent: missing login for anthropic — run /login", level: "warning" }]);
+	assert.deepEqual(notifications, [{ msg: "xiegent: 로그인 필요: anthropic — /login을 실행하세요", level: "warning" }]);
 });
 
 test("row 5 (real steps): memory home does not exist yet - zero notices and nothing created", async () => {
@@ -496,14 +496,16 @@ test("applyPackages: only the versions runLockSync chose are applied - when-skip
 
 test("lock package apply: packages the env-sync step changed show one restart notice per session; an apply that changed nothing stays silent", async () => {
 	const cases = [
+		{ language: "en", runtime: "pi-bolt", changed: 2, expected: ["xiegent: updated 2 packages to locked versions — restart pi-bolt to apply"] },
 		{ runtime: "pi-bolt", changed: 2, expected: ["xiegent: 패키지 2개를 lock 버전으로 갱신했습니다 — pi-bolt를 다시 시작해야 적용됩니다"] },
 		{ runtime: "pi", changed: 1, expected: ["xiegent: 패키지 1개를 lock 버전으로 갱신했습니다 — pi를 다시 시작해야 적용됩니다"] },
 		{ runtime: "pi-bolt", changed: 0, expected: [] },
 		{ runtime: "pi-bolt", changed: undefined, expected: [] },
 	];
-	for (const { runtime: piRuntime, changed, expected } of cases) {
+	for (const { runtime: piRuntime, changed, expected, language } of cases) {
 		resetShared();
 		const dirs = makeDirs();
+		if (language) fs.writeFileSync(path.join(dirs.agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language }));
 		// An overlay/ directory keeps the lock step running on a local-only memory repo (Scenario 2-6 skip).
 		fs.mkdirSync(path.join(dirs.privateDir, "overlay"), { recursive: true });
 		fs.writeFileSync(path.join(dirs.privateDir, "overlay", "settings.overlay.json"), JSON.stringify({ packages: [] }));
@@ -531,7 +533,7 @@ test("lock package apply: packages the env-sync step changed show one restart no
 		start(pi, ctx);
 		await runtime.pending;
 		assert.equal(envSyncCalls.length, 2, `changed=${changed}: the real applyPackages path reached env-sync on both starts`);
-		const restart = notifications.filter((n) => n.msg.includes("다시 시작해야"));
+		const restart = notifications.filter((n) => /다시 시작해야|restart pi/.test(n.msg));
 		assert.deepEqual(
 			restart.map((n) => n.msg),
 			expected,
@@ -691,8 +693,8 @@ test("end-to-end: real pull + overlay + lock on temp dirs pulls the commit and a
 	assert.equal(settings.defaultProvider, "anthropic", "overlay settings applied");
 	assert.deepEqual(settings.enabledModels, ["anthropic/claude-x"]);
 	assert.equal(notifications.length, 1, `only the reload line: ${JSON.stringify(notifications)}`);
-	// 자동 다시 로드 하위가 이 시험 프로세스에 등록되기 전이라 기존(영어) 문구 그대로다.
-	assert.match(notifications[0].msg, /private overlay applied — run \/reload/);
+	// 자동 다시 로드 하위가 등록되기 전이라 수동 명령을 안내한다.
+	assert.equal(notifications[0].msg, MANUAL_NOTICE);
 
 	start(pi, ctx);
 	await runtime.pending;
@@ -748,10 +750,11 @@ function fakeAutoReloadPi() {
 }
 
 const AUTO_NOTICE = "xiegent: 비공개 설정을 적용했습니다 — 첫 답이 끝나면 자동으로 다시 로드합니다";
-const MANUAL_NOTICE = "xiegent: private overlay applied — run /reload";
+const MANUAL_NOTICE = "xiegent: 비공개 설정을 적용했습니다 — /reload를 실행하세요";
 
-async function overlayStartup({ autoReload }) {
+async function overlayStartup({ autoReload, language }) {
 	const dirs = makeDirs();
+	if (language) fs.writeFileSync(path.join(dirs.agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language }));
 	const runtime = {};
 	const pi = fakePi();
 	portableEnvExtension(baseOpts(dirs, { state: runtime, applyOverlay: async () => ({ linked: [], written: ["settings.json"], skipped: [], warnings: [] }) }))(
@@ -779,7 +782,7 @@ test("overlay changed: 자동 다시 로드가 등록돼 있으면 한국어 문
 	});
 });
 
-test("overlay changed: XIEGENT_AUTO_RELOAD=off면 기존 영어 문구 그대로이고 요청도 없다", async () => {
+test("overlay changed: XIEGENT_AUTO_RELOAD=off면 수동 다시 로드 안내만 하고 요청은 없다", async () => {
 	await withAutoReloadSlot(async (state) => {
 		resetShared();
 		const dirs = makeDirs();
@@ -804,7 +807,7 @@ test("overlay changed: XIEGENT_AUTO_RELOAD=off면 기존 영어 문구 그대로
 	});
 });
 
-test("overlay changed: auto-reload 하위가 로드되지 않았으면 기존 영어 문구 그대로이고 요청도 없다", async () => {
+test("overlay changed: auto-reload 하위가 로드되지 않았으면 수동 다시 로드 안내만 하고 요청은 없다", async () => {
 	await withAutoReloadSlot(async (state) => {
 		resetShared();
 		const dirs = makeDirs();
@@ -824,4 +827,17 @@ test("overlay changed: auto-reload 하위가 로드되지 않았으면 기존 �
 		assert.equal(state.forced, false);
 		assert.equal(state.registered, false);
 	});
+});
+
+test("an English startup distinguishes a queued reload from the /reload action", async () => {
+	for (const autoReload of [true, false]) {
+		await withAutoReloadSlot(async (state) => {
+			resetShared();
+			const { notifications } = await overlayStartup({ autoReload, language: "en" });
+			assert.equal(state.forced, autoReload);
+			assert.deepEqual(notifications.map((item) => item.msg), [autoReload
+				? "xiegent: private overlay applied — reloading automatically after the first reply"
+				: "xiegent: private overlay applied — run /reload"]);
+		});
+	}
 });

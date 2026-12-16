@@ -1,3 +1,3 @@
-# caveman-explore 사용법
+# Using caveman-explore
 
-explore는 낯선 저장소·넓은 탐색에서 병렬 검색 후 위치가 나오면 멈추고 읽은 줄만 인용한다. 본문의 출력·모델·도구 대신 역할 보고 규칙을 따른다. 출처: `research.md`.
+For unfamiliar repositories or broad searches, explore in parallel. Once the location is known, stop and cite only lines read. Follow the role's report rules over the skill's output, model or tool defaults. Source: `research.md`.

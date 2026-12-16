@@ -12,6 +12,7 @@ import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../../s
 import { asShellToolCall } from "../../shared/shell-call.ts";
 import { isShortAnswer } from "../../shared/short-answer.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import {
 	armForCommandRun,
 	assistantTextBlocks,
@@ -29,6 +30,7 @@ import {
 	noteVerdictToolCall,
 	type ClarifyGateState,
 	VERDICT_TOOL_FORMAT,
+	VERDICT_TOOL_CONFLICT,
 	VERDICT_TOOL_MISMATCH,
 	VERDICT_TOOL_NO_SCORE,
 	VERDICT_TOOL_OK,
@@ -116,7 +118,7 @@ export function clarifyExtension(opts: { designDir?: string; gate?: ClarifyGateS
 			handler: async (args, ctx) => {
 				const text = args.trim();
 				if (!text) {
-					ctx.ui.notify("clarify: give the request text after /clarify.", "info");
+					ctx.ui.notify(getUiLanguage() === "en" ? "Add the request after /clarify." : "/clarify 뒤에 요청 내용을 입력하세요.", "info");
 					return;
 				}
 				if (gate) armForCommandRun(gate);
@@ -148,23 +150,23 @@ export function clarifyInstructions(
 	const factual = mode === "injected";
 	// 주입 모드(factual)는 판정을 강제하지 않는다(게이트 없음): 불명확하면 ask_user로 묻고 명확하면 바로 진행한다.
 	const firstAction = factual
-		? `Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line${hasTool ? " and no clarify_verdict call" : ""}.`
+		? `Unclear request: write 'Clear: no - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line${hasTool ? " and no clarify_verdict call" : ""}.`
 		: hasTool
-			? "First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then."
-			: "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
-	const allClear = factual ? "All Clear: proceed directly, no verdict line." : "All Clear: '명확한가: 예 - 10/10'.";
+			? "First action: submit 'Clear: yes/no - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then."
+			: "First action: write 'Clear: yes/no - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
+	const allClear = factual ? "All Clear: proceed directly, no verdict line." : "All Clear: 'Clear: yes - 10/10'.";
 	return [
 		firstAction,
-		"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
+		"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (yes=10/10 only).",
 		...(factual ? [] : ["Always start reply with verdict block."]),
-		"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
-		`${allClear} No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.`,
-		"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
-		"Recount boundaries each reply; proceed if empty. On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line. Await explicit approval to publish/deploy/delete/pay/send externally.",
-		"Means without a goal -> focus-lens.",
+		"'To do:' numbered what->done criteria, 'Not doing:'; 'Missing:' reason per non-Clear axis; 'Filled in:' facts/recommended (mark '(assumption)', Partial); 'Boundaries:' hard-to-reverse forks; 'Questions:' boundaries only.",
+		`${allClear} No boundaries: even on no, 'Questions: none - proceed as recommended'.`,
+		"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (recommended)', reason in description, last 'Skip' with default in description, freeform allowed.",
+		"Recount boundaries each reply; proceed if empty. On 'Skip', silence or round limit, apply defaults only to reversible choices (format); report in 1 line. Await explicit approval to publish/deploy/delete/pay/send externally.",
+		"Localize prose/options only. No goal -> focus-lens.",
 		`quick (request is spec, finish in chat)/small (1-line agreement summary)/project (design: ${designDir}/YYYY-MM-DD-<slug>-design.md). ## Clarifications: - Q: ...`,
 		"project only HARD-GATE: no product code before approval.",
-		"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:').",
+		"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in 'Decision request:').",
 	].join("\n");
 }
 
@@ -208,6 +210,7 @@ export function wireClarifyGate(pi: ExtensionAPI, state: ClarifyGateState): void
 			if (syncOrcaWorkerFromPrompt(rec.prompt)) {
 				state.verdictPending = false;
 				state.commandArmed = false;
+				state.textVerdict = undefined;
 				state.streamedText = "";
 				return;
 			}
@@ -231,7 +234,11 @@ export function wireClarifyGate(pi: ExtensionAPI, state: ClarifyGateState): void
 			// 누적 스냅샷은 스트리밍 중간 상태라 마지막 블록의 꼬리 일치는 미정으로 둔다
 			// (분할 lookalike 방지). 블록을 이어 붙이지 않고 블록 단위로 검사한다.
 			const snapshot = assistantTextBlocks(message) !== undefined ? message : ame?.partial;
-			if (snapshot !== undefined) noteAssistantMessageStreaming(state, snapshot);
+			if (snapshot !== undefined) {
+				noteAssistantMessageStreaming(state, snapshot);
+				// The last delta alone cannot override a contradictory full snapshot.
+				if (state.textVerdict === "conflict") return;
+			}
 			if (ame?.type === "text_delta" && typeof ame.delta === "string") noteAssistantDelta(state, ame.delta);
 			if (ame?.type === "text_end" && typeof ame.content === "string") noteAssistantText(state, ame.content);
 		} catch {
@@ -293,7 +300,7 @@ export default function xiegentClarify(pi: ExtensionAPI): void {
 		label: "Clarify verdict",
 		description: [
 			"Submit the verdict line for clarify-gate.",
-			"Call with the verdict line in verdict ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9; a full verdict block is also accepted).",
+			"Call with the verdict line in verdict ('Clear: yes - 10/10' or 'Clear: no - N/10', N=0..9; a full verdict block is also accepted).",
 			"A verdict line with a matching score unlocks the gate; otherwise it stays blocked. Runs no commands and touches no files.",
 		].join(" "),
 		parameters: {
@@ -313,6 +320,9 @@ export default function xiegentClarify(pi: ExtensionAPI): void {
 			}
 			if (issue === "no-score") {
 				return { content: [{ type: "text", text: VERDICT_TOOL_NO_SCORE }], details: undefined };
+			}
+			if (issue === "conflict") {
+				return { content: [{ type: "text", text: VERDICT_TOOL_CONFLICT }], details: undefined };
 			}
 			if (issue === "mismatch") {
 				return { content: [{ type: "text", text: VERDICT_TOOL_MISMATCH }], details: undefined };

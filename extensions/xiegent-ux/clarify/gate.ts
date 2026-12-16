@@ -5,70 +5,54 @@
  */
 import { isMutatingBash, readOnlyBlockSentence } from "../../xiegent-guard/gate/gate.ts";
 
-/** R2 판정 줄: `명확한가` + 반각/전각 콜론 + `예`/`아니오` (공백·전각 콜론 변형 허용). `예`/`아니오` 바로 뒤는 한글 음절·영문자·숫자가 아니면 인정(공백·마크다운 장식·구두점·줄 끝·문자열 끝 허용): `예시`·`아니오라고` 같은 접두 일치를 막는다. 앞 장식(`**`, `- `, `> `, `#`)은 부분 일치라 그대로 허용된다. */
-export const VERDICT_RE = /명확한가\s*[:：]\s*(예|아니오)(?![\p{L}\p{N}])/u;
-
-/** 판정 줄 뒤 같은 줄에 와야 하는 점수 (`\d`는 반각 숫자만이다). */
-const SCORE_RE = /^[^\n\d]{0,12}?(\d{1,2})\s*\/\s*10(?!\d)/;
-
-// 전수 검사용 전역 정규식 (VERDICT_RE와 같은 패턴).
+/** English is the wire format. Preserve the Korean syntax and both colon forms for saved sessions. */
+export const VERDICT_RE = /(?:명확한가\s*[:：]\s*(예|아니오)|(?<![\p{L}\p{N}])Clear[ \t]*[:：][ \t]*(yes|no))(?![\p{L}\p{N}])/u;
+const SCORE_RE = /^[^\r\n\d]{0,12}?(\d{1,2})[ \t]*\/[ \t]*10(?!\d)/;
 const VERDICT_RE_GLOBAL = new RegExp(VERDICT_RE.source, "gu");
 
-/** 판정 줄 검사 결과. */
-export type VerdictIssue = "ok" | "no-line" | "no-score" | "mismatch";
+export type VerdictIssue = "ok" | "no-line" | "no-score" | "mismatch" | "conflict";
 
-/**
- * 판정 줄은 점수가 있고 판정과 맞아야 한다 (설계 B1). VERDICT_RE에 맞는 자리를
- * 앞에서부터 모두 훑어, 일치 끝부터 같은 줄 끝까지의 나머지에 점수가 있고
- * (`예`이며 N = 10) 또는 (`아니오`이며 0 ≤ N ≤ 9)이면 즉시 "ok". 하나도
- * 유효하지 않으면 첫 번째로 만난 문제(점수 없음 → "no-score", 조건 불일치 →
- * "mismatch")를, 맞는 자리가 아예 없으면 "no-line"을 돌려준다.
- */
-export function verdictIssue(text: unknown): VerdictIssue {
-	if (typeof text !== "string") return "no-line";
-	VERDICT_RE_GLOBAL.lastIndex = 0;
-	let issue: "no-score" | "mismatch" | undefined;
-	let match: RegExpExecArray | null;
-	while ((match = VERDICT_RE_GLOBAL.exec(text)) !== null) {
-		const restStart = match.index + match[0].length;
-		const lineEnd = text.indexOf("\n", restStart);
-		const rest = text.slice(restStart, lineEnd === -1 ? text.length : lineEnd);
-		const score = SCORE_RE.exec(rest);
-		if (score === null) {
-			issue ??= "no-score";
-			continue;
+/** Never join fragments from separate text blocks. Preserve the legacy first-correct
+ * rule for one language; a bilingual submission must agree on both verdict and score. */
+function inspectVerdicts(blocks: readonly string[]): VerdictIssue {
+	let issue: VerdictIssue = "no-line", valid = false;
+	let en = false, ko = false, different = false;
+	let firstValue: string | undefined;
+	for (const text of blocks) {
+		for (const match of text.matchAll(VERDICT_RE_GLOBAL)) {
+			const yes = match[1] === "예" || match[2] === "yes";
+			const restStart = match.index + match[0].length;
+			const score = SCORE_RE.exec(text.slice(restStart));
+			const n = score ? Number(score[1]) : undefined;
+			const value = `${yes}:${n}`;
+			firstValue ??= value;
+			different ||= firstValue !== value;
+			en ||= !!match[2];
+			ko ||= !!match[1];
+			if (en && ko && different) return "conflict";
+			if (n !== undefined && (yes ? n === 10 : n <= 9)) valid = true;
+			else if (issue === "no-line") issue = n === undefined ? "no-score" : "mismatch";
 		}
-		const n = Number(score[1]);
-		if (match[1] === "예" ? n === 10 : n <= 9) return "ok";
-		issue ??= "mismatch";
 	}
-	return issue ?? "no-line";
+	return valid ? "ok" : issue;
 }
 
-/** 텍스트에 유효한 판정 줄(점수가 있고 판정과 맞음)이 있으면 true. */
+export function verdictIssue(text: unknown): VerdictIssue {
+	return typeof text === "string" ? inspectVerdicts([text]) : "no-line";
+}
+
 export function hasVerdictLine(text: unknown): boolean {
 	return verdictIssue(text) === "ok";
 }
 
-// 스트리밍 중간 텍스트용 판정 검사: 버퍼 전체에 verdictIssue를 적용해 ok이면
-// true다. 판정 단어(`예`/`아니오`)의 일치가 버퍼 꼬리에서 정확히 끝나면 아직
-// 미정으로 본다. 예 뒤에 문자가 없어 부정 lookahead가 공허하게 통과하므로
-// 예+시처럼 청크로 갈린 lookalike를 판정으로 오인할 수 있기 때문이다. 점수는
-// 판정 단어 뒤에 와야 하므로 점수 끝에는 따로 꼬리 규칙을 두지 않는다.
+// A score must follow the verdict token, so a token at the buffer end cannot unlock the gate.
 export function hasStreamingVerdictLine(text: unknown): boolean {
-	if (typeof text !== "string") return false;
-	if (verdictIssue(text) !== "ok") return false;
-	VERDICT_RE_GLOBAL.lastIndex = 0;
-	let match: RegExpExecArray | null;
-	while ((match = VERDICT_RE_GLOBAL.exec(text)) !== null) {
-		if (match.index + match[0].length < text.length) return true;
-	}
-	return false;
+	return hasVerdictLine(text);
 }
 
 /** R3 차단 사유 (설계 3절 문구 그대로). 해제 채널은 clarify_verdict 제출이다. */
 export const BLOCK_REASON =
-	"[clarify-gate] Before any work or questions, submit the verdict line ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9) via clarify_verdict first, and write the same verdict line on the first line of your visible text. For a factual question, answer without a verdict and do not use mutating tools.";
+	"[clarify-gate] Before any work or questions, submit the verdict line ('Clear: yes - 10/10' or 'Clear: no - N/10', N=0..9) via clarify_verdict first, and write the same verdict line on the first line of your visible text. For a factual question, answer without a verdict and do not use mutating tools.";
 
 /** R3 해제 채널: provider-agnostic 판정 제출 도구. 일부 provider는 tool-bearing assistant 메시지에 text 블록을 두지 않아(thinking+toolCall만) 텍스트 기반 해제가 동작하지 않으므로, 텍스트가 없어도 이 도구 호출로 판정을 기록한다. */
 export const CLARIFY_VERDICT_TOOL = "clarify_verdict";
@@ -78,15 +62,18 @@ export const VERDICT_TOOL_OK = "[clarify-gate] Verdict recorded.";
 
 /** clarify_verdict 입력에 유효한 판정 줄이 없을 때의 도구 결과 (요구 형식 고지). */
 export const VERDICT_TOOL_FORMAT =
-	"[clarify-gate] Missing verdict line. Call with a verdict line formatted as '명확한가: 예/아니오 - N/10' in verdict.";
+	"[clarify-gate] Missing verdict line. Call with a verdict line formatted as 'Clear: yes/no - N/10' in verdict.";
 
 /** clarify_verdict 입력의 판정 줄에 점수가 없을 때의 도구 결과. */
 export const VERDICT_TOOL_NO_SCORE =
-	"[clarify-gate] Verdict line is missing a score. Resubmit on the same line as '명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10' (N=0..9, ASCII digits).";
+	"[clarify-gate] Verdict line is missing a score. Resubmit on the same line as 'Clear: yes - 10/10' or 'Clear: no - N/10' (N=0..9, ASCII digits).";
 
 /** clarify_verdict 입력의 판정과 점수가 어긋날 때의 도구 결과. */
+export const VERDICT_TOOL_CONFLICT =
+	"[clarify-gate] Conflicting verdicts. Check the decision and submit one consistent scored verdict.";
+
 export const VERDICT_TOOL_MISMATCH =
-	"[clarify-gate] Verdict and score do not match. Use '예 - 10/10' only when all 5 axes are Clear; if any axis is not Clear, use '아니오 - N/10' (N=0..9). Re-score and resubmit.";
+	"[clarify-gate] Verdict and score do not match. Use 'yes - 10/10' only when all 5 axes are Clear; if any axis is not Clear, use 'no - N/10' (N=0..9). Re-score and resubmit.";
 
 /** R3 차단 대상 구현 역할. */
 export const IMPLEMENTER_ROLES = ["backend", "frontend", "designer", "devops", "qa"];
@@ -99,6 +86,8 @@ export interface ClarifyGateState {
 	verdictPending: boolean;
 	commandArmed: boolean;
 	streamedText: string;
+	// A late conflicting alias in a cumulative snapshot must cancel an earlier partial release.
+	textVerdict?: "released" | "conflict";
 }
 
 /** 스트리밍 버퍼 상한: 판정 줄 인식에 필요한 꼬리만 유지한다. */
@@ -124,15 +113,26 @@ export function beginRun(state: ClarifyGateState, promptHasMarker: boolean): voi
 	const armed = state.commandArmed;
 	state.commandArmed = false;
 	state.verdictPending = armed || promptHasMarker;
+	state.textVerdict = undefined;
 	state.streamedText = "";
 }
 
-/** assistant 텍스트에 판정 줄이 나오면 pending을 해제한다 (R2). 해제했으면 true. */
-export function noteAssistantText(state: ClarifyGateState, text: unknown): boolean {
-	if (!state.verdictPending) return false;
-	if (!hasVerdictLine(text)) return false;
+function noteTextVerdicts(state: ClarifyGateState, blocks: string[]): boolean {
+	if (!state.verdictPending && state.textVerdict !== "released") return false;
+	const issue = inspectVerdicts(blocks);
+	if (issue === "conflict") {
+		state.verdictPending = true;
+		state.textVerdict = "conflict";
+		return false;
+	}
+	if (issue !== "ok" || !state.verdictPending) return false;
 	state.verdictPending = false;
+	state.textVerdict = "released";
 	return true;
+}
+
+export function noteAssistantText(state: ClarifyGateState, text: unknown): boolean {
+	return typeof text === "string" && noteTextVerdicts(state, [text]);
 }
 
 /**
@@ -152,17 +152,17 @@ export function noteVerdictToolCall(
 		input != null && typeof input === "object" && !Array.isArray(input)
 			? (input as Record<string, unknown>).verdict
 			: undefined;
-	if (!hasVerdictLine(verdict)) return false;
+	const issue = verdictIssue(verdict);
+	if (issue === "conflict") state.textVerdict = "conflict";
+	if (issue !== "ok") return false;
+	state.textVerdict = undefined;
 	state.verdictPending = false;
 	return true;
 }
 
 // 스트리밍 중간 텍스트용: 버퍼 꼬리에서 끝나는 일치는 미정으로 둔다. 해제했으면 true.
 export function noteAssistantTextStreaming(state: ClarifyGateState, text: unknown): boolean {
-	if (!state.verdictPending) return false;
-	if (!hasStreamingVerdictLine(text)) return false;
-	state.verdictPending = false;
-	return true;
+	return noteAssistantText(state, text);
 }
 
 // 새 assistant 메시지·텍스트 블록이 시작될 때 델타 버퍼를 비운다.
@@ -244,34 +244,14 @@ export function assistantTextBlocks(message: unknown): string[] | undefined {
 	return parts;
 }
 
-/** 확정 메시지용: 각 텍스트 블록을 독립적으로 검사한다. 해제했으면 true. */
+/** Validate all blocks as one submission without splicing partial verdicts together. */
 export function noteAssistantMessage(state: ClarifyGateState, message: unknown): boolean {
-	if (!state.verdictPending) return false;
 	const blocks = assistantTextBlocks(message);
-	if (blocks === undefined) return false;
-	for (const block of blocks) {
-		if (hasVerdictLine(block)) {
-			state.verdictPending = false;
-			return true;
-		}
-	}
-	return false;
+	return blocks !== undefined && noteTextVerdicts(state, blocks);
 }
 
-/** 누적 스냅샷용: 앞 블록은 확정 검사, 마지막 블록만 꼬리 미정. 해제했으면 true. */
 export function noteAssistantMessageStreaming(state: ClarifyGateState, message: unknown): boolean {
-	if (!state.verdictPending) return false;
-	const blocks = assistantTextBlocks(message);
-	if (blocks === undefined) return false;
-	for (let i = 0; i < blocks.length; i++) {
-		const hit =
-			i === blocks.length - 1 ? hasStreamingVerdictLine(blocks[i]) : hasVerdictLine(blocks[i]);
-		if (hit) {
-			state.verdictPending = false;
-			return true;
-		}
-	}
-	return false;
+	return noteAssistantMessage(state, message);
 }
 
 /**
@@ -289,7 +269,9 @@ export function noteBranch(state: ClarifyGateState, branch: unknown): boolean {
 	}
 	// user 경계가 없으면 어느 턴의 판정인지 알 수 없으므로 스캔하지 않는다.
 	if (start < 0) return false;
-	for (let i = start; i < branch.length; i++) {
+	// A stale valid message must not override a newer conflict on the same turn.
+	for (let i = branch.length - 1; i >= start; i--) {
+		if (state.textVerdict === "conflict") return false;
 		if (noteAssistantMessage(state, messageOfEntry(branch[i]))) return true;
 	}
 	return false;

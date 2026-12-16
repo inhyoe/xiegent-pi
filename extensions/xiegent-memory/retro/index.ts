@@ -28,6 +28,7 @@ import { memoryHome, noteKey, parseRules, readNote, readRules, type Scope } from
 import { redactText } from "../../shared/redact.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import {
 	RETRO_ENV,
 	RETRO_LOG,
@@ -57,6 +58,8 @@ export function resolveNoteScope(scope: unknown): Scope | undefined {
 	if (scope === "project" || scope === undefined) return "project";
 	return undefined;
 }
+
+const MISSING_ITEM_LABEL: Readonly<Record<string, string>> = { "문제": "problem", "왜·원인": "why", "다음": "next", "원인 위치": "owner" };
 
 const STALE_REPLACE_WARNING =
 	"[retro-gate] Replacing a retro note that existed before this criticism does not count. Save a new retro for this criticism with action add to notes/retro-*.md (problem / why / next / owner / prescription & falsification).";
@@ -306,7 +309,9 @@ export default function xiegentRetro(pi: ExtensionAPI): void {
 			st.ledgerWarned = true;
 			appendConsentLog(home, { t: new Date().toISOString(), d: "ledger-error" });
 			const notify = (ctx as { ui?: { notify?: (m: string, level: string) => void } } | null)?.ui?.notify;
-			notify?.(LEDGER_PROBLEM_NOTICE, "warning");
+			notify?.(getUiLanguage() === "en"
+				? "[xiegent-agreements] The recurrence ledger could not be read or updated. This count was skipped or restarted."
+				: LEDGER_PROBLEM_NOTICE, "warning");
 		} catch {
 			/* the warning is best-effort */
 		}
@@ -382,9 +387,9 @@ export default function xiegentRetro(pi: ExtensionAPI): void {
 			linkableNoteKey = key;
 		}
 		if (outcome.crossed) {
-			const notice = agreementNotice(hit.item);
+			const notice = agreementNotice(hit.item, "en");
 			try {
-				(ctx as { ui?: { notify?: (m: string, level: string) => void } } | null)?.ui?.notify?.(notice, "warning");
+				(ctx as { ui?: { notify?: (m: string, level: string) => void } } | null)?.ui?.notify?.(getUiLanguage() === "en" ? notice : agreementNotice(hit.item), "warning");
 			} catch {
 				/* the tool-result note still tells the lead */
 			}
@@ -438,7 +443,7 @@ export default function xiegentRetro(pi: ExtensionAPI): void {
 			if (!check.released && check.retro && check.missing.length > 0) {
 				return withNote(
 					event,
-					`[retro-gate] Not accepted as a retro. Fill in the missing items (${check.missing.join("·")}) in the body and save again to notes/retro-*.md (problem / why / next / owner / prescription & falsification).`,
+					`[retro-gate] Not accepted as a retro. Fill in the missing items (${check.missing.map(item => MISSING_ITEM_LABEL[item] ?? item).join(", ")}) in the body and save again to notes/retro-*.md (problem / why / next / owner / prescription & falsification).`,
 				);
 			}
 			return undefined;

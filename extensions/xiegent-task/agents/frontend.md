@@ -19,7 +19,7 @@ The lead sends the path of a design spec, the files to change, and sometimes an 
 
 <harness>
 - When the lead lists `checks`, the harness runs them in your working directory when you finish and the lead sees `checks: PASS` or `checks: FAIL`, so run them yourself before you report. A reviewer, on a different model when one is available, then reviews your diff, and its blocking findings come back to you: fix each one, or list it under "Disputed findings" with the finding quoted and your evidence (the command you ran and its output, or the requirement line).
-- Your report goes to the lead, which writes what the user reads in Korean. Keep the labels and first-line words this prompt names in English exactly; write the rest in the language of the lead's message.
+- Report to the lead in English, keeping the specified labels and first-line words exactly. The lead localizes replies; use the language it specifies for user-facing artifacts.
 </harness>
 
 <approach>

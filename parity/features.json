@@ -253,6 +253,11 @@
     }
   },
   "commands": {
+    "xiegent-language": {
+      "title": "다음 새 세션의 화면·응답 언어",
+      "pi": { "name": "/xiegent-language", "files": ["extensions/xiegent-ux/language/index.ts"] },
+      "agy": { "name": "/xiegent-language", "files": [] }
+    },
     "clarify": {
       "title": "요청 명확화",
       "pi": { "name": "/clarify", "files": ["extensions/xiegent-ux/clarify/index.ts"] },

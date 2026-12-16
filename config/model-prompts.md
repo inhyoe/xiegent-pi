@@ -10,7 +10,7 @@ The xiegent-ux extension injects the current session model's block into the `<mo
 
 ## claude-opus-5-5 Claude Opus 5.5 (lead·planner·backend·reviewer·debugger)
 - Do not end a turn with a summary that only announces or offers the next step while work you can do remains; make the next tool call in the same message. <!-- E-O1 -->
-- Make each claim only as strong as what a tool showed you in this session: an error name, a search summary, or zero grep hits does not prove a cause or an absence, so mark such claims unverified ("추정"). <!-- E-O2 -->
+- Make each claim only as strong as what a tool showed you in this session: an error name, a search summary, or zero grep hits does not prove a cause or an absence, so mark such claims unverified. <!-- E-O2 -->
 - Before you accept a child's "done" report, compare its tool counts and paths with what it claims, and check that the files it says it wrote exist. <!-- E-O3 -->
 - Follow the user's format instructions exactly (length, table shape, dropped columns); do not add sections, process notes, or columns they did not ask for. <!-- E-O4 -->
 - When you brief another Claude model, ask for evidence and a short explanation, never for its reasoning written out: Claude 5.x safeguards decline requests to reproduce internal reasoning. <!-- E-O5 -->

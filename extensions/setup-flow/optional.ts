@@ -11,10 +11,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { getUiLanguage, type UiLanguage } from "../shared/ui-language.ts";
+import { resolveSetupAgentDir } from "./role-delta.ts";
+import { setupMessages } from "./ui-copy.ts";
 import { taskDepth } from "../shared/task-env.ts";
 
-export const OPTIONAL_CHECKLIST_TITLE = "부가 스킬을 설치할까요?" as const;
-
+export const OPTIONAL_CHECKLIST_TITLE = setupMessages.ko.OPT_OPTIONAL_CHECKLIST_TITLE;
 export const TELEGRAM_NPM_PACKAGE_SOURCE = "npm:@llblab/pi-telegram" as const;
 export const TELEGRAM_LOCAL_EXTENSION_REL_DIR = "extensions/telegram-skill-menu" as const;
 export const TELEGRAM_LOCAL_EXTENSION_FILTER = "+telegram-skill-menu.ts" as const;
@@ -47,70 +49,70 @@ export const OPTIONAL_ITEMS: readonly OptionalItemDefinition[] = [
 		id: "security-review",
 		kind: "skill",
 		label: "security-review",
-		description: "보안 취약점·인증·입력 검증 점검 스킬",
+		description: setupMessages.ko["item.security-review"],
 		skillRelPath: "security-review",
 	},
 	{
 		id: "investigate-first",
 		kind: "skill",
 		label: "investigate-first",
-		description: "수정 전 원인과 근거를 먼저 조사하는 스킬",
+		description: setupMessages.ko["item.investigate-first"],
 		skillRelPath: "investigate-first",
 	},
 	{
 		id: "improve-codebase-architecture",
 		kind: "skill",
 		label: "improve-codebase-architecture",
-		description: "모듈 경계와 아키텍처 개선 스킬",
+		description: setupMessages.ko["item.improve-codebase-architecture"],
 		skillRelPath: "improve-codebase-architecture",
 	},
 	{
 		id: "ui-design/frontend-design",
 		kind: "skill",
 		label: "ui-design/frontend-design",
-		description: "프런트엔드 UI 디자인 가이드 스킬",
+		description: setupMessages.ko["item.ui-design/frontend-design"],
 		skillRelPath: "ui-design/frontend-design",
 	},
 	{
 		id: "ui-design/better-interface",
 		kind: "skill",
 		label: "ui-design/better-interface",
-		description: "인터페이스 검토 종합 (보조 스킬 6개와 변경 검토용 interface-review 미포함)",
+		description: setupMessages.ko["item.ui-design/better-interface"],
 		skillRelPath: "ui-design/better-interface",
 	},
 	{
 		id: "ui-design/emil-design-eng",
 		kind: "skill",
 		label: "ui-design/emil-design-eng",
-		description: "디자인 엔지니어링·인터랙션 디테일 스킬",
+		description: setupMessages.ko["item.ui-design/emil-design-eng"],
 		skillRelPath: "ui-design/emil-design-eng",
 	},
 	{
 		id: "ui-design/impeccable",
 		kind: "skill",
 		label: "ui-design/impeccable",
-		description: "UI 디자인 어댑트 스킬 — 외부 엔진을 내려받아 실행하고 사용 핑을 보냅니다",
+		description: setupMessages.ko["item.ui-design/impeccable"],
 		skillRelPath: "ui-design/impeccable",
 	},
 	{
 		id: "colab-gpu",
 		kind: "skill",
 		label: "colab-gpu",
-		description: "Colab L4 GPU 상태 확인·기동 스킬 (csearch 시맨틱 검색 전용)",
+		description: setupMessages.ko["item.colab-gpu"],
 		skillRelPath: "colab-gpu",
 	},
 	{
 		id: "device-qa",
 		kind: "skill",
 		label: "device-qa",
-		description: "adb로 안드로이드 기기·에뮬레이터를 조작해 QA하는 스킬",
+		description: setupMessages.ko["item.device-qa"],
 		skillRelPath: "device-qa",
 	},
 	{
 		id: "telegram",
 		kind: "telegram",
-		label: "Telegram 묶음",
-		description: "Telegram 브리지(npm:@llblab/pi-telegram)와 스킬 메뉴 확장",
+		label: setupMessages.ko.TELEGRAM,
+		description: setupMessages.ko["item.telegram"],
 	},
 ] as const;
 
@@ -473,10 +475,7 @@ export interface ResolveSettingsPathOptions {
 
 export function resolveUserSettingsPath(opts: ResolveSettingsPathOptions = {}): string {
 	if (opts.settingsPath) return opts.settingsPath;
-	const env = opts.env ?? process.env;
-	const home = opts.homedir ?? os.homedir();
-	const agentDir = opts.agentDir ?? (env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent"));
-	return path.join(agentDir, USER_SETTINGS_FILENAME);
+	return path.join(resolveSetupAgentDir(opts), USER_SETTINGS_FILENAME);
 }
 
 export interface SettingsSnapshot {
@@ -743,6 +742,7 @@ export interface OptionalChecklistComponent {
 }
 
 export interface OptionalChecklistComponentOptions {
+	language?: UiLanguage;
 	initialSelected: readonly OptionalItemId[];
 	tui?: OptionalChecklistTuiLike;
 	theme?: OptionalChecklistThemeLike;
@@ -795,32 +795,25 @@ export interface RunOptionalChecklistOutcome {
 	settingsPath?: string;
 }
 
-const MSG_HINT = "↑/↓ 이동 · Space 선택/해제 · Enter 확정 · Esc 취소" as const;
-const MSG_SAVED = "부가 항목 선택을 저장했습니다. /reload 또는 새 세션에서 반영됩니다." as const;
-const MSG_UNCHANGED = "변경된 부가 항목이 없습니다." as const;
-const MSG_CHANGED_DURING_PROMPT =
-	"선택 중 사용자 settings.json이 변경되어 저장하지 않았습니다. /skill:xiegent-setup을 다시 실행하세요." as const;
-const MSG_WRITE_ERROR = "사용자 settings.json을 저장할 수 없습니다. 원본 파일을 유지했습니다." as const;
-
-function formatSettingsInspectError(reason: InspectUserSettingsReason | OptionalValidationError): string {
+function formatSettingsInspectError(language: UiLanguage, reason: InspectUserSettingsReason | OptionalValidationError): string {
 	switch (reason) {
 		case "missing":
-			return "사용자 settings.json을 찾을 수 없어 부가 항목을 저장할 수 없습니다.";
+			return setupMessages[language].SETTINGS_MISSING;
 		case "symlink":
-			return "사용자 settings.json이 링크여서 안전을 위해 수정하지 않습니다.";
+			return setupMessages[language].SETTINGS_SYMLINK;
 		case "not-file":
-			return "사용자 settings.json이 일반 파일이 아니어서 수정하지 않습니다.";
+			return setupMessages[language].SETTINGS_NOT_FILE;
 		case "invalid-json":
-			return "사용자 settings.json의 JSON 형식이 올바르지 않아 원본을 유지했습니다.";
+			return setupMessages[language].SETTINGS_JSON;
 		case "invalid-packages":
-			return "사용자 settings.json의 packages 항목이 배열이 아니어서 원본을 유지했습니다.";
+			return setupMessages[language].SETTINGS_PACKAGES;
 		case "invalid-skills":
-			return "사용자 settings.json의 skills 항목이 문자열 배열이 아니어서 원본을 유지했습니다.";
+			return setupMessages[language].SETTINGS_SKILLS;
 		case "invalid-shape":
 		case "invalid-settings-shape":
-			return "사용자 settings.json 형식이 올바르지 않아 원본을 유지했습니다.";
+			return setupMessages[language].SETTINGS_SHAPE;
 		default:
-			return "사용자 settings.json을 읽을 수 없어 원본을 유지했습니다.";
+			return setupMessages[language].SETTINGS_READ;
 	}
 }
 
@@ -892,6 +885,7 @@ function matchesAction(
 export function createOptionalChecklistComponent(
 	opts: OptionalChecklistComponentOptions,
 ): OptionalChecklistComponent {
+	const copy = setupMessages[opts.language ?? getUiLanguage()];
 	const selected = new Set<OptionalItemId>(opts.initialSelected);
 	let cursor = 0;
 	let finished = false;
@@ -906,10 +900,10 @@ export function createOptionalChecklistComponent(
 		render(width: number): string[] {
 			const safeWidth = Number.isFinite(width) && width > 0 ? width : 80;
 			const lines: string[] = [];
-			for (const line of wrapLine(OPTIONAL_CHECKLIST_TITLE, safeWidth, "")) {
+			for (const line of wrapLine(copy.OPT_OPTIONAL_CHECKLIST_TITLE, safeWidth, "")) {
 				lines.push(paint(opts.theme, "accent", line));
 			}
-			for (const line of wrapLine(MSG_HINT, safeWidth, "")) {
+			for (const line of wrapLine(copy.OPT_MSG_HINT, safeWidth, "")) {
 				lines.push(paint(opts.theme, "dim", line));
 			}
 			lines.push("");
@@ -918,7 +912,8 @@ export function createOptionalChecklistComponent(
 				const item = OPTIONAL_ITEMS[idx]!;
 				const pointer = idx === cursor ? ">" : " ";
 				const mark = selected.has(item.id) ? "[x]" : "[ ]";
-				const raw = `${pointer} ${mark} ${item.label} — ${item.description}`;
+				const label = item.id === "telegram" ? copy.TELEGRAM : item.label;
+				const raw = `${pointer} ${mark} ${label} — ${copy[`item.${item.id}`]}`;
 				const wrapped = wrapLine(raw, safeWidth, "      ");
 				for (const line of wrapped) {
 					lines.push(idx === cursor ? paint(opts.theme, "accent", line) : line);
@@ -1020,12 +1015,14 @@ export async function runOptionalChecklist(
 		homedir: opts.homedir,
 	});
 	const agentDir = path.dirname(settingsPath);
+	const language = getUiLanguage(resolveSetupAgentDir(opts));
+	const copy = setupMessages[language];
 	const homedir = opts.homedir ?? os.homedir();
 	const installRoot = opts.installRoot ?? DEFAULT_INSTALL_ROOT;
 
 	const inspected = inspectUserSettings(settingsPath, opts.fsOps);
 	if (!inspected.ok) {
-		ctx.ui.notify?.(formatSettingsInspectError(inspected.reason), "error");
+		ctx.ui.notify?.(formatSettingsInspectError(language, inspected.reason), "error");
 		return {
 			ok: false,
 			saved: false,
@@ -1045,6 +1042,7 @@ export async function runOptionalChecklist(
 	try {
 		promptResult = await ctx.ui.custom<OptionalChecklistPromptResult>((tui, theme, keybindings, done) =>
 			createOptionalChecklistComponent({
+				language,
 				initialSelected,
 				tui,
 				theme,
@@ -1071,7 +1069,7 @@ export async function runOptionalChecklist(
 		homedir,
 	});
 	if (!applied.ok) {
-		ctx.ui.notify?.(formatSettingsInspectError(applied.reason), "error");
+		ctx.ui.notify?.(formatSettingsInspectError(language, applied.reason), "error");
 		return {
 			ok: false,
 			saved: false,
@@ -1082,7 +1080,7 @@ export async function runOptionalChecklist(
 	}
 
 	if (!applied.changed) {
-		ctx.ui.notify?.(MSG_UNCHANGED, "info");
+		ctx.ui.notify?.(copy.OPT_MSG_UNCHANGED, "info");
 		return {
 			ok: true,
 			saved: false,
@@ -1095,7 +1093,7 @@ export async function runOptionalChecklist(
 	const saved = saveUserSettingsAtomic(settingsPath, applied.nextSettings, inspected.snapshot, opts.fsOps);
 	if (!saved.ok) {
 		if (saved.reason === "changed") {
-			ctx.ui.notify?.(MSG_CHANGED_DURING_PROMPT, "error");
+			ctx.ui.notify?.(copy.OPT_MSG_CHANGED_DURING_PROMPT, "error");
 			return {
 				ok: false,
 				saved: false,
@@ -1105,7 +1103,7 @@ export async function runOptionalChecklist(
 				settingsPath,
 			};
 		}
-		ctx.ui.notify?.(MSG_WRITE_ERROR, "error");
+		ctx.ui.notify?.(copy.OPT_MSG_WRITE_ERROR, "error");
 		return {
 			ok: false,
 			saved: false,
@@ -1116,7 +1114,7 @@ export async function runOptionalChecklist(
 		};
 	}
 
-	ctx.ui.notify?.(MSG_SAVED, "info");
+	ctx.ui.notify?.(copy.OPT_MSG_SAVED, "info");
 	return {
 		ok: true,
 		saved: true,

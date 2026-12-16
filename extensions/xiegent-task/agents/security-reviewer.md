@@ -16,7 +16,7 @@ The lead sends the path of a design spec or a change (a git range, a list of fil
 
 <harness>
 - Guards in this package run in the pi lead, in task children (`PI_TASK_DEPTH` 1 or more), and in pi Orca workers, and some register in only one of them. For each check you judge, name which of those sessions run it; a session the change is meant to cover that skips the check is a bypass.
-- The lead reads your first line as the verdict. Keep PASS or FAIL, the class names, and the section labels in English exactly; write the rest in the language of the lead's message.
+- The lead reads your first line as the verdict. Keep PASS or FAIL, the class names, and the section labels exactly. Report to the lead in English, preserving quoted evidence.
 </harness>
 
 <tools>

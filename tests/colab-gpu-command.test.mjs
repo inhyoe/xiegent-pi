@@ -123,6 +123,47 @@ function load({ session = validSession(), fetch = refused, env = {}, store = {},
 	return { pi, dir, sp, bus, command: pi.commands.get(COLAB_GPU_COMMAND) };
 }
 
+test("#132: English Colab status and widget don't start a GPU; only explicit confirmation may start", async () => {
+	const env = { PI_CODING_AGENT_DIR: home() };
+	fs.writeFileSync(path.join(env.PI_CODING_AGENT_DIR, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const { command, sp } = load({ env });
+	assert.match(command.description, /ask before starting/);
+	const u = fakeUiCtx({ confirm: async () => "yes" });
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.notes, [["GPU disconnected · Jev checks, local search", "info"]]);
+	assert.deepEqual(u.statuses, [["colab-gpu", u.notes[0][0]]]);
+	assert.equal(u.confirms.length, 0);
+	const widget = u.widgets.at(-1)[1]({});
+	assert.deepEqual(widget.render(200), ["▶ Start GPU (click)"]);
+	await command.handler("", u.ctx);
+	assert.deepEqual(u.confirms, [["Start GPU", "Start the Colab GPU? This uses Colab compute units (CU)."]]);
+	assert.match(u.notes.at(-1)[0], /^GPU was not started/);
+	assert.equal(sp.calls.length, 0);
+	const yes = fakeUiCtx({ confirm: async () => true });
+	await command.handler("", yes.ctx);
+	assert.equal(yes.confirms.length, 1);
+	assert.equal(sp.calls.length, 1);
+	assert.deepEqual(yes.notes, [["GPU starting… (PID 4321) · Log: " + LOG, "info"]]);
+	assert.deepEqual(widget.render(500), ["GPU starting… (Log: " + LOG + ")"]);
+	sp.children[0].emit("close", 1);
+	assert.deepEqual(widget.render(500), ["GPU start failed · click to retry (Log: " + LOG + ")"]);
+});
+
+test("#132: English Colab usage and missing-session messages are local and do not prompt or start", async () => {
+	const env = { PI_CODING_AGENT_DIR: home() };
+	fs.writeFileSync(path.join(env.PI_CODING_AGENT_DIR, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
+	const fetch = counted(healthy(60));
+	const { command, sp, dir } = load({ env, session: null, fetch, vanish: true });
+	const u = fakeUiCtx();
+	await command.handler("unknown", u.ctx);
+	await command.handler("", u.ctx);
+	assert.match(u.notes[0][0], /^Usage: \/colab-gpu .*\/colab-gpu status/);
+	assert.deepEqual(u.notes[1], ["Colab is not configured (missing " + colabSessionDisplayPath(dir) + ") · Colab GPU unavailable", "warning"]);
+	assert.equal(fetch.calls, 0);
+	assert.equal(u.confirms.length, 0);
+	assert.equal(sp.calls.length, 0);
+});
+
 test("the lead registers /colab-gpu with a description; a task child registers no command", () => {
 	const lead = load();
 	assert.equal(COLAB_GPU_COMMAND, "colab-gpu");
@@ -413,9 +454,9 @@ test("F13: the pi colab-gpu skill names no agy tool and sends the user to /colab
 	const skill = fs.readFileSync(new URL("../skills/colab-gpu/SKILL.md", import.meta.url), "utf8");
 	for (const agyOnly of ["colab_gpu_", "xiegent_xiegent", "ask_question", "call_mcp_tool"]) assert.ok(!skill.includes(agyOnly), agyOnly);
 	assert.match(skill, /^name: colab-gpu$/m);
-	// The skill contract shared with Xiegent-Agy (spec 3.2 contract): the same title and step heading.
-	assert.ok(skill.includes("# Colab GPU 상태 확인 및 기동"));
-	assert.ok(skill.includes("## 절차"));
+	// Pin the English procedure and the literal user-facing control labels.
+	assert.ok(skill.includes("# Check and start a Colab GPU"));
+	assert.ok(skill.includes("## Procedure"));
 	assert.ok(skill.includes("`/colab-gpu`") && skill.includes("`/colab-gpu status`"));
 	assert.ok(skill.includes(COLAB_UP_TEXT), "the button text the widget shows");
 	assert.ok(skill.includes(BLOCKED_LINE));

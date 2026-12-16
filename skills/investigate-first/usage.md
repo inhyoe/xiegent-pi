@@ -1,3 +1,3 @@
-# investigate-first 사용법
+# Using investigate-first
 
-`/skill:xiegent-setup`에서 선택한 후 `/skill:investigate-first` 호출. 모호한 실패·간헐 오류·성능 회귀는 수정 전 증거로 진단한다. 출처: `research.md`.
+Select in `/skill:xiegent-setup`, then run `/skill:investigate-first`. Diagnose ambiguous failures, intermittent errors and performance regressions from evidence before fixing them. Source: `research.md`.

@@ -19,29 +19,29 @@ Isolate the smallest artifact and its contract: a diff or function, a proposal a
 
 ## 3. Doubt
 
-Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#리뷰-양식-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. For one inseparable claim, set `single_reason: "이 결정은 구현과 검증 기준을 분리하면 같은 결론을 검증할 수 없습니다."`; split independent claims instead. Example (replace paths, facts and criterion with your own):
+Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. For one inseparable claim, set `single_reason: "The implementation and verification criteria define one inseparable decision."`; split independent claims instead. Example (replace paths, facts and criterion with your own):
 
 ```text
-[목적]
-금액 합산과 반올림 순서가 주문 명세를 충족하는지 독립 검토한다.
+[Purpose]
+Independently verify the order of summation and rounding against the order spec.
 
-[확인된 사실]
-docs/order.md:18-23에 합산 후 한 번 반올림한다는 기준이 있다. 아래 사실은 리드가 확인했다. 다시 찾지 말고 그대로 쓴다. 코드와 달라 보이면 고치지 말고 보고에 적는다.
+[Verified facts]
+docs/order.md:18-23 specifies rounding once after summing. The lead verified these facts. Use as given. Report apparent discrepancies with code instead of correcting them.
 
-[범위]
-현재 작업 폴더의 src/order-total.ts 및 tests/order-total.test.ts를 읽기 전용 검토한다. 파일 수정 없음.
+[Scope]
+Read-only review of src/order-total.ts and tests/order-total.test.ts in the current directory. No edits.
 
-[승인 기준]
-명세의 합산 후 반올림, 동점 처리, 기존 호출자 계약을 확인한다. 숨은 전제와 누락 사례가 있으면 관찰 근거를 적는다.
+[Acceptance criteria]
+Check rounding after summation, tie handling and existing caller contracts. Cite evidence for hidden assumptions and missing cases.
 
-[예산]
-8분, 지정된 산출물과 그 계약에 필요한 직접 호출자까지만.
+[Budget]
+8 minutes, listed artifacts and direct callers needed to verify their contract only.
 
-[종료 조건]
-근거가 있는 지적이나 없음을 보고한 뒤 멈춘다. 변경이나 배포는 하지 않는다.
+[Stop conditions]
+Report supported findings or none and stop. No changes or deployment.
 
-[출력 계약]
-첫 줄 PASS 또는 FAIL. 판단 근거와 findings에 path:line을 주고, 확인하지 못한 점은 Notes에 구분한다.
+[Output contract]
+PASS or FAIL first. Cite path:line for the verdict and findings. Put unverified points under Notes.
 ```
 
 In an interactive session, offer a second fresh reviewer on a different configured model when available; let the user choose and report whether it ran or why it was skipped. In non-interactive sessions, skip the second opinion and say so. Use the same task tool and the same review input for a second opinion.

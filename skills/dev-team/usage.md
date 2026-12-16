@@ -1,8 +1,8 @@
-# dev-team 사용법
+# Using dev-team
 
-`/skill:dev-team <요청>`으로 시작한다. [역할과 절차](SKILL.md)를 따른다.
+Start with `/skill:dev-team <request>` and follow the [roles and procedure](SKILL.md).
 
-1. 리드는 작은 확정 변경을 맡고, 공통 코드·API 계약을 먼저 확정한다. UI는 설계 후 구현한다.
-2. 독립 작업만 files·scope와 함께 묶는다. 탐색 범위·검증 기준을 주고 시간 초과 작업은 더 작게 나눈다.
-3. 전체 변경을 한 번 검토한다. 차단 결함은 같은 역할이 한 번 수정하고 재확인한다. 또 실패하면 두 결과를 보고하고 범위를 조정한다.
-4. 승인 범위에서 단순 전달은 리드가, 복잡한 전달은 devops가 맡는다. 변경·판정·커밋·푸시 결과를 알린다.
+1. The lead takes small, settled changes. Agree on shared code and API contracts first. Design UI before implementing it.
+2. Batch only independent tasks with files and scope. Include exploration bounds and verification criteria. Split tasks that time out.
+3. Review the complete change once. For blockers, have the same role make one repair and recheck it. On another failure, report both results and adjust scope.
+4. Within the approved scope, the lead handles simple delivery and devops handles complex delivery. Report changes, verdict, commit and push results.

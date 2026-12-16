@@ -11,6 +11,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getUiLanguage } from "./shared/ui-language.ts";
+import { setupMessages } from "./setup-flow/ui-copy.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	createLoginCheck,
@@ -24,6 +26,7 @@ import {
 	inspectUserRoleTable,
 	planRoleModelDelta,
 	renderRoleDeltaPreview,
+	resolveSetupAgentDir,
 	resolveUserRoleTablePath,
 	saveRoleModelDelta,
 	type SaveRoleDeltaFsOps,
@@ -50,15 +53,6 @@ import { resolveExecutionMode } from "./shared/orca-worker.ts";
 import { taskDepth } from "./shared/task-env.ts";
 
 export const RECOMMEND_MODELS_COMMAND = "xiegent-recommend-models" as const;
-
-const MSG_CANNOT_SAVE = "역할 표를 저장할 수 없습니다" as const;
-const MSG_NO_CHANGES = "저장할 역할 표 차이가 없습니다" as const;
-const MSG_CONFIRM_TITLE = "이 추천을 사용자 역할 표에 저장할까요?" as const;
-const MSG_CHANGED_DURING_CONFIRM =
-	"확인 중 사용자 역할 표가 변경되어 저장하지 않았습니다. /xiegent-recommend-models를 다시 실행하세요." as const;
-const MSG_SAVED =
-	"사용자 역할 표를 저장했습니다. 새 세션에서 적용 상태를 확인할 수 있습니다." as const;
-const MSG_NO_ARGS = "/xiegent-recommend-models는 인자를 받지 않습니다." as const;
 
 const DEFAULT_SHIPPED_TABLE_PATH = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -140,7 +134,7 @@ export interface RecommendExtensionPi {
 		) => Promise<SetupInputResult | undefined> | SetupInputResult | undefined,
 	): unknown;
 	on?(
-		event: "session_shutdown",
+		event: "session_start" | "session_shutdown",
 		handler: (event: unknown, ctx: RecommendCommandContext) => Promise<void> | void,
 	): unknown;
 }
@@ -168,10 +162,12 @@ export async function runRoleModelRecommendation(
 ): Promise<RecommendCommandOutcome> {
 	const env = opts.env ?? process.env;
 	const isChildSession = taskDepth(env) >= 1 || resolveExecutionMode({ env }) === "C";
+	const language = getUiLanguage(resolveSetupAgentDir(opts));
+	const copy = setupMessages[language];
 	const shippedTable = loadShippedTable(opts);
 	const checkLogin = opts.checkLogin ?? createLoginCheck(ctx?.modelRegistry);
 	const recommendation = recommendRoleModels(shippedTable, checkLogin);
-	const tableText = renderRecommendationTable(recommendation);
+	const tableText = renderRecommendationTable(recommendation, language);
 
 	if (!recommendation.ok || shippedTable === null) {
 		ctx?.ui?.notify?.(tableText, "error");
@@ -213,7 +209,7 @@ export async function runRoleModelRecommendation(
 	});
 	const inspected = inspectUserRoleTable(userTablePath, shippedTable);
 	if (!inspected.ok) {
-		ctx.ui.notify?.(MSG_CANNOT_SAVE, "error");
+		ctx.ui.notify?.(copy.ROLE_MSG_CANNOT_SAVE, "error");
 		return {
 			ok: true,
 			saved: false,
@@ -224,7 +220,7 @@ export async function runRoleModelRecommendation(
 	}
 
 	if (!recommendation.canSave) {
-		ctx.ui.notify?.(MSG_NO_CHANGES, "info");
+		ctx.ui.notify?.(copy.ROLE_MSG_NO_CHANGES, "info");
 		return {
 			ok: true,
 			saved: false,
@@ -236,7 +232,7 @@ export async function runRoleModelRecommendation(
 
 	const plan = planRoleModelDelta(shippedTable, inspected.delta, recommendation);
 	if (!plan.hasChanges) {
-		ctx.ui.notify?.(MSG_NO_CHANGES, "info");
+		ctx.ui.notify?.(copy.ROLE_MSG_NO_CHANGES, "info");
 		return {
 			ok: true,
 			saved: false,
@@ -247,10 +243,10 @@ export async function runRoleModelRecommendation(
 		};
 	}
 
-	const previewText = renderRoleDeltaPreview(plan, inspected.existed);
+	const previewText = renderRoleDeltaPreview(plan, inspected.existed, language);
 	let approved = false;
 	try {
-		approved = (await ctx.ui.confirm(MSG_CONFIRM_TITLE, previewText)) === true;
+		approved = (await ctx.ui.confirm(copy.ROLE_MSG_CONFIRM_TITLE, previewText)) === true;
 	} catch {
 		approved = false;
 	}
@@ -270,7 +266,7 @@ export async function runRoleModelRecommendation(
 	const saveResult = saveRoleModelDelta(userTablePath, plan.nextDelta, inspected.snapshot, opts.fsOps);
 	if (!saveResult.ok) {
 		if (saveResult.reason === "changed") {
-			ctx.ui.notify?.(MSG_CHANGED_DURING_CONFIRM, "warning");
+			ctx.ui.notify?.(copy.ROLE_MSG_CHANGED_DURING_CONFIRM, "warning");
 			return {
 				ok: true,
 				saved: false,
@@ -281,7 +277,7 @@ export async function runRoleModelRecommendation(
 				delta: plan.nextDelta,
 			};
 		}
-		ctx.ui.notify?.(MSG_CANNOT_SAVE, "error");
+		ctx.ui.notify?.(copy.ROLE_MSG_CANNOT_SAVE, "error");
 		return {
 			ok: true,
 			saved: false,
@@ -293,7 +289,7 @@ export async function runRoleModelRecommendation(
 		};
 	}
 
-	ctx.ui.notify?.(MSG_SAVED, "info");
+	ctx.ui.notify?.(copy.ROLE_MSG_SAVED, "info");
 	return {
 		ok: true,
 		saved: true,
@@ -318,6 +314,7 @@ export function registerRoleModelRecommend(
 	const env = opts.env ?? process.env;
 	if (taskDepth(env) >= 1 || resolveExecutionMode({ env }) === "C") return false;
 
+	const messages = () => setupMessages[getUiLanguage(resolveSetupAgentDir(opts))];
 	const resumeState = createSetupResumeState();
 	const runOptional = opts.runOptional ?? runOptionalChecklist;
 	const setupFlowOpts = {
@@ -336,13 +333,12 @@ export function registerRoleModelRecommend(
 		optionalOptions: opts.optionalOptions,
 	};
 
-	pi.registerCommand(RECOMMEND_MODELS_COMMAND, {
-		description: "현재 로그인으로 역할별 모델을 추천하고 승인한 차이만 사용자 역할 표에 저장합니다.",
+	const recommend = {
 		handler: async (args: string, ctx: RecommendCommandContext) => {
 			try {
 				if (ctx?.hasUI !== true) return;
 				if (typeof args === "string" && args.trim().length > 0) {
-					ctx?.ui?.notify?.(MSG_NO_ARGS, "warning");
+					ctx?.ui?.notify?.(messages().ROLE_MSG_NO_ARGS, "warning");
 					return;
 				}
 				const shouldResumeOptional = resumeState.pendingOptional;
@@ -365,29 +361,40 @@ export function registerRoleModelRecommend(
 					});
 				}
 			} catch {
-				ctx?.ui?.notify?.(MSG_CANNOT_SAVE, "error");
+				ctx?.ui?.notify?.(messages().ROLE_MSG_CANNOT_SAVE, "error");
 			}
 		},
-	});
+	};
 
-	pi.registerCommand(SETUP_COMMAND, {
-		description: "진단, 비공개 저장소, 로그인·모델 추천, 부가 항목 선택 순서로 xiegent를 설정합니다.",
+	const setup = {
 		handler: async (args: string, ctx: RecommendCommandContext) => {
 			try {
 				if (ctx?.hasUI !== true) return;
 				await runSetupCommand(args, ctx, setupFlowOpts);
 			} catch {
-				ctx?.ui?.notify?.("xiegent 설정 중 오류가 발생했습니다. 다시 시도하세요.", "error");
+				ctx?.ui?.notify?.(messages().SETUP_ERROR, "error");
 			}
 		},
-	});
+	};
 
+	// Pi copies command descriptions when registering. Replace only the two map entries,
+	// not the handlers or the pending setup state, when a new session changes language.
+	let registered: ReturnType<typeof messages> | undefined;
+	const refreshCommands = () => {
+		const copy = messages();
+		if (copy === registered) return;
+		pi.registerCommand(RECOMMEND_MODELS_COMMAND, { ...recommend, description: copy.RECOMMEND_DESC });
+		pi.registerCommand(SETUP_COMMAND, { ...setup, description: copy.SETUP_DESC });
+		registered = copy;
+	};
+	refreshCommands();
 	if (typeof pi.on === "function") {
+		pi.on("session_start", refreshCommands);
 		pi.on("input", async (event, ctx) => {
 			try {
 				return await handleSetupInputEvent(event, ctx, setupFlowOpts);
 			} catch {
-				ctx?.ui?.notify?.("xiegent 설정 중 오류가 발생했습니다. 다시 시도하세요.", "error");
+				ctx?.ui?.notify?.(messages().SETUP_ERROR, "error");
 				return { action: "handled" };
 			}
 		});

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { isOff } from "../../shared/flags.ts";
 import { isOrcaInstalled } from "../../shared/orca-install.ts";
 import { taskDepth } from "../../shared/task-env.ts";
+import { getUiLanguage } from "../../shared/ui-language.ts";
 import {
 	taskQuestionText,
 	buildMacosScript,
@@ -37,6 +38,7 @@ import {
 	installFocusLauncherSource,
 	macBundleId,
 	notificationBody,
+	NOTIFY_TEXT,
 	pickChannel,
 	windowsBinaryPaths,
 	windowsCompilerPath,
@@ -44,8 +46,6 @@ import {
 } from "./notify.ts";
 
 const TITLE = "xiegent";
-const ASK_TITLE = "xiegent: 답변 필요";
-const ASK_DEFAULT_BODY = "답변이 필요합니다";
 /** 런처 원본(focus-launcher.cs)이 있는 디렉터리(이 모듈 옆). */
 const FOCUS_SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -112,6 +112,8 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 			execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }));
 	const write = opts.write ?? ((text: string) => writeSync(1, text));
 	const home = opts.home ?? os.homedir();
+	const agentDir = env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent");
+	const labels = () => NOTIFY_TEXT[getUiLanguage(agentDir)];
 	const files: NotifyFs = opts.fs ?? {
 		readFileSync: (file, encoding) => readFileSync(file, encoding),
 		writeFileSync: (file, data) => writeFileSync(file, data),
@@ -288,7 +290,7 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 					orcaBlocked = false;
 					if (!builtinStatus) statusOut(encodeProgramStatus("clear"));
 				}
-				send(TITLE, notificationBody(lastAssistantText(ctx)));
+				send(TITLE, notificationBody(lastAssistantText(ctx), undefined, labels().done));
 			} catch {
 				// 알림 실패가 작업을 막으면 안 된다.
 			}
@@ -297,10 +299,11 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 		pi.on("tool_call", (event) => {
 			try {
 				if (event.toolName !== "ask_user") return;
-				const question = taskQuestionText(event.input) ?? ASK_DEFAULT_BODY;
+				const { askTitle, askBody } = labels();
+				const question = taskQuestionText(event.input) ?? askBody;
 				askCallId = event.toolCallId;
 				orcaBlock(question);
-				send(ASK_TITLE, notificationBody(question));
+				send(askTitle, notificationBody(question, undefined, askBody));
 			} catch {
 				// 알림 실패가 작업을 막으면 안 된다.
 			}
@@ -322,7 +325,7 @@ export function notifyExtension(opts: NotifyOptions = {}) {
 			bus?.on?.("herdr:blocked", (data: unknown) => {
 				try {
 					const d = (data ?? {}) as { active?: unknown; label?: unknown };
-					if (d.active === true) orcaBlock(typeof d.label === "string" && d.label ? d.label : ASK_DEFAULT_BODY);
+					if (d.active === true) orcaBlock(typeof d.label === "string" && d.label ? d.label : labels().askBody);
 					else if (d.active === false) orcaUnblock();
 				} catch {
 					// 상태 신호 실패가 작업을 막으면 안 된다.

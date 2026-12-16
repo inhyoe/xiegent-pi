@@ -17,6 +17,14 @@ function Install-Xiegent {
 	# The install exited with code {0}.
 	$msgFailed = [regex]::Unescape('\uc124\uce58\uac00 \uc885\ub8cc \ucf54\ub4dc {0}(\uc73c)\ub85c \ub05d\ub0ac\uc2b5\ub2c8\ub2e4.')
 
+	# Until a language is selected, show both versions of bootstrap diagnostics.
+	$language = $env:XIEGENT_LANGUAGE
+	function Localized([string]$English, [string]$Korean) {
+		if ($language -ceq 'en') { return $English }
+		if ($language -ceq 'ko') { return $Korean }
+		return "$English / $Korean"
+	}
+
 	# bash.exe of Git for Windows: next to the git.exe on PATH first, then the default install folders.
 	# System32\bash.exe (WSL) is deliberately not a candidate.
 	$candidates = @()
@@ -33,12 +41,11 @@ function Install-Xiegent {
 	}
 	$bash = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 	if (-not $bash) {
-		[Console]::Error.WriteLine($msgNoBash)
+		[Console]::Error.WriteLine((Localized 'Install Git for Windows from https://git-scm.com/download/win and reopen PowerShell.' $msgNoBash))
 		return 1
 	}
 
 	$devMode = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
-	if ($devMode -ne 1) { Write-Warning $msgDevMode }
 
 	# Inside a local checkout use its get.sh; otherwise download the one on main.
 	$script = $null
@@ -53,24 +60,42 @@ function Install-Xiegent {
 			[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 			Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/inhyoe/xiegent-pi/main/scripts/get.sh' -OutFile $temp -ErrorAction Stop
 		} catch {
-			[Console]::Error.WriteLine(($msgDownload -f $_.Exception.Message))
+			[Console]::Error.WriteLine(((Localized 'Could not download get.sh: {0}' $msgDownload) -f $_.Exception.Message))
 			return 1
 		}
 		$script = $temp
 	}
 
-	Write-Host ($msgStart -f $script)
 	$previousEncoding = [Console]::OutputEncoding
 	try {
 		# Git Bash emits UTF-8; Windows PowerShell otherwise decodes this pipe in the console code page.
 		[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-		& $bash ($script -replace '\\', '/') | Out-Host
+		# Use the same read-only preflight as Git Bash. Read the console, never irm's pipeline.
+		$scriptPath = $script -replace '\\', '/'
+		$choice = & $bash $scriptPath --xiegent-ui-probe
+		if ($LASTEXITCODE -ne 0) { return 1 }
+		if ($choice -isnot [string] -or $choice -cnotmatch '^(en|ko|ask):(missing|[a-f0-9]{64})$') { return 1 }
+		$language, $fingerprint = $choice.Split(':')
+		if ($language -eq 'ask') {
+			$language = 'ko'
+			if (!$env:CI -and $Host.Name -eq 'ConsoleHost' -and [Environment]::UserInteractive -and ![Console]::IsInputRedirected -and ![Console]::IsOutputRedirected) {
+				do {
+					[Console]::Error.Write([regex]::Unescape('Xiegent: 1) English  2) \ud55c\uad6d\uc5b4  q) Cancel/\ucde8\uc18c > '))
+					$answer = [Console]::ReadLine()
+					if ($null -eq $answer -or $answer -in @('q', 'cancel', [regex]::Unescape('\ucde8\uc18c'))) { return 1 }
+					if ($answer -in @('1', 'en', 'English')) { $language = 'en'; break }
+				} while ($answer -notin @('2', 'ko', [regex]::Unescape('\ud55c\uad6d\uc5b4')))
+			}
+		}
+		if ($devMode -ne 1) { Write-Warning (Localized 'Enable Windows Developer Mode or run PowerShell as administrator to use symbolic links.' $msgDevMode) }
+		Write-Host ((Localized 'Starting installation with Git Bash: {0}' $msgStart) -f $script)
+		& $bash $scriptPath --xiegent-choice $language $fingerprint | Out-Host
 		$code = $LASTEXITCODE
 	} finally {
 		[Console]::OutputEncoding = $previousEncoding
 		if ($temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
 	}
-	if ($code -ne 0) { [Console]::Error.WriteLine(($msgFailed -f $code)) }
+	if ($code -ne 0) { [Console]::Error.WriteLine(((Localized 'The install exited with code {0}.' $msgFailed) -f $code)) }
 	return $code
 }
 

@@ -11,11 +11,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTaskConfigRaw, mergeOverlay, readShippedJson } from "../../shared/config-overlay.ts";
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
+import { startupMessages } from "./notices.ts";
 import { noteOnce } from "../../shared/portable-env.ts";
 
 /** R6.4: one-line fallback when the local auth store is missing, unreadable or corrupt. */
-export const MISSING_LOGIN_FALLBACK_NOTICE =
-	"xiegent: could not verify local logins — run /login if a provider fails";
+export const MISSING_LOGIN_FALLBACK_NOTICE = startupMessages.en.loginFallback;
 
 /** Pi stores saved credentials in `<agent-dir>/auth.json` (pi docs configuration.md#agent-directory). */
 const AUTH_FILE_NAME = "auth.json";
@@ -217,8 +218,9 @@ export function missingLoginNoticeText(opts: Omit<MissingLoginNoticeOptions, "se
 		}
 		result.missing = [...needed];
 	}
-	if ("unverifiable" in result) return MISSING_LOGIN_FALLBACK_NOTICE;
-	return formatMissingLoginNotice(result.missing) || undefined;
+	const language = getUiLanguage(opts.agentDir);
+	if ("unverifiable" in result) return startupMessages[language].loginFallback;
+	return formatMissingLoginNotice(result.missing, language) || undefined;
 }
 
 /**
@@ -232,11 +234,12 @@ export function checkMissingLoginNotice(opts: MissingLoginNoticeOptions): string
 }
 
 /** R6.3: `xiegent: missing login for <p1>, <p2> — run /login` (alphabetical, 10 names then `외 N개`). */
-export function formatMissingLoginNotice(missing: readonly string[]): string {
+export function formatMissingLoginNotice(missing: readonly string[], language: UiLanguage = "en"): string {
 	const names = [...new Set(missing)].sort();
 	if (names.length === 0) return "";
 	const shown = names.slice(0, MAX_LISTED_PROVIDERS);
 	const rest = names.length - shown.length;
-	const suffix = rest > 0 ? ` 외 ${rest}개` : "";
-	return `xiegent: missing login for ${shown.join(", ")}${suffix} — run /login`;
+	const copy = startupMessages[language];
+	const suffix = rest > 0 ? copy.remaining({ count: rest }) : "";
+	return copy.missingLogin({ providers: shown.join(", ") + suffix });
 }

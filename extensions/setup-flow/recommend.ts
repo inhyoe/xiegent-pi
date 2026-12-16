@@ -329,80 +329,88 @@ function escapeTableCell(value: string): string {
 		.replace(/\|/g, "\\|");
 }
 
-function formatSkipReason(reason: SkipReason): string {
-	switch (reason) {
-		case "no-login":
-			return "로그인 없어서 건너뜀";
-		case "not-in-table":
-			return "표에 없음 (not-in-table)";
-		case "cannot-edit":
-			return "편집 불가 (cannot-edit)";
-		case "unknown-model":
-			return "카탈로그에 없음 (unknown-model)";
-		case "no-subscription":
-			return "구독 OAuth 필요 (no-subscription)";
-	}
-}
+// Keep the evaluator import-free and locale-independent. Only the presentation layer selects copy.
+export const tableCopy = {
+	ko: {
+		unavailable: UNAVAILABLE_MESSAGE, signedIn: "로그인 있음", noCandidate: "후보 없음",
+		required: "필수 역할 모델 없음", retry: "/login 후 다시 실행하세요.",
+		header: "역할 | 고른 모델 | 이유 | 경고", lead: "리드 모델 추천",
+		"no-login": "로그인 없어서 건너뜀", "not-in-table": "표에 없음 (not-in-table)",
+		"cannot-edit": "편집 불가 (cannot-edit)", "unknown-model": "카탈로그에 없음 (unknown-model)",
+		"no-subscription": "구독 OAuth 필요 (no-subscription)",
+	},
+	en: {
+		unavailable: "Model recommendations are unavailable.", signedIn: "signed in", noCandidate: "no candidate",
+		required: "Required roles with no model", retry: "Run /login and try again.",
+		header: "Role | Selected model | Reason | Warning", lead: "Recommended lead model",
+		"no-login": "skipped: not signed in", "not-in-table": "not in table (not-in-table)",
+		"cannot-edit": "cannot edit (cannot-edit)", "unknown-model": "not in catalog (unknown-model)",
+		"no-subscription": "subscription OAuth required (no-subscription)",
+	},
+} as const;
+type TableCopy = (typeof tableCopy)[keyof typeof tableCopy];
 
-function formatSelectedCell(row: RoleRecommendation): string {
+function formatSelectedCell(row: RoleRecommendation, copy: TableCopy): string {
 	const formatLevel = (level: "other" | "hard", rec: LevelRecommendation): string => {
 		if (rec.selected === null) {
-			return `${level}: — (후보 없음)`;
+			return `${level}: — (${copy.noCandidate})`;
 		}
-		return `${level}: ${escapeTableCell(rec.selected.ref)} (로그인 있음)`;
+		return `${level}: ${escapeTableCell(rec.selected.ref)} (${copy.signedIn})`;
 	};
 	return `${formatLevel("other", row.other)}, ${formatLevel("hard", row.hard)}`;
 }
 
-function formatReasonCell(row: RoleRecommendation): string {
+function formatReasonCell(row: RoleRecommendation, copy: TableCopy): string {
 	const parts: string[] = [];
 	for (const level of LEVELS) {
 		const skipped = row[level].skipped;
 		if (skipped.length === 0) continue;
 		const items = skipped
-			.map((item) => `${escapeTableCell(item.id)} (${formatSkipReason(item.reason)})`)
+			.map((item) => `${escapeTableCell(item.id)} (${copy[item.reason]})`)
 			.join(", ");
 		parts.push(`${level}: ${items}`);
 	}
 	return parts.length > 0 ? parts.join("; ") : "—";
 }
 
-function formatWarningCell(row: RoleRecommendation): string {
+function formatWarningCell(row: RoleRecommendation, copy: TableCopy): string {
 	if (!REQUIRED_ROLES.has(row.role)) return "—";
 	const missing: string[] = [];
 	if (row.other.selected === null) missing.push("other");
 	if (row.hard.selected === null) missing.push("hard");
 	if (missing.length === 0) return "—";
-	return `필수 역할 모델 없음 (${missing.join(", ")})`;
+	return `${copy.required} (${missing.join(", ")})`;
 }
 
 /**
  * Renders the recommendation result into a markdown-safe table plus lead recommendation line.
  * When recommendation fails, returns only the error message without leaking exception details.
  */
-export function renderRecommendationTable(result: RecommendResult): string {
+export function renderRecommendationTable(result: RecommendResult, language: keyof typeof tableCopy = "ko"): string {
+	const copy = tableCopy[language];
 	if (!result.ok) {
-		return result.error;
+		return copy.unavailable;
 	}
 
 	const lines: string[] = [];
 	if (result.requiredWarning !== null) {
-		lines.push(escapeTableCell(result.requiredWarning));
+		const missing = result.missingRequired.map((m) => `${m.role}/${m.level}`).join(", ");
+		lines.push(escapeTableCell(`${copy.required}: ${missing} — ${copy.retry}`));
 	}
 
-	lines.push("역할 | 고른 모델 | 이유 | 경고");
+	lines.push(copy.header);
 	lines.push("--- | --- | --- | ---");
 
 	for (const row of result.rows) {
 		const roleCell = escapeTableCell(row.role);
-		const selectedCell = formatSelectedCell(row);
-		const reasonCell = formatReasonCell(row);
-		const warningCell = formatWarningCell(row);
+		const selectedCell = formatSelectedCell(row, copy);
+		const reasonCell = formatReasonCell(row, copy);
+		const warningCell = formatWarningCell(row, copy);
 		lines.push(`${roleCell} | ${selectedCell} | ${reasonCell} | ${warningCell}`);
 	}
 
 	const leadRefCell = result.lead.ref !== null ? escapeTableCell(result.lead.ref) : "—";
-	lines.push(`리드 모델 추천 | ${leadRefCell} | ${result.lead.status}`);
+	lines.push(`${copy.lead} | ${leadRefCell} | ${result.lead.ref !== null ? copy.signedIn : copy.noCandidate}`);
 
 	return lines.join("\n");
 }

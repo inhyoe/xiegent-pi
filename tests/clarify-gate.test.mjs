@@ -37,6 +37,7 @@ const {
 	noteBranch,
 	noteVerdictToolCall,
 	gateToolCall,
+	VERDICT_TOOL_CONFLICT,
 	VERDICT_TOOL_FORMAT,
 	VERDICT_TOOL_MISMATCH,
 	VERDICT_TOOL_NO_SCORE,
@@ -332,7 +333,7 @@ test("R3: edit/write are blocked while pending, allowed after the verdict", () =
 		const v = gateToolCall(tool, { path: "a.ts" }, s);
 		assert.ok(v && typeof v.reason === "string", `${tool} must be blocked`);
 		assert.ok(v.reason.includes("[clarify-gate]"), `reason must carry the tag: ${v.reason}`);
-		assert.ok(v.reason.includes("명확한가"), `reason must name the verdict line: ${v.reason}`);
+		assert.ok(v.reason.includes("Clear:"), `reason must name the verdict line: ${v.reason}`);
 	}
 	assert.equal(BLOCK_REASON, gateToolCall("edit", {}, s).reason, "reason must be BLOCK_REASON");
 	noteAssistantText(s, "명확한가: 예 - 10/10");
@@ -1066,7 +1067,7 @@ test("B2-1: clarify_verdict returns one message per verdictIssue result and clea
 	assert.ok(tool && typeof tool.execute === "function", "clarify_verdict must have an execute");
 	assert.ok(
 		tool.description.includes(
-			"Call with the verdict line in verdict ('명확한가: 예 - 10/10' or '명확한가: 아니오 - N/10', N=0..9; a full verdict block is also accepted).",
+			"Call with the verdict line in verdict ('Clear: yes - 10/10' or 'Clear: no - N/10', N=0..9; a full verdict block is also accepted).",
 		),
 		`the description must state the scored verdict format: ${tool.description}`,
 	);
@@ -1083,6 +1084,7 @@ test("B2-1: clarify_verdict returns one message per verdictIssue result and clea
 		["명확한가: 예", VERDICT_TOOL_NO_SCORE],
 		["명확한가: 예 - 9/10", VERDICT_TOOL_MISMATCH],
 		["아무 말", VERDICT_TOOL_FORMAT],
+		["Clear: yes - 10/10\n명확한가: 아니오 - 9/10", VERDICT_TOOL_CONFLICT],
 	]) {
 		assert.equal(toolCall({ toolName: "clarify_verdict", input: { verdict } }), undefined, "a submission must reach the tool");
 		const result = await runExecute(verdict);
@@ -1128,7 +1130,7 @@ test("wiring: clarify_verdict execute records the verdict; invalid input states 
 		);
 		const result = await runExecute(input);
 		const text = result?.content?.[0]?.text ?? "";
-		assert.ok(text.includes("명확한가: 예/아니오 - N/10"), `result must state the required format: ${text}`);
+		assert.ok(text.includes("Clear: yes/no - N/10"), `result must state the required format: ${text}`);
 		assert.ok(
 			toolCall({ toolName: "edit", input: {} })?.block === true,
 			`edit must stay blocked after ${JSON.stringify(input)}`,

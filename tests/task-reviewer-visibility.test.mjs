@@ -930,3 +930,12 @@ test("stale loop regression: 이전 세션의 끝난 자동 리뷰 기록(t1→�
 		await inst2.fire("session_shutdown", { reason: "exit" });
 	}
 });
+
+test("English session-view labels preserve the original transcript", () => {
+	assert.deepEqual(loadSessionViewLines(undefined, { language: "en" }), { status: "missing", lines: ["No session transcript found."] });
+	const raw = JSON.stringify({ type: "message", message: { role: "user", content: "원문\n".repeat(24) } });
+	const en = transcriptToLines(raw, 2, "en");
+	assert.match(en[0], /earlier line\(s\) omitted/);
+	assert.match(en[1], /more line\(s\)/);
+	assert.match(transcriptToLines(raw, undefined, "en").join("\n"), /원문/);
+});

@@ -14,6 +14,7 @@
  *
  * Lead only (PI_TASK_DEPTH 0): children keep to their mailbox and their own bash.
  */
+import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -444,17 +445,18 @@ export function recordStoppedJobs(
 	}
 }
 
-function stoppedItem(rec: StoppedRecord, forAgent: boolean): string {
+function stoppedItem(rec: StoppedRecord, forAgent: boolean, language: UiLanguage = "ko"): string {
 	const label = cleanStoppedField(rec.label, 120);
 	const log = cleanStoppedField(rec.logPath, 300);
 	if (forAgent) {
 		return `${rec.id} '${escapeForAgent(label)}' (ran ${englishDuration(rec.stoppedAt - rec.startedAt)}, log: ${escapeForAgent(log)})`;
 	}
+	if (language === "en") return `${rec.id} '${label}' (ran ${englishDuration(rec.stoppedAt - rec.startedAt)}, log: ${log})`;
 	return `${rec.id} '${label}' (${koreanDuration(rec.stoppedAt - rec.startedAt)} 실행, 로그: ${log})`;
 }
 
 /** The user warning and the agent line (R2/R7), each at most STOPPED_TEXT_MAX code points. */
-export function buildStoppedNotice(records: StoppedRecord[]): { user: string; agent: string } {
+export function buildStoppedNotice(records: StoppedRecord[], language: UiLanguage = getUiLanguage()): { user: string; agent: string } {
 	const shown = records.slice(0, STOPPED_MAX_SHOWN);
 	const more = records.length > shown.length ? ` 외 ${records.length - shown.length}개` : "";
 	const agentMore = records.length > shown.length ? ` (+${records.length - shown.length} more)` : "";
@@ -465,7 +467,7 @@ export function buildStoppedNotice(records: StoppedRecord[]): { user: string; ag
 	const agentHead = allReload
 		? `[xiegent-bg] ${records.length} bg job(s) stopped by /reload: `
 		: `[xiegent-bg] ${records.length} bg job(s) stopped when the previous session closed: `;
-	const user = cutCodePoints(head + shown.map((r) => stoppedItem(r, false)).join("; ") + more, STOPPED_TEXT_MAX);
+	const user = cutCodePoints((language === "en" ? agentHead : head) + shown.map((r) => stoppedItem(r, false, language)).join("; ") + (language === "en" ? agentMore : more), STOPPED_TEXT_MAX);
 	const listMax = STOPPED_TEXT_MAX - Array.from(STOPPED_AGENT_TAIL).length;
 	let list = agentHead + shown.map((r) => stoppedItem(r, true)).join("; ") + agentMore;
 	if (Array.from(list).length > listMax) {

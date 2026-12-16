@@ -499,19 +499,19 @@ export function isProtectedFileIdentity(
 	}
 }
 
-export function blockReason(relPath: string, config: DesignGateConfig): string {
+export function blockReason(relPath: string, config: DesignGateConfig, language: "en" | "ko" = "ko"): string {
 	const page = config.figmaPage || DEFAULTS.figmaPage;
-	const approve = config.approvePhrase || DEFAULTS.approvePhrase;
-	const skip = config.skipPhrase || DEFAULTS.skipPhrase;
+	const approve = config.approvePhrase || (language === "en" ? "Approve design" : DEFAULTS.approvePhrase);
+	const skip = config.skipPhrase || (language === "en" ? "Skip design" : DEFAULTS.skipPhrase);
 	const ttl = config.ttlHours ?? DEFAULTS.ttlHours;
 	const skipTtl = config.skipTtlHours ?? DEFAULTS.skipTtlHours;
 	return [
-		`디자인 게이트: '${relPath}' 파일은 Figma 승인이 먼저 필요해요.`,
-		`1) 앞으로 진행할 디자인을 Figma '${page}' 페이지에 먼저 만든다(권장: test/tool/ 아래 Flutter 시안 하네스를 렌더링해 tool/figma_import/import.mjs --hotspots <dir> --page '${page}'로 올리거나, figma-cli로 직접 그린다).`,
-		`2) 사용자에게 Figma 링크를 주고 확인을 요청한다.`,
-		`3) 사용자가 채팅에 '${approve}'를 치거나 ask_user에서 그 선택지를 고르면 ${ttl}시간 동안 풀린다. 아주 작은 수정은 사용자가 '${skip}'를 치면 ${skipTtl}시간. 에이전트는 승인 기록을 만들 수 없다(승인은 이 세션과 그 뒤에 띄운 하위 에이전트에만 적용된다).`,
-		`리드에게: 사용자에게 ask_user로 '디자인 승인' / '디자인 생략' 두 선택지를 내밀어 클릭으로 받으세요(직접 타이핑 대신).`,
-		`이 게이트를 우회하지 마세요(문자열 쪼개기, 환경값, 설정·확장 수정, 셸로 파일 쓰기 모두 금지). 사용자에게 Figma 링크를 주고 승인을 요청하세요.`,
+		`Design gate: '${relPath}' needs Figma approval before editing.`,
+		`1) Draft the proposed design on Figma page '${page}'. Render the Flutter mock from test/tool/ and import it with tool/figma_import/import.mjs --hotspots <dir> --page '${page}', or draw it with figma-cli.`,
+		"2) Give the user a link and ask them to review it.",
+		`3) An explicit user choice of '${approve}' allows work for ${ttl} hours. For a very small change, '${skip}' allows work for ${skipTtl} hours. Approval applies to this session and children it launches afterward. The agent cannot create approval.`,
+		`Use ask_user with '${approve}' and '${skip}' so the user can click a choice instead of typing it.`,
+		"Do not bypass this gate. Request approval for the proposed design.",
 	].join("\n");
 }
 

@@ -1,7 +1,7 @@
-# clarify 사용법
+# Using clarify
 
-자동 주입은 명확한 요청을 바로 처리한다. 명시 호출은 `/clarify <요청문>`. 다섯 축의 점수와 예외는 [판정 기준](SKILL.md)을 따른다.
+Auto-injection handles clear requests directly. Explicit command: `/clarify <request>`. See [scoring and exceptions](SKILL.md).
 
-출력: 맨 위 판정 블록(명확한가 예/아니오 - N/10, 할 일, 안 할 것, 부족한 것, 스스로 채운 것, 질문)
+Output: verdict block at top (Clear: yes/no - N/10, To do, Not doing, Missing, Filled in, Boundaries, Questions)
 
-되돌리기 어려운 결정만 `ask_user`로 한 번에 1~4개, 최대 두 라운드 묻는다. 스킵·무응답·라운드 소진 시 보고서 형식처럼 되돌릴 수 있는 선택에만 기본값을 적용한다. 게시·배포·삭제·결제·외부 전송 등 필수 승인 사항은 명시적 승인 전에는 보류한다. small은 채팅 한 줄, project는 설계의 Clarifications에 답을 기록하고 구현 전 승인을 받는다.
+Ask only about hard-to-reverse decisions via `ask_user`, 1–4 per round for at most two rounds. On Skip, silence or round limit, use defaults only for reversible choices such as report format. Hold required approvals (publish, deploy, delete, pay, send externally) until explicit consent. Summarize small work in one line. For project work, record answers in Clarifications and secure approval before implementation.

@@ -1,8 +1,8 @@
 # Instructions for every session
 
 ## Language
-- Always answer the user in Korean. Think in Korean too: xiegent copies progress-note thinking into the visible reply, and English thinking pulls the reply itself into English (2026-11-26: replies were saved in English while the lead believed it wrote Korean).
-- Exception: when you run as a subagent whose instructions set a report language (claude-harness agents report in English), follow those instructions.
+- Use the lead's selected language for user-facing text; honor an explicit language request only for the requested output.
+- Write agent-to-agent instructions and reports in English.
 
 ## Working rules
 - Before a non-trivial action, say in one line what you are about to do and why.

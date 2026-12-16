@@ -171,13 +171,13 @@ async function seedRule(home, cwd, text = RULE) {
 // ---------- §7 pins ----------
 
 test("§7: notice strings, bytes, and the retro hint", () => {
-	assert.equal(NOTE_UNLINKED, "[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's '관련 규칙:' line and save again.");
-	assert.equal(Buffer.byteLength(NOTE_UNLINKED), 212);
+	assert.equal(NOTE_UNLINKED, "[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's 'Related rule:' line and save again.");
+	assert.equal(Buffer.byteLength(NOTE_UNLINKED), 211);
 	assert.equal(Buffer.byteLength(NOTICE_PREFIX), 58);
 	assert.equal(Buffer.byteLength(NOTICE_SUFFIX), 189);
-	assert.equal(RETRO_LINK_HINT, ' If a rules line exists, add one line to the note: 관련 규칙: "<12+ chars copied verbatim from that line>"');
-	assert.ok(RETRO_LINK_HINT.includes("관련 규칙:"));
-	assert.equal(Buffer.byteLength(RETRO_LINK_HINT), 110);
+	assert.equal(RETRO_LINK_HINT, ' If a rules line exists, add one line to the note: Related rule: "<12+ chars copied verbatim from that line>"');
+	assert.ok(RETRO_LINK_HINT.includes("Related rule:"));
+	assert.equal(Buffer.byteLength(RETRO_LINK_HINT), 109);
 	const lines = retroInjection().split("\n");
 	assert.ok(lines.length <= 5);
 	assert.ok(lines[1].endsWith(RETRO_LINK_HINT), "the hint ends the second line");
@@ -242,7 +242,7 @@ test("2-3: unfindable quotes note NOTE_UNLINKED and never count; a fixed label r
 	]) {
 		const out = await pointOut(h, user, quote);
 		assert.equal(out.content.at(-1).text, NOTE_UNLINKED, quote);
-		assert.equal(Buffer.byteLength(out.content.at(-1).text), 212);
+		assert.equal(Buffer.byteLength(out.content.at(-1).text), 211);
 		assert.equal(fs.existsSync(ledgerPath(home)), false);
 	}
 	// (iii) two items contain the quote. The overlapping second rule exists
@@ -354,6 +354,7 @@ test("13-9: a write failure leaves the original ledger intact and no temp file",
 
 test("2-7: label parsing and ledger caps (pure)", () => {
 	const Q = "대기 질문으로 끝내지 않는다";
+	assert.deepEqual(extractRelatedRule(`- **Related rule**: "${Q}"`), { kind: "quote", quote: Q });
 	assert.deepEqual(extractRelatedRule(`관련 규칙: "${Q}"`), { kind: "quote", quote: Q });
 	assert.deepEqual(extractRelatedRule(`- **관련 규칙**: “${Q}”`), { kind: "quote", quote: Q });
 	assert.deepEqual(extractRelatedRule(`관련 규칙：'${Q}'`), { kind: "quote", quote: Q });
@@ -394,8 +395,13 @@ test("3-1: the third 지적 notifies once, in the save result, and never blocks"
 	const out = await pointOut(h, "또 질문으로 끝내다니 제대로 해라", RULE);
 	const notice =
 		'[xiegent-agreements] 이 규칙이 3번 깨졌습니다: "대기 질문으로 끝내지 않는다". 이번 보고 첫머리에 이 사실을 알리고, 문장 규칙을 더 쓰는 대신 가드·코드로 막는 구조 수정을 제안하세요. 작업은 멈추지 않아도 됩니다.';
-	assert.equal(out.content.at(-1).text, notice);
-	assert.equal(Buffer.byteLength(out.content.at(-1).text), 286);
+	assert.equal(
+		out.content.at(-1).text,
+		'[xiegent-agreements] This rule was broken three times: "대기 질문으로 끝내지 않는다". Say so at the start of the report and propose a structural check instead of adding a rule. The task can continue.',
+	);
+	assert.equal(Buffer.byteLength(out.content.at(-1).text), 211);
+	assert.equal(agreementNotice(RULE, "ko"), notice);
+	assert.equal(Buffer.byteLength(agreementNotice(RULE, "ko")), 286);
 	const ledger = readLedger(home);
 	assert.equal(ledger.entries[0].n, 3);
 	assert.equal(ledger.entries[0].notified, true);
@@ -520,7 +526,7 @@ test("edited rule (middle clause + trailing date) keeps counting and notifies at
 	assert.equal(ledger.entries[0].n, 2);
 	await h.write({ action: "replace", scope: "global", target: "rules:all", old: AUTO_V2, text: AUTO_V3 });
 	const out = await pointOut(h, "또 질문으로 끝내다니 제대로 해라", AUTO_V3);
-	assert.ok(out.content.at(-1).text.startsWith(NOTICE_PREFIX), "the third 지적 puts the notice on the save result");
+	assert.ok(out.content.at(-1).text.startsWith("[xiegent-agreements] This rule was broken three times:"), "the third 지적 puts the notice on the save result");
 	ledger = readLedger(home);
 	assert.equal(ledger.entries.length, 1);
 	assert.equal(ledger.entries[0].n, 3);
@@ -637,7 +643,7 @@ test("S2-3: replace with omitted scope on a project retro note releases and bump
 		target,
 		text: `${threeItems}\n관련 규칙: "${RULE}"`,
 	});
-	assert.ok(addOut.content.at(-1).text.includes("원인 위치"));
+	assert.ok(addOut.content.at(-1).text.includes("missing items (owner)"));
 	assert.equal((await h.toolCall("edit", { path: "a.ts" }))?.block, true);
 	assert.equal(fs.existsSync(ledgerPath(home)), false);
 

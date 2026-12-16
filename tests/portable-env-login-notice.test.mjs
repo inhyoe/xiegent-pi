@@ -15,6 +15,7 @@ const TOKEN = "tok_secret_12345";
 
 function agentDirWithAuth(value) {
 	const agentDir = tmpDir("login-agent-");
+	fs.writeFileSync(path.join(agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language: "en" }));
 	fs.writeFileSync(path.join(agentDir, "auth.json"), typeof value === "string" ? value : JSON.stringify(value, null, 2));
 	return agentDir;
 }
@@ -83,7 +84,11 @@ test("formatMissingLoginNotice: alphabetical, and more than 10 names become 10 n
 	const notice = MODULE.formatMissingLoginNotice(names);
 	assert.equal(
 		notice,
-		"xiegent: missing login for alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliett 외 2개 — run /login",
+		"xiegent: missing login for alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliett and 2 more — run /login",
+	);
+	assert.equal(
+		MODULE.formatMissingLoginNotice(names, "ko"),
+		"xiegent: 로그인 필요: alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliett 외 2개 — /login을 실행하세요",
 	);
 });
 

@@ -1,3 +1,3 @@
-# colab-gpu 사용법
+# Using colab-gpu
 
-`/colab-gpu status`는 조회만 한다. 기동은 `/colab-gpu`나 `▶ GPU 켜기 (클릭)`에서 확인 후 진행한다. 출처: `research.md`.
+`/colab-gpu status` only checks status. Start through `/colab-gpu` or the localized `▶ Start GPU (click)` / `▶ GPU 켜기 (클릭)` button, only after confirmation. Source: `research.md`.

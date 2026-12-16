@@ -1,5 +1,5 @@
-# visualize 사용법
+# Using visualize
 
-비교·추이·분포·흐름을 글보다 명확히 전달할 때만 쓴다. 짧은 답이나 앱 제작용이 아니다.
+Use only when a visual conveys comparisons, trends, distributions or flows more clearly than text. Not for short answers or building apps.
 
-리드가 [절차](SKILL.md)에 따라 직접 계산하고 네트워크 없는 HTML 한 장을 만든다. `html_preview`로 두 테마와 두 너비를 모두 검토하고 수정 후 다시 본다. `show_html_page`로 연 뒤 결론과 경로만 알린다.
+The lead follows the [procedure](SKILL.md), performs the calculations and creates one offline HTML file. Use `html_preview` to check both themes at both widths and recheck after corrections. Open with `show_html_page`, then report just the conclusion and path.

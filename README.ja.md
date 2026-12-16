@@ -103,6 +103,13 @@
 <a id="install-new-machine"></a>
 ## インストール(新しいマシン)
 
+初めてインストールするとき、ターミナルで **English / 한국어** のどちらかを選びます。すでにインストール済みの場合や対話型のターミナルがない場合は保存済みの言語を使い、保存値がなければ韓国語で始めます。アップデートのときはもう一度尋ねません。
+
+- インストールの言語を先に決めるには、macOS と Linux では下のコマンドの `| bash` を `| XIEGENT_LANGUAGE=ko bash` に置き換えます。Windows ではその PowerShell ウィンドウで先に `$env:XIEGENT_LANGUAGE = 'ko'` を実行します。英語は `en` です。この変数を設定したまま再インストールすると、保存済みの言語より優先されます。
+- インストール後は pi で `/xiegent-language en` または `/xiegent-language ko` を実行し、**新しいセッション**を開きます。実行中のセッションの言語は変わりません。特定の回答や文書だけを別の言語で頼んでも、既定値は変わりません。
+- 個人設定は `PI_CODING_AGENT_DIR`(既定 `~/.pi/agent`)の下の `xiegent-ui.json` に保存します。形式が壊れているファイルやリンクになっているファイルは上書きしません。元のファイルを保管し、パスとファイル形式を確かめてからもう一度試してください。元の言語に戻すには、同じコマンドで以前の値を指定します。
+- 選ぶのはユーザー向けの画面と回答の言語だけです。エージェント間の指示は英語のままで、コマンド、パス、ツールの出力、引用の原文は翻訳しません。既存の個人の指示と言語が衝突する場合は、その指示を自分で確かめてください。
+
 ### 1. macOS と Linux
 
 ```bash
@@ -145,7 +152,7 @@ macOS と Linux では `bash` の前に渡します。例: `curl -fsSL <url> | X
 - 例の `models.json` を、まだ無いときだけコピーします。
 - `config/packages.json` に並んだ pi パッケージ(`npm:pi-ask-user` など)をインストールします。
 - このリポジトリを pi パッケージとして登録します。
-- `~/.xiegent/memory/overlay` があれば、個人設定を公開設定の上に重ねます。node がない場合は、次のセッションの開始時に重ねます。
+- `~/.xiegent/memory/overlay` があれば、個人設定を公開設定の上に重ねます。
 
 CI は Linux、macOS、Windows で、隔離したインストールのスモークチェックを実行します。
 
@@ -158,7 +165,7 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
    1. 診断: インストールの状態を確認します。
    2. プライベートリポジトリ: `~/.xiegent/memory` がないときだけ、`Do you have a private repository?` と聞きます。ある場合は GitHub の `account/repo` だけを受け取り、gh のログインで取得します。トークンは聞きません。
    3. モデルの推薦: ログイン済みのサブスクリプション向けに役割とモデルの表を示し、承認すると差分だけを `~/.pi/agent/role-model-table.json` に保存します。
-   4. 追加スキル: `Install extra skills?` のチェックリストから選んだものだけをインストールします(7つのスキルと Telegram バンドル)。`impeccable` は外部エンジンをダウンロードし、使用 ping を送るため、選ぶ前に説明します。
+   4. 追加スキル: `Install extra skills?` のチェックリストから選んだものだけをインストールします(9つのスキルと Telegram バンドル)。`impeccable` は外部エンジンをダウンロードし、使用 ping を送るため、選ぶ前に説明します。
 
 | プロバイダー | 用途 | 設定 |
 |---|---|---|
@@ -198,7 +205,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | タスクごとの自動レビューをオンにする(既定はオフ) | `XIEGENT_AUTO_REVIEW=on` |
 | レビューなしのコミット、マージ、チェリーピック、devops への委任を止める終了時レビューのゲート | `XIEGENT_END_REVIEW=off` |
 | ファイル変更の前に計画を求めること | `XIEGENT_PARALLEL_GATE=off` |
-| 韓国語以外の返信と、連続した権限の質問の修正 | `XIEGENT_REPLYCHECK=off` |
+| 返信の言語と、連続した権限の質問の修正 | `XIEGENT_REPLYCHECK=off` |
 | 3 階層ルール(Orca ウィンドウのリード(モード B)だけが受け取ります): Orca の `claude` と `antigravity` ワーカーの配置、`config/three-tier.md`。T2 の `claude` ワーカーが従う役割ファイル(`~/.claude/agents/<role>.md`)は Xiegent-Agy プラグインが作り、Xiegent-Pi は読むだけです。Xiegent-Pi だけをインストールした場合これらのファイルはなく、すべての役割が T1(`task`)として動きます | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`)ワーカーの指示書の長さチェック(800 UTF-16 ユニットを超える `--spec-file` は短い指示書と全文ファイルに置き換えられ、長いインラインの `--spec` はブロックされます) | `XIEGENT_AGY_SPEC=off` |
 | セッションの会話や資料からの Wiki(ai-docs)自動更新 | `XIEGENT_WIKI=off` |
@@ -261,7 +268,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 | パス | 内容 |
 |---|---|
-| `extensions/` | 主要な拡張バンドル6つ(`package.json` の `pi.extensions` は、Orca の補助拡張 3 つと役割モデル推薦も登録します): `xiegent-task`、`xiegent-review`(redact·jev·warden·replycheck·continue)、`xiegent-memory`(memory·retro·skilldraft)、`xiegent-ux`(visual·clarify·notify·handoff)、`xiegent-guard`(longcall·gate·reads·design-gate·guardrails)、`xiegent-checkpoint`。役割のプロンプトは `extensions/xiegent-task/agents/` にあります。`xiegent-guardrails` はライブチェックアウトでの編集をブロックし、`/readonly` を提供し、push の前に検証します。`xiegent-replycheck` は韓国語以外の返信と連続した権限の質問を1回修正し、英語中心のツール結果の末尾に「韓国語で書く」というリマインダーを、モデルへのリクエストごとに最大、1回追加します。この一覧にないサブモジュールもあります: `xiegent-ux` の bg(`bg_run`、`bg_stop`)と git-lifecycle、`xiegent-guard` の noninteractive と write-guard |
+| `extensions/` | 主要な拡張バンドル6つ(`package.json` の `pi.extensions` は、Orca の補助拡張 3 つと役割モデル推薦も登録します): `xiegent-task`、`xiegent-review`(redact·jev·warden·replycheck·continue)、`xiegent-memory`(memory·retro·skilldraft)、`xiegent-ux`(visual·clarify·notify·handoff)、`xiegent-guard`(longcall·gate·reads·design-gate·guardrails)、`xiegent-checkpoint`。役割のプロンプトは `extensions/xiegent-task/agents/` にあります。`xiegent-guardrails` はライブチェックアウトでの編集をブロックし、`/readonly` を提供し、push の前に検証します。`xiegent-replycheck` は選んだ返信の言語と連続した権限の質問を確かめます。韓国語モードでは、英語中心のツール結果の末尾に韓国語で返信するよう促すリマインダーを、モデルへのリクエストごとに最大1回追加します。この一覧にないサブモジュールもあります: `xiegent-ux` の bg(`bg_run`、`bg_stop`)と git-lifecycle、`xiegent-guard` の noninteractive と write-guard |
 | `xiegent-agy` | Antigravity CLI(agy)用プラグインは、別のプライベートリポジトリに分けました |
 | `skills/accessibility/` | WCAG 2.2 のアクセシビリティレビューと仕様(addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 読み取り専用のコード探索: 最初のターンで広く検索し、読んだ行だけを引用します(JuliusBrussee/caveman) |

@@ -1,3 +1,3 @@
-# impeccable 사용법
+# Using impeccable
 
-`/skill:xiegent-setup`에서 선택한 뒤 `/skill:impeccable`로 UI 설계·검토·개선이나 브라우저 반복 작업을 시작한다. 출처: research.md.
+Select in `/skill:xiegent-setup`, then start `/skill:impeccable` for UI design, review, improvements or browser iteration. Source: `research.md`.

@@ -1,3 +1,3 @@
-# worklog 사용법
+# Using worklog
 
-현재 저장소의 날짜·기간별 작업을 묻는 경우 월별 기록을 읽고 빠진 날짜만 세션에서 보충한다. 다른 저장소 조회나 새 기록 작성에는 쓰지 않는다.
+For a request about this repository's work by date or period, read monthly records and fill only missing days from sessions. Do not use this to inspect other repositories or write new entries.

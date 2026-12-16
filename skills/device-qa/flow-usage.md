@@ -1,12 +1,13 @@
-# device-qa flow 안내(flow.md) 사용법
-실제 iPhone 검증(서명·GPS 등), Android 실기기 반복 비교, 설치본·데이터 보존이 필요한 시험에 쓴다. 탐색은 device-qa, 단위·위젯은 flutter test, 디자인 판단은 사용자 몫이다. 설치·업데이트는 리드가 먼저 한다.
+# Using the device-qa flow guide
 
-## 위임 전
-1. 한 대의 설치된 앱, 체크리스트, 기기·팀·앱 ID, 시험 기록 이름과 데이터 보호 규칙을 준비한다. iPhone은 [flow.md](flow.md)의 Xcode 계정·드라이버 bundle id·신뢰 설정을 확인한다.
-2. 사용자에게 한 메시지로 안내한다. 첫 줄: “iPhone에 암호가 뜨면 한 번 입력하고 끝날 때까지 손대지 마세요. 볼륨 버튼 두 개를 함께 누르면 멈춥니다.” 둘째 줄: 개발자 신뢰 등 직접 필요한 조치.
-3. qa에 flow.md를 먼저 읽도록 지시한다. 20분 이내 묶음으로 나눠 같은 기기는 순차, 다른 기기는 병렬 실행한다. 사진·파일은 `addMedia`로 넣는다.
+Use [flow.md](flow.md) for real iPhone checks (signing, GPS, etc.), repeatable comparisons on real Android devices, and tests that must preserve installed apps and data. Use device-qa for exploration and flutter test for unit/widget tests. Leave design judgment to the user. The lead installs or updates the app beforehand.
 
-## 출력
-증거 폴더에 흐름 YAML, `reports/<시각>/report.json`과 화면을 남긴다. 항목별 PASS / FAIL / BLOCKED / NOT RUN, 화면 경로·문구, iPhone 실행 횟수, 남은 시험 기록 수(목표 0), 복구한 설정을 보고한다.
+## Before delegation
+1. Prepare one installed app on one device, a checklist, device/team/app IDs, test record names and data protection rules. For iPhone verify the Xcode account, driver bundle ID and trust settings in [flow.md](flow.md).
+2. Send one message in the user's language. First line: “If your iPhone asks for a passcode, enter it once and leave the phone untouched until the test finishes. Press both volume buttons together to stop.” Second line: any personal action needed, such as trusting a developer.
+3. Have QA read flow.md first. Split work into batches of at most 20 minutes. Run serially on one device and in parallel across different devices. Use `addMedia` for photos and files.
 
-예: 핀 생성·상세·수정·사진·삭제를 한 번에 실행한다. 시험 핀 0개와 설정 복구를 확인하고 실행 횟수와 함께 기록한다.
+## Output
+In the evidence directory, save the flow YAML, `reports/<time>/report.json` and screenshots. Report PASS / FAIL / BLOCKED / NOT RUN per item, screen paths and text, iPhone run count, remaining test records (target zero) and restored settings.
+
+Example: run pin creation, details, editing, photo and deletion in one session. Confirm zero test pins and restored settings; record both with the run count.

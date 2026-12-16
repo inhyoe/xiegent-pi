@@ -20,23 +20,23 @@ const REQUIRED_LINES = [
 	"5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification",
 	"Clear 2/Partial 1/Missing 0",
 	"N/10",
-	"명확한가: 예/아니오 - N/10",
+	"Clear: yes/no - N/10",
 	"Read repo/context first, judge directly",
-	"할 일:",
-	"안 할 것:",
-	"부족한 것:",
-	"스스로 채운 것:",
-	"경계선:",
-	"'질문:' boundaries only",
-	"'경계선:' hard-to-reverse forks",
-	"All Clear: '명확한가: 예 - 10/10'",
-	"No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'",
-	"명확한가: 예 - 10/10",
+	"To do:",
+	"Not doing:",
+	"Missing:",
+	"Filled in:",
+	"Boundaries:",
+	"'Questions:' boundaries only",
+	"'Boundaries:' hard-to-reverse forks",
+	"All Clear: 'Clear: yes - 10/10'",
+	"No boundaries: even on no, 'Questions: none - proceed as recommended'",
+	"Clear: yes - 10/10",
 	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds",
 	"Recommended first",
-	"title ends ' (추천)'",
+	"title ends ' (recommended)'",
 	"reason in description",
-	"last '스킵' with default in description",
+	"last 'Skip' with default in description",
 	"freeform",
 	"Recount boundaries",
 	"proceed if empty",
@@ -49,8 +49,8 @@ const REQUIRED_LINES = [
 	"builder-check",
 	"Answered=meets request",
 	"Minor=minor diff (proceed)",
-	"Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:')",
-	"mark '(추정)'",
+	"Theirs=outside my call, hard to reverse (ask if rounds left, else leave in 'Decision request:')",
+	"mark '(assumption)'",
 	"apply defaults only to reversible choices (format); report in 1 line",
 ];
 
@@ -91,15 +91,15 @@ test("default instructions cover the contract lines", () => {
 // (불명확하면 ask_user로 묻고, 명확하면 판정 줄도 clarify_verdict 호출도 없이 바로 진행. 2026-12-09).
 const COMMAND_BRANCH = "Always start reply with verdict block.";
 const TOOL_FIRST =
-	"First action: submit '명확한가: 예/아니오 - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then.";
+	"First action: submit 'Clear: yes/no - N/10' to clarify_verdict and write it on first text line. Question-form proposal: answer line 1, verdict below. Gate blocks changes, parallel_plan, ask_user, implementation tasks until then.";
 const TOOL_FIRST_INJECTED =
-	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line and no clarify_verdict call.";
-const TEXT_FIRST = "First action: write '명확한가: 예/아니오 - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
+	"Unclear request: write 'Clear: no - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line and no clarify_verdict call.";
+const TEXT_FIRST = "First action: write 'Clear: yes/no - N/10' verdict line on first text line. Question-form proposal: answer line 1, verdict below.";
 const TEXT_FIRST_INJECTED =
-	"Unclear request: write '명확한가: 아니오 - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
+	"Unclear request: write 'Clear: no - N/10' and ask with ask_user. Question-form proposal: answer line 1, verdict below. Clear request or single-interpretation factual question: proceed directly, no verdict line.";
 // 주입 모드의 '전부 Clear' 줄: 판정 줄 없이 진행한다. command 모드는 예전 줄 그대로.
 const ALL_CLEAR_INJECTED =
-	"All Clear: proceed directly, no verdict line. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.";
+	"All Clear: proceed directly, no verdict line. No boundaries: even on no, 'Questions: none - proceed as recommended'.";
 
 // 압축 전(HEAD ded3aa5) 바이트. 이 60%를 넘으면 주입 텍스트가 다시 비대해진 것이다.
 const OLD_BYTES = {
@@ -137,7 +137,7 @@ test("verdictTool=true pins the tool-first line (command) and the no-demand line
 	assert.ok(command.includes("parallel_plan"), "gate-blocked tools must be named in command mode");
 	// The injected text names the tool only to forbid the call, and no longer talks about a gate.
 	assert.ok(injected.includes("no clarify_verdict call"), `injected tool mode must tell a clear request to skip the call:\n${injected}`);
-	for (const demand of ["to clarify_verdict", "submit '명확한가", "Gate blocks", "parallel_plan", "First action"]) {
+	for (const demand of ["to clarify_verdict", "submit 'Clear", "Gate blocks", "parallel_plan", "First action"]) {
 		assert.ok(!injected.includes(demand), `injected tool mode must not demand a submission (${demand}):\n${injected}`);
 	}
 });
@@ -173,19 +173,19 @@ test("every variant is at most 60% of the old byte size", () => {
 
 // 계약 리터럴: 게이트가 파싱하는 문구와 지시가 이름으로 부르는 값들.
 const OPTION_RULE =
-	"Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description";
+	"Recommended first, title ends ' (recommended)', reason in description, last 'Skip' with default in description";
 
 test("every variant carries the option rules and skip-default notice", () => {
 	for (const mode of ["injected", "command"]) {
 		for (const verdictTool of [true, false]) {
 			const text = instructionText(clarifyInstructions("docs/specs", { mode, verdictTool }));
 			const label = `${mode}/${verdictTool}`;
-			for (const part of ["Recommended first", "title ends ' (추천)'", "reason in description", "last", "스킵", "default in description"]) {
+			for (const part of ["Recommended first", "title ends ' (recommended)'", "reason in description", "last", "Skip", "default in description"]) {
 				assert.ok(text.includes(part), `${label} missing ${JSON.stringify(part)}:\n${text}`);
 			}
 			assert.ok(text.includes(OPTION_RULE), `${label} must keep the recommended-first/last-skip rule:\n${text}`);
 			assert.ok(
-				text.includes("On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line"),
+				text.includes("On 'Skip', silence or round limit, apply defaults only to reversible choices (format); report in 1 line"),
 				`${label} must keep the skip-default notice rule:\n${text}`,
 			);
 		}
@@ -195,8 +195,8 @@ test("every variant carries the option rules and skip-default notice", () => {
 // 계약 리터럴: 게이트가 파싱하는 문구와 지시가 이름으로 부르는 값들.
 test("every variant carries the required literals", () => {
 	const REQUIRED = [
-		" (추천)",
-		"스킵",
+		" (recommended)",
+		"Skip",
 		"focus-lens",
 		"docs/specs/",
 		"## Clarifications",
@@ -214,7 +214,7 @@ test("every variant carries the required literals", () => {
 			// 불명확할 때 쓰는 '아니오' 형식만 말하고 차단 도구는 말하지 않는다(clarify_verdict는 호출 금지로만 나온다).
 			const required = [
 				...REQUIRED,
-				mode === "command" ? "명확한가: 예/아니오 - N/10" : "명확한가: 아니오 - N/10",
+				mode === "command" ? "Clear: yes/no - N/10" : "Clear: no - N/10",
 				...(verdictTool ? ["clarify_verdict"] : []),
 				...(verdictTool && mode === "command" ? ["parallel_plan"] : []),
 			];
@@ -262,12 +262,12 @@ test("a custom designDir flows into the design doc path", () => {
 });
 
 // B3 계약: 바뀐 문구 다섯 개가 글자 그대로 들어가고, 뺀 문구는 들어가지 않는다.
-const ALL_CLEAR_COMMAND = "All Clear: '명확한가: 예 - 10/10'. No boundaries: even on 아니오, '질문: 없음 - 추천안으로 진행'.";
+const ALL_CLEAR_COMMAND = "All Clear: 'Clear: yes - 10/10'. No boundaries: even on no, 'Questions: none - proceed as recommended'.";
 const B3_CHANGED_LINES = [
-	"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (예=10/10 only).",
-	"'할 일:' numbered what->done criteria, '안 할 것:'; '부족한 것:' reason per non-Clear axis; '스스로 채운 것:' facts/recommended (mark '(추정)', Partial); '경계선:' hard-to-reverse forks; '질문:' boundaries only.",
-	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (추천)', reason in description, last '스킵' with default in description, freeform allowed.",
-	"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:').",
+	"Read repo/context first, judge directly: 5 axes goal, scope & non-goals, I/O examples, constraints & prohibitions, verification = Clear 2/Partial 1/Missing 0, N/10 (yes=10/10 only).",
+	"'To do:' numbered what->done criteria, 'Not doing:'; 'Missing:' reason per non-Clear axis; 'Filled in:' facts/recommended (mark '(assumption)', Partial); 'Boundaries:' hard-to-reverse forks; 'Questions:' boundaries only.",
+	"ask_user 1-4 per round (1=question, 2-4=questions array), max 2 rounds. Recommended first, title ends ' (recommended)', reason in description, last 'Skip' with default in description, freeform allowed.",
+	"builder-check: Answered=meets request / Minor=minor diff (proceed) / Theirs=outside my call, hard to reverse (ask if rounds left, else leave in 'Decision request:').",
 ];
 const B3_REMOVED_LINES = ["(정규식 아님)", "(넘으면 다음)", "ask_user 없으면 채팅", "추정 표시, 스킵"];
 
@@ -297,14 +297,14 @@ test("B3-1: every variant carries the five changed lines verbatim and drops the 
 test("SKILL.md: asks only on hard-to-reverse boundaries, 1~4 per round, at most 2 rounds", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
 	for (const literal of [
-		"경계선이 하나도 없으면 '아니오 - N/10'이어도 질문 없이 같은 턴에 추천안으로 진행하고",
-		"라운드는 최대 2번이다.",
-		"조사 범위만 달라지면 추천한 해석을 (추정)으로 적고 조사한다.",
-		"입출력 예시 축에 경계선이 있을 때만",
-		"**라운드에 1~4개만.**",
-		"project 규모(설계 문서가 필요한 일)에만 적용한다",
-		"quick·small은 설계 승인만 생략하며 필수 승인은 그대로다.",
-		"되돌리기 어려운 경계선이 있는데 질문 없이 진행",
+		"With no boundaries, even on 'no - N/10' proceed as recommended this turn without asking",
+		"At most two rounds.",
+		"affect research scope only, mark the recommended interpretation (assumption) and investigate.",
+		"only when I/O examples pose a boundary",
+		"**1–4 per round.**",
+		"HARD-GATE applies only to project work requiring a design",
+		"quick and small skip only design approval; mandatory approvals still apply.",
+		"proceeding past a hard-to-reverse boundary without asking",
 	]) {
 		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
 	}
@@ -331,34 +331,34 @@ test("F1: skip, silence and round limits allow format defaults but never approve
 	for (const mode of ["injected", "command"]) {
 		for (const verdictTool of [true, false]) {
 			const text = instructionText(clarifyInstructions("docs/specs", { mode, verdictTool }));
-			assert.ok(text.includes("On '스킵', silence or round limit, apply defaults only to reversible choices (format); report in 1 line."));
+			assert.ok(text.includes("On 'Skip', silence or round limit, apply defaults only to reversible choices (format); report in 1 line."));
 			assert.ok(text.includes("Await explicit approval to publish/deploy/delete/pay/send externally."));
 			assert.ok(!text.includes("close remaining boundaries with recommended choices"));
 		}
 	}
 	for (const doc of [skill, usage]) {
-		assert.ok(doc.includes("스킵·무응답·라운드 소진"));
-		assert.ok(doc.includes("보고서 형식처럼 되돌릴 수 있는 선택에만"));
-		assert.ok(doc.includes("게시·배포·삭제·결제·외부 전송"));
-		assert.ok(doc.includes("명시적 승인 전에는 보류"));
+		assert.ok(doc.includes("On Skip, silence or round limit"));
+		assert.ok(doc.includes("only for reversible choices such as report format"));
+		assert.ok(doc.includes("publish, deploy, delete, pay, send externally"));
+		assert.ok(doc.includes("until explicit consent"));
 	}
 	assert.ok(!skill.includes("남은 경계선은 추천안을 채택해"));
 });
 
 test("F2: Theirs is limited to hard-to-reverse decisions and the round cap, in injection and SKILL.md", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
-	assert.ok(instructionText(clarifyInstructions("docs/specs")).includes("Theirs=outside my call, hard to reverse (ask if rounds left, else leave in '결정 요청:')"));
-	assert.ok(skill.includes("되돌리기 어려운 결정(경계선 기준). 라운드가 남았으면 다시 질문하고, 두 라운드가 끝나면 보고의 결정 요청에 남기고 해당 작업은 보류한다."));
+	assert.ok(instructionText(clarifyInstructions("docs/specs")).includes("Theirs=outside my call, hard to reverse (ask if rounds left, else leave in 'Decision request:')"));
+	assert.ok(skill.includes("Theirs is a hard-to-reverse decision outside your authority. Ask if rounds remain; after two rounds, leave it under `Decision request:` and hold that work."));
 	assert.ok(!skill.includes("**이것만** 다시 질문한다"));
 });
 
 test("SKILL.md: auto-injection asks only when unclear and needs no verdict; only /clarify demands one", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
 	for (const literal of [
-		"자동 주입은 판정 제출을 요구하지 않는다: 불명확하면 `ask_user`로 묻고, 명확하면 판정 줄도 `clarify_verdict` 호출도 없이 바로 진행한다",
-		"판정 블록은 불명확해서 물을 때와 `/clarify` 명시 호출에서만 쓴다",
-		"**`/clarify` 명시 호출(게이트 도구를 쓰는 실행)의 첫 행동: 어떤 도구보다 먼저 `clarify_verdict`에 판정 줄",
-		"게이트가 켜진 `/clarify` 실행은 먼저 `clarify_verdict`에 판정 줄을 제출한다",
+		"Auto-injection requires no submission: ask with `ask_user` if unclear; otherwise proceed without a verdict line or `clarify_verdict` call",
+		"Use the verdict block only when asking about ambiguity or on explicit `/clarify`",
+		"**On explicit `/clarify` with the gate tool, submit the verdict line to `clarify_verdict` before any other tool",
+		"With `XIEGENT_CLARIFY_GATE=off`, use text only.",
 	]) {
 		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
 	}
@@ -378,31 +378,31 @@ test("F3: a question-form proposal answers first and the verdict line follows, t
 		const first = instructionText(clarifyInstructions("docs/specs", { mode: "injected", verdictTool })).split("\n")[0];
 		assert.ok(first.includes("Question-form proposal: answer line 1, verdict below."), `verdictTool=${verdictTool}: ${first}`);
 	}
-	assert.ok(skill.includes("질문형 제안이면 보이는 첫 줄은 답이고 판정 줄은 그 아래에 쓴다(`clarify_verdict` 선제출은 그대로)"));
+	assert.ok(skill.includes("For a question-form proposal, answer on the first visible line and put the verdict below it (still submit `clarify_verdict` first)"));
 });
 
 test("B4-1: SKILL.md carries the score rule, the 할 일 line, and the all-Clear block", () => {
 	const skill = fs.readFileSync(SKILL_PATH, "utf8");
 	for (const literal of [
-		"판정과 점수는 맞아야 한다. 예는 10/10만, 아니오는 0~9/10이다. 게이트는 점수가 없거나 어긋난 판정 줄을 받지 않는다.",
-		"'할 일'은 판정 줄 바로 다음에 번호 목록으로 쓴다. 번호마다 무엇을 하는지와 끝났다고 아는 방법을 한 줄로 쓰고, 요청 문구를 복사하지 않으며, 저장소·문맥으로 채운 부분은 (추정)으로 표시한다. 바로 아래에 '안 할 것:' 한 줄을 쓴다. 사용자는 번호를 짚어 해석을 바로잡는다. 게이트는 이 목록을 검사하지 않는다.",
-		"다 채워졌으면 `명확한가: 예 - 10/10`, `할 일:` 목록, `질문: 없음 - 추천안으로 진행` 세 가지를 쓰고 수행한다.",
+		"The verdict and score must match: yes only for 10/10, no for 0–9/10. Missing or inconsistent scores do not pass.",
+		"Put the numbered 'To do:' list immediately below the verdict. Describe each task and how to verify it on one line, not copied from the request. Mark repository/context inferences (assumption). Follow with one 'Not doing:' line. Users can correct an item by number. The gate does not check this list.",
+		"On explicit all-Clear, write `Clear: yes - 10/10`, the `To do:` list and `Questions: none - proceed as recommended`, then proceed.",
 	]) {
 		assert.ok(skill.includes(literal), `SKILL.md missing ${JSON.stringify(literal)}`);
 	}
 	assert.ok(!skill.includes("질문: 없음 - 바로 진행"), "the old all-Clear wording must be gone");
 	const block = firstFencedBlock(skill);
 	assert.ok(block.length > 1, `SKILL.md must show the verdict block example: ${JSON.stringify(block)}`);
-	assert.equal(block[0], "명확한가: 아니오 - 7/10", `the example must start with the verdict line: ${JSON.stringify(block)}`);
-	assert.ok(block[1].startsWith("할 일:"), `the example's second line must be the 할 일 line: ${JSON.stringify(block)}`);
+	assert.equal(block[0], "Clear: no - 7/10", `the example must start with the verdict line: ${JSON.stringify(block)}`);
+	assert.ok(block[1].startsWith("To do:"), `the example's second line must be the 할 일 line: ${JSON.stringify(block)}`);
 });
 
 test("B4-1: usage.md lists 할 일 in the verdict block", () => {
 	const usage = fs.readFileSync(USAGE_PATH, "utf8");
-	const outputLine = usage.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("출력:"));
+	const outputLine = usage.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("Output:"));
 	assert.equal(
 		outputLine,
-		"출력: 맨 위 판정 블록(명확한가 예/아니오 - N/10, 할 일, 안 할 것, 부족한 것, 스스로 채운 것, 질문)",
+		"Output: verdict block at top (Clear: yes/no - N/10, To do, Not doing, Missing, Filled in, Boundaries, Questions)",
 		"usage.md output line must be exactly the verdict block line",
 	);
 });

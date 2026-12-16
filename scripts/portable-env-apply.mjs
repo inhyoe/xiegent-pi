@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { platformContext, resolvePrivateDir } from "../extensions/shared/portable-env.ts";
 import { applyOverlay } from "../extensions/xiegent-ux/portable-env/overlay.ts";
 
+const ko = process.env.XIEGENT_LANGUAGE === "ko";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoDir = path.resolve(here, "..");
 const homedir = os.homedir();
@@ -24,21 +25,20 @@ try {
 		homedir,
 		ctx,
 		force,
+		language: ko ? "ko" : "en",
 	});
 	for (const p of res.linked) {
-		console.log(`linked  ${p}`);
+		console.log(`${ko ? "연결    " : "linked  "}${p}`);
 	}
 	for (const p of res.written) {
-		console.log(`written ${p}`);
+		console.log(`${ko ? "기록    " : "written "}${p}`);
 	}
 	for (const w of res.warnings) {
-		console.log(`WARNING ${w}`);
+		console.log(`${ko ? "경고    " : "WARNING "}${w}`);
 	}
-	if (res.notice) {
-		console.log(res.notice);
-	}
+	if (res.notice) console.log(res.notice);
 } catch (err) {
 	const msg = err instanceof Error ? err.message : String(err);
-	console.error(`ERROR   ${msg}`);
+	console.error(`${ko ? "오류    " : "ERROR   "}${msg}`);
 	process.exitCode = 1;
 }

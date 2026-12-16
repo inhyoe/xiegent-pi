@@ -1,3 +1,3 @@
-# accessibility 사용법
+# Using accessibility
 
-designer는 조작 요소·폼·색·모션이 있는 명세에 WCAG 2.2 기준을 반영한다. `npx lighthouse` 등은 예시다. designer는 실행하지 않는다. 출처: `research.md`.
+Designers apply WCAG 2.2 to specs with interactive controls, forms, colors or motion. Commands such as `npx lighthouse` are examples; the designer does not run them. Source: `research.md`.

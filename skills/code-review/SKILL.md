@@ -18,7 +18,7 @@ Use for a requested review, a major feature or a pre-merge quality check.
   "subagent_type": "reviewer",
   "impl_model": "anthropic/claude-opus-5-5",
   "single_reason": "One behavior change and its regression test need one independent verdict.",
-  "prompt": "[목적] 사용자 요청: 빈 입력 처리 변경을 검토해 줘.\n[확인된 사실] /repo/src/a.ts:1에 입력 처리 함수가 있다. 아래 사실은 리드가 확인했다. 다시 찾지 말고 그대로 쓴다. 코드와 달라 보이면 고치지 말고 보고에 적는다.\n[범위] 현재 cwd /repo, 별도 worktree 없음. 미커밋 변경 /repo/src/a.ts와 /repo/tests/a.test.ts만 검토.\n[승인 기준] 빈 입력은 0을 반환하고 기존 정상 입력 결과는 바뀌지 않는다. 두 경우를 검증한다.\n[예산] 10분, 탐색 5회, 초과 시 중지하고 미확인 사항 보고.\n[종료 조건] 두 기준을 판정한 뒤 종료. 추가 개선과 CI 대기 금지.\n[출력 계약] 첫 줄 PASS 또는 FAIL. 기준별 증거, 차단 결함별 path:line과 재현 입력 또는 실패 출력, 수정 제안, 실행한 검사와 결과, 비차단 사항은 Notes."
+  "prompt": "[Purpose] User request: review the empty-input change.\n[Verified facts] /repo/src/a.ts:1 handles input. The lead verified these facts. Use as given. Report apparent discrepancies with code instead of correcting them.\n[Scope] cwd /repo, no separate worktree. Only uncommitted /repo/src/a.ts and /repo/tests/a.test.ts changes.\n[Acceptance criteria] Empty input returns 0; normal input retains its behavior. Verify both.\n[Budget] 10 minutes, 5 searches. Stop and report gaps if exceeded.\n[Stop conditions] Stop after judging both criteria. No polish or waiting for CI.\n[Output contract] PASS or FAIL first. Evidence per criterion; path:line and reproducing input or failure output per blocker; suggested fixes, checks and results. Non-blockers in Notes."
 }
 ```
 

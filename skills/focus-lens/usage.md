@@ -1,5 +1,5 @@
-# focus-lens 사용법
+# Using focus-lens
 
-도구 선택만 반복하고 목적이 불명확할 때 사용한다. 목표가 분명한 사실 조회·반복 작업에는 쓰지 않는다.
+Use when tool selection keeps cycling without a clear purpose. Skip factual lookups with a known goal and routine work.
 
-예: “AI로 마케팅 좀 해줘”라면 매출과 여유 중 무엇을 원하는지 먼저 합의한다. 성공·실패 캠페인을 하나씩 받아 결과를 가른 요인 하나를 찾고 재사용 가능한 템플릿으로 만든다.
+Example: for “Help me market with AI”, first agree whether the aim is higher revenue or more free time. Compare one successful and one unsuccessful campaign, isolate one factor separating them, and make a reusable template.

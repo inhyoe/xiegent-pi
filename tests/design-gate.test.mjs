@@ -310,7 +310,7 @@ test("isProtectedPath is case-insensitive (Windows / default macOS treat these a
 	assert.equal(isProtectedPath("EXTENSIONS/XIEGENT-REVIEW/INDEX.TS"), false);
 });
 
-test("blockReason is Korean and names the path, figma page and both phrases", () => {
+test("blockReason names the path, figma page and both phrases", () => {
 	const reason = blockReason("lib/presentation/views/home.dart", {
 		paths: PATHS,
 	});
@@ -318,7 +318,7 @@ test("blockReason is Korean and names the path, figma page and both phrases", ()
 	assert.ok(reason.includes("Design proposals"));
 	assert.ok(reason.includes("디자인 승인"));
 	assert.ok(reason.includes("디자인 생략"));
-	assert.ok(reason.split("\n").some((line) => line.includes("우회하지 마세요")));
+	assert.ok(reason.split("\n").some((line) => line.includes("Do not bypass")));
 });
 
 test("answerFromAskUser extracts text after the first prefix, trimmed", () => {
@@ -346,7 +346,7 @@ test("(a) factory at depth 0 clears a pre-set env approval; design edit blocked"
 	assert.ok(res);
 	assert.equal(res.block, true);
 	assert.ok(String(res.reason).includes("디자인 승인"));
-	assert.ok(String(res.reason).includes("우회하지 마세요"));
+	assert.ok(String(res.reason).includes("Do not bypass"));
 });
 
 test("(b) input '디자인 승인' sets the env and unlocks the design edit", async () => {
@@ -701,7 +701,7 @@ test("(r) blockReason tells the lead to offer ask_user 승인/생략 options", (
 	assert.ok(reason.includes("ask_user"));
 	assert.ok(reason.includes("디자인 승인"));
 	assert.ok(reason.includes("디자인 생략"));
-	assert.ok(reason.includes("클릭"), "the reason must tell the lead to get a click instead of typed text");
+	assert.ok(reason.includes("click"), "the reason must tell the lead to get a click instead of typed text");
 });
 
 test("lead tightening: synonyms count only right after 디자인, and conditions/negations open nothing", () => {
@@ -958,3 +958,16 @@ test("(g11) a truncated default protected walk fails closed", async (t) => {
 	assert.equal(isProtectedFileIdentity(alias, undefined), false);
 });
 
+
+
+test("English gate guidance keeps the same explicit approve/skip choices and honors project labels", () => {
+	const config = { paths: PATHS, ttlHours: 4, skipTtlHours: 2 };
+	const reason = blockReason("lib/presentation/views/home.dart", config, "en");
+	assert.match(reason, /Approve design.*4 hours/);
+	assert.match(reason, /Skip design.*2 hours/);
+	assert.equal(parseApproval("Approve design", config, 1)?.kind, "approve");
+	assert.equal(parseApprovalExact("Approve design", config, 1)?.kind, "approve");
+	assert.equal(parseApproval("Skip design", config, 1)?.kind, "skip");
+	assert.equal(parseApproval("Do not approve design", config, 1), undefined);
+	assert.match(blockReason("ui.dart", { ...config, approvePhrase: "Owner approval" }, "en"), /Owner approval/);
+});

@@ -98,7 +98,7 @@ test("completion gate: an external model or CLI feature needs one real-path row,
 	assert.ok(rule, "the Final Report section carries the real-path row rule");
 	assert.ok(rule.startsWith("- A feature that calls an external model or CLI is complete only with one real-path row:"), rule);
 	assert.ok(rule.includes("the command a user would run, run once against the real model or CLI, with its result."), rule);
-	assert.ok(rule.includes("Fake binaries and unit tests are `프록시`."), rule);
+	assert.ok(rule.includes("Fake binaries and unit tests are `Proxy`."), rule);
 	assert.equal(gate.split("real-path row").length - 1, 1, "the rule is written once");
 });
 
@@ -114,20 +114,20 @@ test("pr skill: Evidence asks for one run of the real command for a feature that
 
 test("delegation-brief skill: long context goes to a file passed with mustRead, in the part before the templates", () => {
 	const brief = read("skills/delegation-brief/SKILL.md");
-	const intro = brief.slice(0, brief.indexOf("\n## 공통 양식"));
-	const line = intro.split("\n").find((l) => l.includes("긴 맥락"));
+	const intro = brief.slice(0, brief.indexOf("\n## Common"));
+	const line = intro.split("\n").find((l) => l.includes("Long context"));
 	assert.ok(line, "the intro carries the short-brief rule");
-	assert.ok(line.includes("(로그·사양·이전 보고)") && line.includes("`mustRead`"), line);
-	assert.equal(brief.split("긴 맥락(로그·사양·이전 보고)").length - 1, 1, "the rule is written once");
+	assert.ok(line.includes("(logs, specs, previous reports)") && line.includes("`mustRead`"), line);
+	assert.equal(brief.split("Long context (logs, specs, previous reports)").length - 1, 1, "the rule is written once");
 });
 
 test("delegation-brief: implementation criteria and unrun evidence live in the existing fields", () => {
 	const brief = read("skills/delegation-brief/SKILL.md");
-	const guidance = section(brief, "## 칸마다 쓰는 것");
+	const guidance = section(brief, "## Field guidance");
 	const field = (label) => guidance.split("\n").find((line) => line.startsWith("- `[" + label + "]`")) ?? "";
-	assert.match(field("깨질 입력"), /링크.*경합.*비밀.*비신뢰/);
-	assert.match(field("시험"), /원문.*기준.*실제 진입점.*단언.*증거/);
-	assert.match(field("시험"), /NOT RUN.*명령.*사유/);
-	assert.match(field("실행 환경"), /Windows.*경로.*대소문자/);
+	assert.match(field("Edge cases"), /links.*races.*secrets.*untrusted/);
+	assert.match(field("Tests"), /original.*criterion.*actual entry point.*assertion.*evidence/);
+	assert.match(field("Tests"), /NOT RUN.*command.*reason/);
+	assert.match(field("Environment"), /Windows.*paths.*case sensitivity/);
 	assert.doesNotMatch(brief, /64\s*\/\s*118/, "measurement belongs in the research notes");
 });

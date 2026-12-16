@@ -20,12 +20,12 @@ export const AGREEMENT_RULE_CHARS = 400;
 export const AGREEMENT_SUMMARY_CHARS = 80;
 export const AGREEMENT_THRESHOLD = 3;
 
-// Shown in the TUI too (ctx.ui.notify in retro/index.ts), so it stays Korean like other user-visible notices.
+// Korean UI defaults remain stable; the model receives the English recurrence instruction.
 export const NOTICE_PREFIX = '[xiegent-agreements] 이 규칙이 3번 깨졌습니다: "';
 export const NOTICE_SUFFIX =
 	'". 이번 보고 첫머리에 이 사실을 알리고, 문장 규칙을 더 쓰는 대신 가드·코드로 막는 구조 수정을 제안하세요. 작업은 멈추지 않아도 됩니다.';
 export const NOTE_UNLINKED =
-	"[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's '관련 규칙:' line and save again.";
+	"[xiegent-agreements] Related rule did not match a single rules line, so it was not counted toward recurrence. Put 12+ chars copied verbatim from that rules line on the note's 'Related rule:' line and save again.";
 /** Session-once warning when the ledger was corrupt or unwritable (§13.9 leaves the wording open). */
 export const LEDGER_PROBLEM_NOTICE =
 	"[xiegent-agreements] 재발 장부(agreements.json)가 손상되어 계수를 새로 시작했거나 이번 계수를 건너뛰었습니다.";
@@ -194,7 +194,7 @@ export function bumpLedger(ledger: Ledger, item: string, msgId: string): BumpRes
 
 export type RelatedRule = { kind: "none" } | { kind: "quote"; quote: string };
 
-const LABEL_LINE_RE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?관련 규칙(?:\*\*)?[ \t]*[:：][ \t]*(.+?)[ \t]*$/;
+const LABEL_LINE_RE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:Related rule|관련 규칙)(?:\*\*)?[ \t]*[:：][ \t]*(.+?)[ \t]*$/i;
 const QUOTE_PAIRS: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "`": "`" };
 
 /**
@@ -232,13 +232,15 @@ export function linkRule<T extends { item: string }>(quote: string, items: T[]):
  * quotes, cut to 80 code points, then escape (& first, after the cut so no
  * entity is halved). The result is one inert line of at most 647 bytes.
  */
-export function agreementNotice(item: string): string {
+export function agreementNotice(item: string, language: "en" | "ko" = "ko"): string {
 	let s = foldText(item);
 	s = maskMemory(s);
 	s = s.replace(/"/g, "'");
 	s = Array.from(s).slice(0, AGREEMENT_SUMMARY_CHARS).join("");
 	s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-	return NOTICE_PREFIX + s + NOTICE_SUFFIX;
+	return language === "en"
+		? `[xiegent-agreements] This rule was broken three times: "${s}". Say so at the start of the report and propose a structural check instead of adding a rule. The task can continue.`
+		: NOTICE_PREFIX + s + NOTICE_SUFFIX;
 }
 
 // ---------------------------------------------------------------- one locked bump, corrupt ledgers included

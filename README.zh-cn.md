@@ -103,6 +103,13 @@ token 统计：输出 token 是主智能体与子智能体会话相加的值（x
 <a id="install-new-machine"></a>
 ## 安装（新机器）
 
+首次安装时，在终端中从 **English / 한국어** 中选一个。如果已经安装过，或没有交互式终端，就使用已保存的语言；没有保存值时以韩语开始。更新时不会再问。
+
+- 要预先指定安装语言，在 macOS 和 Linux 上把下面命令中的 `| bash` 换成 `| XIEGENT_LANGUAGE=ko bash`。在 Windows 上，先在该 PowerShell 窗口中运行 `$env:XIEGENT_LANGUAGE = 'ko'`。英语是 `en`。设置了这个变量再重新安装时，它优先于已保存的语言。
+- 安装之后，在 pi 中运行 `/xiegent-language en` 或 `/xiegent-language ko`，然后打开**新会话**。正在进行的会话语言不会改变。只让某个回答或文档使用另一种语言，不会改变默认值。
+- 个人设置保存在 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）下的 `xiegent-ui.json` 中。格式损坏或是链接的文件不会被覆盖。请保留原文件，检查路径和文件格式后再试。要改回之前的语言，用同一命令指定之前的值。
+- 选择的只是面向用户的画面和回答的语言。智能体之间的指令保持英文，命令、路径、工具输出和引用原文不翻译。如果已有的个人指令与语言冲突，请自己检查该指令。
+
 ### 1. macOS 和 Linux
 
 ```bash
@@ -145,7 +152,7 @@ Install xiegent-pi by following https://raw.githubusercontent.com/inhyoe/xiegent
 - 仅在不存在时才复制示例 `models.json`。
 - 安装 `config/packages.json` 中列出的 pi 包（如 `npm:pi-ask-user`）。
 - 把本仓库注册为 pi 包。
-- 如果存在 `~/.xiegent/memory/overlay`，就把你的个人设置叠加到公开设置之上。没有 node 时，会在下次会话开始时叠加。
+- 如果存在 `~/.xiegent/memory/overlay`，就把你的个人设置叠加到公开设置之上。
 
 CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
@@ -158,7 +165,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
    1. 诊断：检查安装状态。
    2. 私有仓库：只有在 `~/.xiegent/memory` 不存在时才会问 `Do you have a private repository?`。如果有，只需提供 GitHub 的 `account/repo`，它用你的 gh 登录获取。它从不索要令牌。
    3. 模型推荐：针对你已登录的订阅，显示角色到模型的对照表；经你同意后，只把差异部分保存到 `~/.pi/agent/role-model-table.json`。
-   4. 额外技能：只安装你在 `Install extra skills?` 清单（7 个技能和一个 Telegram 套件）中勾选的内容。`impeccable` 会下载外部引擎并发送使用情况的 ping，所以会在你选择之前先说明。
+   4. 额外技能：只安装你在 `Install extra skills?` 清单（9 个技能和一个 Telegram 套件）中勾选的内容。`impeccable` 会下载外部引擎并发送使用情况的 ping，所以会在你选择之前先说明。
 
 | 提供商 | 用途 | 设置 |
 |---|---|---|
@@ -198,7 +205,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | 开启每个任务的自动审查（默认关闭） | `XIEGENT_AUTO_REVIEW=on` |
 | 没有审查就阻止 commit、merge、cherry-pick 和 devops 委派的收尾审查关卡 | `XIEGENT_END_REVIEW=off` |
 | 改动文件前必须先有计划的要求 | `XIEGENT_PARALLEL_GATE=off` |
-| 对非韩语回复和连续权限提问的纠正 | `XIEGENT_REPLYCHECK=off` |
+| 对回复语言和连续权限提问的纠正 | `XIEGENT_REPLYCHECK=off` |
 | 3 层规则，只有 Orca 窗口的 lead（模式 B）会收到：Orca `claude` 和 `antigravity` 工作者的分配，`config/three-tier.md`。T2 `claude` 工作者所遵循的角色文件（`~/.claude/agents/<role>.md`）由 Xiegent-Agy 插件生成，Xiegent-Pi 只读取它们。如果你只安装了 Xiegent-Pi，这些文件不存在，所有角色都按 T1（`task`）运行 | `XIEGENT_THREE_TIER=off` |
 | agy（`antigravity`）工作者任务简报的长度检查（超过 800 个 UTF-16 单位的 `--spec-file` 会被替换为简短简报加全文文件，过长的内联 `--spec` 会被阻止） | `XIEGENT_AGY_SPEC=off` |
 | 根据会话对话和资料自动更新 wiki（ai-docs） | `XIEGENT_WIKI=off` |
@@ -261,7 +268,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 | 路径 | 内容 |
 |---|---|
-| `extensions/` | 六个主要的扩展包（`package.json` 中的 `pi.extensions` 还注册了三个 Orca 辅助扩展和角色模型推荐）：`xiegent-task`、`xiegent-review`（redact·jev·warden·replycheck·continue）、`xiegent-memory`（memory·retro·skilldraft）、`xiegent-ux`（visual·clarify·notify·handoff）、`xiegent-guard`（longcall·gate·reads·design-gate·guardrails）、`xiegent-checkpoint`。角色提示词在 `extensions/xiegent-task/agents/` 中。`xiegent-guardrails` 会阻止在正在使用的检出目录（live checkout）中编辑，提供 `/readonly`，并在 push 之前做验证；`xiegent-replycheck` 会对非韩语回复和连续的权限提问纠正一次，并在以英文为主的工具结果末尾追加“请用韩语书写”的提醒，每个模型请求最多一次。上面列表之外还有子模块：`xiegent-ux` 中的 bg（`bg_run`、`bg_stop`）和 git-lifecycle，`xiegent-guard` 中的 noninteractive 和 write-guard |
+| `extensions/` | 六个主要的扩展包（`package.json` 中的 `pi.extensions` 还注册了三个 Orca 辅助扩展和角色模型推荐）：`xiegent-task`、`xiegent-review`（redact·jev·warden·replycheck·continue）、`xiegent-memory`（memory·retro·skilldraft）、`xiegent-ux`（visual·clarify·notify·handoff）、`xiegent-guard`（longcall·gate·reads·design-gate·guardrails）、`xiegent-checkpoint`。角色提示词在 `extensions/xiegent-task/agents/` 中。`xiegent-guardrails` 会阻止在正在使用的检出目录（live checkout）中编辑，提供 `/readonly`，并在 push 之前做验证；`xiegent-replycheck` 会检查所选的回复语言和连续的权限提问。韩语模式下，会在以英文为主的工具结果末尾追加用韩语回复的提醒，每个模型请求最多一次。上面列表之外还有子模块：`xiegent-ux` 中的 bg（`bg_run`、`bg_stop`）和 git-lifecycle，`xiegent-guard` 中的 noninteractive 和 write-guard |
 | `xiegent-agy` | Antigravity CLI（agy）的插件已拆分到单独的私有仓库 |
 | `skills/accessibility/` | WCAG 2.2 无障碍审查与规范（addyosmani/web-quality-skills） |
 | `skills/caveman-explore/` | 只读的代码定位：第一轮广泛搜索，只引用你实际读过的行（JuliusBrussee/caveman） |

@@ -101,6 +101,13 @@
 
 ## 설치 (새 컴퓨터)
 
+처음 설치할 때 터미널에서 **English / 한국어** 중 하나를 고릅니다. 이미 설치했거나 대화형 터미널이 없으면 저장된 언어를 쓰고, 저장값이 없으면 한국어로 시작합니다. 업데이트 때는 다시 묻지 않습니다.
+
+- 설치 언어를 미리 정하려면 macOS·Linux에서 아래 명령의 `| bash`를 `| XIEGENT_LANGUAGE=ko bash`로 바꿉니다. Windows에서는 해당 PowerShell 창에서 먼저 `$env:XIEGENT_LANGUAGE = 'ko'`를 실행합니다. 영어는 `en`입니다. 이 변수를 설정한 채 다시 설치하면 저장한 언어보다 우선합니다.
+- 설치 뒤에는 pi에서 `/xiegent-language en` 또는 `/xiegent-language ko`를 실행하고 **새 세션**을 엽니다. 진행 중인 세션의 언어는 바뀌지 않습니다. 특정 답변이나 문서만 다른 언어로 요청해도 기본값은 바뀌지 않습니다.
+- 개인 설정은 `PI_CODING_AGENT_DIR`(기본 `~/.pi/agent`) 아래 `xiegent-ui.json`에 저장합니다. 형식이 깨졌거나 링크인 파일은 덮어쓰지 않습니다. 원본을 보관하고 경로와 파일 형식을 확인한 뒤 다시 시도하세요. 이전 언어로 돌아가려면 같은 명령으로 이전 값을 지정합니다.
+- 사용자 화면과 답변의 언어만 선택합니다. 에이전트 사이의 지침은 영어로 유지하고, 명령·경로·도구 출력·인용 원문은 번역하지 않습니다. 기존 개인 지침과 언어가 충돌하면 해당 지침을 직접 확인하세요.
+
 ### 1. macOS·Linux
 
 ```bash
@@ -140,7 +147,7 @@ macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소>
    1. 진단: 설치 상태를 확인합니다.
    2. 개인 저장소: `~/.xiegent/memory`가 없을 때만 `비공개 저장소가 있나요?`라고 묻고, 있다고 하면 GitHub `계정/저장소`만 받아 gh 로그인으로 받아 옵니다. 토큰은 묻지 않습니다.
    3. 모델 추천: 로그인한 구독으로 역할별 모델 추천 표를 보여 주고, 승인하면 차이만 `~/.pi/agent/role-model-table.json`에 저장합니다.
-   4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트(스킬 7개와 텔레그램 묶음)에서 고른 것만 설치합니다. `impeccable`은 외부 엔진 다운로드와 사용 핑이 있어 고르기 전에 안내합니다.
+   4. 부가 스킬: `부가 스킬을 설치할까요?` 체크리스트(스킬 9개와 텔레그램 묶음)에서 고른 것만 설치합니다. `impeccable`은 외부 엔진 다운로드와 사용 핑이 있어 고르기 전에 안내합니다.
 
 | 공급자 | 쓰는 곳 | 준비 |
 |---|---|---|
@@ -158,7 +165,7 @@ CI는 Linux·macOS·Windows에서 격리된 설치 스모크 검사를 실행합
 - `models.json`이 없을 때만 예시 파일을 복사합니다.
 - `config/packages.json`에 적힌 pi 패키지(`npm:pi-ask-user` 등)를 설치합니다.
 - 이 저장소를 pi 패키지로 등록합니다.
-- `~/.xiegent/memory/overlay`가 있으면 개인 설정을 공개 설정 위에 덮습니다. node가 없으면 다음 세션 시작 때 덮습니다.
+- `~/.xiegent/memory/overlay`가 있으면 개인 설정을 공개 설정 위에 덮습니다.
 
 ### Google AI Ultra (Gemini 4)
 
@@ -183,7 +190,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 작업별 자동 리뷰 켜기(기본 꺼짐) | `XIEGENT_AUTO_REVIEW=on` |
 | 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
 | 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
-| 한국어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
+| 응답 언어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
 | Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`). T2 `claude` 워커가 따르는 역할 파일(`~/.claude/agents/<역할>.md`)은 Xiegent-Agy 플러그인이 만들고 Xiegent-Pi는 읽기만 합니다. Xiegent-Pi만 설치했으면 이 파일이 없어 모든 역할이 T1(`task`)으로 돕니다 | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
 | 세션 대화·자료 자동 위키(ai-docs) 반영 | `XIEGENT_WIKI=off` |
@@ -241,7 +248,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 | 경로 | 내용 |
 |---|---|
-| `extensions/` | 주요 확장 6묶음(`package.json`의 `pi.extensions`에 Orca 보조 3개와 역할 모델 추천도 등록): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(기억·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. 역할 프롬프트는 `extensions/xiegent-task/agents/`에 있습니다. `xiegent-guardrails`는 live 체크아웃 편집 차단·`/readonly`·push 전 검증을, `xiegent-replycheck`는 한국어가 아닌 답과 연쇄 허락 질문을 한 번 교정하고, 영어가 대부분인 도구 결과 끝에 "한국어로 쓴다"는 알림을 모델 요청마다 최대 한 번 붙입니다. 앞 목록에 없는 하위 모듈도 있습니다: `xiegent-ux`의 bg(`bg_run`·`bg_stop`)·git-lifecycle, `xiegent-guard`의 noninteractive·write-guard |
+| `extensions/` | 주요 확장 6묶음(`package.json`의 `pi.extensions`에 Orca 보조 3개와 역할 모델 추천도 등록): `xiegent-task`, `xiegent-review`(redact·jev·warden·replycheck·continue), `xiegent-memory`(기억·retro·skilldraft), `xiegent-ux`(visual·clarify·notify·handoff), `xiegent-guard`(longcall·gate·reads·design-gate·guardrails), `xiegent-checkpoint`. 역할 프롬프트는 `extensions/xiegent-task/agents/`에 있습니다. `xiegent-guardrails`는 live 체크아웃 편집 차단·`/readonly`·push 전 검증을, `xiegent-replycheck`는 선택한 응답 언어와 연쇄 허락 질문을 점검합니다. 한국어 모드에서는 영어가 대부분인 도구 결과 끝에 한국어 응답 알림을 모델 요청마다 최대 한 번 붙입니다. 앞 목록에 없는 하위 모듈도 있습니다: `xiegent-ux`의 bg(`bg_run`·`bg_stop`)·git-lifecycle, `xiegent-guard`의 noninteractive·write-guard |
 | `xiegent-agy` | Antigravity CLI(agy)용 플러그인은 별도 비공개 저장소로 분리되었습니다 |
 | `skills/accessibility/` | WCAG 2.2 기준 접근성 점검·명세 (addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 읽기 전용 코드 위치 찾기: 첫 턴에 검색을 넓게 내고 읽은 줄만 인용 (JuliusBrussee/caveman) |
