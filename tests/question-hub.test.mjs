@@ -318,6 +318,9 @@ describe("question-hub pure helpers: parsing, design-gate, redaction, and temp f
 	test("#132: options listed under an empty decision line are kept even when they start with a report label", () => {
 		assert.deepEqual(extractDecisionRequests("결정 요청:\n1. 상태: 유지\n2. 상태: 삭제\n\n상태: 미검증"), ["1. 상태: 유지\n2. 상태: 삭제"]);
 		assert.deepEqual(extractDecisionRequests("Decision request:\n- Status: keep the flag\n- Missing: drop the flag\nStatus: Unverified"), ["- Status: keep the flag\n- Missing: drop the flag"]);
+		assert.deepEqual(extractDecisionRequests("Decision request:\n+ Status: keep\n+ Status: drop\nStatus: Unverified"), ["+ Status: keep\n+ Status: drop"], "a + list keeps every option");
+		assert.deepEqual(extractDecisionRequests("Decision request:\n1.Status: keep\n2.Status: drop"), ["1.Status: keep\n2.Status: drop"], "so does a numbered list without spaces");
+		assert.deepEqual(extractDecisionRequests("Decision request:\n+ keep\nplain trailing prose"), ["+ keep"], "a line that is not a list item still ends the block");
 		assert.deepEqual(extractDecisionRequests("Decision request:\nStatus: complete"), [], "an unlisted label still ends the block");
 		assert.deepEqual(extractDecisionRequests("Decision request: A?\n- Status: private"), ["A?"], "a decision with its own text keeps the boundary");
 	});

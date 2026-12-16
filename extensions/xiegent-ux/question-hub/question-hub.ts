@@ -101,7 +101,7 @@ const SECTION_BOUNDARY_RE = new RegExp(
 );
 const FOLLOWUP_ITEM_RE = /^\s*(?:[-*•]\s+|\d+[.)]\s+|\s{2,}\S)/;
 // A label line written as a list item. Under a decision line with no text of its own, the list below is the
-// decision's options, so an option such as `1. Status: keep` must not end the block.
+// decision's options, so an option such as `1. Status: keep` must not end the block, nor may a `+` or `1.x` list stop after its first item.
 const LISTED_ITEM_RE = /^\s*(?:[-*+•]\s+|\d+[.)]\s*)/;
 
 function readEnvCaseInsensitive(
@@ -516,7 +516,7 @@ export function extractDecisionRequests(text: string): string[] {
 			if (next.trim() === "") break;
 			if (FENCE_OPEN_RE.test(next) || DECISION_REQUEST_LINE_RE.test(next)) break;
 			if (SECTION_BOUNDARY_RE.test(next) && (head !== "" || !LISTED_ITEM_RE.test(next))) break;
-			if (!FOLLOWUP_ITEM_RE.test(next) && collected.length > 0) break;
+			if (!FOLLOWUP_ITEM_RE.test(next) && !(head === "" && LISTED_ITEM_RE.test(next)) && collected.length > 0) break;
 			collected.push(next.trimEnd());
 			i++;
 			extra++;
