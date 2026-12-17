@@ -32,6 +32,14 @@ function tmpDir(prefix) {
 	return dir;
 }
 
+/** A csearch home whose default session file has `baseUrl` (and `kind`); the bus listener checks it (#229). */
+function csearchHomeWith(baseUrl, kind) {
+	const home = tmpDir("xsss-csearch-");
+	const session = { base_url: baseUrl, api_key: ["loop", "back", process.pid].join("-"), ...(kind ? { kind } : {}) };
+	fs.writeFileSync(path.join(home, "colab_session.json"), JSON.stringify(session));
+	return home;
+}
+
 function makeSession(dir, name, cwd, events) {
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `${name}.jsonl`);
@@ -500,6 +508,7 @@ test("broken input #5: session-index runs once per session on off->on, 0 in chil
 	xiegentMemory(fake1.pi, {
 		env: { PI_TASK_DEPTH: "0" },
 		colabBus: bus1,
+		csearchHome: csearchHomeWith("http://127.0.0.1:8091"),
 		sessionsRoot,
 		csearchScript: "C:/fake/csearch.py",
 		csearchIndexRunner: async (req) => {
@@ -543,6 +552,7 @@ test("broken input #5: session-index runs once per session on off->on, 0 in chil
 	xiegentMemory(fake2.pi, {
 		env: { PI_TASK_DEPTH: "0" },
 		colabBus: bus2,
+		csearchHome: csearchHomeWith("http://127.0.0.1:8091"),
 		sessionsRoot,
 		csearchIndexRunner: async (req) => {
 			indexCalls2.push(req);

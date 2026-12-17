@@ -6,7 +6,9 @@
  *
  * Invariants: a non-loopback `base_url`, a missing/broken/oversized session file and a
  * control-character `api_key` all mean "Colab is off" (no network request at all), and the
- * `api_key` never reaches a return value, an error string or a log line.
+ * `api_key` never reaches a return value, an error string or a log line. One exception (#229):
+ * the status line's `checkHealth({ allowBrowserTunnel: true })` may send `GET /health` to a
+ * `kind: "browser"` trycloudflare session; judge, embeddings and the online bus stay loopback-only.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -46,6 +48,7 @@ const COLAB_LINE_WORDING = {
 		off: "GPU 연결 안 됨 · 판정 Jev, 검색 로컬",
 		blocked: "GPU 연결 막힘 · colab down 후 up 필요",
 		starting: "GPU 켜는 중…", stopping: "GPU 끄는 중…",
+		browser: "브라우저 런타임 · 자동 반납 없음",
 		released: (min: number) => `GPU 반납됨(${min}분 유휴)`,
 		piHint: " · csearch up으로 켜기", agyHint: " — 켜려면 /colab-gpu",
 	},
@@ -56,6 +59,7 @@ const COLAB_LINE_WORDING = {
 		off: "GPU disconnected · Jev checks, local search",
 		blocked: "GPU connection blocked · run colab down, then up",
 		starting: "GPU starting…", stopping: "GPU stopping…",
+		browser: "browser runtime · no auto release",
 		released: (min: number) => `GPU released (${min} min idle)`,
 		piHint: " · start with csearch up", agyHint: " — start with /colab-gpu",
 	},
@@ -163,7 +167,18 @@ export interface ColabLastOk {
 	idleStopMin: number;
 }
 
-export type ColabHealthResult = ColabHealthOk | { ok: false; reason: ColabFailureReason; error?: string };
+/** A `kind: "browser"` runtime answered `/health` (#229): the user releases it on the web, so there are no idle numbers. */
+export interface ColabBrowserHealthOk extends ColabCuInfo {
+	ok: true;
+	browser: true;
+	atMs: number;
+	gpu?: string;
+}
+
+export type ColabHealthResult =
+	| ColabHealthOk
+	| ColabBrowserHealthOk
+	| { ok: false; reason: ColabFailureReason; error?: string; browser?: true };
 
 export type ColabJsonResult =
 	| { ok: true; body: Record<string, unknown> }
@@ -214,6 +229,27 @@ export function isLoopbackBaseUrl(baseUrl: unknown): boolean {
 	return COLAB_LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
 }
 
+const BROWSER_TUNNEL_SUFFIX = ".trycloudflare.com";
+const BROWSER_TUNNEL_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** `https://<name>.trycloudflare.com[/]` and nothing else: csearch `_trycloudflare_base_url` (csearch.py:7930-7945), #229. */
+export function isBrowserTunnelBaseUrl(baseUrl: unknown): boolean {
+	if (typeof baseUrl !== "string" || baseUrl !== baseUrl.trim() || !/^[\x00-\x7f]*$/.test(baseUrl)) return false;
+	let url: URL;
+	try {
+		url = new URL(baseUrl);
+	} catch {
+		return false;
+	}
+	if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash || url.pathname !== "/") return false;
+	const host = url.hostname;
+	const lower = baseUrl.toLowerCase();
+	if (lower !== `https://${host}` && lower !== `https://${host}/`) return false;
+	if (host.length > 253 || !host.endsWith(BROWSER_TUNNEL_SUFFIX)) return false;
+	const name = host.slice(0, -BROWSER_TUNNEL_SUFFIX.length);
+	return name !== "" && name.split(".").every((label) => BROWSER_TUNNEL_LABEL_RE.test(label) && !label.startsWith("xn--"));
+}
+
 /** True when the string has a NUL, a newline or any other C0/DEL control character. */
 function hasControlChar(value: string): boolean {
 	for (let i = 0; i < value.length; i++) {
@@ -247,6 +283,72 @@ export function loadColabSession(opts: { csearchHome?: string } = {}): ColabLoad
 
 /** The validation of `loadColabSession` for any session file (the default one or one in `sessions/`). */
 function loadColabSessionFile(file: string): ColabLoadResult {
+	const read = readColabSessionRecord(file);
+	return read.ok ? colabSessionFromRecord(read.rec) : read;
+}
+
+/** A `kind: "browser"` session as the status line reads it: never handed to judge, embeddings or the bus. */
+interface ColabBrowserSession extends ColabCuInfo {
+	baseUrl: string;
+	apiKey: string;
+	gpu?: string;
+	sessionName?: string;
+}
+
+type ColabStatusLoadResult = ColabLoadResult | { ok: true; browser: true; session: ColabBrowserSession };
+
+const BROWSER_KEY_SHAPE = /^[A-Za-z0-9_-]{24,256}$/;
+
+/** `loadColabSessionFile`, except a `kind: "browser"` trycloudflare session whose host does not hold the key is accepted (#229). */
+function loadColabStatusSession(file: string): ColabStatusLoadResult {
+	const read = readColabSessionRecord(file);
+	if (!read.ok) return read;
+	const rec = read.rec;
+	if (isLoopbackBaseUrl(rec.base_url) || rec.kind !== "browser" || !isBrowserTunnelBaseUrl(rec.base_url)) return colabSessionFromRecord(rec);
+	if (!validApiKey(rec.api_key)) return { ok: false, reason: "bad-api-key" };
+	// Only csearch's own key shape (`secrets.token_urlsafe(24)`) is sent over a public tunnel. 24+ characters of
+	// [A-Za-z0-9_-] cannot appear in the fixed wording, a gpu label (16 max), a printed number or a scrubbed error
+	// (control characters become spaces), so no text this module returns can hold it.
+	if (!BROWSER_KEY_SHAPE.test(rec.api_key)) return { ok: false, reason: "bad-api-key" };
+	const key = rec.api_key.toLowerCase();
+	if (String(rec.base_url).toLowerCase().includes(key)) return { ok: false, reason: "non-loopback-host" };
+	const clean = (v: unknown, re: RegExp): string | undefined =>
+		typeof v === "string" && re.test(v) && !v.toLowerCase().includes(key) ? v : undefined;
+	const gpu = clean(rec.gpu, COLAB_GPU_RE);
+	const sessionName = clean(rec.session_name, COLAB_SESSION_NAME_RE);
+	const cu = colabCuFromRecord(rec);
+	if (cu.cuCheckedAt?.toLowerCase().includes(key)) delete cu.cuCheckedAt;
+	// A numeric-looking key can equal a CU number, which the line prints as-is.
+	if (cu.cuBalance !== undefined && String(cu.cuBalance).toLowerCase().includes(key)) delete cu.cuBalance;
+	if (cu.cuRatePerHour !== undefined && String(cu.cuRatePerHour).toLowerCase().includes(key)) delete cu.cuRatePerHour;
+	return {
+		ok: true,
+		browser: true,
+		session: {
+			baseUrl: `https://${new URL(String(rec.base_url)).host}`,
+			apiKey: rec.api_key,
+			...(gpu ? { gpu } : {}),
+			...(sessionName ? { sessionName } : {}),
+			...cu,
+		},
+	};
+}
+
+function colabCuFromRecord(rec: Record<string, unknown>): ColabCuInfo {
+	const cuNumber = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+	const cuBalance = cuNumber(rec.cu_balance);
+	const cuRatePerHour = cuNumber(rec.cu_rate_per_hour);
+	const cuCheckedAt =
+		typeof rec.cu_checked_at === "string" && Number.isFinite(Date.parse(rec.cu_checked_at)) ? rec.cu_checked_at : undefined;
+	return {
+		...(cuBalance !== undefined ? { cuBalance } : {}),
+		...(cuRatePerHour !== undefined ? { cuRatePerHour } : {}),
+		...(cuCheckedAt ? { cuCheckedAt } : {}),
+	};
+}
+
+/** The size-bounded read and JSON-object check shared by both session loaders. */
+function readColabSessionRecord(file: string): { ok: true; rec: Record<string, unknown> } | { ok: false; reason: ColabFailureReason } {
 	let size: number;
 	try {
 		const st = fs.statSync(file, { throwIfNoEntry: false });
@@ -271,7 +373,11 @@ function loadColabSessionFile(file: string): ColabLoadResult {
 		return { ok: false, reason: "bad-json" };
 	}
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "bad-json" };
-	const rec = raw as Record<string, unknown>;
+	return { ok: true, rec: raw as Record<string, unknown> };
+}
+
+/** The loopback-only field validation of `loadColabSession`. */
+function colabSessionFromRecord(rec: Record<string, unknown>): ColabLoadResult {
 	if (!isLoopbackBaseUrl(rec.base_url)) {
 		return { ok: false, reason: typeof rec.base_url === "string" ? "non-loopback-host" : "bad-base-url" };
 	}
@@ -283,11 +389,6 @@ function loadColabSessionFile(file: string): ColabLoadResult {
 	const gpu = typeof rec.gpu === "string" && COLAB_GPU_RE.test(rec.gpu) && !rec.gpu.includes(rec.api_key) ? rec.gpu : undefined;
 	const sessionName = typeof rec.session_name === "string" && COLAB_SESSION_NAME_RE.test(rec.session_name) && !rec.session_name.includes(rec.api_key) ? rec.session_name : undefined;
 	const tunnelError = typeof rec.tunnel_error === "string" && /^[a-z0-9-]{1,64}$/.test(rec.tunnel_error) ? rec.tunnel_error : undefined;
-	const cuNumber = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
-	const cuBalance = cuNumber(rec.cu_balance);
-	const cuRatePerHour = cuNumber(rec.cu_rate_per_hour);
-	const cuCheckedAt =
-		typeof rec.cu_checked_at === "string" && Number.isFinite(Date.parse(rec.cu_checked_at)) ? rec.cu_checked_at : undefined;
 	return {
 		ok: true,
 		session: {
@@ -298,9 +399,7 @@ function loadColabSessionFile(file: string): ColabLoadResult {
 			...(sessionName ? { sessionName } : {}),
 			...(updatedAt ? { updatedAt } : {}),
 			...(tunnelError ? { tunnelError } : {}),
-			...(cuBalance !== undefined ? { cuBalance } : {}),
-			...(cuRatePerHour !== undefined ? { cuRatePerHour } : {}),
-			...(cuCheckedAt ? { cuCheckedAt } : {}),
+			...colabCuFromRecord(rec),
 		},
 	};
 }
@@ -318,6 +417,7 @@ export type ColabStatusPlatform = "pi" | "agy";
  */
 export type ColabLineStatus =
 	| ({ state: "on"; remainingMin: number; nowMs?: number; gpu?: string; others?: ColabOtherSession[] } & ColabCuInfo)
+	| ({ state: "on-browser"; gpu?: string; nowMs?: number } & ColabCuInfo)
 	| { state: "off" }
 	| { state: "blocked" }
 	| { state: "released"; idleStopMin: number }
@@ -345,15 +445,19 @@ export function colabStatusLine(status: ColabLineStatus, opts: { platform: Colab
 	const language = opts.language === "en" ? "en" : "ko";
 	const wording = COLAB_LINE_WORDING[language];
 	const s: Partial<Record<string, unknown>> = status && typeof status === "object" ? { ...status } : {};
+	const cu: ColabCuInfo = {
+		...(typeof s.cuBalance === "number" ? { cuBalance: s.cuBalance } : {}),
+		...(typeof s.cuRatePerHour === "number" ? { cuRatePerHour: s.cuRatePerHour } : {}),
+		...(typeof s.cuCheckedAt === "string" ? { cuCheckedAt: s.cuCheckedAt } : {}),
+	};
+	if (s.state === "on-browser") {
+		const nowMs = typeof s.nowMs === "number" ? s.nowMs : Date.now();
+		return `${colabOnPrefix({ gpu: s.gpu }, language)} · ${wording.browser}${colabCuSuffix(cu, nowMs, language)}`;
+	}
 	if (s.state === "on") {
 		const min = s.remainingMin;
 		const extra = { gpu: s.gpu as string | undefined, others: s.others as ColabOtherSession[] | undefined };
 		if (typeof min !== "number" || !Number.isFinite(min)) return colabOnPrefix(extra, language);
-		const cu: ColabCuInfo = {
-			...(typeof s.cuBalance === "number" ? { cuBalance: s.cuBalance } : {}),
-			...(typeof s.cuRatePerHour === "number" ? { cuRatePerHour: s.cuRatePerHour } : {}),
-			...(typeof s.cuCheckedAt === "string" ? { cuCheckedAt: s.cuCheckedAt } : {}),
-		};
 		return COLAB_ONLINE_TEXT(Math.max(0, Math.floor(min)), cu, typeof s.nowMs === "number" ? s.nowMs : Date.now(), extra, language);
 	}
 	if (s.state === "blocked") return wording.blocked;
@@ -373,12 +477,15 @@ export function colabStatusLine(status: ColabLineStatus, opts: { platform: Colab
 
 /**
  * The failure state, in priority order (design R8): blocked (csearch recorded Colab's stale-ssh
- * 429) > released (the last successful health in this process puts us past the idle-return
- * point, with a 60s margin) > plain offline. No remembered success keeps the plain state.
+ * 429) > off for a `kind: "browser"` or non-loopback session (#229: no release guess) > released
+ * (the last successful health in this process puts us past the idle-return point, with a 60s
+ * margin) > plain offline. No remembered success keeps the plain state.
  */
 export function colabFailureStatus(csearchHome?: string, lastOk?: ColabLastOk, nowMs: number = Date.now()): ColabFailureStatus {
-	const loaded = loadColabSession({ csearchHome });
+	const read = readColabSessionRecord(colabSessionPath(csearchHome));
+	const loaded = read.ok ? colabSessionFromRecord(read.rec) : read;
 	if (loaded.ok && loaded.session.tunnelError === COLAB_TUNNEL_ERROR_ALREADY_ACTIVE) return { state: "blocked" };
+	if ((read.ok && read.rec.kind === "browser") || (!loaded.ok && loaded.reason === "non-loopback-host")) return { state: "off" };
 	if (
 		lastOk &&
 		Number.isFinite(lastOk.atMs) &&
@@ -417,8 +524,8 @@ async function requestJson(
 	try {
 		res = await fetchImpl(url, {
 			method: init.method,
-			// A loopback /health endpoint must not turn into a request to an external Location.
-			redirect: init.method === "GET" ? "error" : undefined,
+			// No request (GET /health or a POST body) may follow a 307/308 to an external Location.
+			redirect: "error",
 			headers,
 			...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
 			signal: AbortSignal.timeout(timeoutMs),
@@ -464,7 +571,13 @@ function resolveSession(opts: ColabClientOptions): ColabLoadResult {
  * `GET /health` (design §4.2): 1500ms, no retry. A non-`ok` status or a negative/non-finite
  * `idle_seconds` counts as off, exactly like a timeout or a refused connection.
  */
-export async function checkHealth(opts: ColabClientOptions = {}): Promise<ColabHealthResult> {
+export async function checkHealth(
+	opts: ColabClientOptions & { allowBrowserTunnel?: boolean; browserTimeoutMs?: number } = {},
+): Promise<ColabHealthResult> {
+	if (opts.allowBrowserTunnel && !opts.session) {
+		const status = loadColabStatusSession(colabSessionPath(opts.csearchHome));
+		if (status.ok && "browser" in status) return checkBrowserHealth(status.session, opts);
+	}
 	const loaded = resolveSession(opts);
 	if (!loaded.ok) return loaded;
 	const { session } = loaded;
@@ -493,6 +606,52 @@ export async function checkHealth(opts: ColabClientOptions = {}): Promise<ColabH
 		...(session.cuRatePerHour !== undefined ? { cuRatePerHour: session.cuRatePerHour } : {}),
 		...(session.cuCheckedAt ? { cuCheckedAt: session.cuCheckedAt } : {}),
 	};
+}
+
+/** The status line's only request to a browser runtime (#229): one Bearer `GET /health`, 5000ms, no redirect. */
+async function checkBrowserHealth(
+	session: ColabBrowserSession,
+	opts: ColabClientOptions & { browserTimeoutMs?: number },
+): Promise<ColabHealthResult> {
+	const fetchImpl = opts.fetch ?? globalThis.fetch;
+	// Browser failures carry only the reason: server or error text could echo the key in another case or in a form
+	// that JSON escaping turns back into it, and the status line never shows that text (#229).
+	if (typeof fetchImpl !== "function") return { ok: false, reason: "network", browser: true };
+	const res = await requestJson(`${session.baseUrl}/health`, session.apiKey, fetchImpl, opts.browserTimeoutMs ?? 5000);
+	if (!res.ok) return { ok: false, reason: res.reason, browser: true };
+	if (res.body.status !== "ok") return { ok: false, reason: "bad-json-response", browser: true };
+	return browserHealthWithoutKey(
+		{
+			ok: true,
+			browser: true,
+			atMs: (opts.now ?? Date.now)(),
+			...(session.gpu ? { gpu: session.gpu } : {}),
+			...(session.cuBalance !== undefined ? { cuBalance: session.cuBalance } : {}),
+			...(session.cuRatePerHour !== undefined ? { cuRatePerHour: session.cuRatePerHour } : {}),
+			...(session.cuCheckedAt ? { cuCheckedAt: session.cuCheckedAt } : {}),
+		},
+		session.apiKey,
+	);
+}
+
+/**
+ * The browser result exactly as the status line renders it (`on-browser`, `nowMs = atMs`, every platform and language):
+ * when the key would show in that text or in the result, the gpu/CU extras are dropped; a key inside the fixed wording
+ * itself can never be shown safely, so the check fails as `bad-api-key` (#229).
+ */
+function browserHealthWithoutKey(full: ColabBrowserHealthOk, apiKey: string): ColabHealthResult {
+	const key = apiKey.toLowerCase();
+	const shows = (h: ColabBrowserHealthOk): boolean =>
+		JSON.stringify(h).toLowerCase().includes(key) ||
+		(["ko", "en"] as const).some((language) =>
+			(["pi", "agy"] as const).some((platform) =>
+				colabStatusLine({ ...h, state: "on-browser", nowMs: h.atMs }, { platform, language }).toLowerCase().includes(key),
+			),
+		);
+	if (!shows(full)) return full;
+	const bare: ColabBrowserHealthOk = { ok: true, browser: true, atMs: full.atMs };
+	if (!shows(bare)) return bare;
+	return { ok: false, reason: "bad-api-key", browser: true };
 }
 
 /**

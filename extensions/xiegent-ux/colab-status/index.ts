@@ -56,6 +56,7 @@ import {
 	getColabOnlineBus,
 	colabStatusLine,
 	getColabStatusStore,
+	loadColabSession,
 	normalizeColabStatusStore,
 	publishColabStatus,
 	resolveCsearchHome,
@@ -345,8 +346,8 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 		 * Colab's stale-ssh 429 once with `colab ssh --force`, and a runtime that is gone is simply started again, so the
 		 * button is a way out of every failure state (2026-12-08: a 36-hour-old 429 kept the button hidden). Returns the status shown.
 		 */
-		const showFailure = (ctx: unknown): ColabLineStatus => {
-			const status = failureStatus();
+		const showFailure = (ctx: unknown, forced?: ColabLineStatus): ColabLineStatus => {
+			const status = forced ?? failureStatus();
 			setStatus(ctx, lineOf(status));
 			showWidget(ctx);
 			publishColabStatus(false, undefined, bus);
@@ -356,10 +357,14 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 		type BadgeHealth = ColabHealthResult & { pendingOthers?: Promise<ColabOtherSession[]> };
 		const checkNow = async (): Promise<BadgeHealth> => {
 			const clientOpts = { csearchHome: opts.csearchHome, fetch: opts.fetch, now: opts.now, timeoutMs };
-			const main = checkHealth(clientOpts);
+			// A stale CLI event must not be replayable while a browser check is in flight.
+			// Reuse a validated loopback snapshot so the session cannot change between this guard and dispatch.
+			const prior = bus.isOnline ? loadColabSession({ csearchHome: opts.csearchHome }) : undefined;
+			if (prior && !prior.ok) publishColabStatus(false, undefined, bus);
+			const main = checkHealth({ ...clientOpts, allowBrowserTunnel: true, session: prior?.ok ? prior.session : undefined });
 			const pendingOthers = checkOtherColabSessions(clientOpts);
 			const health = await main;
-			if (!health.ok) return health;
+			if (!health.ok || "browser" in health) return health;
 			// Coalesce immediate answers, but never hold the main badge or command for a slow tunnel.
 			const others = await Promise.race([pendingOthers, new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))]);
 			return others ? { ...health, others } : { ...health, pendingOthers };
@@ -367,7 +372,26 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 
 		/** Shows one health result on the badge and the bus; returns the status it showed. */
 		const applyHealth = (ctx: unknown, health: BadgeHealth): ColabLineStatus => {
+			// A browser runtime (#229) never turns the bus on, and its failure is plain off without a release guess.
+			if (!health.ok && health.browser) return showFailure(ctx, { state: "off" });
 			if (!health.ok) return showFailure(ctx);
+			if ("browser" in health) {
+				hideWidget(ctx);
+				const status: ColabLineStatus = {
+					state: "on-browser",
+					nowMs: health.atMs,
+					...(typeof health.gpu === "string" ? { gpu: health.gpu } : {}),
+					...(typeof health.cuBalance === "number" ? { cuBalance: health.cuBalance } : {}),
+					...(typeof health.cuRatePerHour === "number" ? { cuRatePerHour: health.cuRatePerHour } : {}),
+					...(typeof health.cuCheckedAt === "string" ? { cuCheckedAt: health.cuCheckedAt } : {}),
+				};
+				setStatus(ctx, lineOf(status));
+				publishColabStatus(false, undefined, bus);
+				return status;
+			}
+			// The default session may have become a remote one while this loopback answer was in flight.
+			const current = loadColabSession({ csearchHome: opts.csearchHome });
+			if (!current.ok && current.reason === "non-loopback-host") return showFailure(ctx);
 			const event: ColabOnlineEvent = {
 				atMs: health.atMs,
 				idleSeconds: health.idleSeconds,
