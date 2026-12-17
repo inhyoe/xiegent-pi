@@ -22,6 +22,7 @@
  */
 import { isOff } from "../../shared/flags.ts";
 import { classifyJev } from "../../shared/jev-fallback.ts";
+import { redactText } from "../../shared/redact.ts";
 
 export interface RouteDecision {
 	thinking: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -204,7 +205,7 @@ export async function classifyDifficulty(text: string, deps?: { registry?: any; 
 	const timeoutMs = deps?.timeoutMs !== undefined && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0 ? deps.timeoutMs : DEFAULT_TIMEOUT_MS;
 	try {
 		const res = await withTimeout(
-			classifyJev(registry, { state: { text: text.slice(0, STATE_CHARS) }, questions: QUESTIONS }, { maxRetries: 0, timeoutMs, signal: AbortSignal.timeout(timeoutMs) }),
+			classifyJev(registry, { state: { text: redactText(text).slice(0, STATE_CHARS) }, questions: QUESTIONS }, { maxRetries: 0, timeoutMs, signal: AbortSignal.timeout(timeoutMs) }),
 			timeoutMs,
 		);
 		return decide(res);

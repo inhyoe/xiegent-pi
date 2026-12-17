@@ -1,5 +1,6 @@
 // Issue #229: a browser-rented Colab runtime (cloudflared quick tunnel, `kind: "browser"`) shows as online on the
-// status line, and nothing but that one `GET /health` ever reaches the tunnel. Numbers refer to the spec's 합격 기준.
+// status line, and nothing but that one `GET /health` (plus shadow-mode `postBrowserJudge`, tested in
+// colab-judge-shadow-browser.test.mjs) ever reaches the tunnel. Numbers refer to the spec's 합격 기준.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

@@ -53,6 +53,15 @@ async function route(answer, text = "do the task") {
 	return { decision, reg };
 }
 
+test("difficulty sends redacted text even when a key crosses the 8000-char cap", async () => {
+	const key = ["AK", "IA", "A1".repeat(8)].join("");
+	const marker = ["[", "REDACTED", ":aws-key]"].join("");
+	const prefix = "Review " + ".".repeat(7973) + " ";
+	const { decision, reg } = await route(jev({ tier: "ordinary" }), prefix + key + " end");
+	assert.ok(decision);
+	assert.ok(reg.calls[0].context.state.text === prefix + marker + " ", "mask the whole key before cutting the prompt");
+});
+
 test("hard with high confidence routes to max", async () => {
 	const { decision: r } = await route(jev({ tier: "hard", score: 2, confidence: 0.9, risky: 0.05 }));
 	assert.ok(r, `classifyDifficulty returned null; ${SHAPE}`);

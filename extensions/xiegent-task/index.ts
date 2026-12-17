@@ -1079,10 +1079,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const s = t.state;
 		try {
 			if (!isJevReviewTarget(s.target) || s.status !== "completed" || !s.output || !registry) return;
-			const res = await classifyJev(
+			const res = await classifyJevFn(
 				registry,
 				{
-					state: s.output.slice(0, VERIFY_STATE_CHARS),
+					state: redactText(s.output).slice(0, VERIFY_STATE_CHARS),
 					questions: {
 						verdict: {
 							type: "choice",
