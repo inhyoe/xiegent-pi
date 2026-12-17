@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { Value } from "typebox/value";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
@@ -28,7 +29,8 @@ const stub = (name, code) => {
 };
 stub("@earendil-works/pi-coding-agent", "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;\nexport const getMarkdownTheme = () => ({});\n");
 stub("@earendil-works/pi-tui", "export class Container { addChild() {} }\nexport class Markdown {}\nexport class Spacer {}\nexport class Text {}\nexport const truncateToWidth = (s) => s;\n");
-stub("typebox", "export const Type = new Proxy({}, { get: () => (...a) => ({ a }) });\n");
+// Keep Pi stubbed but use the installed TypeBox, including its non-enumerable optional markers.
+stub("typebox", `export { Type } from ${JSON.stringify(import.meta.resolve("typebox"))};\n`);
 
 // An empty user agents dir: the snippet must come from the built-in role files.
 const agentDir = path.join(tmp, "agent");
@@ -65,4 +67,25 @@ test("the task tool promptSnippet names every agent role file", async () => {
 	for (const role of roleNames) {
 		assert.ok(snippet.includes(role), `promptSnippet must mention the ${role} role: ${JSON.stringify(snippet)}`);
 	}
+});
+
+test("batch and flat task fields keep the same validation without repeating field help", async () => {
+	const { parameters } = (await registeredTools()).task;
+	const flat = parameters.properties;
+	const batch = flat.tasks.items;
+	assert.deepEqual([...batch.required].sort(), ["description", "prompt"]);
+	assert.match(batch.properties.cwd.description, /call's cwd/);
+	for (const [key, schema] of Object.entries(batch.properties)) {
+		const { description: help, ...type } = schema;
+		const { description: sharedHelp, ...flatType } = flat[key];
+		assert.ok(sharedHelp, key);
+		assert.deepEqual(type, flatType, key);
+		if (key !== "cwd") assert.equal(help, undefined, key);
+	}
+	assert.match(flat.tasks.description, /field definitions above/);
+	const item = { description: "review", prompt: "inspect", checks: ["npm test"] };
+	assert.equal(Value.Check(parameters, item), true);
+	assert.equal(Value.Check(parameters, { tasks: [item] }), true);
+	assert.equal(Value.Check(parameters, { tasks: [{ prompt: "missing label" }] }), false);
+	assert.equal(Value.Check(parameters, { tasks: [{ ...item, checks: "wrong type" }] }), false);
 });

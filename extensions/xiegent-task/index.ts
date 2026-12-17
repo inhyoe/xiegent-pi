@@ -3657,55 +3657,48 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return next;
 	};
 
-	const ItemSchema = {
-		description: Type.String({ description: "Short 3-6 word label for the task" }),
-		prompt: Type.String({ description: "Complete, self-contained instructions. The child sees nothing of this conversation. Fill the role's fields from skills/delegation-brief/SKILL.md; a missing or empty field rejects the call." }),
-		subagent_type: Type.Optional(Type.String({ description: "Named agent to run (see list). Exclusive with category." })),
-		category: Type.Optional(Type.String({ description: "Work category for a general worker (see list). Exclusive with subagent_type." })),
-		files: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "Files this child may edit (a trailing / allows new files in a directory). Required with scope when two or more editing tasks run in parallel; several tasks may share a file.",
-			}),
-		),
-		scope: Type.Optional(
-			Type.String({ description: "The exact part of those files this child owns, e.g. \"src/api.ts: functions listNotes and createNote only\". Parallel editors get each other's scopes." }),
-		),
-		unsplittable: Type.Optional(
-			Type.String({ description: `Only for a task over the split-guard limits that truly cannot be split: the reason (at least ${MIN_UNSPLITTABLE_CHARS} characters). It is shown to the user.` }),
-		),
-		single_reason: Type.Optional(
-			Type.String({ description: `Why this single task cannot be split into parallel parts (at least ${MIN_SINGLE_REASON_CHARS} characters). It is shown to the user.` }),
-		),
-		hard: Type.Optional(Type.Boolean({ description: "true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work." })),
-		impl_model: Type.Optional(Type.String({ description: "Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown." })),
-		review_mode: Type.Optional(Type.String({ description: "Reviewer: change, spec or plan. Omit for mixed or unknown scope." })),
-		reviewer_model: Type.Optional(Type.String({ description: "Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)." })),
-		final_review: Type.Optional(Type.Boolean({ description: "Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. Use only for final review before committing; omit for specs, plans, subsets, or ordinary reviews." })),
-		thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
-		mustRead: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "Files the child must read in full with the read tool before its first edit. SKILL.md paths and .md files on lines mentioning read in the prompt are added automatically.",
-			}),
-		),
-		cwd: Type.Optional(Type.String({ description: "Working directory for this task. Default: the call's cwd, then the current directory." })),
-		worktree: Type.Optional(
-			Type.Boolean({
-				description:
-					"Run this task in its own git worktree (branch xiegent/task-<id>) so its edits never touch the shared working tree. Uncommitted parent changes are not carried over. Fails if the cwd is not a git repository.",
-			}),
-		),
-		resume: Type.Optional(
-			Type.String({
-				description:
-					"Continue a finished task's conversation instead of starting a fresh one: its resume key (<taskId>@<8 chars of the parent session id>, e.g. t3@1a2b3c4d) or a bare <taskId> for this session. The child keeps its role, tools, model and cwd; `prompt` becomes the next user message. Tasks that are still running are continued with task_send instead.",
-			}),
-		),
-		checks: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "backend/frontend/devops only: 1-5 allowlisted commands (npm test, npm run typecheck, node --test, python -m pytest, pytest, each optionally followed by relative paths) the harness runs in the child's cwd when it finishes; the completion notice carries checks: PASS or FAIL.",
-			}),
-		),
+	const itemFields = (withHelp: boolean) => {
+		// Single and batch arguments share types and guidance. Preserve TypeBox's optional markers.
+		const help = (description: string) => withHelp ? { description } : {};
+		return {
+			description: Type.String(help("Short 3-6 word label for the task")),
+			prompt: Type.String(help("Complete, self-contained instructions. The child sees nothing of this conversation. Fill the role's fields from skills/delegation-brief/SKILL.md; a missing or empty field rejects the call.")),
+			subagent_type: Type.Optional(Type.String(help("Named agent to run (see list). Exclusive with category."))),
+			category: Type.Optional(Type.String(help("Work category for a general worker (see list). Exclusive with subagent_type."))),
+			files: Type.Optional(
+				Type.Array(Type.String(), help("Files this child may edit (a trailing / allows new files in a directory). Required with scope when two or more editing tasks run in parallel; several tasks may share a file.")),
+			),
+			scope: Type.Optional(
+				Type.String(help("The exact part of those files this child owns, e.g. \"src/api.ts: functions listNotes and createNote only\". Parallel editors get each other's scopes.")),
+			),
+			unsplittable: Type.Optional(
+				Type.String(help(`Only for a task over the split-guard limits that truly cannot be split: the reason (at least ${MIN_UNSPLITTABLE_CHARS} characters). It is shown to the user.`)),
+			),
+			single_reason: Type.Optional(
+				Type.String(help(`Why this single task cannot be split into parallel parts (at least ${MIN_SINGLE_REASON_CHARS} characters). It is shown to the user.`)),
+			),
+			hard: Type.Optional(Type.Boolean(help("true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work."))),
+			impl_model: Type.Optional(Type.String(help("Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown."))),
+			review_mode: Type.Optional(Type.String(help("Reviewer: change, spec or plan. Omit for mixed or unknown scope."))),
+			reviewer_model: Type.Optional(Type.String(help("Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)."))),
+			final_review: Type.Optional(Type.Boolean(help("Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. Use only for final review before committing; omit for specs, plans, subsets, or ordinary reviews."))),
+			thinking: Type.Optional(Type.String(help("Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max."))),
+			mustRead: Type.Optional(
+				Type.Array(Type.String(), help("Files the child must read in full with the read tool before its first edit. SKILL.md paths and .md files on lines mentioning read in the prompt are added automatically.")),
+			),
+			cwd: Type.Optional(Type.String({ description: "Working directory for this task. Default: the call's cwd, then the current directory." })),
+			worktree: Type.Optional(
+				Type.Boolean(help("Run this task in its own git worktree (branch xiegent/task-<id>) so its edits never touch the shared working tree. Uncommitted parent changes are not carried over. Fails if the cwd is not a git repository.")),
+			),
+			resume: Type.Optional(
+				Type.String(help("Continue a finished task's conversation instead of starting a fresh one: its resume key (<taskId>@<8 chars of the parent session id>, e.g. t3@1a2b3c4d) or a bare <taskId> for this session. The child keeps its role, tools, model and cwd; `prompt` becomes the next user message. Tasks that are still running are continued with task_send instead.")),
+			),
+			checks: Type.Optional(
+				Type.Array(Type.String(), help("backend/frontend/devops only: 1-5 allowlisted commands (npm test, npm run typecheck, node --test, python -m pytest, pytest, each optionally followed by relative paths) the harness runs in the child's cwd when it finishes; the completion notice carries checks: PASS or FAIL.")),
+			),
+		};
 	};
+	const ItemSchema = itemFields(true);
 	const guard = splitGuardConfig(config);
 	const guardLine = guard
 		? `Implementation tasks for ${guard.roles.join("/")} with more than ${guard.maxFiles} files or ${guard.maxPromptChars} prompt characters are refused: one worker would run 20-30 minutes. Split such work into 2 or more parts of similar size (e.g. change A / change B / tests), each with files and scope, sent together in \`tasks\`. Set \`unsplittable\` only when it truly cannot be split.`
@@ -3758,7 +3751,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			thinking: ItemSchema.thinking,
 			mustRead: ItemSchema.mustRead,
 			checks: ItemSchema.checks,
-			tasks: Type.Optional(Type.Array(Type.Object(ItemSchema), { description: `Batch of independent tasks run in parallel (max ${MAX_BATCH}). Use instead of the single-task fields.` })),
+			tasks: Type.Optional(Type.Array(Type.Object(itemFields(false)), { description: `Batch of independent tasks run in parallel (max ${MAX_BATCH}). Use instead of the single-task fields; each item uses the field definitions above.` })),
 			cwd: Type.Optional(Type.String({ description: "Working directory for the child. Default: current directory." })),
 			worktree: ItemSchema.worktree,
 			resume: ItemSchema.resume,
