@@ -31,6 +31,10 @@ import {
 	isQuestionHubActive,
 	parseAskUserInput,
 	parseOrcaSendOutput,
+	remoteQuestionsFromAskInput,
+	resolveRemoteChannel,
+	runRemoteAnswerCli,
+	validateRemoteAnswer,
 	resolveAgentDir,
 	resolveOrcaSendBin,
 	resolveQuestionBot,
@@ -67,9 +71,15 @@ function runtimeFakeGithubToken() {
 function fakePi() {
 	const handlers = new Map();
 	const commands = new Map();
+	const bus = new Map();
 	const api = {
 		on: (event, fn) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+		},
+		// The shared extension event bus that pi-ask-user emits ask:answered / ask:cancelled on.
+		events: {
+			on: (name, fn) => { bus.set(name, [...(bus.get(name) ?? []), fn]); return () => {}; },
+			emit: (name, data) => { for (const fn of bus.get(name) ?? []) fn(data); },
 		},
 		registerTool: () => {},
 		registerCommand: (name, spec) => commands.set(name, spec),
@@ -494,7 +504,7 @@ describe("questionHubExtension factory entry point", () => {
 		t.fire("agent_settled", {}, ctx);
 		assert.equal(t.calls.length, 3);
 		assert.ok(t.calls.every(call => Buffer.byteLength(call.body) <= MAX_BODY_BYTES));
-		assert.match(t.calls[2].body, /- Source: decision_request\n\n## Question\n두 번째$/);
+		assert.match(t.calls[2].body, /- Source: decision_request\n- Question ID: [0-9a-f]{32}\n\n## Question\n두 번째$/);
 	});
 
 	test("#132: decisions-only scope and native approvals survive a language change across sessions", async () => {
@@ -514,13 +524,13 @@ describe("questionHubExtension factory entry point", () => {
 		assert.equal(t.calls.length, 0);
 		const decision = () => finish(t, {}, branchCtx(t.projectDir, [{ role: "assistant", content: "Decision request: Keep 原文?" }]));
 		decision();
-		assert.match(t.calls[0].body, /- Source: decision_request\n\n## Question\nKeep 原文\?$/);
+		assert.match(t.calls[0].body, /- Source: decision_request\n- Question ID: [0-9a-f]{32}\n\n## Question\nKeep 原文\?$/);
 		startUiSession(dir, "second", false);
 		t.fire("session_start", {}, ctx);
 		await status();
 		assert.match(statuses[1], /결정 요청만/);
 		decision();
-		assert.match(t.calls[1].body, /- 출처: decision_request\n\n## 질문\nKeep 原文\?$/);
+		assert.match(t.calls[1].body, /- 출처: decision_request\n- 질문 ID: [0-9a-f]{32}\n\n## 질문\nKeep 原文\?$/);
 	});
 
 	test("a capped first decision does not silently truncate and mark a distinct second decision delivered", () => {
@@ -645,7 +655,9 @@ describe("questionHubExtension factory entry point", () => {
 		const agentDir = mkTmp("xg-qhub-ext-agent-");
 		const tmpRoot = mkTmp("xg-qhub-ext-tmp-");
 		const projectDir = mkTmp("xg-qhub-project-");
+		// `calls` keeps question relays only; resolved notices (`--type status`) go to `statuses`.
 		const calls = [];
+		const statuses = [];
 		const f = fakePi();
 		const env = {
 			ORCA_TERMINAL_HANDLE: "term_demo123",
@@ -658,8 +670,9 @@ describe("questionHubExtension factory entry point", () => {
 			((bin, args, timeoutMs) => {
 				const bodyFile = args[args.indexOf("--body-file") + 1];
 				const body = fs.readFileSync(bodyFile, "utf8");
-				calls.push({ bin, args, timeoutMs, body, bodyFile });
-				return JSON.stringify({ ok: true, messageId: `msg_${calls.length}` });
+				const sink = args[args.indexOf("--type") + 1] === "status" ? statuses : calls;
+				sink.push({ bin, args, timeoutMs, body, bodyFile });
+				return JSON.stringify({ ok: true, messageId: `msg_${calls.length + statuses.length}` });
 			});
 
 		questionHubExtension({
@@ -671,6 +684,7 @@ describe("questionHubExtension factory entry point", () => {
 			exec,
 			now: () => clock,
 			tmpRoot,
+			pollMs: overrides.pollMs,
 		})(f.api);
 
 		return {
@@ -679,6 +693,7 @@ describe("questionHubExtension factory entry point", () => {
 			tmpRoot,
 			projectDir,
 			calls,
+			statuses,
 			advanceMs: (ms) => {
 				clock += ms;
 			},
@@ -947,6 +962,289 @@ describe("questionHubExtension factory entry point", () => {
 		assert.match(body, /- 발신 터미널: term_xyz/);
 		assert.match(body, /- 출처: ask_user/);
 		assert.ok(Buffer.byteLength(body, "utf8") <= MAX_BODY_BYTES);
+	});
+
+	// ---- Two-way sync (docs/specs/2026-12-17-question-hub-two-way-design.md) ----
+
+	const questionIdOf = (call) => /(?:질문 ID|Question ID): ([0-9a-f]{32})/.exec(call.body)?.[1];
+
+	/** A shared ctx.ui stand-in: custom() resolves when its done is called, input() closes on its signal. */
+	function fakeUi() {
+		const ui = {
+			custom(factory) {
+				return new Promise((resolve) => {
+					ui.localDone = (value) => resolve(value);
+					ui.component = factory({}, {}, {}, (value) => resolve(value));
+				});
+			},
+			input(title, _placeholder, opts) {
+				ui.inputTitle = title;
+				return new Promise((resolve) => {
+					ui.localInput = resolve;
+					opts?.signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+				});
+			},
+			notify() {},
+		};
+		ui.originalCustom = ui.custom;
+		ui.originalInput = ui.input;
+		return ui;
+	}
+
+	/** What pi-ask-user does after tool_call: open one custom popup whose result is the tool's answer. */
+	const openPopup = (ui) => ui.custom((_tui, _theme, _keys, _done) => ({ render: () => [] }));
+	const answer = (t, id, args, terminal = "term_demo123") =>
+		runRemoteAnswerCli(["answer", "--terminal", terminal, "--question-id", id, "--agent-dir", t.agentDir, ...args]);
+	const parsed = (result) => JSON.parse(result.output);
+
+	test("two-way: an ask_user answered in Pi sends one resolved status with the relay's question id", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const ctx = branchCtx(t.projectDir, []);
+			t.fire("before_agent_start", { prompt: "배포 준비" }, ctx);
+			t.fire("tool_call", { toolName: "ask_user", toolCallId: "tc1", input: { question: "운영 배포?", options: ["진행", "보류"] } }, ctx);
+			const id = questionIdOf(t.calls[0]);
+			assert.match(id, /^[0-9a-f]{32}$/);
+			assert.doesNotMatch(t.calls[0].body, /원격 답변/, "no remote line without a popup to close");
+			t.api.events.emit("ask:answered", { question: "운영 배포?", response: { kind: "selection" } });
+			const details = { question: "운영 배포?", options: [], response: { kind: "selection", selections: ["진행"] }, cancelled: false };
+			t.fire("tool_result", { toolName: "ask_user", toolCallId: "tc1", details }, ctx);
+			t.fire("tool_execution_end", { toolName: "ask_user", toolCallId: "tc1", result: { details } }, ctx);
+			assert.equal(t.statuses.length, 1, "tool_result and tool_execution_end together send one status");
+			const [status] = t.statuses;
+			assert.deepEqual(status.args.slice(0, 6), ["orchestration", "send", "--to", "bot:lead", "--type", "status"]);
+			assert.match(status.args[status.args.indexOf("--subject") + 1], /해결됨: 운영 배포\?/);
+			assert.match(status.body, /^question-hub-status: resolved\n- terminal: term_demo123\n- source: ask_user\n/);
+			assert.match(status.body, new RegExp(`- questionId: ${id}\\n- questionHash: [0-9a-f]{64}\\n- resolution: answered\\n`));
+			assert.doesNotMatch(status.body, /진행|보류/, "the owner's choice stays in Pi");
+			assert.equal(t.calls.length, 1);
+		});
+	});
+
+	test("two-way: cancelled and skipped batch answers are reported per question", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const ctx = branchCtx(t.projectDir, []);
+			t.fire("tool_call", { toolName: "ask_user", toolCallId: "b1", input: { questions: [{ question: "A?", options: ["1", "2"] }, { question: "B?" }] } }, ctx);
+			t.api.events.emit("ask:answered", { question: "A?", response: { kind: "selection" }, batch: { index: 0, total: 2 } });
+			const answers = [{ status: "answered", response: { kind: "selection", selections: ["1"] } }, { status: "skipped" }];
+			t.fire("tool_result", { toolName: "ask_user", toolCallId: "b1", details: { kind: "batch", questions: [], answers, cancelled: false } }, ctx);
+			assert.match(t.statuses[0].body, /- resolution: answered,skipped\n/);
+			assert.match(t.statuses[0].body, /1\. A\? → answered\n2\. B\? → skipped$/);
+
+			t.fire("tool_call", { toolName: "ask_user", toolCallId: "c1", input: { question: "C?" } }, ctx);
+			t.api.events.emit("ask:cancelled", { question: "C?" });
+			t.fire("tool_result", { toolName: "ask_user", toolCallId: "c1", details: { cancelled: true, response: null } }, ctx);
+			assert.equal(t.statuses.length, 2);
+			assert.match(t.statuses[1].body, new RegExp(`- questionId: ${questionIdOf(t.calls[1])}\\n[^]*- resolution: cancelled\\n`));
+		});
+	});
+
+	test("two-way: the owner's next direct prompt closes relayed decision requests; an Orca mail turn does not", () => {
+		assertNoStderr(() => {
+			const t = setupActive();
+			const ctx = branchCtx(t.projectDir, []);
+			t.fire("before_agent_start", { prompt: "릴리스" }, ctx);
+			finish(t, {}, branchCtx(t.projectDir, [
+				{ role: "user", content: "릴리스" },
+				{ role: "assistant", content: "준비했습니다.\n결정 요청: 태그를 올릴까요?" },
+			]));
+			assert.equal(t.calls.length, 1);
+			const id = questionIdOf(t.calls[0]);
+			t.fire("before_agent_start", { prompt: "You have 1 new orchestration message from bot:lead\n\n확인" }, ctx);
+			assert.equal(t.statuses.length, 0, "a turn started by Orca mail leaves the card to the bot");
+			t.fire("before_agent_start", { prompt: "태그 올려" }, ctx);
+			assert.equal(t.statuses.length, 1);
+			assert.match(t.statuses[0].body, new RegExp(`- source: decision_request\\n- questionId: ${id}\\n`));
+			assert.match(t.statuses[0].body, /- resolution: owner-input\n[^]*1\. 태그를 올릴까요\? → owner-input$/);
+			t.fire("before_agent_start", { prompt: "다음" }, ctx);
+			assert.equal(t.statuses.length, 1, "each decision closes once");
+		});
+	});
+	test("two-way: a remote answer closes the popup with the official value, sends no status and restores ctx.ui", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		const ctx = { ...branchCtx(t.projectDir, []), ui };
+		const input = { question: "운영 배포?", options: [{ title: "진행 (추천)", description: "즉시" }, { title: "보류" }] };
+		t.fire("tool_call", { toolName: "ask_user", toolCallId: "r1", input }, ctx);
+		assert.notEqual(ui.custom, ui.originalCustom, "custom is wrapped while the call runs");
+		const id = questionIdOf(t.calls[0]);
+		assert.match(t.calls[0].body, new RegExp(`- 원격 답변: question-hub\\.ts answer --terminal term_demo123 --question-id ${id} --option <n>`));
+		const popup = openPopup(ui);
+		const result = await answer(t, id, ["--option", "1", "--comment", "좋아요"]);
+		assert.deepEqual(parsed(result), { ok: true, questionId: id, status: "applied" });
+		assert.equal(result.code, 0);
+		assert.deepEqual(await popup, { kind: "selection", selections: ["진행 (추천)"], comment: "좋아요" });
+		t.api.events.emit("ask:answered", { question: "운영 배포?", response: { kind: "selection" } });
+		t.fire("tool_result", { toolName: "ask_user", toolCallId: "r1", details: { cancelled: false, response: {} } }, ctx);
+		assert.equal(t.statuses.length, 0, "the bot answered it, so no echo status");
+		assert.equal(ui.custom, ui.originalCustom);
+		assert.equal(ui.input, ui.originalInput);
+		assert.equal(parsed(await answer(t, id, ["--option", "2", "--wait-ms", "0"])).error, "no-pending", "one use only");
+	});
+
+	const remoteCases = [
+		{
+			name: "multi-select by label",
+			input: { question: "고를 것?", options: ["A", "B", "C"], allowMultiple: true },
+			args: ["--select", "A", "--select", "C"],
+			want: { kind: "selection", selections: ["A", "C"] },
+		},
+		{
+			name: "free text on a question with options",
+			input: { question: "방식?", options: ["기본"] },
+			args: ["--text", " 직접 입력 "],
+			want: { kind: "freeform", text: "직접 입력" },
+		},
+		{
+			name: "batch with an answer, free text and a skip",
+			input: { questions: [{ question: "Q1", options: ["x", "y"] }, { question: "Q2" }, { question: "Q3", options: ["m"] }] },
+			args: ["--q", "1", "--option", "2", "--q", "2", "--text", "자유", "--q", "3", "--skip"],
+			want: [
+				{ status: "answered", response: { kind: "selection", selections: ["y"] } },
+				{ status: "answered", response: { kind: "freeform", text: "자유" } },
+				{ status: "skipped" },
+			],
+		},
+	];
+	for (const c of remoteCases) {
+		test(`two-way: remote ${c.name} reaches the popup as pi-ask-user's own value`, async () => {
+			const t = setupActive({ pollMs: 10 });
+			const ui = fakeUi();
+			t.fire("tool_call", { toolName: "ask_user", input: c.input }, { ...branchCtx(t.projectDir, []), ui });
+			const popup = openPopup(ui);
+			assert.equal(parsed(await answer(t, questionIdOf(t.calls[0]), c.args)).status, "applied");
+			assert.deepEqual(await popup, c.want);
+		});
+	}
+
+	test("two-way: a question without options closes its input dialog and returns the remote text", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "이름?", context: "가입" } }, { ...branchCtx(t.projectDir, []), ui });
+		const toolSignal = new AbortController().signal;
+		const reply = ui.input("이름?\n\nContext:\n가입", "Type your answer...", { signal: toolSignal });
+		assert.equal(parsed(await answer(t, questionIdOf(t.calls[0]), ["--text", "홍길동"])).status, "applied");
+		assert.equal(await reply, "홍길동");
+		assert.equal(toolSignal.aborted, false, "the tool's own signal is untouched, so pi-ask-user keeps the answer");
+	});
+
+	test("two-way: invalid remote answers are refused and the popup stays open for a valid one", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "골라요", options: ["가", "나"], allowFreeform: false } }, { ...branchCtx(t.projectDir, []), ui });
+		const id = questionIdOf(t.calls[0]);
+		const popup = openPopup(ui);
+		const refused = async (args, error, terminal) => assert.equal(parsed(await answer(t, args.id ?? id, args.argv, terminal)).error, error);
+		await refused({ id: "0".repeat(32), argv: ["--option", "1"] }, "no-pending");
+		await refused({ id: "not-hex", argv: ["--option", "1"] }, "bad-question-id");
+		await refused({ argv: ["--option", "1"] }, "no-pending", "term_other");
+		await refused({ argv: ["--option", "1"] }, "bad-terminal", "term\u0007x");
+		await refused({ argv: ["--select", "다"] }, "invalid-answer");
+		await refused({ argv: ["--option", "9"] }, "invalid-answer");
+		await refused({ argv: ["--option", "1", "--option", "2"] }, "invalid-answer");
+		await refused({ argv: ["--text", "자유"] }, "invalid-answer");
+		await refused({ argv: ["--skip"] }, "invalid-answer");
+		await refused({ argv: ["--option", "1", "--comment", "bell\u0007"] }, "invalid-answer");
+		await refused({ argv: ["--option", "1", "--comment", "가".repeat(1400)] }, "invalid-answer");
+		await refused({ argv: ["--select", "가\u0000"] }, "bad-args");
+		await refused({ argv: ["--bogus", "1"] }, "bad-args");
+
+		// A file dropped next to the CLI with another terminal is refused by the session too.
+		const { dir } = resolveRemoteChannel(t.agentDir, "term_demo123", false);
+		fs.writeFileSync(path.join(dir, `answer-${id}.json`), JSON.stringify({ v: 1, terminal: "term_other", questionId: id, answers: [{ select: ["가"] }] }), { mode: 0o600 });
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, `result-${id}.json`), "utf8")), { v: 1, questionId: id, status: "rejected", reason: "bad-terminal" });
+
+		assert.equal(parsed(await answer(t, id, ["--option", "2"])).status, "applied");
+		assert.deepEqual(await popup, { kind: "selection", selections: ["나"] });
+	});
+
+	test("two-way: of two racing answers only the first is published and applied once", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "하나만", options: ["1", "2"] } }, { ...branchCtx(t.projectDir, []), ui });
+		const id = questionIdOf(t.calls[0]);
+		const popup = openPopup(ui);
+		const [first, second] = await Promise.all([
+			answer(t, id, ["--option", "1", "--wait-ms", "0"]),
+			answer(t, id, ["--option", "2", "--wait-ms", "0"]),
+		]);
+		assert.deepEqual(parsed(first), { ok: true, questionId: id, status: "queued" });
+		assert.equal(parsed(second).error, "already-answered");
+		assert.deepEqual(await popup, { kind: "selection", selections: ["1"] });
+	});
+
+	test("two-way: when the owner answers in Pi first, a late remote answer gets closed and the status is sent", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		const ctx = { ...branchCtx(t.projectDir, []), ui };
+		t.fire("tool_call", { toolName: "ask_user", toolCallId: "l1", input: { question: "먼저", options: ["1", "2"] } }, ctx);
+		const id = questionIdOf(t.calls[0]);
+		const popup = openPopup(ui);
+		ui.localDone({ kind: "selection", selections: ["2"] });
+		assert.deepEqual(await popup, { kind: "selection", selections: ["2"] });
+		const late = answer(t, id, ["--option", "1", "--wait-ms", "2000"]);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		t.fire("tool_result", { toolName: "ask_user", toolCallId: "l1", details: { cancelled: false, response: { kind: "selection" } } }, ctx);
+		assert.equal(parsed(await late).error, "closed");
+		assert.equal(t.statuses.length, 1);
+		assert.match(t.statuses[0].body, /- resolution: answered\n/);
+	});
+
+	test("two-way: excluded projects, design approvals and a linked channel never arm the bridge", async () => {
+		const t = setupActive({ pollMs: 10 });
+		const ui = fakeUi();
+		const ctx = { ...branchCtx(t.projectDir, []), ui };
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "시안?", options: ["디자인 승인", "디자인 생략"] } }, ctx);
+		assert.equal(ui.custom, ui.originalCustom, "design-gate approvals stay local");
+
+		const linkTarget = mkTmp("xg-qhub-link-target-");
+		fs.symlinkSync(linkTarget, path.join(t.agentDir, "question-hub"), process.platform === "win32" ? "junction" : "dir");
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "링크?", options: ["1"] } }, ctx);
+		assert.equal(ui.custom, ui.originalCustom, "a linked channel directory is refused");
+		assert.doesNotMatch(t.calls.at(-1).body, /원격 답변/);
+		assert.deepEqual(fs.readdirSync(linkTarget), []);
+		assert.deepEqual(resolveRemoteChannel(t.agentDir, "term_demo123", false), { error: "unsafe" });
+		assert.equal(parsed(await answer(t, questionIdOf(t.calls.at(-1)), ["--option", "1"])).error, "unsafe-path");
+		const link = path.join(t.agentDir, "question-hub");
+		try { fs.unlinkSync(link); } catch { fs.rmdirSync(link); }
+
+		const before = t.calls.length;
+		fs.writeFileSync(path.join(t.agentDir, QUESTION_HUB_CONFIG_FILE), JSON.stringify({ excludeProjects: [path.basename(t.projectDir)] }));
+		t.fire("tool_call", { toolName: "ask_user", input: { question: "회사?", options: ["1"] } }, ctx);
+		assert.equal(t.calls.length, before, "excluded folders relay nothing");
+		assert.equal(ui.custom, ui.originalCustom);
+		assert.equal(fs.existsSync(path.join(t.agentDir, "question-hub")), false);
+	});
+
+	test("two-way: POSIX refuses a channel directory other users can read", { skip: process.platform === "win32" }, () => {
+		const agentDir = mkTmp("xg-qhub-perm-");
+		const { dir } = resolveRemoteChannel(agentDir, "term_1", true);
+		fs.chmodSync(dir, 0o755);
+		assert.deepEqual(resolveRemoteChannel(agentDir, "term_1", false), { error: "unsafe" });
+	});
+
+	test("two-way: option names follow pi-ask-user and the CLI entry runs under node", async () => {
+		assert.deepEqual(remoteQuestionsFromAskInput({ question: " Q ", options: [{ label: "L", title: "T" }, 3, " "] }), {
+			batch: false, questions: [{ question: "Q", options: ["T", "3"], allowMultiple: false, allowFreeform: true }],
+		});
+		assert.equal(remoteQuestionsFromAskInput({ questions: [{ question: "only one" }] }), undefined, "a batch needs 2-4");
+		assert.equal(remoteQuestionsFromAskInput({ questions: [{ question: "A" }, { question: "a" }] }), undefined, "duplicates are rejected");
+		const pending = { v: 1, terminal: "t", questionId: "a".repeat(32), batch: false, questions: [{ question: "Q", options: ["x"], allowMultiple: false, allowFreeform: true }] };
+		assert.deepEqual(validateRemoteAnswer(pending, { v: 1, terminal: "t", questionId: "b".repeat(32), answers: [{ select: ["x"] }] }, "t"), { ok: false, reason: "bad-question-id" });
+		assert.deepEqual(validateRemoteAnswer(pending, { v: 1, terminal: "t", questionId: "a".repeat(32), answers: [{ select: ["x"], extra: 1 }] }, "t"), { ok: false, reason: "invalid-answer" });
+
+		const { execFileSync } = await import("node:child_process");
+		const script = path.join(import.meta.dirname, "..", "extensions", "xiegent-ux", "question-hub", "question-hub.ts");
+		let output = "";
+		try {
+			execFileSync(process.execPath, [script, "answer", "--terminal", "term_1", "--question-id", "nope"], { encoding: "utf8", windowsHide: true });
+		} catch (error) {
+			assert.equal(error.status, 1);
+			output = error.stdout;
+		}
+		assert.deepEqual(JSON.parse(output), { ok: false, error: "bad-question-id" });
 	});
 });
 

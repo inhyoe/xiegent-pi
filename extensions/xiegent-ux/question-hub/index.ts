@@ -15,6 +15,7 @@ import { isOrcaWorker } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import {
+	armRemoteAsk,
 	DEFAULT_SEND_TIMEOUT_MS,
 	HUB_TEXT,
 	MAX_BODY_BYTES,
@@ -24,12 +25,14 @@ import {
 	extractDecisionRequests,
 	formatAskUserQuestions,
 	formatQuestionBody,
+	formatStatusBody,
 	hasOrcaTerminalHandle,
 	hashQuestion,
 	isDesignGateQuestion,
 	isOrcaMailPrompt,
 	isProjectExcluded,
 	isQuestionHubActive,
+	newQuestionId,
 	parseAskUserInput,
 	resolveAgentDir,
 	resolveOrcaSendBin,
@@ -40,6 +43,8 @@ import {
 	type OrcaSendResult,
 	type QuestionHubFs,
 	type QuestionSource,
+	type RemoteAskHandle,
+	type Resolution,
 } from "./question-hub.ts";
 
 export interface QuestionHubOptions {
@@ -54,7 +59,30 @@ export interface QuestionHubOptions {
 	timeoutMs?: number;
 	now?: () => number;
 	tmpRoot?: string;
+	/** Interval of the remote answer check while an ask_user popup is open. */
+	pollMs?: number;
 }
+
+/** One relayed ask_user call, from tool_call until its result. */
+interface AskRecord {
+	toolCallId?: string;
+	bot: string;
+	cwd: string;
+	questionId: string;
+	questions: AskUserQuestion[];
+	outcomes: Map<number, Resolution>;
+	bridge?: RemoteAskHandle;
+}
+
+/** Decision requests relayed at the end of a run and not yet answered. */
+interface DecisionRecord {
+	bot: string;
+	cwd: string;
+	questionId: string;
+	items: { title: string; hash: string }[];
+}
+
+const MAX_OPEN_DECISIONS = 32;
 
 function extractMessageText(content: unknown): string {
 	if (typeof content === "string") return content;
@@ -197,12 +225,13 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		/** Do not record a later question as sent when a long first one would truncate it out of the same body. */
 		const relayBatch = (
 			bot: string, cwd: string, source: QuestionSource, parts: { headline: string; text: string; keys: string[] }[],
-			locale = language(),
+			locale = language(), extra: { questionId?: string; remoteAnswer?: boolean } = {},
 		) => {
 			if (!parts.length) return;
 			// Use one language snapshot for both the byte budget and every body in this batch.
 			const terminalHandle = (env.ORCA_TERMINAL_HANDLE ?? "").trim();
-			const body = (questionText: string) => formatQuestionBody({ cwd, source, questionText, terminalHandle, language: locale });
+			const body = (questionText: string) =>
+				formatQuestionBody({ cwd, source, questionText, terminalHandle, language: locale, ...extra });
 			const budget = MAX_BODY_BYTES - Buffer.byteLength(body(""));
 			let batch: typeof parts = [];
 			let bytes = 0;
@@ -221,10 +250,90 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 			flush();
 		};
 
-		pi.on("session_start", () => { session++; resetRun(); recent.clear(); inFlight.clear(); });
+		/** Tell the bot a relayed question was answered in Pi, so its card does not wait for a reply. */
+		const sendStatus = (
+			bot: string, cwd: string, source: QuestionSource, questionId: string,
+			items: { title: string; hash: string; resolution: Resolution }[],
+		) => {
+			const bin = resolveBin(env, platform);
+			if (!bin || !items.length) return;
+			const locale = language();
+			const terminalHandle = (env.ORCA_TERMINAL_HANDLE ?? "").trim();
+			const body = formatStatusBody({ cwd, source, questionId, items, terminalHandle, language: locale });
+			const subject = buildSubject(path.basename(cwd) || cwd, `${HUB_TEXT[locale].resolved}: ${items[0].title}`);
+			const result = sendQuestionToOrca({
+				bin, bot, subject, body, timeoutMs, exec: opts.exec, tmpRoot: opts.tmpRoot, type: "status",
+			});
+			if (result instanceof Promise) void result.catch(() => {});
+		};
+		const askHash = (q: AskUserQuestion) => hashQuestion(formatAskUserQuestions([q]));
+		let asking: AskRecord | undefined;
+		let openDecisions: DecisionRecord[] = [];
+		const dropAsk = () => {
+			const record = asking;
+			asking = undefined;
+			try { record?.bridge?.dispose(); } catch { /* restoring the UI must not break the session */ }
+		};
+		const markAsk = (data: any, resolution: Resolution) => {
+			const record = asking;
+			if (!record) return;
+			const total = record.questions.length;
+			const batch = data?.batch;
+			let index = Number.isInteger(batch?.index) && batch.total === total ? batch.index : -1;
+			if (index < 0) {
+				const text = typeof data?.question === "string" ? data.question.trim() : "";
+				index = record.questions.findIndex((q) => q.question === text);
+			}
+			if (index < 0 && total === 1) index = 0;
+			if (index >= 0 && index < total) record.outcomes.set(index, resolution);
+		};
+		/** tool_result (or tool_execution_end) of the relayed ask_user: one status unless a remote answer closed it. */
+		const finishAsk = (event: any) => {
+			const record = asking;
+			if (!record) return;
+			if (record.toolCallId && typeof event?.toolCallId === "string" && event.toolCallId !== record.toolCallId) return;
+			dropAsk();
+			if (record.bridge?.resolvedRemotely) return;
+			if (resolveActive(record.cwd)?.bot !== record.bot) return;
+			const details = event?.details ?? event?.result?.details;
+			const answers: any[] | undefined = Array.isArray(details?.answers) ? details.answers : undefined;
+			const items = record.questions.map((q, i) => {
+				let resolution = record.outcomes.get(i);
+				if (!resolution) {
+					const status = answers?.[i]?.status;
+					const single = !answers && details?.cancelled === false && details?.response;
+					resolution = status === "skipped" ? "skipped" : status === "answered" || single ? "answered" : "cancelled";
+				}
+				return { title: q.question, hash: askHash(q), resolution };
+			});
+			sendStatus(record.bot, record.cwd, "ask_user", record.questionId, items);
+		};
+		const events = (pi as { events?: { on?: (name: string, fn: (data: unknown) => void) => unknown } }).events;
+		events?.on?.("ask:answered", (data) => { try { markAsk(data, "answered"); } catch { /* status falls back to details */ } });
+		events?.on?.("ask:cancelled", (data) => { try { markAsk(data, "cancelled"); } catch { /* status falls back to details */ } });
+
+		pi.on("session_start", () => { session++; resetRun(); recent.clear(); inFlight.clear(); dropAsk(); openDecisions = []; });
+		pi.on("session_shutdown", () => { dropAsk(); openDecisions = []; });
 		pi.on("before_agent_start", (event: any) => {
 			resetRun();
 			fromOrcaMail = isOrcaMailPrompt(event?.prompt);
+			// The owner typed in this terminal: the decision cards relayed earlier are answered here, not by mail.
+			if (fromOrcaMail || !openDecisions.length) return;
+			const open = openDecisions;
+			openDecisions = [];
+			for (const decision of open) {
+				try {
+					if (resolveActive(decision.cwd)?.bot !== decision.bot) continue;
+					sendStatus(decision.bot, decision.cwd, "decision_request", decision.questionId,
+						decision.items.map((item) => ({ ...item, resolution: "owner-input" as const })));
+				} catch { /* the next decision still gets its notice */ }
+			}
+		});
+		pi.on("tool_result", (event: any) => {
+			try { if (event?.toolName === "ask_user") finishAsk(event); } catch { /* never change the native result */ }
+		});
+		pi.on("tool_execution_end", (event: any) => {
+			try { if (event?.toolName === "ask_user") finishAsk(event); } catch { /* blocked or aborted calls end here */ }
 		});
 		pi.on("agent_end", (event: any) => {
 			finished = finalAssistantText(event?.messages);
@@ -238,19 +347,34 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				if (!config || config.scope !== "all") return;
 				const { bot } = config;
 				if (isDesignGateQuestion(event.input, cwd)) return;
+				const questions = parseAskUserInput(event.input);
+				if (!questions.length) return;
 				const time = now();
 				// Keep the existing deduplication key independent of the display language.
 				const askKey = (q: AskUserQuestion) => targetKey(bot, cwd, "ask_user", formatAskUserQuestions([q]));
 				const pending = new Map<string, AskUserQuestion>();
-				for (const question of parseAskUserInput(event.input)) {
+				for (const question of questions) {
 					const key = askKey(question);
 					if (!wasSent(key, time)) pending.set(key, question);
 				}
 				const locale = language();
+				dropAsk();
+				const questionId = newQuestionId();
+				let bridge: RemoteAskHandle | undefined;
+				try {
+					bridge = armRemoteAsk({
+						ui: ctx?.ui, agentDir, terminal: (env.ORCA_TERMINAL_HANDLE ?? "").trim(), input: event.input, questionId,
+						pollMs: opts.pollMs,
+					});
+				} catch {
+					bridge = undefined;
+				}
+				const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+				asking = { toolCallId, bot, cwd, questionId, questions, outcomes: new Map(), bridge };
 				relayBatch(bot, cwd, "ask_user", [...pending].map(([key, q]) => ({
 					headline: q.question, text: formatAskUserQuestions([q], locale),
 					keys: [key, targetKey(bot, cwd, "decision", decisionText(q.question))],
-				})), locale);
+				})), locale, { questionId, remoteAnswer: bridge !== undefined });
 			} catch {
 				// Best-effort mirror only. Success/failure both leave the native question and its hooks intact.
 			}
@@ -274,9 +398,16 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 					const id = key(decision);
 					if (!wasSent(id, time)) pending.set(id, decision);
 				}
+				if (!pending.size) return;
+				const questionId = newQuestionId();
 				relayBatch(bot, cwd, "decision_request", [...pending].map(([key, text]) => ({
 					headline: text.split("\n")[0], text, keys: [key],
-				})));
+				})), language(), { questionId });
+				openDecisions.push({
+					bot, cwd, questionId,
+					items: [...pending.values()].map((text) => ({ title: text.split("\n")[0], hash: hashQuestion(decisionText(text)) })),
+				});
+				if (openDecisions.length > MAX_OPEN_DECISIONS) openDecisions = openDecisions.slice(-MAX_OPEN_DECISIONS);
 			} catch {
 				// The decision still appears in the local report even if relay fails.
 			} finally {
