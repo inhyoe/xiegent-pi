@@ -82,7 +82,7 @@ test("batch and flat task fields keep the same validation without repeating fiel
 		assert.deepEqual(type, flatType, key);
 		if (key !== "cwd") assert.equal(help, undefined, key);
 	}
-	assert.match(flat.tasks.description, /field definitions above/);
+	assert.match(flat.tasks.description, /matching call fields/);
 	const item = { description: "review", prompt: "inspect", checks: ["npm test"] };
 	assert.equal(Value.Check(parameters, item), true);
 	assert.equal(Value.Check(parameters, { tasks: [item] }), true);

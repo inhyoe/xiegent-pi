@@ -3751,7 +3751,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			thinking: ItemSchema.thinking,
 			mustRead: ItemSchema.mustRead,
 			checks: ItemSchema.checks,
-			tasks: Type.Optional(Type.Array(Type.Object(itemFields(false)), { description: `Batch of independent tasks run in parallel (max ${MAX_BATCH}). Use instead of the single-task fields; each item uses the field definitions above.` })),
+			tasks: Type.Optional(Type.Array(Type.Object(itemFields(false)), { description: `Batch of independent tasks run in parallel (max ${MAX_BATCH}). Use instead of the single-task fields; each item follows the matching call fields.` })),
 			cwd: Type.Optional(Type.String({ description: "Working directory for the child. Default: current directory." })),
 			worktree: ItemSchema.worktree,
 			resume: ItemSchema.resume,
