@@ -4,7 +4,7 @@ description: Before task, Agent, resume, task_send or steer_subagent, fill the m
 ---
 
 # Delegation briefs
-Copy the role template. Start each label on its own line; fill every field on that line or below. Use `none - reason` only if inapplicable. Workers lack conversation history; keep briefs short. Long context (logs, specs, previous reports) belongs in a file passed via `mustRead`. See `research.md` for rationale, `usage.md` for refusals, and `extensions/xiegent-task/{pre-guards,checks}.ts` for limits.
+Copy the matching form. Start each label on its own line; fill it there or below. Use `none - reason` only if inapplicable. Keep briefs short: children lack chat history. Long context (logs, specs, previous reports): send a file via `mustRead`. See research.md (why), usage.md (refusals), extensions/xiegent-task/{pre-guards,checks}.ts (limits).
 
 ## Common (debugger, devops, qa)
 
@@ -31,7 +31,7 @@ Copy the role template. Start each label on its own line; fill every field on th
 [Stop conditions]
 [Output contract]
 ```
-Give 1–5 `checks` (≤200 characters and ≤12 words each) covering the changed module and shared entry points only. Where CI runs all tests, never run the full suite in checks or during the task (except devops).
+Set 1–5 `checks` (≤200 characters, ≤12 words each) for the module and shared entry points only. If CI runs the full suite, don't include or run it (except devops).
 
 ## Research (explore, librarian)
 
@@ -69,23 +69,23 @@ Give 1–5 `checks` (≤200 characters and ≤12 words each) covering the change
 [Stop conditions]
 [Output contract]
 ```
-Omit rationale, chat history and lead opinion (docs/prompt-standards.md §7). For design/code rechecks, start `[Scope]` with previous findings and fixes (path:line), then: “Recheck only the fixes above and inconsistencies they could cause. Outside these, FAIL only for new blockers; put the rest in Notes.”
+Exclude rationale, chat history and lead opinion (docs/prompt-standards.md §7). Design/code rechecks: start `[Scope]` with prior findings and fixes (path:line), then: “Recheck only the fixes above and inconsistencies they could cause. Outside these, FAIL only for new blockers; put the rest in Notes.”
 
 ## Field guidance
-- `[Purpose]`: one sentence on what to decide or build, plus the user's original request.
-- `[Verified facts]`: only path:line checked against the source this turn. Mark unverified prior notes and child reports as assumptions. For login/browser tasks (including QA, any form), copy the auth profile and browser rules (type, profile, permitted automation); never rely on worker memory. Append: “The lead verified these facts. Use as given. Report apparent discrepancies with code instead of correcting them.”
+- `[Purpose]`: one-sentence goal plus original request.
+- `[Verified facts]`: cite path:line checked this turn. Unchecked notes/reports are assumptions. Login/browser/forms, including QA: copy auth profile, browser type/profile and allowed automation. Append: “The lead verified these facts. Use as given. Report apparent discrepancies with code instead of correcting them.”
 - `[Scope]`: cwd, worktree status, verified absolute paths matching `files`, off-limits areas.
-- `[Budget]`: minutes, exploration/edit limits, stop and report gaps if exceeded. Stay within the harness cap (`config/xiegent-task.json` → `timeoutMinutes`, currently 20 minutes) × 70% = 14 minutes. Stage large jobs. The lead times repeated external calls with `bg_run`.
-- For implementation, first time and list each test file via `bg_run`. If >3 tests or 3× total test time + implementation exceeds the 45-minute auto-review cap (`XIEGENT_AUTO_REVIEW=on`, off by default), split by requirement with 1–2 tests each. Split shared test infrastructure into the first task.
-- `[Stop conditions]`: completion criteria and what not to do afterward (polish, wait for CI/files, sleep). For document roles, include reference line ranges and “write the skeleton first, then edit by section (≤60 lines per edit).”
-- `[Output contract]`: first line, sections, size, evidence (output tail, path:line, screenshots). Reports to the lead are in English. State the target language for any user-facing artifact.
-- `[Requirements]`: verbatim user text or spec path and all relevant SHALLs and Scenarios, even when split. For document roles include original clarify Q/A (`- Q: … → A: …`), applicable rules and draft format.
-- `[Fixed structure]`: layers, files, contracts, precedence and exceptions. “Do not change them; put alternatives only under open decisions.”
-- `[Edge cases]`: allowlist, locking and ownership design; 3–5 rejection cases (empty, corrupt; where relevant links, races, secrets, untrusted input). Risky cases belong in test files, not shell commands.
-- `[Tests]`: for each original criterion, actual entry point/file → assertion that would fail on reversal → evidence and expected risk. If unrun, `NOT RUN` (command and reason). Full suite once only if allowed. Prove rendering of the edited source and export derivatives with the original tool.
-- `[Environment]`: local and CI (including Windows where relevant) paths, case sensitivity, shell, runtime and PATH constraints (Pi-Bolt process.execPath ≠ Node). For ports compare `git diff --no-index --text` and control character counts. Windows → WSL/Linux: git checkout (LF). Copy only commands the lead ran.
+- `[Budget]`: minutes and exploration/edit limits. Stop and report gaps on overrun. Max: (`config/xiegent-task.json` → `timeoutMinutes`, currently 20 minutes) × 70% = 14 minutes. Stage larger jobs; lead times repeated external calls with `bg_run`.
+- Implementation: first list/time each test file via `bg_run`. If >3 tests or 3× total test time + implementation >45 min (auto-review cap; `XIEGENT_AUTO_REVIEW=on`, default off), split by requirement, 1–2 tests each. Shared test setup goes first.
+- `[Stop conditions]`: define done; no polishing, waiting for CI/files or sleeping afterward. Document roles: reference line ranges and “write the skeleton first, then edit by section (≤60 lines per edit).”
+- `[Output contract]`: first line, sections, size, evidence (output tail, path:line, screenshots). Name the artifact language; report to the lead in English.
+- `[Requirements]`: verbatim user text or spec path, all relevant SHALLs and Scenarios even if split. Documents: original clarify Q/A (`- Q: … → A: …`), rules, draft format.
+- `[Fixed structure]`: layers, files, contracts, precedence, exceptions. Keep fixed; list alternatives only under open decisions.
+- `[Edge cases]`: allowlist, locks, ownership; 3–5 rejections (empty, corrupt; relevant links, races, secrets, untrusted input). Risky cases: test files, not shell commands.
+- `[Tests]`: each original criterion → actual entry point/file → assertion that fails if reverted → evidence and expected risk. `NOT RUN`: command and reason. Full suite once only if allowed. Use the original tool to verify rendering and export derivatives of edited source.
+- `[Environment]`: local/CI (including Windows) paths, case sensitivity, shell, runtime, PATH (Pi-Bolt process.execPath ≠ Node). Ports: compare `git diff --no-index --text` and control character counts. Windows → WSL/Linux: git checkout (LF). Copy only lead-tested commands.
 - `[Evidence criteria]`: “Cite only files opened this run. Use only line numbers shown by tools. Mark unopened items unverified. Empty filtered results do not prove absence. End with files read.”
-- `[Acceptance criteria]`: requirement IDs or list, definition of blocker, CI-equivalent checks, additional targets such as generated files.
+- `[Acceptance criteria]`: requirements/IDs, blocker definition, CI-equivalent checks, other targets (e.g. generated files).
 
 ## Repair (fix)
 
@@ -95,7 +95,7 @@ Omit rationale, chat history and lead opinion (docs/prompt-standards.md §7). Fo
 [Fix scope]
 [Completion criteria]
 ```
-After failed review/checks, send the same implementer the verbatim finding and reproduction command. Limit edits to the cited files/functions. Require the expected result and passing checks. This includes auto-review.
+Failed review/checks, including auto-review: give the same implementer the verbatim finding and repro command. Edit cited files/functions only; require expected result and passing checks.
 
 ## Continue (follow-up)
 
@@ -105,17 +105,17 @@ After failed review/checks, send the same implementer the verbatim finding and r
 [Stop conditions]
 [Output contract]
 ```
-For extensions and course changes. Complete a repair or continuation form for resume, task_send and steer_subagent. Start a new task outside the initial `files`. Only task-question answers are exempt.
+Use for extensions/course changes. For resume, task_send or steer_subagent, fill repair or follow-up unless answering a task question. Outside the original `files`, start a new task.
 
 ## Agent tool
-Use research for Explore, documents for Plan, common for others. Resume follows the rules above. Use `tasks` batches instead of SubagentWorkflow, whose internal prompts cannot be checked.
+Explore → research; Plan → documents; others → common. Resume as above. Use `tasks` batches, not SubagentWorkflow (internal prompts unchecked).
 
 ## Before sending (manual checks)
-1. Re-register plan and owners for new messages/sessions. Use English instructions and labels, ≤60 lines, 1–2 tasks per call. Preserve identifiers, commands, paths and quotes. Older Korean labels remain accepted; resolve conflicting values before sending. Give a one-line update between calls. Fix only rejected items in a batch.
-2. Remove guard-mode changes and redundant searches. Assign debugger device commands to QA. For rule changes, search all files, descriptions and tests for the new concept and old wording; align them and report matched and changed lines.
-3. For changed call paths, find callers, fakes and list/count assertions; include in tests, checks and files. Test synchronous behavior on paths adding synchronous IO, git or spawn.
-4. Workers cannot see the skill list. Pass core skills as absolute paths via `mustRead`: tdd (automatic for implementation), verify-and-stop, diagnosing-bugs, writing-for-agents, pr, device-qa (iPhone flow.md), designated UI skill as applicable. Put implementation test locations in `[Tests]`.
-5. Markdown paths on lines containing “read” or “읽기” become required reads. Refer to secret files only by category. Prepare research.md and usage.md before skills/<name>/SKILL.md.
+1. New message/session: re-register plan and owners. English labels/instructions, ≤60 lines, 1–2 tasks/call. Preserve identifiers, commands, paths and quotes. Legacy Korean labels work; resolve conflicts first. Update in one line between calls; retry only rejected items.
+2. Remove guard-mode changes and redundant searches; send debugger device commands to QA. Rule changes: search files, descriptions and tests for the new concept and old wording; align and report matched/changed lines.
+3. Changed call paths: include callers, fakes and list/count assertions in tests, checks and files. Test synchronous behavior for new synchronous IO, git or spawn.
+4. Children lack the skill list. Give absolute `mustRead` paths as applicable: tdd (automatic for implementation), verify-and-stop, diagnosing-bugs, writing-for-agents, pr, device-qa (iPhone flow.md), designated UI skill. List test locations in `[Tests]` for implementation.
+5. Markdown paths on lines with “read” or “읽기” become required reads. Name secret files by category only. Prepare research.md and usage.md before skills/<name>/SKILL.md.
 
 ## On receipt
-Check tool counts and paths read against the claimed scope. Judge completion by comparing actual states (diff, output, screen), not the report. If way over budget, fill the missed field in the next brief.
+Compare tool counts and paths read to claimed scope; verify completion by diff, output or screen, not the report. If far over budget, fill the missed field in the next brief.
