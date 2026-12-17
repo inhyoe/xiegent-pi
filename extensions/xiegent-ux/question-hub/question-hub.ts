@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULTS, loadConfig, parseApproval, type DesignGateConfig } from "../../xiegent-guard/design-gate/gate.ts";
+import { DEFAULTS, answerFromAskUser, loadConfig, parseApproval, type DesignGateConfig } from "../../xiegent-guard/design-gate/gate.ts";
 import { isOff } from "../../shared/flags.ts";
 import { findOrcaBin, isOrcaAvailable } from "../../shared/orca-install.ts";
 import { isOrcaWorker } from "../../shared/orca-worker.ts";
@@ -378,22 +378,11 @@ export function resolveOrcaSendBin(
 }
 
 function parseOption(raw: unknown): AskUserOption | undefined {
-	if (typeof raw === "string") {
-		const label = raw.trim();
-		return label ? { label } : undefined;
-	}
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const rec = raw as Record<string, unknown>;
-	const labelRaw =
-		typeof rec.label === "string"
-			? rec.label
-			: typeof rec.title === "string"
-				? rec.title
-				: typeof rec.value === "string"
-					? rec.value
-					: "";
-	const label = labelRaw.trim();
+	// Keep the displayed numbers aligned even for pi-ask-user's numeric and boolean options.
+	const label = coerceAskOption(raw);
 	if (!label) return undefined;
+	if (!raw || typeof raw !== "object") return { label };
+	const rec = raw as Record<string, unknown>;
 	const description = typeof rec.description === "string" && rec.description.trim() ? rec.description.trim() : undefined;
 	return description ? { label, description } : { label };
 }
@@ -406,7 +395,8 @@ function parseQuestionItem(raw: unknown): AskUserQuestion | undefined {
 		? rec.options.map(parseOption).filter((item): item is AskUserOption => item !== undefined)
 		: [];
 	const header = typeof rec.header === "string" && rec.header.trim() ? rec.header.trim() : undefined;
-	const multiSelect = typeof rec.multiSelect === "boolean" ? rec.multiSelect : undefined;
+	// pi-ask-user's own flag is allowMultiple; multiSelect is kept for other callers.
+	const multiSelect = typeof rec.allowMultiple === "boolean" ? rec.allowMultiple : typeof rec.multiSelect === "boolean" ? rec.multiSelect : undefined;
 	return {
 		...(header ? { header } : {}),
 		question: rec.question.trim(),
@@ -433,24 +423,40 @@ export function parseAskUserInput(input: unknown): AskUserQuestion[] {
  * `ask_user` 입력의 질문 또는 선택지에 프로젝트의 design-gate 승인/생략 문구가 포함됐는지 판정한다.
  * design-gate는 `ask_user`의 `tool_result`로 승인을 기록하므로 가로채지 않고 통과시킨다.
  */
+function designGatePhrases(cwd: string): { config: DesignGateConfig; matchesPhrase: (text: string | undefined) => boolean } {
+	const config: DesignGateConfig = loadConfig(cwd)?.config ?? { paths: [] };
+	const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+	const approveNorm = norm(config.approvePhrase || DEFAULTS.approvePhrase);
+	const skipNorm = norm(config.skipPhrase || DEFAULTS.skipPhrase);
+	const matchesPhrase = (text: string | undefined): boolean => {
+		if (!text) return false;
+		const n = norm(text);
+		return (approveNorm !== "" && n.includes(approveNorm)) || (skipNorm !== "" && n.includes(skipNorm));
+	};
+	return { config, matchesPhrase };
+}
+
 export function isDesignGateQuestion(input: unknown, cwd: string): boolean {
 	try {
 		const questions = parseAskUserInput(input);
 		if (questions.length === 0) return false;
-		const config: DesignGateConfig = loadConfig(cwd)?.config ?? { paths: [] };
-		const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
-		const approveNorm = norm(config.approvePhrase || DEFAULTS.approvePhrase);
-		const skipNorm = norm(config.skipPhrase || DEFAULTS.skipPhrase);
-		const matchesPhrase = (text: string | undefined): boolean => {
-			if (!text) return false;
-			const n = norm(text);
-			return (approveNorm !== "" && n.includes(approveNorm)) || (skipNorm !== "" && n.includes(skipNorm));
-		};
+		const { config, matchesPhrase } = designGatePhrases(cwd);
 		for (const q of questions) {
 			if (matchesPhrase(q.question) || matchesPhrase(q.header)) return true;
-			for (const opt of q.options) {
-				if (matchesPhrase(opt.label) || matchesPhrase(opt.description)) return true;
-				if (parseApproval(opt.label, config, 0) !== undefined) return true;
+		}
+		// Every string key of every option, since pi-ask-user may show any of them as the label.
+		const rec = input as Record<string, unknown>;
+		for (const item of Array.isArray(rec.questions) ? rec.questions : [rec]) {
+			const options = item && typeof item === "object" ? (item as Record<string, unknown>).options : undefined;
+			for (const opt of Array.isArray(options) ? options : []) {
+				const texts = typeof opt === "string" || typeof opt === "number" || typeof opt === "boolean" ? [String(opt)]
+					: opt && typeof opt === "object"
+						? [...ASK_OPTION_KEYS, "description"].map((key) => (opt as Record<string, unknown>)[key])
+						: [];
+				for (const text of texts) {
+					if (typeof text !== "string") continue;
+					if (matchesPhrase(text) || parseApproval(text.trim(), config, 0) !== undefined) return true;
+				}
 			}
 		}
 		return false;
@@ -567,6 +573,22 @@ export function buildSubject(projectName: string, headline: string, maxChars: nu
 	return maxChars > 1 ? `${singleLine.slice(0, maxChars - 1)}…` : singleLine.slice(0, maxChars);
 }
 
+/** The answer flags each waiting question accepts, in the CLI's order (`--q <n>` per question in a batch). */
+function remoteUsage(questions: readonly RemoteQuestion[] | undefined): string {
+	if (!questions?.length) return "--option <n>";
+	const batch = questions.length > 1;
+	return questions.map((q, i) => {
+		const forms = [
+			...(q.options.length
+				? [`--option <n>${q.allowMultiple ? " [--option <n>...]" : ""}${q.allowComment ? " [--comment <text>]" : ""}`]
+				: []),
+			...(q.options.length === 0 || q.allowFreeform ? ["--text <text>"] : []),
+			...(batch ? ["--skip"] : []),
+		];
+		return batch ? `--q ${i + 1} {${forms.join(" | ")}}` : forms.join(" | ");
+	}).join(" ");
+}
+
 /** 전송 본문 포맷 조립 후 전체 원본 마스킹·제어문자 제거·4,000B 바이트 상한 적용. */
 export function formatQuestionBody(params: {
 	cwd: string;
@@ -579,6 +601,8 @@ export function formatQuestionBody(params: {
 	questionId?: string;
 	/** True only while a remote answer can close the open ask_user popup. */
 	remoteAnswer?: boolean;
+	/** The waiting questions in popup order; the remote line then lists the exact flags each accepts. */
+	remoteQuestions?: readonly RemoteQuestion[];
 }): string {
 	const labels = HUB_TEXT[params.language ?? "ko"];
 	const projectName = path.basename(params.cwd) || "unknown";
@@ -590,7 +614,7 @@ export function formatQuestionBody(params: {
 		`- ${labels.source}: ${params.source}`,
 		...(id ? [`- ${labels.questionId}: ${id}`] : []),
 		...(id && params.remoteAnswer
-			? [`- ${labels.remote}: question-hub.ts answer --terminal ${terminal} --question-id ${id} --option <n>`]
+			? [`- ${labels.remote}: question-hub.ts answer --terminal ${terminal} --question-id ${id} ${remoteUsage(params.remoteQuestions)}`]
 			: []),
 		"",
 		...(params.source === "ask_user" ? [labels.answer, ""] : []),
@@ -747,6 +771,8 @@ export interface RemoteQuestion {
 	options: string[];
 	allowMultiple: boolean;
 	allowFreeform: boolean;
+	/** pi-ask-user's resolved allowComment; missing means no comment. */
+	allowComment?: boolean;
 }
 
 export interface RemotePending {
@@ -869,6 +895,7 @@ export function validateRemoteAnswer(
 		if (new Set(selections).size !== selections.length || (!q.allowMultiple && selections.length !== 1)) return fail("invalid-answer");
 		let comment: string | undefined;
 		if (item.comment !== undefined) {
+			if (q.allowComment !== true) return fail("invalid-answer");
 			comment = safeAnswerText(item.comment);
 			if (!comment) return fail("invalid-answer");
 		}
@@ -971,7 +998,44 @@ function removeQuietly(file: string): void {
 
 const pendingFile = (dir: string) => path.join(dir, "pending.json");
 const answerFile = (dir: string, id: string) => path.join(dir, `answer-${id}.json`);
-const resultFile = (dir: string, id: string) => path.join(dir, `result-${id}.json`);
+// One result per submission, so a later answer or question never replaces the result an earlier CLI waits for.
+const resultFile = (dir: string, id: string, submission: string) => path.join(dir, `result-${id}-${submission}.json`);
+const STALE_CHANNEL_FILE_MS = 10 * 60_000;
+const CONFIRM_MS = 3_000;
+
+function writeResult(dir: string, id: string, submission: string | undefined, status: "applied" | "rejected" | "closed", reason?: string): void {
+	if (!submission) return;
+	try {
+		writePrivateJson(resultFile(dir, id, submission), reason ? { v: 1, questionId: id, status, reason } : { v: 1, questionId: id, status });
+	} catch { /* the CLI then reports unconfirmed */ }
+}
+
+/** True when pi-ask-user's answer text for this value would read as a design-gate approval or skip. */
+function remoteAnswerIsDesignGate(value: RemoteValue, cwd: string, pending: RemotePending, heading?: string): boolean {
+	try {
+		const { config, matchesPhrase } = designGatePhrases(cwd);
+		// What pi-ask-user's formatResponseSummary puts after "User answered:", plus each part alone.
+		const texts = (r: AskResponseValue): string[] => r.kind === "freeform"
+			? [r.text]
+			: [r.comment ? `${r.selections.join(", ")} — ${r.comment}` : r.selections.join(", "), ...r.selections, ...(r.comment ? [r.comment] : [])];
+		const all = Array.isArray(value) ? value.flatMap((a) => (a.status === "answered" ? texts(a.response) : [])) : texts(value);
+		if (Array.isArray(value)) {
+			// A batch has no leading "User answered:" marker. design-gate finds the first one
+			// anywhere in the rendered result, including in a heading, question or remote answer.
+			const count = value.filter((a) => a.status === "answered").length;
+			const lines = value.map((a, i) => {
+				const summary = a.status === "answered" ? texts(a.response)[0] : "(skipped)";
+				return `${i + 1}. ${pending.questions[i].question} → ${summary}`;
+			});
+			const extracted = answerFromAskUser([heading, `User answered ${count} of ${value.length} questions:`, ...lines].join("\n"));
+			if (extracted) all.push(extracted);
+		}
+		const now = Date.now();
+		return all.some((text) => matchesPhrase(text) || parseApproval(text, config, now) !== undefined);
+	} catch {
+		return true;
+	}
+}
 
 function readRemotePending(dir: string): RemotePending | undefined {
 	try {
@@ -982,7 +1046,7 @@ function readRemotePending(dir: string): RemotePending | undefined {
 			&& typeof parsed.batch === "boolean" && Array.isArray(parsed.questions) && parsed.questions.length > 0
 			&& parsed.questions.every((q) => q && typeof q.question === "string" && Array.isArray(q.options)
 				&& q.options.every((o) => typeof o === "string") && typeof q.allowMultiple === "boolean"
-				&& typeof q.allowFreeform === "boolean");
+				&& typeof q.allowFreeform === "boolean" && (q.allowComment === undefined || typeof q.allowComment === "boolean"));
 		return valid ? parsed : undefined;
 	} catch {
 		return undefined;
@@ -990,16 +1054,22 @@ function readRemotePending(dir: string): RemotePending | undefined {
 }
 
 /** Claim the answer for `id` once: rename is atomic, so of two consumers only one gets the file. */
-function takeRemoteAnswer(dir: string, id: string): { ok: true; answer: unknown } | { ok: false; reason: string } | undefined {
+function takeRemoteAnswer(
+	dir: string, id: string,
+): { ok: true; answer: unknown; submission?: string } | { ok: false; reason: string } | undefined {
 	const claimed = path.join(dir, `.claimed-${id}-${randomBytes(6).toString("hex")}.json`);
 	try {
 		fs.renameSync(answerFile(dir, id), claimed);
-	} catch (error) {
-		return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? undefined : { ok: false, reason: "unreadable" };
+	} catch {
+		// ENOENT: nothing to claim. EPERM/EBUSY (another process holds the file): leave it for the next poll.
+		return undefined;
 	}
 	try {
 		const text = readBoundedFile(claimed, MAX_ANSWER_FILE_BYTES);
-		return text === undefined ? { ok: false, reason: "unsafe-file" } : { ok: true, answer: JSON.parse(text) };
+		if (text === undefined) return { ok: false, reason: "unsafe-file" };
+		const answer: unknown = JSON.parse(text);
+		const submission = answer && typeof answer === "object" ? (answer as Record<string, unknown>).submission : undefined;
+		return { ok: true, answer, ...(isValidQuestionId(submission) ? { submission } : {}) };
 	} catch {
 		return { ok: false, reason: "invalid-json" };
 	} finally {
@@ -1008,6 +1078,8 @@ function takeRemoteAnswer(dir: string, id: string): { ok: true; answer: unknown 
 }
 export interface RemoteAskHandle {
 	readonly questionId: string;
+	/** The waiting questions as the CLI validates them (popup order, accepted answer kinds). */
+	readonly questions: readonly RemoteQuestion[];
 	/** True once a remote answer reached the popup; the direct-answer status then stays silent. */
 	readonly resolvedRemotely: boolean;
 	/** Check for an answer now (the interval calls this too). */
@@ -1018,10 +1090,69 @@ export interface RemoteAskHandle {
 
 type UiFn = (...args: any[]) => any;
 
+/** pi-ask-user 0.17's comment setting: call parameter, then PI_ASK_USER_ALLOW_COMMENT, then `<agentDir>/ask-user.json`. */
+function askAllowComment(input: unknown, agentDir: string): boolean {
+	const param = (input as Record<string, unknown>).allowComment;
+	if (typeof param === "boolean") return param;
+	const env = process.env.PI_ASK_USER_ALLOW_COMMENT?.trim().toLowerCase();
+	if (env && ["1", "true", "yes", "on"].includes(env)) return true;
+	if (env && ["0", "false", "no", "off"].includes(env)) return false;
+	try {
+		const settings = JSON.parse(readBoundedFile(path.join(agentDir, "ask-user.json"), MAX_PENDING_FILE_BYTES) ?? "{}") as { allowComment?: unknown };
+		return settings.allowComment === true;
+	} catch {
+		return false;
+	}
+}
+
+/** An echo can reuse a card only if the displayed options and the accepted answer forms still match. */
+export function remoteAskIdentity(input: unknown, agentDir: string): string {
+	const rec = input as Record<string, unknown>;
+	const entries = Array.isArray(rec.questions) ? rec.questions : [rec];
+	const rows = entries.map((q) => [parseQuestionItem(q), q?.context, q?.allowMultiple === true, q?.allowFreeform !== false]);
+	return createHash("sha256").update(JSON.stringify([rec.question, rows, askAllowComment(input, agentDir)])).digest("hex");
+}
+
 /**
- * Arm the remote answer path for one ask_user call. Only the first `ui.custom` popup (or, for a question without
- * options, the first `ui.input` whose title starts with the question) opened during this call is captured, and a
- * remote value reaches it only after validation against the same question.
+ * pi-ask-user's popup component for exactly this question, by its own field names (AskComponent: question, options
+ * with `title`, allowMultiple, allowComment; BatchAskComponent: questions, settings.allowComment). Undefined when the
+ * component belongs to any other popup.
+ */
+function matchAskComponent(component: unknown, pending: RemotePending, input: Record<string, unknown>, heading?: string): { allowComment: boolean } | undefined {
+	if (!component || typeof component !== "object") return undefined;
+	const c = component as Record<string, unknown>;
+	const entries = Array.isArray(input.questions) ? input.questions : [input];
+	const same = (entry: unknown, i: number): boolean => {
+		if (!entry || typeof entry !== "object") return false;
+		const e = entry as Record<string, unknown>;
+		const q = pending.questions[i];
+		const raw = entries[i];
+		const context = typeof raw.context === "string" ? raw.context.trim() || undefined : undefined;
+		if (e.question !== (pending.batch ? q.question : raw.question) || e.context !== context
+			|| e.allowMultiple !== q.allowMultiple || e.allowFreeform !== q.allowFreeform
+			|| !Array.isArray(e.options) || e.options.length !== q.options.length) return false;
+		const options = parseQuestionItem(raw)?.options;
+		return e.options.every((option: unknown, j: number) => {
+			if (!option || typeof option !== "object") return false;
+			const o = option as Record<string, unknown>;
+			return o.title === q.options[j] && (typeof o.description === "string" ? o.description.trim() || undefined : undefined) === options?.[j]?.description;
+		});
+	};
+	const flag = (value: unknown) => typeof value === "boolean" && (input.allowComment === undefined || input.allowComment === value)
+		? { allowComment: value } : undefined;
+	if (!pending.batch) return same(c, 0) ? flag(c.allowComment) : undefined;
+	const questions = c.questions;
+	if (c.heading !== heading || !Array.isArray(questions) || questions.length !== pending.questions.length) return undefined;
+	if (!questions.every(same)) return undefined;
+	const settings = c.settings;
+	return flag(settings && typeof settings === "object" ? (settings as Record<string, unknown>).allowComment : undefined);
+}
+
+/**
+ * Arm the remote answer path for one ask_user call. Only pi-ask-user's own `ui.custom` popup for this question (see
+ * `matchAskComponent`) or, for a question without options, the `ui.input` with exactly pi-ask-user's prompt and
+ * placeholder is captured, once; any other popup passes through. A remote value reaches it only after validation
+ * against the same question.
  */
 export function armRemoteAsk(params: {
 	ui: unknown;
@@ -1029,6 +1160,8 @@ export function armRemoteAsk(params: {
 	terminal: string;
 	input: unknown;
 	questionId: string;
+	/** Project folder whose design-gate phrases a remote answer must not carry. */
+	cwd: string;
 	pollMs?: number;
 }): RemoteAskHandle | undefined {
 	const shape = remoteQuestionsFromAskInput(params.input);
@@ -1039,11 +1172,23 @@ export function armRemoteAsk(params: {
 	if (!("dir" in channel)) return undefined;
 	const { dir } = channel;
 	const id = params.questionId;
-	const pending: RemotePending = { v: 1, terminal: params.terminal, questionId: id, ...shape };
+	const allowComment = askAllowComment(params.input, params.agentDir);
+	const pending: RemotePending = {
+		v: 1, terminal: params.terminal, questionId: id, batch: shape.batch,
+		questions: shape.questions.map((q) => ({ ...q, allowComment })),
+	};
 	try {
-		// Files left for an earlier question are stale; this session owns the channel of its terminal.
 		for (const name of fs.readdirSync(dir)) {
-			if (/^(?:answer-|result-|\.claimed-|\.answer-|pending\.json\.)/.test(name)) removeQuietly(path.join(dir, name));
+			const other = /^answer-([0-9a-f]{32})\.json$/.exec(name);
+			if (other) {
+				// An answer left for an earlier question must not reach this popup; tell its CLI the question closed.
+				const got = takeRemoteAnswer(dir, other[1]);
+				if (got?.ok) writeResult(dir, other[1], got.submission, "closed");
+			} else if (/^(?:result-|\.claimed-|\.answer-|pending\.json\.)/.test(name)) {
+				// A CLI may still be waiting on these; only files abandoned for 10 minutes go.
+				const st = lstatOrUndefined(path.join(dir, name));
+				if (st && Date.now() - st.mtimeMs > STALE_CHANNEL_FILE_MS) removeQuietly(path.join(dir, name));
+			}
 		}
 		writePrivateJson(pendingFile(dir), pending);
 	} catch {
@@ -1053,6 +1198,11 @@ export function armRemoteAsk(params: {
 	const origCustom = ui.custom as UiFn;
 	const origInput = typeof ui.input === "function" ? (ui.input as UiFn) : undefined;
 	const freeformOnly = !shape.batch && shape.questions[0].options.length === 0;
+	// pi-ask-user's ui.input prompt for a question without options (the untrimmed question, trimmed context).
+	const rawAsk = params.input as Record<string, unknown>;
+	const heading = shape.batch && typeof rawAsk.question === "string" ? rawAsk.question.trim() || undefined : undefined;
+	const askContext = typeof rawAsk.context === "string" ? rawAsk.context.trim() || undefined : undefined;
+	const inputPrompt = askContext ? `${String(rawAsk.question)}\n\nContext:\n${askContext}` : String(rawAsk.question);
 	let closed = false;
 	let captured = false;
 	let resolvedRemotely = false;
@@ -1061,18 +1211,28 @@ export function armRemoteAsk(params: {
 
 	const wrappedCustom: UiFn = function (this: unknown, factory: unknown, options: unknown) {
 		if (closed || captured || freeformOnly || typeof factory !== "function") return origCustom.call(this, factory, options);
-		captured = true;
+		let mine = false;
 		const watched = (tui: unknown, theme: unknown, keybindings: unknown, done: (value: unknown) => void) => {
-			if (!closed) deliver = (value) => done(value);
-			return (factory as UiFn)(tui, theme, keybindings, done);
+			const component: unknown = (factory as UiFn)(tui, theme, keybindings, done);
+			const match = closed || captured ? undefined : matchAskComponent(component, pending, rawAsk, heading);
+			if (match) {
+				captured = mine = true;
+				deliver = (value) => done(value);
+				// The popup's own comment setting wins over the one guessed at arm time.
+				if (pending.questions.some((q) => q.allowComment !== match.allowComment)) {
+					for (const q of pending.questions) q.allowComment = match.allowComment;
+					try { writePrivateJson(pendingFile(dir), pending); } catch { /* the session still checks the popup's value at poll */ }
+				}
+			}
+			return component;
 		};
 		const result = origCustom.call(this, watched, options);
-		Promise.resolve(result).then(release, release);
+		const settle = () => { if (mine) release(); };
+		Promise.resolve(result).then(settle, settle);
 		return result;
 	};
 	const wrappedInput: UiFn = function (this: unknown, title: unknown, placeholder: unknown, opts: unknown) {
-		const question = shape.questions[0].question;
-		if (closed || captured || !freeformOnly || typeof title !== "string" || !title.trimStart().startsWith(question)) {
+		if (closed || captured || !freeformOnly || title !== inputPrompt || placeholder !== "Type your answer...") {
 			return (origInput as UiFn).call(this, title, placeholder, opts);
 		}
 		captured = true;
@@ -1097,18 +1257,18 @@ export function armRemoteAsk(params: {
 	ui.custom = wrappedCustom;
 	if (origInput) ui.input = wrappedInput;
 
-	const respond = (status: "applied" | "rejected" | "closed", reason?: string) => {
-		try {
-			writePrivateJson(resultFile(dir, id), reason ? { v: 1, questionId: id, status, reason } : { v: 1, questionId: id, status });
-		} catch { /* the CLI then reports a timeout */ }
-	};
 	const poll = () => {
 		if (closed || !deliver) return;
 		const got = takeRemoteAnswer(dir, id);
-		if (!got) return;
-		if (!got.ok) return respond("rejected", got.reason);
+		if (!got?.ok) return; // nothing claimed, or a file without a readable submission to answer
+		const respond = (status: "applied" | "rejected" | "closed", reason?: string) => writeResult(dir, id, got.submission, status, reason);
 		const checked = validateRemoteAnswer(pending, got.answer, params.terminal);
 		if (!checked.ok) return respond("rejected", checked.reason);
+		// design-gate records an approval from any ask_user answer text; that approval must stay local.
+		if (remoteAnswerIsDesignGate(checked.value, params.cwd, pending, heading)) return respond("rejected", "design-gate");
+		// A file locked through every withdrawal attempt must not outlive the CLI's confirmation window.
+		const expiresAt = (got.answer as Record<string, unknown>).expiresAt;
+		if (expiresAt !== undefined && (typeof expiresAt !== "number" || Date.now() >= expiresAt)) return respond("closed");
 		const target = deliver;
 		deliver = undefined;
 		resolvedRemotely = true;
@@ -1125,6 +1285,7 @@ export function armRemoteAsk(params: {
 
 	return {
 		questionId: id,
+		questions: pending.questions,
 		get resolvedRemotely() { return resolvedRemotely; },
 		poll,
 		dispose() {
@@ -1136,7 +1297,8 @@ export function armRemoteAsk(params: {
 			if (ui.custom === wrappedCustom) ui.custom = origCustom;
 			if (origInput && ui.input === wrappedInput) ui.input = origInput;
 			if (readRemotePending(dir)?.questionId === id) removeQuietly(pendingFile(dir));
-			if (takeRemoteAnswer(dir, id)) respond("closed");
+			const got = takeRemoteAnswer(dir, id);
+			if (got?.ok) writeResult(dir, id, got.submission, "closed");
 		},
 	};
 }
@@ -1222,7 +1384,9 @@ export async function runRemoteAnswerCli(
 		if (given.comment !== undefined) answer.comment = given.comment;
 		answers.push(answer);
 	}
-	const payload = { v: 1, terminal, questionId, answers };
+	const submission = randomBytes(16).toString("hex");
+	const expiresAt = waitMs === 0 ? undefined : Date.now() + waitMs + CONFIRM_MS;
+	const payload = { v: 1, terminal, questionId, submission, answers, expiresAt };
 	const checked = validateRemoteAnswer(pending, payload, terminal);
 	if (!checked.ok) return fail(checked.reason);
 	const json = JSON.stringify(payload);
@@ -1232,8 +1396,6 @@ export async function runRemoteAnswerCli(
 	const tmp = path.join(dir, `.answer-${questionId}-${randomBytes(6).toString("hex")}.tmp`);
 	try {
 		fs.writeFileSync(tmp, json, { encoding: "utf8", mode: 0o600, flag: "wx" });
-		// A result left by an earlier refused answer must not be read as the result of this one.
-		if (!fs.existsSync(target)) removeQuietly(resultFile(dir, questionId));
 		// A hard link publishes the complete file and fails when an answer already exists (no overwrite race).
 		fs.linkSync(tmp, target);
 	} catch (error) {
@@ -1243,30 +1405,58 @@ export async function runRemoteAnswerCli(
 	}
 	if (waitMs === 0) return done({ ok: true, questionId, status: "queued" });
 	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	const ownResult = resultFile(dir, questionId, submission);
+	const readResult = () => {
+		const text = readBoundedFile(ownResult, 4096);
+		if (text === undefined) return undefined;
+		removeQuietly(ownResult);
+		try {
+			const result = JSON.parse(text) as { status?: unknown; reason?: unknown };
+			if (result.status === "applied") return done({ ok: true, questionId, status: "applied" });
+			if (result.status === "closed") return fail("closed");
+			return fail("rejected", typeof result.reason === "string" ? { reason: result.reason } : {});
+		} catch {
+			return fail("rejected");
+		}
+	};
 	const deadline = Date.now() + waitMs;
 	for (;;) {
-		const text = readBoundedFile(resultFile(dir, questionId), 4096);
-		if (text !== undefined) {
-			removeQuietly(resultFile(dir, questionId));
-			try {
-				const result = JSON.parse(text) as { status?: unknown; reason?: unknown };
-				if (result.status === "applied") return done({ ok: true, questionId, status: "applied" });
-				if (result.status === "closed") return fail("closed");
-				return fail("rejected", typeof result.reason === "string" ? { reason: result.reason } : {});
-			} catch {
-				return fail("rejected");
-			}
-		}
+		const result = readResult();
+		if (result) return result;
 		if (Date.now() >= deadline) break;
 		await sleep(100);
 	}
-	// Withdraw an answer nobody claimed, so a later popup cannot pick up a stale choice.
+	// Withdraw the answer so the session can never apply it after we report failure; only our own withdrawal is a timeout.
 	const withdrawn = path.join(dir, `.claimed-${questionId}-${randomBytes(6).toString("hex")}.json`);
-	try {
-		fs.renameSync(target, withdrawn);
+	for (let attempt = 1; ; attempt++) {
+		try {
+			fs.renameSync(target, withdrawn);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			if ((code === "EPERM" || code === "EBUSY") && attempt < 5) {
+				await sleep(50);
+				continue;
+			}
+			break; // ENOENT: the session claimed it; otherwise it may still do so
+		}
+		let mine = false;
+		try { mine = (JSON.parse(readBoundedFile(withdrawn, MAX_ANSWER_FILE_BYTES) ?? "{}") as { submission?: unknown }).submission === submission; } catch { /* not ours */ }
+		if (mine) {
+			removeQuietly(withdrawn);
+			return fail("timeout");
+		}
+		// Another CLI's answer, published after the session claimed ours: put it back.
+		try { fs.linkSync(withdrawn, target); } catch { /* a newer answer took its place */ }
 		removeQuietly(withdrawn);
-	} catch { /* claimed meanwhile */ }
-	return fail("timeout");
+		break;
+	}
+	const confirmBy = Date.now() + CONFIRM_MS;
+	for (;;) {
+		const result = readResult();
+		if (result) return result;
+		if (Date.now() >= confirmBy) return fail("unconfirmed");
+		await sleep(100);
+	}
 }
 
 function isMainModule(): boolean {
