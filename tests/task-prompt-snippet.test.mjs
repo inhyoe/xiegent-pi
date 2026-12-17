@@ -69,18 +69,21 @@ test("the task tool promptSnippet names every agent role file", async () => {
 	}
 });
 
-test("batch and flat task fields keep the same validation without repeating field help", async () => {
+test("batch and flat task fields keep the same validation and only repeat required guidance", async () => {
 	const { parameters } = (await registeredTools()).task;
 	const flat = parameters.properties;
 	const batch = flat.tasks.items;
 	assert.deepEqual([...batch.required].sort(), ["description", "prompt"]);
 	assert.match(batch.properties.cwd.description, /call's cwd/);
+	const repeatHelp = new Set(["thinking", "single_reason", "unsplittable"]);
+	for (const key of repeatHelp) assert.ok(Object.hasOwn(batch.properties, key), key);
 	for (const [key, schema] of Object.entries(batch.properties)) {
 		const { description: help, ...type } = schema;
 		const { description: sharedHelp, ...flatType } = flat[key];
 		assert.ok(sharedHelp, key);
 		assert.deepEqual(type, flatType, key);
-		if (key !== "cwd") assert.equal(help, undefined, key);
+		if (repeatHelp.has(key)) assert.equal(help, sharedHelp, key);
+		else if (key !== "cwd") assert.equal(help, undefined, key);
 	}
 	assert.match(flat.tasks.description, /matching call fields/);
 	const item = { description: "review", prompt: "inspect", checks: ["npm test"] };

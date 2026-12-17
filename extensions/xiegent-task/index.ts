@@ -3658,7 +3658,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 
 	const itemFields = (withHelp: boolean) => {
-		// Single and batch arguments share types and guidance. Preserve TypeBox's optional markers.
+		// Both forms keep guard-reason and thinking guidance visible. Other duplicate help is flat-only.
 		const help = (description: string) => withHelp ? { description } : {};
 		return {
 			description: Type.String(help("Short 3-6 word label for the task")),
@@ -3672,17 +3672,17 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				Type.String(help("The exact part of those files this child owns, e.g. \"src/api.ts: functions listNotes and createNote only\". Parallel editors get each other's scopes.")),
 			),
 			unsplittable: Type.Optional(
-				Type.String(help(`Only for a task over the split-guard limits that truly cannot be split: the reason (at least ${MIN_UNSPLITTABLE_CHARS} characters). It is shown to the user.`)),
+				Type.String({ description: `Only for a task over the split-guard limits that truly cannot be split: the reason (at least ${MIN_UNSPLITTABLE_CHARS} characters). It is shown to the user.` }),
 			),
 			single_reason: Type.Optional(
-				Type.String(help(`Why this single task cannot be split into parallel parts (at least ${MIN_SINGLE_REASON_CHARS} characters). It is shown to the user.`)),
+				Type.String({ description: `Why this single task cannot be split into parallel parts (at least ${MIN_SINGLE_REASON_CHARS} characters). It is shown to the user.` }),
 			),
 			hard: Type.Optional(Type.Boolean(help("true takes the role's hard-task model order from config/role-model-table.json. Use it for hard work: multi-file coherence or large code reading, algorithm or performance, guard, security or retry logic, long sessions, intermittent or concurrency bugs. Leave it out for scoped small edits and routine work."))),
 			impl_model: Type.Optional(Type.String(help("Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown."))),
 			review_mode: Type.Optional(Type.String(help("Reviewer: change, spec or plan. Omit for mixed or unknown scope."))),
 			reviewer_model: Type.Optional(Type.String(help("Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)."))),
 			final_review: Type.Optional(Type.Boolean(help("Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. Use only for final review before committing; omit for specs, plans, subsets, or ordinary reviews."))),
-			thinking: Type.Optional(Type.String(help("Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max."))),
+			thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 			mustRead: Type.Optional(
 				Type.Array(Type.String(), help("Files the child must read in full with the read tool before its first edit. SKILL.md paths and .md files on lines mentioning read in the prompt are added automatically.")),
 			),
