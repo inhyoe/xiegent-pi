@@ -6,7 +6,11 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { MAX_BATCH_SESSIONS, runDailyColabBatch } from "../extensions/xiegent-memory/colab-batch.ts";
 test("capped sessions and partial failures are judged on the next day without replaying successes", async () => {
-	const root="/__AUDIT_BATCH__";
+	const root=path.resolve("/__AUDIT_BATCH__");
+	const inRoot=p=>{
+		const relative=path.relative(root,p);
+		return relative!==".."&&!relative.startsWith(`..${path.sep}`)&&!path.isAbsolute(relative);
+	};
 	const dirs={memory:path.join(root,"memory"), work:path.join(root,"work"), sessions:path.join(root,"session")};
 	const stateFile=path.join(root,"state.json"), proposalsFile=path.join(root,"proposals.json"), lockFile=path.join(root,"lock"), seenFile=path.join(root,"seen.json");
 	const start=Date.parse("2026-12-15T12:00:00Z");
@@ -19,10 +23,10 @@ test("capped sessions and partial failures are judged on the next day without re
 	mock("readdirSync",(d,opt)=>{if(d===dirs.sessions)return opt?.withFileTypes?fileNames.map(name=>({name,isDirectory:()=>false})):fileNames;throw missing(d);});
 	mock("lstatSync",(p,opt)=>{if(opt?.throwIfNoEntry===false)return undefined;throw missing(p);});
 	mock("statSync",p=>{const f=files.get(p);if(!f)throw missing(p);return {isFile:()=>true,size:f.text.length,mtimeMs:f.mtimeMs};});
-	mock("mkdirSync",p=>assert.ok(p.startsWith(root)));
+	mock("mkdirSync",p=>assert.ok(inRoot(p)));
 	mock("readFileSync",p=>{const f=files.get(p);if(!f)throw missing(p);return f.text;});
-	mock("writeFileSync",(p,text)=>{assert.ok(p.startsWith(root));files.set(p,{text,mtimeMs:start});});
-	mock("renameSync",(src,dst)=>{assert.ok(files.has(src)&&dst.startsWith(root));files.set(dst,files.get(src));files.delete(src);});
+	mock("writeFileSync",(p,text)=>{assert.ok(inRoot(p));files.set(p,{text,mtimeMs:start});});
+	mock("renameSync",(src,dst)=>{assert.ok(files.has(src)&&inRoot(dst));files.set(dst,files.get(src));files.delete(src);});
 	mock("openSync",(p,flags)=>{assert.equal(p,lockFile);assert.equal(flags,"wx");assert.equal(armed,false);armed=true;return 90;});
 	mock("writeSync",fd=>assert.equal(fd,90));
 	mock("closeSync",fd=>assert.equal(fd,90));
