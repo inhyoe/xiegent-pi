@@ -418,6 +418,7 @@ test("native code-review example reaches a registered reviewer and returns its v
 	const example = skill.split("## Optional")[0];
 	const item = JSON.parse(example.match(/```json\s+([\s\S]+?)```/)?.[1] ?? "null");
 	assert.equal(item?.subagent_type, "reviewer");
+	assert.equal(item.review_mode, "change", "the implementation example must request only the change rubric");
 	assert.deepEqual(briefGuardViolations([item]), []);
 	assert.equal(parallelGuardViolation([item]), undefined);
 	assert.doesNotMatch(example, /spawn_sub_agent|oh-my-codex|ToolSearch|mcp__/);
