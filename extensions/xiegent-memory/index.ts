@@ -22,7 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type ColabOnlineBus, subscribeColabOnline } from "../shared/colab-client.ts";
+import { type ColabOnlineBus, loadColabSession, subscribeColabOnline } from "../shared/colab-client.ts";
 import { classifyJev } from "../shared/jev-fallback.ts";
 import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
@@ -446,6 +446,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		if (unsubColabOnline) return;
 		unsubColabOnline = subscribeColabOnline(
 			() => {
+				// A stale or replayed "online" must not start Colab work while the default session is not loopback (#229).
+				if (!loadColabSession({ csearchHome: opts.csearchHome }).ok) return;
 				triggerSessionIndex();
 				triggerDailyColabBatch();
 			},

@@ -40,6 +40,14 @@ function tmpDir(prefix) {
 	return dir;
 }
 
+/** A csearch home with a valid loopback session: the bus listener only starts Colab work then (#229). */
+function loopbackCsearchHome() {
+	const home = tmpDir("xcb-csearch-");
+	const session = { base_url: "http://127.0.0.1:8091", api_key: ["loop", "back", process.pid].join("-") };
+	fs.writeFileSync(path.join(home, "colab_session.json"), JSON.stringify(session));
+	return home;
+}
+
 function gitCommitCount(repoDir) {
 	const out = execFileSync("git", ["-C", repoDir, "rev-list", "--count", "HEAD"], { encoding: "utf8" });
 	return Number(out.trim());
@@ -571,6 +579,7 @@ test("Scenario 10-1 & R10: extension entrypoint triggers batch on Colab online, 
 		memoryHome: memHome,
 		sessionsRoot,
 		colabBus: bus,
+		csearchHome: loopbackCsearchHome(),
 		colabBatchNow: () => nowMs,
 		csearchScript: path.join(base, "no-csearch.py"),
 		colabBatchClient: {
@@ -689,14 +698,16 @@ function noticesOf(results) {
 }
 
 /** Boots one extension instance over `memHome` with a bus and a Colab client. */
-function bootInstance(memHome, sessionsRoot, work, bus, nowMs, client) {
+function bootInstance(memHome, sessionsRoot, work, bus, nowMs, client, csearchHome = loopbackCsearchHome(), extra = {}) {
 	const fake = makeFakePi();
 	const notifications = [];
 	xiegentMemory(fake.pi, {
+		...extra,
 		env: { PI_TASK_DEPTH: "0" },
 		memoryHome: memHome,
 		sessionsRoot,
 		colabBus: bus,
+		csearchHome,
 		colabBatchNow: () => nowMs,
 		csearchScript: path.join(path.dirname(memHome), "no-csearch.py"),
 		colabBatchClient: client,
@@ -1201,3 +1212,40 @@ test("keepTopPairsPerNote: every note keeps its strongest pair, a bridge stays w
 	assert.equal(keepTopPairsPerNote([...tri("x"), ...tri("y"), bridge], 2).some((d) => d.key === bridge.key), false);
 	assert.deepEqual(keepTopPairsPerNote([]), []);
 });
+
+// #229 acceptance 7: a bus left online (e.g. by an older CLI session) must not start Colab work for a browser session.
+for (const [label, browser] of [["browser session: no session index, no batch", true], ["loopback control: both start", false]]) {
+	test(`#229-7 stale online bus at subscription, ${label}`, async () => {
+		const base = tmpDir("xcb-229-");
+		const memHome = path.join(base, "memory");
+		const sessionsRoot = path.join(base, "sessions");
+		const work = tmpDir("xcb-w229-");
+		const nowMs = new Date("2026-11-19T15:00:00").getTime();
+		await seedOnePair(memHome, sessionsRoot, work, nowMs);
+		const csearchHome = tmpDir("xcb-csearch-");
+		const key = ["brow", "ser", process.pid].join("-");
+		const session = browser
+			? { kind: "browser", session_name: "browser", base_url: "https://abc.trycloudflare.com", api_key: key }
+			: { base_url: "http://127.0.0.1:8091", api_key: key };
+		fs.writeFileSync(path.join(csearchHome, "colab_session.json"), JSON.stringify(session));
+		const bus = { isOnline: false, listeners: new Set() };
+		publishColabStatus(true, { atMs: nowMs, idleSeconds: 10, idleStopMin: 45, remainingMin: 44 }, bus);
+		const indexCalls = [];
+		const client = countingClient();
+		const inst = bootInstance(memHome, sessionsRoot, work, bus, nowMs, client, csearchHome, {
+			csearchIndexRunner: async (req) => {
+				indexCalls.push(req);
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }) };
+			},
+		});
+		try {
+			await inst.fake.emit("session_start", { reason: "startup" }, inst.ctx);
+			await new Promise((r) => setTimeout(r, 40));
+			const batchCalls = client.counter.embed + client.counter.judge;
+			assert.equal(indexCalls.length, browser ? 0 : 1);
+			assert.equal(batchCalls > 0, !browser);
+		} finally {
+			await inst.fake.emit("session_shutdown");
+		}
+	});
+}
