@@ -8,7 +8,8 @@
  * control-character `api_key` all mean "Colab is off" (no network request at all), and the
  * `api_key` never reaches a return value, an error string or a log line. One exception (#229):
  * the status line's `checkHealth({ allowBrowserTunnel: true })` may send `GET /health` to a
- * `kind: "browser"` trycloudflare session; judge, embeddings and the online bus stay loopback-only.
+ * `kind: "browser"` trycloudflare session, and shadow-mode Jev may send one `POST /v1/judge` there through
+ * `postBrowserJudge`; every other judge call, embeddings and the online bus stay loopback-only.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,6 +30,10 @@ export const COLAB_DEFAULT_IDLE_STOP_MIN = 45;
 export const COLAB_MAX_SESSION_BYTES = 64 * 1024;
 export const COLAB_HEALTH_TIMEOUT_MS = 1500;
 export const COLAB_JUDGE_TIMEOUT_MS = 3000;
+/** A browser runtime answers through a Cloudflare quick tunnel, so its shadow judge gets a longer budget. */
+export const COLAB_BROWSER_JUDGE_TIMEOUT_MS = 5000;
+const COLAB_BROWSER_JUDGE_MAX_BYTES = 64 * 1024;
+const COLAB_BROWSER_MODEL_RE = /^[A-Za-z0-9._\/-]{1,100}$/;
 export const COLAB_EMBEDDINGS_TIMEOUT_MS = 15000;
 export const COLAB_STATUS_KEY = "colab-gpu";
 /** K3 CU keys as validated numbers/ISO time, shared by the session and the health result. */
@@ -145,7 +150,8 @@ export type ColabFailureReason =
 	| "http-error"
 	| "network"
 	| "timeout"
-	| "bad-json-response";
+	| "bad-json-response"
+	| "not-default-home";
 
 export type ColabLoadResult = { ok: true; session: ColabSession } | { ok: false; reason: ColabFailureReason };
 
@@ -725,6 +731,97 @@ async function postJson(route: string, req: unknown, defaultTimeoutMs: number, o
 		opts.timeoutMs ?? defaultTimeoutMs,
 		{ method: "POST", body: req ?? {} },
 	);
+}
+
+/**
+ * The default csearch home's `kind: "browser"` session, file only. `csearchHome` must be unset or the exact string
+ * `resolveCsearchHome()` returns: no resolving or case folding, so `C:`, a trailing separator or a relative alias fails.
+ */
+function loadBrowserJudgeSession(csearchHome: string | undefined): { ok: true; session: ColabBrowserSession } | { ok: false; reason: ColabFailureReason } {
+	if (csearchHome !== undefined && csearchHome !== resolveCsearchHome()) return { ok: false, reason: "not-default-home" };
+	const status = loadColabStatusSession(colabSessionPath());
+	if (!status.ok) return status;
+	return "browser" in status ? { ok: true, session: status.session } : { ok: false, reason: "bad-base-url" };
+}
+
+/** Whether shadow-mode Jev may use `postBrowserJudge`: no network request. */
+export function hasBrowserJudgeSession(opts: { csearchHome?: string } = {}): boolean {
+	return loadBrowserJudgeSession(opts.csearchHome).ok;
+}
+
+/** At most 64 KiB of JSON: a larger Content-Length is not read, a longer stream is cancelled. Undefined when over or not JSON. */
+async function readBrowserJson(res: Response): Promise<unknown> {
+	if (Number(res.headers.get("content-length")) > COLAB_BROWSER_JUDGE_MAX_BYTES || !res.body) {
+		await res.body?.cancel().catch(() => {});
+		return undefined;
+	}
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > COLAB_BROWSER_JUDGE_MAX_BYTES) {
+			await reader.cancel().catch(() => {});
+			return undefined;
+		}
+		chunks.push(value);
+	}
+	try {
+		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Shadow-mode `POST /v1/judge` to the default home's browser session: one Bearer request, no redirect, no retry,
+ * 5000ms by default. Failures carry the reason only (server text could echo the key in another case or escaped), and
+ * success returns just `answers` (rejected when it holds the key in any case) plus an allow-listed `model`.
+ */
+export async function postBrowserJudge(
+	req: unknown,
+	opts: { csearchHome?: string; timeoutMs?: number; fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<ColabJsonResult & { browser?: true }> {
+	const fail = (reason: ColabFailureReason) => ({ ok: false as const, reason, browser: true as const });
+	const loaded = loadBrowserJudgeSession(opts.csearchHome);
+	if (!loaded.ok) return fail(loaded.reason);
+	const { baseUrl, apiKey } = loaded.session;
+	const fetchImpl = opts.fetch ?? globalThis.fetch;
+	if (typeof fetchImpl !== "function") return fail("network");
+	let body: unknown;
+	try {
+		const timeout = AbortSignal.timeout(opts.timeoutMs ?? COLAB_BROWSER_JUDGE_TIMEOUT_MS);
+		const res = await fetchImpl(`${baseUrl}/v1/judge`, {
+			method: "POST",
+			redirect: "error",
+			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+			body: JSON.stringify(req ?? {}),
+			signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+		});
+		if (!res || !res.ok) {
+			await res?.body?.cancel().catch(() => {});
+			return fail("http-error");
+		}
+		body = await readBrowserJson(res);
+	} catch (e) {
+		const name = e instanceof Error ? e.name : "";
+		return fail(name === "TimeoutError" || name === "AbortError" ? "timeout" : "network");
+	}
+	const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+	if (!isObject(body) || !isObject(body.answers)) return fail("bad-json-response");
+	const key = apiKey.toLowerCase();
+	// parseAnswers passes choice values and probability names on to results, logs and error text.
+	try {
+		if (JSON.stringify(body.answers).toLowerCase().includes(key)) return fail("bad-json-response");
+	} catch {
+		// A deeply nested reply can fit within 64 KiB but exceed the serializer's stack.
+		return fail("bad-json-response");
+	}
+	const model = body.model;
+	const keepModel = typeof model === "string" && COLAB_BROWSER_MODEL_RE.test(model) && !model.toLowerCase().includes(key);
+	return { ok: true, body: { answers: body.answers, ...(keepModel ? { model } : {}) } };
 }
 
 // ---- colab-status shared store (survives /reload, one jiti copy per extension) ----

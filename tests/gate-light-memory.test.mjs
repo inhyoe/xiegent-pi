@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
-import { checkpointData, emptyLightMemory, RECENT_MAX, restoreLightMemory, seedLightMemoryFromBranch } from "../extensions/xiegent-guard/gate/light-verdict.ts";
+import { checkpointData, emptyLightMemory, maskedPrompt, RECENT_MAX, restoreLightMemory, seedLightMemoryFromBranch } from "../extensions/xiegent-guard/gate/light-verdict.ts";
 
 const HEAVY = "Design and implement a distributed lock with leader election across all our services, and migrate the production database schema with zero downtime";
 const IMPLEMENT = "Great, now please implement it.";
@@ -272,4 +272,16 @@ test("R8 복원 검증: v1·NUL 없는 1~2016자 앵커·false만 받으며 rece
 			assert.deepEqual(restoreLightMemory({ ...heavyData, anchor, ...extra }), { anchor, workLight: false, recent: [] });
 		}
 	}
+});
+
+test("restored and seeded prompts are masked on the raw text before control characters become spaces", () => {
+	// A control character inside a secret value used to become a space first, so the masker saw two short pieces.
+	const assignment = ["DEMO", "_TOKEN="].join("");
+	const value = ["ABC", "\u0001", "B".repeat(12)].join("");
+	const raw = `${HEAVY}: ${assignment}${value}`;
+	const expected = `${HEAVY}: ${assignment}` + ["[", "REDACTED", ":secret]"].join("");
+	assert.equal(maskedPrompt(raw), expected);
+	const seeded = seedLightMemoryFromBranch([user(raw)], emptyLightMemory()).memory;
+	assert.ok(!JSON.stringify(seeded).includes("B".repeat(12)), "seeded memory must not keep the secret tail");
+	assert.equal(maskedPrompt("plain\u0007text"), "plain text"); // control characters still become spaces
 });

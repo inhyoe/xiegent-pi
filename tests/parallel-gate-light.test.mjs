@@ -647,6 +647,16 @@ test("Scenario 3-8: an sk- key in the request reaches the classifier only in red
 	assert.ok(classify.seen[0].includes(REDACTED_MARK), `expected the redaction marker in: ${classify.seen[0]}`);
 });
 
+test("gate masks the raw request before normalizing control characters", async () => {
+	const assignment = ["DEMO", "_TOKEN="].join("");
+	const value = ["ABC", "\u0001", "B".repeat(12)].join("");
+	const classify = fixedClassify(light()), ask = askBy();
+	await wire({ classify, classifyContext: ask }).prompt(`${REQUEST}: ${assignment}${value}`);
+	const expected = `${REQUEST}: ${assignment}` + ["[", "REDACTED", ":secret]"].join("");
+	assert.ok(classify.seen[0] === expected, "difficulty must see only the masked assignment");
+	assert.ok(ask.seen[0][1] === expected, "Jev work question must see only the masked assignment");
+});
+
 // ------------------------------------------------------------------ Scenario 3-9
 
 test("Scenario 3-9: src/../src/a.ts counts as src/a.ts; case folds on win32/darwin but not on linux", async () => {

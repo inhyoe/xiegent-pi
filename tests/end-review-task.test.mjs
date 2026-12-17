@@ -358,6 +358,39 @@ test("an ordinary spec or plan PASS does not clear pending implementation review
 	await inst.shutdown();
 });
 
+const reviewerKey = ["AK", "IA", "A1".repeat(8)].join("");
+const reviewerKeyMark = ["[", "REDACTED", ":aws-key]"].join("");
+const reviewPrefix = "PASS\nVerified README.md:1\n";
+const boundaryPrefix = reviewPrefix.padEnd(5980, ".") + " ";
+for (const [name, output, expected] of [
+	["short", reviewPrefix + reviewerKey, [reviewPrefix + reviewerKeyMark]],
+	["across the 6000-char cap", boundaryPrefix + reviewerKey + " end", [boundaryPrefix + reviewerKeyMark + " "]],
+	["empty", "", []],
+]) {
+	test(`reviewer Jev receives only redacted state (${name})`, async (t) => {
+		resetGlobals();
+		const clock = createFakeClock();
+		const held = [];
+		const { spawnFn } = childBehaviour(held);
+		const first = await createInstance(clock, spawnFn);
+		const id = await startTask(first, "reviewer", "Review HOLD", tmpRoot);
+		await until(() => held.length > 0, "the reviewer to start");
+		await first.shutdown("reload");
+		t.after(() => held[0].exitNow());
+		// Exercise the verdict boundary with raw output: the normal child parser already masks its reports.
+		const handoffTask = globalThis[Symbol.for("xiegent.task.handoff")].tasks.find((task) => task.id === id);
+		Object.assign(handoffTask.state, { output, status: "completed", endedAt: clock.now() });
+		const states = [];
+		const second = await createInstance(clock, spawnFn, { startReason: "reload", deps: {
+			classifyJev: async (_registry, context) => { states.push(context.state); return { answers: {} }; },
+		} });
+		t.after(() => second.shutdown());
+		await finish(second, clock, id);
+		assert.equal(states.length, expected.length);
+		assert.ok(states.every((state, i) => state === expected[i]), "Jev must receive the masked state, cut only after masking");
+	});
+}
+
 test("a reviewer PASS that started after the change clears the mark; FAIL, a missing verdict and an earlier start do not; a new task marks again", async () => {
 	resetGlobals();
 	const clock = createFakeClock();

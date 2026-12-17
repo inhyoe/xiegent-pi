@@ -35,6 +35,7 @@ import {
 } from "./gate.ts";
 import { classifyDifficulty, isLightDecision, type RouteDecision } from "../../xiegent-review/jev/difficulty.ts";
 import { classifyJev } from "../../shared/jev-fallback.ts";
+import { redactText } from "../../shared/redact.ts";
 import { readTodoState } from "../../xiegent-review/continue/continue.ts";
 import { branchMessages } from "../../xiegent-review/replycheck/replycheck.ts";
 import { emptyLightMemory, judgeLightMessage, checkpointData, keepRecent, keptMessage, seedLightMemoryFromBranch, type LightDeps, type LightMemory } from "./light-verdict.ts";
@@ -508,8 +509,9 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			if (prompt.trim() !== "" && kind !== "injected") {
 				lightEnded = state.plan !== null;
 				seedLightMemory(ctx);
-				if (kind === "tagged-unparsed" || lightEnded) recordLightMessage(prompt);
-				else startLightVerdict(prompt);
+				const maskedPrompt = redactText(prompt);
+				if (kind === "tagged-unparsed" || lightEnded) recordLightMessage(maskedPrompt);
+				else startLightVerdict(maskedPrompt);
 				if (kind === "user") hint = { message: { customType: GATE_HINT_CUSTOM_TYPE, content: GATE_HINT_MESSAGE, display: false } };
 			}
 		} catch (e) {
