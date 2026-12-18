@@ -40,6 +40,8 @@ interface RecallView {
 	running: boolean;
 	/** Set by the loaded recall-carry factory; undefined when pi has no appendEntry. False when the entry could not be written. */
 	append?: (lines: string[], parentToolCallId?: string) => boolean;
+	/** The latest shown batch has no entry, so /memory feedback must not rate an older one. Memory only; cleared by a recorded batch or session end. */
+	unrecorded?: boolean;
 }
 
 function recallView(): RecallView {
@@ -59,13 +61,24 @@ function recallView(): RecallView {
  */
 export function showRecall(lines: readonly string[]): boolean {
 	const v = recallView();
-	if (!v.append || lines.length === 0) return false;
-	if (v.callId !== undefined) return v.append([...lines], v.callId);
+	if (lines.length === 0) return false;
+	if (!v.append) return recorded(v, false);
+	if (v.callId !== undefined) return recorded(v, v.append([...lines], v.callId));
 	if (v.running) {
 		v.held.push(...lines);
 		return true; // written when the run's first top-level call arrives
 	}
-	return v.append([...lines]);
+	return recorded(v, v.append([...lines]));
+}
+
+function recorded(v: RecallView, ok: boolean): boolean {
+	v.unrecorded = !ok;
+	return ok;
+}
+
+/** Whether the latest shown recall batch failed to become an entry (feedback refuses then). */
+export function latestRecallUnrecorded(): boolean {
+	return recallView().unrecorded === true;
 }
 
 interface RecallQueue {
@@ -191,7 +204,9 @@ export default function recallCarry(pi: ExtensionAPI): void {
 	const flushHeld = (ctx: unknown, parentToolCallId?: string) => {
 		if (view.held.length === 0) return;
 		const lines = view.held.splice(0);
-		if (view.append?.(lines, parentToolCallId) === false) notifyHeld(ctx, lines);
+		const ok = view.append?.(lines, parentToolCallId);
+		if (ok !== undefined) recorded(view, ok);
+		if (ok === false) notifyHeld(ctx, lines);
 	};
 	// A nested call (codemode script) is drawn under its top-level caller, so only top-level ids link.
 	pi.on("tool_call", (event, ctx) => {
@@ -231,6 +246,7 @@ export default function recallCarry(pi: ExtensionAPI): void {
 		view.held.length = 0;
 		view.callId = undefined;
 		view.running = false;
+		view.unrecorded = false;
 		// append stays: on /reload the next factory may already have replaced it.
 	});
 }

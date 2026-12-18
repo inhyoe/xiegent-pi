@@ -49,7 +49,7 @@ import {
 } from "./failure-notice.ts";
 import { type Append, handleEffectiveness, recordDeferral } from "./effectiveness.ts";
 import { createRecaller } from "./recall.ts";
-import { clearRecall, queueRecall, showRecall } from "./recall-carry.ts";
+import { clearRecall, latestRecallUnrecorded, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
 import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
 import { createIngester, type Ingester } from "./ingest.ts";
@@ -1380,7 +1380,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		handler: async (args, ctx) => {
 			const trimmedArgs = args.trim();
 			if (/^(?:stats|feedback)(?:\s|$)/.test(trimmedArgs)) {
-				const message = handleEffectiveness(trimmedArgs, ctx.sessionManager.getBranch(), append, getUiLanguage());
+				const message = handleEffectiveness(trimmedArgs, ctx.sessionManager.getBranch(), append, getUiLanguage(), latestRecallUnrecorded());
 				if (message !== undefined) ctx.ui.notify(message, "info");
 				return;
 			}

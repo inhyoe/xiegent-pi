@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import xiegentMemory from "../extensions/xiegent-memory/index.ts";
+import recallCarry, { latestRecallUnrecorded, showRecall } from "../extensions/xiegent-memory/recall-carry.ts";
 import { tmpDir } from "./tmp.mjs";
 
 function extension(t, { language = "ko", append = "ok", selective } = {}) {
@@ -31,7 +32,7 @@ function extension(t, { language = "ko", append = "ok", selective } = {}) {
 		registerTool() {},
 		registerCommand: (name, command) => commands.set(name, command),
 		appendEntry(customType, data) {
-			if (append === "throws") throw new Error("read only");
+			if (append === "throws" || this.failing) throw new Error("read only");
 			this.branch.push({ type: "custom", id: `entry-${this.branch.length}`, customType, data });
 		},
 	};
@@ -111,6 +112,66 @@ for (const append of ["missing", "throws"]) {
 		pi.branch.push(recall("latest"));
 		assert.match(await run("feedback helpful"), /Could not record feedback/);
 		assert.match(await run("stats"), /Unrated: 1.*Selective deferrals: 0/s);
+	});
+}
+
+test("without a renderer, a nonempty fallback blocks feedback on the previous recall", async (t) => {
+	const view = Symbol.for("xiegent.memory.recall-view.v1");
+	const depth = process.env.PI_TASK_DEPTH;
+	process.env.PI_TASK_DEPTH = "0";
+	t.after(() => {
+		delete globalThis[view];
+		if (depth === undefined) delete process.env.PI_TASK_DEPTH;
+		else process.env.PI_TASK_DEPTH = depth;
+	});
+	const { pi, run } = extension(t);
+	recallCarry({ on() {}, appendEntry: pi.appendEntry.bind(pi) });
+	pi.branch.push(recall("A"));
+	assert.equal(showRecall([]), false);
+	assert.equal(latestRecallUnrecorded(), false);
+	assert.equal(showRecall(["recalled memory: B"]), false);
+	assert.equal(showRecall([]), false);
+	assert.doesNotMatch(await run("feedback helpful"), /기록했습니다/);
+	assert.deepEqual(pi.branch, [recall("A")]);
+	assert.equal(latestRecallUnrecorded(), true);
+});
+
+for (const path of ["immediate", "held"]) {
+	test(`a ${path} recall shown without an entry blocks feedback until a later batch is recorded`, async (t) => {
+		const view = Symbol.for("xiegent.memory.recall-view.v1");
+		const depth = process.env.PI_TASK_DEPTH;
+		process.env.PI_TASK_DEPTH = "0";
+		t.after(() => {
+			delete globalThis[view];
+			if (depth === undefined) delete process.env.PI_TASK_DEPTH;
+			else process.env.PI_TASK_DEPTH = depth;
+		});
+		const { pi, ctx, run, notices } = extension(t, { language: "en" });
+		const carry = new Map();
+		recallCarry({
+			appendEntry: (customType, data) => pi.appendEntry(customType, data),
+			registerEntryRenderer() {},
+			on: (name, handler) => carry.set(name, handler),
+		});
+		const fire = (name, event = {}) => carry.get(name)({ type: name, ...event }, ctx);
+		t.after(() => fire("session_shutdown"));
+		assert.equal(showRecall(["recalled memory: A"]), true);
+		pi.failing = true;
+		if (path === "immediate") assert.equal(showRecall(["recalled memory: B"]), false, "index.ts notifies B instead");
+		else {
+			fire("before_agent_start");
+			assert.equal(showRecall(["recalled memory: B"]), true);
+			fire("tool_call", { toolCallId: "t1" });
+			assert.equal(notices.pop(), "recalled memory: B", "the held batch is shown without an entry");
+		}
+		pi.failing = false;
+		const before = pi.branch.length;
+		assert.doesNotMatch(await run("feedback helpful"), /Feedback recorded/);
+		assert.equal(pi.branch.length, before, "A is never rated for the unrecorded B");
+		assert.equal(showRecall(["recalled memory: C"]), true);
+		const c = pi.branch.at(-1).id;
+		assert.match(await run("feedback helpful"), /Feedback recorded/);
+		assert.deepEqual(pi.branch.at(-1).data, { recallId: c, rating: "helpful" });
 	});
 }
 

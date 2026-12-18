@@ -32,6 +32,7 @@ export function handleEffectiveness(
 	entries: readonly unknown[],
 	append: Append | undefined,
 	language: "ko" | "en",
+	latestUnrecorded = false,
 ): string | undefined {
 	const [command, rating, extra] = args.trim().split(/\s+/);
 	if (command !== "feedback" && command !== "stats") return undefined;
@@ -63,6 +64,10 @@ export function handleEffectiveness(
 		seen.add(id);
 	}
 	if (command === "feedback") {
+		// A shown batch without an entry is the latest one; rating the previous entry would misattribute it.
+		if (latestUnrecorded) {
+			return ko ? "가장 최근 검색 알림 묶음이 기록되지 않아 평가하지 않았습니다." : "The latest recall batch was not recorded, so nothing was rated.";
+		}
 		if (!latest) return ko ? "이 가지에 평가할 검색 알림 묶음이 없습니다." : "No recall batch to rate on this branch.";
 		if (!tryAppend(append, FEEDBACK, { recallId: latest, rating })) {
 			return ko ? "평가를 기록할 수 없습니다." : "Could not record feedback.";
@@ -73,6 +78,6 @@ export function handleEffectiveness(
 	const { helpful, irrelevant, repeated } = counts;
 	const unrated = batches - ratings.size;
 	return ko
-		? `현재 가지의 검색 알림 묶음: ${batches}\n직접 평가 — 도움: ${helpful} · 무관: ${irrelevant} · 같은 실수 재발: ${repeated} · 미평가: ${unrated}\n선별 보류: ${deferrals}`
-		: `Current branch recall batches: ${batches}\nDirect feedback — Helpful: ${helpful} · Irrelevant: ${irrelevant} · Same mistake repeated: ${repeated} · Unrated: ${unrated}\nSelective deferrals: ${deferrals}`;
+		? `현재 가지의 검색 알림 묶음: ${batches}\n직접 평가 — 도움: ${helpful} · 무관: ${irrelevant} · 같은 실수 재발: ${repeated} · 미평가: ${unrated}\n선별 보류: ${deferrals} (기록된 항목만)`
+		: `Current branch recall batches: ${batches}\nDirect feedback — Helpful: ${helpful} · Irrelevant: ${irrelevant} · Same mistake repeated: ${repeated} · Unrated: ${unrated}\nSelective deferrals: ${deferrals} (recorded entries only)`;
 }
