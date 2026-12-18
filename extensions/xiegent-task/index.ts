@@ -3158,7 +3158,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const role = {
 				...base,
 				target: `agent:${a.name}`,
-				systemPrompt: withMemory(joinPrompt(a.rules, TEAM_RULES({ bash: a.tools.includes("bash"), gitWrite: a.gitWrite }), roleBody(a, item.review_mode)), a.name),
+				systemPrompt: withMemory(joinPrompt(a.rules, TEAM_RULES({ bash: a.tools.includes("bash"), gitWrite: a.gitWrite }), roleBody(a, item.final_review === true ? "change" : item.review_mode)), a.name),
 				memVersion: memVersionOf(a.name),
 				tools: tools.length ? tools : ["read", "grep", "find", "ls"],
 				...(grantEdit ? { editLimit: "small" as const } : {}),
