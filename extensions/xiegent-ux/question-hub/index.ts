@@ -171,6 +171,8 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		let sentInRun = new Set<string>();
 		let session = 0;
 		let fromOrcaMail = false;
+		// Mail delivered mid-run suppresses decisions without changing ask_user deduplication.
+		let receivedOrcaMail = false;
 		// Set by an `input` the owner typed (or sent from Telegram); the next before_agent_start consumes it.
 		let ownerInput = false;
 		// Ordered question keys of recently relayed ask_user calls -> the id the bot already has for them.
@@ -179,6 +181,7 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 		const resetRun = () => {
 			sentInRun = new Set<string>();
 			fromOrcaMail = false;
+			receivedOrcaMail = false;
 			finished = undefined;
 		};
 		const targetKey = (bot: string, cwd: string, kind: "ask_user" | "decision", text: string) =>
@@ -371,6 +374,9 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 				} catch { /* the next decision still gets its notice */ }
 			}
 		});
+		pi.on("message_start", ({ message }) => {
+			if (message.role === "user" && isOrcaMailPrompt(extractMessageText(message.content))) receivedOrcaMail = true;
+		});
 		pi.on("tool_result", (event: any) => {
 			try { if (event?.toolName === "ask_user") finishAsk(event); } catch { /* never change the native result */ }
 		});
@@ -445,7 +451,7 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 			const assistant = finished;
 			finished = undefined;
 			try {
-				if (fromOrcaMail || event?.aborted === true || !assistant) return;
+				if (fromOrcaMail || receivedOrcaMail || event?.aborted === true || !assistant) return;
 				const decisions = extractDecisionRequests(assistant);
 				if (!decisions.length) return;
 				const cwd = directory(ctx);

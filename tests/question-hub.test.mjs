@@ -929,6 +929,40 @@ describe("questionHubExtension factory entry point", () => {
 		assert.equal(t.calls.length, 0, "an Orca mail turn must not relay even a new decision");
 	});
 
+	test("path 2 (agent_settled): mid-run Orca mail suppresses only the current run's decision", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		const prompt = "Prepare the report";
+		const mail = { role: "user", content: [{ type: "text", text: "\uFEFF  You have 1 orchestration message." }] };
+		const assistant = { role: "assistant", content: "Decision request: Should we publish the report?" };
+		t.fire("before_agent_start", { prompt, messageType: "user" }, ctx);
+		t.fire("message_start", { message: mail }, ctx);
+		t.fire("agent_end", { messages: [mail, assistant] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 0, "mail delivered mid-run must suppress even a new decision");
+
+		t.fire("before_agent_start", { prompt, messageType: "user" }, ctx);
+		t.fire("agent_end", { messages: [assistant] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 1);
+		assert.match(t.calls[0].body, /Should we publish the report\?/);
+	});
+
+	test("path 2 (agent_settled): a normal owner run with non-mail steering relays its decision", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		const prompt = "Prepare the report";
+		const followUp = { role: "user", content: [{ type: "text", text: "Include the summary." }] };
+		const assistant = { role: "assistant", content: "Decision request: Should we publish the report?" };
+		t.fire("input", { source: "interactive", text: prompt }, ctx);
+		t.fire("before_agent_start", { prompt, messageType: "user" }, ctx);
+		t.fire("message_start", { message: followUp }, ctx);
+		t.fire("agent_end", { messages: [followUp, assistant] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 1);
+		assert.match(t.calls[0].body, /Should we publish the report\?/);
+	});
+
 	test("path 2 (agent_settled): an Orca mail continuation does not relay a reworded decision", () => {
 		const t = setupActive();
 		const ctx = branchCtx(t.projectDir, []);
