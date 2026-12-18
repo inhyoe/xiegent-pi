@@ -19,7 +19,7 @@ export XIEGENT_LANGUAGE="$xg_language"
 xg_language_saved=
 xg_unsaved_language_hint() {
 	local status=$?
-	if [ "$status" -ne 0 ] && [ -z "$xg_language_saved" ] && [ "${xg_fingerprint:-}" = missing ] && [ "$xg_language" = en ]; then
+	if [ "$status" -ne 0 ] && [ -z "$xg_language_saved" ] && [ "${xg_first_install:-}" = 1 ] && [ "$xg_language" = en ]; then
 		xg_say language-unsaved "note    the install did not finish, so English was not saved. Rerun with XIEGENT_LANGUAGE=en to keep English." "참고    설치가 끝나지 않아 영어 선택을 저장하지 못했습니다. XIEGENT_LANGUAGE=en 으로 다시 실행하면 영어를 유지합니다." >&2
 	fi
 }
@@ -29,6 +29,14 @@ if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
 	AGENT="$PI_CODING_AGENT_DIR"
 else
 	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
+fi
+# Match the legacy-install markers in xg_choose_language before creating any links.
+xg_first_install=
+if [ "$xg_fingerprint" = missing ]; then
+	xg_first_install=1
+	for marker in xiegent-task.json xiegent-memory.json xiegent-clarify.json; do
+		if [ -e "$AGENT/$marker" ] || [ -L "$AGENT/$marker" ]; then xg_first_install=; break; fi
+	done
 fi
 PI="${PI:-pi}"
 mkdir -p "$AGENT"

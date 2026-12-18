@@ -319,6 +319,39 @@ test("R3: a linked personal prompt is judged by what it says, not by being a lin
 	assert.equal(fs.readFileSync(korean, "utf8"), "Always answer the user in Korean. private-text");
 });
 
+test("R3: a prompt link stops after one hop and is subject to the 128 KiB limit", (t) => {
+	fs.writeFileSync(file, data("en"));
+	const append = path.join(dir, "APPEND_SYSTEM.md");
+	const intermediate = path.join(dir, "second.md");
+	const target = path.join(dir, "personal.md");
+	fs.writeFileSync(target, "private-text");
+	// Model a relative link, including on Windows hosts without symlink privileges.
+	const links = new Map([[append, "second.md"], [intermediate, "personal.md"]]);
+	const { lstatSync, readlinkSync, realpathSync, openSync } = fs;
+	t.mock.method(fs, "lstatSync", (name, opts) => links.has(name) ? { isSymbolicLink: () => true, isFile: () => false } : lstatSync(name, opts));
+	t.mock.method(fs, "readlinkSync", (name, opts) => links.get(name) ?? readlinkSync(name, opts));
+	t.mock.method(fs, "realpathSync", (name, opts) => links.has(name) ? target : realpathSync(name, opts));
+	const opened = [];
+	t.mock.method(fs, "openSync", (name, flags, mode) => {
+		if (name === target) opened.push(flags);
+		return openSync(name, flags, mode);
+	});
+	const run = wire();
+	run.start();
+	assert.deepEqual(opened, [], "a second link must not be followed");
+	const warning = { level: "warning", text: languageMessages.en.conflict };
+	assert.deepEqual(run.notices, [warning]);
+	links.set(append, "personal.md");
+	for (const delta of [-1, 0, 1]) {
+		fs.writeFileSync(target, "x".repeat(128 * 1024 + delta));
+		opened.length = 0;
+		run.start("new", "size" + delta);
+		assert.equal(opened.length, delta <= 0 ? 1 : 0);
+		if (delta <= 0 && fs.constants.O_NOFOLLOW) assert.ok(opened[0] & fs.constants.O_NOFOLLOW);
+	}
+	assert.deepEqual(run.notices, [warning, warning]);
+});
+
 test("R3: no lead section for task children or supervised Orca workers, even with a stale section", () => {
 	process.env.PI_TASK_DEPTH = "1";
 	const child = wire();

@@ -7,7 +7,7 @@ import { isMutatingBash, readOnlyBlockSentence } from "../../xiegent-guard/gate/
 
 /** English is the wire format. Preserve the Korean syntax and both colon forms for saved sessions.
  * A model often capitalizes the answer ("Clear: Yes"); that is the same verdict, not a missing line. */
-export const VERDICT_RE = /(?:명확한가\s*[:：]\s*(예|아니오)|(?<![\p{L}\p{N}])Clear[ \t]*[:：][ \t]*([Yy]es|[Nn]o))(?![\p{L}\p{N}])/u;
+export const VERDICT_RE = /(?:명확한가\s*[:：]\s*(예|아니오)|(?<![\p{L}\p{N}])Clear[ \t]*[:：][ \t]*([Yy]es|[Nn]o)(?!\p{M}|\p{Pc}+[\p{L}\p{N}\p{M}]))(?![\p{L}\p{N}])/u;
 const SCORE_RE = /^[^\r\n\d]{0,12}?(\d{1,2})[ \t]*\/[ \t]*10(?!\d)/;
 const VERDICT_RE_GLOBAL = new RegExp(VERDICT_RE.source, "gu");
 

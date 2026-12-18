@@ -69,7 +69,7 @@ test("English verdict uses the same score bounds across tools, text, streaming a
 		const state = emptyGateState(); beginRun(state,true);
 		assert.equal(noteVerdictToolCall(state, "clarify_verdict", {verdict}), true, verdict);
 	}
-	for (const verdict of ["Clear: yes - 9/10","Clear: no - 10/10","Clear: no - 11/10","Clear: yes","Clear: Yes - 9/10","Clear: Yesterday 10/10","Unclear: yes - 10/10", "Clear: yesterday 10/10", "Clear: no\n4/10", "Clear: yes - 10/10\n명확한가: 아니오 - 3/10", "명확한가: 예 - 10/10\nClear: yes - 7/10"]) {
+	for (const verdict of ["Clear: yes - 9/10","Clear: no - 10/10","Clear: no - 11/10","Clear: yes","Clear: Yes - 9/10","Clear: Yesterday 10/10","Clear: Yes_please 10/10","Clear: No\u0301t 3/10","Unclear: yes - 10/10", "Clear: yesterday 10/10", "Clear: no\n4/10", "Clear: yes - 10/10\n명확한가: 아니오 - 3/10", "명확한가: 예 - 10/10\nClear: yes - 7/10"]) {
 		const state = emptyGateState(); beginRun(state,true);
 		assert.equal(noteVerdictToolCall(state, "clarify_verdict", {verdict}), false, verdict);
 		assert.ok(gateToolCall("edit",{},state));

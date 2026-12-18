@@ -207,53 +207,42 @@ const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s
 // Briefs are written in English now, so the same exclusions must read as exclusions there too. English names the write
 // and the exclusion in one sentence more often ("Edit b.ts instead of a.ts"), so only the part an exclusion governs is skipped.
 const EN_EDIT = "(?:touch|chang|edit|modif|writ|alter|updat|delet|remov|rewr|refactor|mov|renam|creat|add|includ)\\w*";
-/** The excluded path follows the phrase: "do not touch X", "instead of X", "except X". */
-const SCOPE_EXCLUDES_AFTER_EN_RE = new RegExp(`\\b(?:(?:do(?:es)?\\s+not|don't|doesn't|never|must\\s+not|mustn't|should\\s+not|shouldn't)\\s+(?:be\\s+)?${EN_EDIT}|without\\s+${EN_EDIT}|except(?:\\s+for)?|exclud(?:e|es|ing)|other\\s+than|rather\\s+than|instead\\s+of|only\\s+read)\\b`, "gi");
-/** The excluded path precedes the phrase: "X unchanged", "X is out of scope". */
-const SCOPE_EXCLUDES_BEFORE_EN_RE = /\b(?:read[\s-]?only|unchanged|untouched|as[\s-]is|(?:out\s+of|not\s+in)\s+scope|off[\s-]limits|excluded)\b/gi;
-const SCOPE_LEAVE_ALONE_EN_RE = /\bleav(?:e|ing)\b[^;]*?\balone\b/gi;
-const SCOPE_WRITE_VERB_EN = "(?:edit|updat|rewr|modif|chang|fix|add|creat|writ|delet|remov|refactor|implement|mov|renam|replac|patch|extend|adjust)\\w*";
-const SCOPE_WRITE_VERB_EN_RE = new RegExp(`\\b${SCOPE_WRITE_VERB_EN}`, "i");
-const SCOPE_NEXT_WRITE_EN_RE = new RegExp(`(?:,|\\band\\b)\\s*(?:then\\s+|also\\s+)*${SCOPE_WRITE_VERB_EN}`, "i");
-/**
- * The [start, end) parts of one sentence that an English exclusion governs. `paths` holds where its path tokens start.
- * A clause ends at `;` or "but". An exclusion covers the paths on its usual side (the other side when none is there),
- * and stops where a write begins: backwards at "keep"/"leave", or at a join (`,` or "and") that follows a write verb;
- * forwards at a join that a write verb follows.
- */
-function englishScopeExclusions(sentence: string, paths: readonly number[]): [number, number][] {
+const EN_NEGATION = "(?:do(?:es)?\\s+not|don't|doesn't|never|must\\s+not|mustn't|should\\s+not|shouldn't)";
+/** A leading exclusion must end immediately before its object. */
+const SCOPE_EXCLUDES_AFTER_EN_RE = new RegExp(`\\b(?:(?:${EN_NEGATION}|without)\\s+${EN_EDIT}|except(?:\\s+for)?|exclud(?:e|es|ing)|other\\s+than|(?:rather\\s+than|instead\\s+of)(?:\\s+${EN_EDIT})?|only\\s+read)\\b\\s*\\(?\\s*$`, "i");
+/** Require a predicate adjacent to its subject, not an adjective in "the read-only flag". */
+const SCOPE_EXCLUDES_BEFORE_EN_RE = /^\s*\(?\s*(?:(?:is|are|stays?|remains?|(?:must|should|will|shall|(?:needs|has|have)\s+to)\s+(?:stay|remain|be))\s+)?(?:read[\s-]?only|unchanged|untouched|as[\s-]is|(?:out\s+of|not\s+in)\s+scope|off[\s-]limits|excluded)(?=\s*(?:$|[,.!?:;()—–])|\s+(?:and|or|but|while|then)\b)/i;
+const EN_MODAL_CHANGE = "(?:(?:must|should|will)\\s+not|cannot)\\s+(?:change|be\\s+(?:changed|modified|touched))";
+const SCOPE_PASSIVE_EN_RE = new RegExp(`^\\s+(?:${EN_NEGATION}\\s+be\\s+${EN_EDIT}|${EN_MODAL_CHANGE})\\b`, "i");
+const SCOPE_PRONOUN_MODAL_EN_RE = new RegExp(`\\bit\\s+${EN_MODAL_CHANGE}\\s*$`, "i");
+const SCOPE_WRITE_VERB_EN_RE = new RegExp(`\\b(?:${EN_EDIT}|(?:fix|implement|replac|patch|extend|adjust)\\w*)\\s*$`, "i");
+const SCOPE_LIST_JOIN_EN_RE = /^\s*(?:,(?:\s*(?:and|or|nor))?|and|or|nor|&)\s*$/i;
+
+/** Only consecutive paths joined by list punctuation/conjunctions share an exclusion.
+ * In particular, ", only X" starts a new object even without another write verb. */
+function englishScopeExclusions(sentence: string, paths: readonly { tok: string; at: number }[]): [number, number][] {
 	const ranges: [number, number][] = [];
-	const ends = [...sentence.matchAll(/;|\bbut\b/gi)].map((m) => [m.index, m.index + m[0].length]);
-	ends.push([sentence.length, sentence.length]);
-	let off = 0;
-	for (const [end, next] of ends) {
-		const clause = sentence.slice(off, end);
-		const base = off;
-		const pathIn = (a: number, b: number): boolean => paths.some((p) => p >= base + a && p < base + b);
-		const backStart = (at: number): number => {
-			const kept = [...clause.slice(0, at).matchAll(/\b(?:keep|leav)(?:e|ing|s)?\b/gi)].pop();
-			if (kept) return kept.index;
-			let start = 0;
-			for (const join of clause.matchAll(/,|\band\b/gi)) {
-				if (join.index >= at) break;
-				if (SCOPE_WRITE_VERB_EN_RE.test(clause.slice(start, join.index))) start = join.index + join[0].length;
-			}
-			return start;
-		};
-		const forwardEnd = (from: number): number => {
-			const write = SCOPE_NEXT_WRITE_EN_RE.exec(clause.slice(from));
-			return write ? from + write.index : clause.length;
-		};
-		const cover = (at: number, to: number, after: boolean): void => {
-			const before: [number, number] = [backStart(at), to], behind: [number, number] = [at, forwardEnd(to)];
-			const [first, second] = after ? [behind, before] : [before, behind];
-			const [a, b] = pathIn(after ? to : first[0], after ? first[1] : at) ? first : second;
-			ranges.push([base + a, base + b]);
-		};
-		for (const m of clause.matchAll(SCOPE_EXCLUDES_AFTER_EN_RE)) cover(m.index, m.index + m[0].length, true);
-		for (const m of clause.matchAll(SCOPE_EXCLUDES_BEFORE_EN_RE)) cover(m.index, m.index + m[0].length, false);
-		for (const m of clause.matchAll(SCOPE_LEAVE_ALONE_EN_RE)) ranges.push([base + m.index, base + m.index + m[0].length]);
-		off = next;
+	let previousEnd = 0;
+	for (let i = 0; i < paths.length; i++) {
+		const start = paths[i].at;
+		const prefix = sentence.slice(previousEnd, start);
+		let end = start + paths[i].tok.length;
+		while (i + 1 < paths.length && SCOPE_LIST_JOIN_EN_RE.test(sentence.slice(end, paths[i + 1].at))) {
+			i++;
+			end = paths[i].at + paths[i].tok.length;
+		}
+		const suffix = sentence.slice(end, paths[i + 1]?.at);
+		// In "Edit X; it must not change Y", the predicate belongs to "it", not to either path.
+		// Don't reuse it as a leading command on Y.
+		previousEnd = SCOPE_PRONOUN_MODAL_EN_RE.test(suffix) ? end + suffix.length : end;
+		if (SCOPE_EXCLUDES_AFTER_EN_RE.test(prefix)) {
+			ranges.push([start, end]);
+		} else if (SCOPE_EXCLUDES_BEFORE_EN_RE.test(suffix) || SCOPE_PASSIVE_EN_RE.test(suffix) ||
+			(/\bleav(?:e|ing)\s*$/i.test(prefix) && /^\s+alone\b/i.test(suffix))) {
+			// "Edit X, Y unchanged" must still check the explicit write to X.
+			if (!SCOPE_WRITE_VERB_EN_RE.test(prefix)) ranges.push([start, end]);
+			else if (paths[i].at !== start) ranges.push([paths[i].at, end]);
+		}
 	}
 	return ranges;
 }
@@ -284,12 +273,15 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
 				if (SCOPE_NEGATION_RE.test(sentence)) continue;
 				const found: { tok: string; at: number }[] = [];
-				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
-					const tok = m[0].replace(/\.+$/, "");
-					if (/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) && /[\\/]/.test(tok)) found.push({ tok, at: m.index });
-				}
+				// Mask path text without shifting offsets: neither "unchanged.ts" nor "except/" is a directive.
+				const prose = sentence.replace(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g, (token, at: number) => {
+					if (!/[\\/]/.test(token)) return token;
+					const tok = token.replace(/\.+$/, "");
+					if (/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok)) found.push({ tok, at });
+					return "_".repeat(token.length);
+				});
 				if (!found.length) continue;
-				const excluded = englishScopeExclusions(sentence, found.map((f) => f.at));
+				const excluded = englishScopeExclusions(prose, found);
 				for (const { tok, at } of found) {
 					if (excluded.some(([a, b]) => at >= a && at < b)) continue;
 					const n = norm(tok);

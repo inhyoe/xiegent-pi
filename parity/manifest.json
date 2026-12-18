@@ -482,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "bb9fb0c47ec2f8e5e3f4fc7445bd019e0c10a3bb6521a8f2e51793c6c9824a25"
+      "sha256": "1b662d8c7acd7089f2885d7dffe6c5dd240fe16dd498b0ce6cf9a2da6ed51ce1"
     },
     {
       "id": "core-task-web-search",

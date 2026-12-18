@@ -51,9 +51,10 @@ function hasConflict(agentDir: string, language: UiLanguage): boolean {
 			let target = file, info = link;
 			if (link.isSymbolicLink()) {
 				const managed = fileURLToPath(new URL("../../../config/APPEND_SYSTEM.md", import.meta.url));
-				target = fs.realpathSync(file);
-				if (target === fs.realpathSync(managed)) continue;
+				// realpath would silently follow a second link before the regular-file check.
+				target = path.resolve(path.dirname(file), fs.readlinkSync(file));
 				info = fs.lstatSync(target);
+				if (target === managed && info.isFile()) continue;
 			}
 			if (!info.isFile() || info.nlink !== 1 || info.size > 128 * 1024) return true;
 			const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
