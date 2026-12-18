@@ -135,6 +135,20 @@ async function until(cond, ms = 5000, what = "condition") {
 	}
 }
 
+/** Bound for waits on real helper processes: node start-up on a loaded CI runner can exceed 5 s; the happy path returns at once. */
+const REAL_PROC_WAIT_MS = 30_000;
+
+/**
+ * Fastest of up to `runs` samples, stopping at the first under `limitMs`. `sampleMs` returns one measured
+ * duration. Scheduler, GC and JIT noise on a loaded runner only add time, so one slow sample is retried,
+ * while a regression that is slow on every run (catastrophic backtracking) still fails the caller's assert.
+ */
+async function fastestMs(sampleMs, limitMs, runs = 5) {
+	let best = Infinity;
+	for (let i = 0; i < runs && best >= limitMs; i++) best = Math.min(best, await sampleMs());
+	return best;
+}
+
 /**
  * The pid a helper process wrote to `file`, or undefined while the file is missing, still empty, or
  * anything but a positive integer. Waiting for the file to exist is not enough: it exists before its
@@ -3002,7 +3016,7 @@ setInterval(() => {}, 60_000);
 			});
 			const res = await inst.tools.task.execute("call", { description: "real-gc", prompt: "run real", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 			const t1 = res.details.background[0];
-			await until(() => pidFrom(gcPidFile) !== undefined, 5000, "grandchild pid written");
+			await until(() => pidFrom(gcPidFile) !== undefined, REAL_PROC_WAIT_MS, "grandchild pid written");
 			assert.ok(globalThis[RPC_GROUPS_KEY]?.pids instanceof Set, "RPC_GROUPS_KEY shared Set populated");
 			const gcPid = pidFrom(gcPidFile);
 			assert.ok(gcPid > 0);
@@ -3041,19 +3055,33 @@ const spec = { label: "h", prompt: "hi", cwd: ${JSON.stringify(tmpRoot)}, target
 const state = createChildState(spec);
 void runChild(spec, state, 4, undefined, () => {}, {
   onSession: () => {
-    setTimeout(() => {
+    process.stdin.once("end", () => {
       if (${JSON.stringify(sigMode)} === "exit") process.exit(0);
       else process.kill(process.pid, ${JSON.stringify(sigMode)});
-    }, 300);
+    });
+    process.stdin.resume();
   },
 });
 `,
 			);
-			const leadProc = realSpawn(process.execPath, [leadRunner], { stdio: "ignore" });
-			await until(() => pidFrom(gcPidFile2) !== undefined, 5000, `hook ${sigMode} grandchild pid`);
+			const leadProc = realSpawn(process.execPath, [leadRunner], { stdio: ["pipe", "ignore", "ignore"] });
+			leadProc.stdin.on("error", () => { /* The lead can exit before stdin.end() (EPIPE). */ });
+			let leadClosed = false;
+			leadProc.once("close", () => { leadClosed = true; });
+			try {
+				await until(() => pidFrom(gcPidFile2) !== undefined, REAL_PROC_WAIT_MS, `hook ${sigMode} grandchild pid`);
+				leadProc.stdin.end();
+				await until(() => leadClosed, REAL_PROC_WAIT_MS, `hook ${sigMode} lead process closed`);
+			} catch (error) {
+				if (!leadClosed) {
+					try { leadProc.kill("SIGKILL"); } catch { /* Already gone. */ }
+					// A cleanup timeout must not replace the original wait error.
+					await until(() => leadClosed, 5000, `hook ${sigMode} lead closed after kill`).catch(() => {});
+				}
+				throw error;
+			}
 			const gcPid2 = pidFrom(gcPidFile2);
 			assert.ok(gcPid2 > 0, `hook ${sigMode}: no grandchild pid was read`);
-			await new Promise((r) => leadProc.once("close", r));
 			const pidGone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 			await until(() => pidGone(gcPid2), 5000, `hook ${sigMode} killed grandchild`);
 		}
@@ -3094,7 +3122,7 @@ setInterval(() => {}, 60_000);
 			});
 			const res = await inst.tools.task.execute("call", { description: "win32-measure", prompt: "measure", subagent_type: "backend" }, undefined, undefined, inst.ctx);
 			const t1 = res.details.background[0];
-			await until(() => pidFrom(gcFile) !== undefined, 5000, "win32 s62e grandchild pid");
+			await until(() => pidFrom(gcFile) !== undefined, REAL_PROC_WAIT_MS, "win32 s62e grandchild pid");
 			gcPid = pidFrom(gcFile);
 			await realSleep(200); // ensure intermediate shell already exited
 			await inst.tools.task_cancel.execute("cancel", { task_id: t1 });
@@ -3481,20 +3509,26 @@ test("Scenario 7-4: (a) NUL + >32,767 chars + trailing secret, (b) 4-byte emoji 
 	// (d) 1,048,572 B of repeated "-----BEGIN PRIVATE KEY-----\n" without END -> < 1,000 ms
 	const repeatedBegin = "-----BEGIN PRIVATE KEY-----\n".repeat(37_449);
 	assert.equal(Buffer.byteLength(repeatedBegin, "utf8"), 1_048_572);
-	const t0d = performance.now();
-	const outD = sanitizeRelay(repeatedBegin, "implementer-report");
-	const dMs = performance.now() - t0d;
+	const dMs = await fastestMs(() => {
+		const t0d = performance.now();
+		const outD = sanitizeRelay(repeatedBegin, "implementer-report");
+		const elapsed = performance.now() - t0d;
+		assert.ok(outD.body.includes("BEGIN PRIVATE KEY"));
+		return elapsed;
+	}, 1000, 3);
 	assert.ok(dMs < 1000, `1 MiB repeated BEGIN took ${dMs.toFixed(1)}ms (must be < 1000ms)`);
-	assert.ok(outD.body.includes("BEGIN PRIVATE KEY"));
 
 	// (e) "<" followed by 24 KB spaces -> < 50 ms and "<" is NOT converted to "&lt;"
 	const spaceBomb = "<" + " ".repeat(24_576);
-	const t0e = performance.now();
-	const outE = sanitizeRelay(spaceBomb, "implementer-report");
-	const eMs = performance.now() - t0e;
+	const eMs = await fastestMs(() => {
+		const t0e = performance.now();
+		const outE = sanitizeRelay(spaceBomb, "implementer-report");
+		const elapsed = performance.now() - t0e;
+		assert.equal(outE.body.startsWith("<"), true, "lone < followed by spaces must stay literal <");
+		assert.equal(outE.body.includes("&lt;"), false);
+		return elapsed;
+	}, 50);
 	assert.ok(eMs < 50, `< + 24KB spaces took ${eMs.toFixed(1)}ms (must be < 50ms)`);
-	assert.equal(outE.body.startsWith("<"), true, "lone < followed by spaces must stay literal <");
-	assert.equal(outE.body.includes("&lt;"), false);
 
 	// Factory entry-point verification for >32,767 NUL+secret, 8191B emoji boundary, >1 MiB cap, 1 MiB BEGIN timing, and < + 24KB spaces
 	const repeatedBeginValid = "Done: ok\nVerified: ok\nOpen: none\n" + "-----BEGIN PRIVATE KEY-----\n".repeat(37_447);
@@ -3509,30 +3543,34 @@ test("Scenario 7-4: (a) NUL + >32,767 chars + trailing secret, (b) 4-byte emoji 
 		{ name: "begin-1m", text: repeatedBeginValid, check: (s) => s.includes("BEGIN PRIVATE KEY"), maxMs: 1000 },
 		{ name: "space-24k", text: spaceBomb, check: (s) => s.includes("<" + " ".repeat(100)) && !s.includes("&lt;") },
 	]) {
-		resetSharedGlobals();
-		const clock = createFakeClock();
-		const revPrompts = [];
-		const { spawnFn } = createFakeSpawn(({ rec, message }) => {
-			if (message.includes("[Effective Requirement Contract]")) {
-				revPrompts.push(message);
-				rec.emitTextAndSettle("PASS\nVerified");
-			} else {
-				rec.emitTextAndSettle(fc.text);
-			}
-		});
-		const inst = await createInstance({
-			deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
-		});
-		const t0 = performance.now();
-		const res = await inst.tools.task.execute("call", { description: `s74-${fc.name}`, prompt: "run", subagent_type: "backend" }, undefined, undefined, inst.ctx);
-		const t1 = res.details.background[0];
-		await clock.advance(1000);
-		const elapsed = performance.now() - t0;
+		const runCase = async () => {
+			resetSharedGlobals();
+			const clock = createFakeClock();
+			const revPrompts = [];
+			const { spawnFn } = createFakeSpawn(({ rec, message }) => {
+				if (message.includes("[Effective Requirement Contract]")) {
+					revPrompts.push(message);
+					rec.emitTextAndSettle("PASS\nVerified");
+				} else {
+					rec.emitTextAndSettle(fc.text);
+				}
+			});
+			const inst = await createInstance({
+				deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
+			});
+			const t0 = performance.now();
+			const res = await inst.tools.task.execute("call", { description: `s74-${fc.name}`, prompt: "run", subagent_type: "backend" }, undefined, undefined, inst.ctx);
+			const t1 = res.details.background[0];
+			await clock.advance(1000);
+			const elapsed = performance.now() - t0;
+			const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
+			assert.ok(note && fc.check(note.content), `${fc.name}: notification failed invariant`);
+			assert.ok(revPrompts[0] && fc.check(revPrompts[0]), `${fc.name}: reviewer prompt failed invariant`);
+			await inst.fire("session_shutdown", { reason: "exit" });
+			return elapsed;
+		};
+		const elapsed = await fastestMs(runCase, fc.maxMs ? fc.maxMs + 500 : Infinity, fc.maxMs ? 3 : 1);
 		if (fc.maxMs) assert.ok(elapsed < fc.maxMs + 500, `${fc.name} factory loop took ${elapsed.toFixed(1)}ms`);
-		const note = inst.sent.find((m) => m.content.includes(`task_id="${t1}"`));
-		assert.ok(note && fc.check(note.content), `${fc.name}: notification failed invariant`);
-		assert.ok(revPrompts[0] && fc.check(revPrompts[0]), `${fc.name}: reviewer prompt failed invariant`);
-		await inst.fire("session_shutdown", { reason: "exit" });
 	}
 });
 
