@@ -1836,6 +1836,16 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "node-modules-unreadable" });
 				continue;
 			}
+			// Refresh the registered paths under the lock, before the final clean/tip checks.
+			let peers: WorktreeEntry[] = [];
+			if (nmAgain === "real") {
+				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+				if (listed.code !== 0) {
+					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
+					continue;
+				}
+				peers = parseWorktreeListZ(listed.stdout);
+			}
 			const links: string[] = [];
 			const cleanAgain = await isCleanWorktree(exec, F, cand.wtPath, nmAgain === "link", links);
 			if (cleanAgain !== "clean") {
@@ -1848,9 +1858,8 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "tip-changed" });
 				continue;
 			}
-			// Refresh the registered paths under the lock as the last awaited probe, so no await separates
-			// the shared-dependency check below from the removal (a new worktree may link to these node_modules).
-			let peers: WorktreeEntry[] = [];
+			// List again as the last awaited probe, so no await separates the shared-dependency check
+			// below from the removal (a worktree added during the final checks may link to these node_modules).
 			if (nmAgain === "real") {
 				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
 				if (listed.code !== 0) {
