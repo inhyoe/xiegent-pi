@@ -17,6 +17,7 @@ import { buildJudgeInput, findWardenFile, formatVerdict, parseWardenRules, rules
 import type { WardenRule } from "./rules.ts";
 
 const JUDGE_TIMEOUT_MS = 10_000;
+const JUDGE_INPUT_CHARS = 6000;
 const VERDICT_THRESHOLD = 0.7;
 const LOG_PATH = path.join(os.homedir(), ".xiegent", "warden-log.jsonl");
 
@@ -81,10 +82,13 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 			if (!rules) return undefined;
 			const rel = path.relative(path.dirname(wardenFile), file).split(path.sep).join("/");
 			const selected = selectRules(rulesForFile(rules, rel));
-			const judged = buildJudgeInput(event.toolName, event.input ?? {});
+			const judged = buildJudgeInput(event.toolName, event.input ?? {}, Infinity);
 			if (selected.length === 0 || !judged) return undefined;
-			// Mask secrets before judging, so the classifier never sees real values.
-			const change = redactText(judged);
+			const masked = redactText(judged);
+			// Keep the truncation marker even if masking shrinks an over-cap raw change.
+			const change = judged.length > JUDGE_INPUT_CHARS || masked.length > JUDGE_INPUT_CHARS
+				? masked.slice(0, JUDGE_INPUT_CHARS) + "\n[truncated]"
+				: masked;
 			const registry = ctx?.modelRegistry;
 			const started = Date.now();
 			const fail = (reason: string): any => withNote(event, `Jev warden: skipped (${reason}).`);

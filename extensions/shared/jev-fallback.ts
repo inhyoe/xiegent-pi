@@ -12,9 +12,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+	COLAB_BROWSER_JUDGE_TIMEOUT_MS,
 	COLAB_JUDGE_TIMEOUT_MS,
 	getColabOnlineBus,
+	hasBrowserJudgeSession,
 	loadColabSession,
+	postBrowserJudge,
 	postJudge,
 	scrubColabText,
 	type ColabJsonResult,
@@ -32,8 +35,12 @@ export type ColabJudgeMode = "off" | "shadow" | "primary";
 const SHADOW_LOG_MAX_BYTES = 10 * 1024 * 1024;
 const COLAB_PRIMARY_PROVIDER = "colab/qwen3-reranker";
 
+export type ColabJudgeRoute = "loopback" | "browser";
+
 export interface ColabJudgeClient {
 	isAvailable?: () => boolean;
+	/** The route `isAvailable` chose; a client without it is loopback. */
+	route?: () => ColabJudgeRoute;
 	postJudge: (
 		req: unknown,
 		opts?: { timeoutMs?: number; csearchHome?: string; signal?: AbortSignal },
@@ -175,16 +182,23 @@ function appendShadowLogLine(logFile: string, entry: Record<string, unknown>): v
 	}
 }
 
-function resolveClient(opts: ClassifyJevOptions | undefined): ColabJudgeClient {
+function resolveClient(opts: ClassifyJevOptions | undefined, mode: ColabJudgeMode): ColabJudgeClient {
 	if (opts?.colabClient) return opts.colabClient;
 	const csearchHome = opts?.csearchHome;
+	let route: ColabJudgeRoute | undefined;
+	// Loopback first; a browser tunnel only ever serves shadow mode, never primary.
+	const pick = (): ColabJudgeRoute | undefined => {
+		if (getColabOnlineBus().isOnline && loadColabSession({ csearchHome }).ok) return "loopback";
+		if (mode === "shadow" && hasBrowserJudgeSession({ csearchHome })) return "browser";
+		return undefined;
+	};
 	return {
-		isAvailable: () => getColabOnlineBus().isOnline && loadColabSession({ csearchHome }).ok,
-		postJudge: (req, callOpts) =>
-			postJudge(req, {
-				csearchHome: callOpts?.csearchHome ?? csearchHome,
-				timeoutMs: callOpts?.timeoutMs,
-			}),
+		isAvailable: () => (route = pick()) !== undefined,
+		route: () => route ?? "loopback",
+		postJudge: (req, callOpts) => {
+			const postOpts = { csearchHome: callOpts?.csearchHome ?? csearchHome, timeoutMs: callOpts?.timeoutMs };
+			return route === "browser" ? postBrowserJudge(req, postOpts) : postJudge(req, postOpts);
+		},
 	};
 }
 
@@ -194,7 +208,10 @@ async function callColabJudge(
 	timeoutMs: number,
 	csearchHome?: string,
 	signal?: AbortSignal,
+	reasonOnly = false,
 ): Promise<{ ok: true; answers: Record<string, any>; model: string; body: Record<string, unknown> } | { ok: false; error: string }> {
+	// postBrowserJudge never throws, so before parseAnswers only the timer can reject.
+	let stage = "timeout";
 	try {
 		const req = prepareColabJudgeRequest(context);
 		const res = await withUnreffedTimeout(
@@ -202,13 +219,16 @@ async function callColabJudge(
 			timeoutMs,
 		);
 		if (!res || !res.ok) {
+			if (reasonOnly) return { ok: false, error: res?.reason ?? "network" };
 			return { ok: false, error: scrubColabText(res?.error ?? res?.reason ?? "colab judge failed", undefined, 200) };
 		}
+		stage = "bad-json-response";
 		const answers = parseAnswers(res.body?.answers, context, "Colab judge");
 		const model = typeof res.body?.model === "string" ? res.body.model : "Qwen/Qwen3-Reranker-4B";
 		return { ok: true, answers, model, body: res.body };
 	} catch (e: any) {
-		return { ok: false, error: scrubColabText(e?.message ?? String(e), undefined, 200) };
+		// A browser route logs the reason only: parseAnswers text names fields the server chose.
+		return { ok: false, error: reasonOnly ? stage : scrubColabText(e?.message ?? String(e), undefined, 200) };
 	}
 }
 
@@ -235,7 +255,7 @@ export async function classifyJev(registry: ClassifierRegistry, context: unknown
 	const opts = isRecord(options) ? (options as ClassifyJevOptions) : undefined;
 	const mode = resolveColabJudgeMode(opts?.colabMode);
 	const now = opts?.now ?? Date.now;
-	const client = resolveClient(opts);
+	const client = resolveClient(opts, mode);
 	const available = client.isAvailable ? client.isAvailable() : true;
 
 	if (mode === "primary") {
@@ -274,11 +294,14 @@ export async function classifyJev(registry: ClassifierRegistry, context: unknown
 		const questionIds =
 			isRecord(context) && isRecord(context.questions) ? Object.keys(context.questions) : [];
 
+		const route = client.route?.() ?? "loopback";
 		const colabPromise = callColabJudge(
 			client,
 			context,
-			COLAB_JUDGE_TIMEOUT_MS,
+			route === "browser" ? COLAB_BROWSER_JUDGE_TIMEOUT_MS : COLAB_JUDGE_TIMEOUT_MS,
 			opts?.csearchHome,
+			undefined,
+			route === "browser",
 		).then((outcome) => ({ outcome, colabMs: Math.max(0, Math.round(now() - startMs)) }));
 
 		const jevRes = await runJevChain(registry, context, options);
@@ -298,6 +321,7 @@ export async function classifyJev(registry: ClassifierRegistry, context: unknown
 					agree,
 					jevMs,
 					colabMs,
+					route,
 					colabError: outcome.ok ? null : outcome.error,
 				});
 			})

@@ -1732,7 +1732,7 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 			const res = await classifyJevFn(
 				registry as ClassifierRegistry,
 				{
-					state: s.output.slice(0, VERIFY_STATE_CHARS),
+					state: redactText(s.output).slice(0, VERIFY_STATE_CHARS),
 					questions: {
 						verdict: {
 							type: "choice",

@@ -132,9 +132,10 @@ export interface LightDeps {
 	now(): number;
 }
 
-/** A user message as it is kept and sent: control characters out, secrets masked over the whole text. */
+/** A user message as it is kept and sent: secrets masked over the whole raw text first, then control characters out. */
 export function maskedPrompt(prompt: string): string {
-	return redactText(prompt.replace(CONTROL_CHARS, " "));
+	// Mask before normalizing: a control character inside a secret would otherwise split it into pieces the masker misses.
+	return redactText(prompt).replace(CONTROL_CHARS, " ");
 }
 
 export function cutForRating(masked: string): string {

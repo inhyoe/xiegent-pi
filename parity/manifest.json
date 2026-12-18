@@ -183,7 +183,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect.ts",
       "agy": "core/memory/reflect.ts",
-      "sha256": "3fd08248245b7f602f587ed9d3a121fb8832cde3662bd935a3b1ce2e1bfe4692"
+      "sha256": "e5e6401c5537aa386b123b50af1de73c34572411108ad37d4f050b7a6a40cfcc"
     },
     {
       "id": "core-memory-remote-guard",
@@ -282,7 +282,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/jev/difficulty.ts",
       "agy": "core/review/jev/difficulty.ts",
-      "sha256": "2f4b21165053a4607367e4dc914e119e3328f1baaedee7fcdc913d85591e6402"
+      "sha256": "d858c29ea9b1fad16b463b6015371418f567b75c26ac251bc82259a3eecc3364"
     },
     {
       "id": "core-review-replycheck-replycheck",
@@ -317,7 +317,7 @@
       "kind": "same",
       "pi": "extensions/shared/colab-client.ts",
       "agy": "core/shared/colab-client.ts",
-      "sha256": "b5eb14086ac152e787afc9d136703c901e0ae9d628f732a11a0744cd9ec52a43"
+      "sha256": "a842461b3584cf7e79f2c4f67e6a1b94ce0c29a3e5feaa4b2652f36464b595d0"
     },
     {
       "id": "core-shared-csearch-script",
@@ -359,7 +359,7 @@
       "kind": "same",
       "pi": "extensions/shared/jev-fallback.ts",
       "agy": "core/shared/jev-fallback.ts",
-      "sha256": "e06e0375eafe4b102c3b130d78d5bb2191a07cb9f9ff6ac5054b4f239bf65724"
+      "sha256": "6a45323c4c3ca2acb023f0ab82bec44460bb7c3e59b5ba6c12ffc5b295509283"
     },
     {
       "id": "core-shared-jev-wire",
