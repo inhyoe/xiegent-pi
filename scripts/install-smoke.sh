@@ -68,6 +68,12 @@ NODE
   if SMOKE_INSTALL_EVENT=fail XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/failed.log" 2>&1; then exit 1; fi
   [ ! -e "$PI_CODING_AGENT_DIR/xiegent-ui.json" ]
   [ "$(bash "$REPO/scripts/get.sh" --xiegent-ui-probe)" = ko:missing ]
+  # The next run reads as Korean, so the failed run must say how to keep the English choice.
+  grep -q 'Rerun with XIEGENT_LANGUAGE=en' "$tmp/failed.log"
+  if grep -q 'XIEGENT_LANGUAGE=en' "$tmp/refused-ui.log"; then exit 1; fi
+  # An existing legacy installation has config links but no UI file. It is not a first install.
+  if SMOKE_INSTALL_EVENT=fail XIEGENT_LANGUAGE=en bash "$REPO/install.sh" > "$tmp/reinstall.log" 2>&1; then exit 1; fi
+  if grep -q 'Rerun with XIEGENT_LANGUAGE=en' "$tmp/reinstall.log"; then exit 1; fi
   export PI_CODING_AGENT_DIR="$tmp/unsafe-agent"
   mkdir -p "$PI_CODING_AGENT_DIR"
   ui="$PI_CODING_AGENT_DIR/xiegent-ui.json"

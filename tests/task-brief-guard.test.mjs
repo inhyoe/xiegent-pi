@@ -650,6 +650,111 @@ test("follow-up scope: a negated or read-only sentence is not judged, a bare fil
 	assert.deepEqual(outside("index.ts만 바꾼다"), []);
 });
 
+test("follow-up scope: English exclusions are not judged either, and a real English write still is", () => {
+	assert.deepEqual(outside("extensions/a.ts only. Do not touch extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts. Leave extensions/b.ts unchanged (read-only)."), []);
+	assert.deepEqual(outside("Everything under tests/ except other/c.ts.\nextensions/b.ts is out of scope."), []);
+	assert.deepEqual(outside("Fix extensions/a.ts without touching extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts and extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not touch extensions/a.ts. Rewrite extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Update docs/notes.md with the unexpected result."), ["docs/notes.md"], "a word that only contains a negation is not one");
+});
+
+test("follow-up scope: an English sentence that names a write and an exclusion is still judged for the write", () => {
+	assert.deepEqual(outside("Edit extensions/b.ts instead of extensions/a.ts"), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Update extensions/b.ts and keep extensions/a.ts unchanged."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts, do not modify extensions/a.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not touch extensions/a.ts, but edit extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("other/c.ts stays unchanged; rewrite extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts and other/c.ts, leaving other/d.ts untouched"), ["extensions/b.ts", "other/c.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts so it does not import extensions/a.ts"), ["extensions/b.ts"], "a negation that is not about editing excludes nothing");
+	assert.deepEqual(outside("Do not touch extensions/b.ts."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts, do not modify extensions/b.ts or other/c.ts."), []);
+	assert.deepEqual(outside("extensions/b.ts and other/c.ts are read-only."), []);
+	assert.deepEqual(outside("Edit extensions/a.ts rather than extensions/b.ts"), []);
+});
+
+test("follow-up scope: only actual English exclusion clauses can hide a path", () => {
+	const cases = [
+		["Do not touch extensions/a.ts but edit extensions/b.ts", "extensions/b.ts"],
+		["Edit extensions/b.ts, leaving extensions/a.ts unchanged", "extensions/b.ts"],
+		["Don't skip extensions/b.ts", "extensions/b.ts"],
+		["Edit extensions/unchanged.ts", "extensions/unchanged.ts"],
+		["Edit extensions/except/file.ts and extensions/b.ts", "extensions/except/file.ts", "extensions/b.ts"],
+		["Edit extensions/b.ts instead of `extensions/a.ts`", "extensions/b.ts"],
+		["Edit extensions/b.ts `unchanged`", "extensions/b.ts"],
+		["Do not touch extensions/a.ts and then touch extensions/b.ts", "extensions/b.ts"],
+		["Instead of touching extensions/a.ts, please edit extensions/b.ts", "extensions/b.ts"],
+		["Edit extensions/b.ts while extensions/a.ts remains unchanged", "extensions/b.ts"],
+		["Do not touch extensions/a.ts\nEdit extensions/b.ts", "extensions/b.ts"],
+		["Edit extensions/b.ts instead of extensions/a.ts (read-only)", "extensions/b.ts"],
+		["Do not touch extensions/a.ts — edit extensions/b.ts", "extensions/b.ts"],
+		["Edit extensions/b.ts and other/c.ts instead of `extensions/a.ts`", "extensions/b.ts", "other/c.ts"],
+		["Edit extensions/b.ts without touching extensions/a.ts (unchanged)", "extensions/b.ts"],
+		["Do not touch extensions/b.ts."],
+		["extensions/b.ts must not be changed."],
+	];
+	assert.deepEqual(cases.map(([brief]) => [brief, ...outside(brief)]), cases);
+});
+
+for (const brief of [
+	"Update extensions/b.ts to respect the read-only flag.",
+	"Fix extensions/b.ts so it handles the unchanged input.",
+	"Edit extensions/b.ts to remove the read-only attribute from the helper.",
+	"Do not touch other/c.ts, only extensions/b.ts",
+]) {
+	test(`follow-up scope: preserve the write in "${brief}"`, () => {
+		assert.deepEqual(outside(brief), ["extensions/b.ts"]);
+	});
+}
+
+test("follow-up scope: an exclusion binds only to the adjacent path or list", () => {
+	assert.deepEqual(outside("Edit extensions/b.ts, leaving extensions/a.ts unchanged."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not touch extensions/b.ts."), []);
+	assert.deepEqual(outside("Keep extensions/b.ts read-only and leave other/c.ts as is."), []);
+	assert.deepEqual(outside("Leave extensions/b.ts and other/c.ts alone."), []);
+	assert.deepEqual(outside("Edit the unchanged input in extensions/b.ts."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Edit extensions/b.ts and leave the read-only flag alone."), ["extensions/b.ts"]);
+	assert.deepEqual(outside("Do not change other/c.ts or other/d.ts, only extensions/b.ts."), ["extensions/b.ts"]);
+});
+
+for (const predicate of [
+	"must stay untouched", "must remain unchanged", "should stay read-only", "needs to stay as is",
+	"must not change", "should not change", "will not be changed", "cannot be modified", "cannot be touched",
+	"cannot change", "cannot be changed", "has to stay untouched", "have to remain unchanged",
+	"will stay unchanged", "shall be read-only",
+]) {
+	test(`follow-up scope: adjacent modal predicate "${predicate}"`, () => {
+		assert.deepEqual(outside(`Edit extensions/b.ts. other/c.ts ${predicate}.`), ["extensions/b.ts"]);
+	});
+}
+
+for (const tail of [
+	"(extensions/a.ts is read-only)", ": extensions/a.ts stays unchanged", "-> extensions/a.ts unchanged",
+	"& keep extensions/a.ts unchanged", "so that extensions/a.ts stays unchanged", "yet keep extensions/a.ts unchanged",
+	"extensions/a.ts unchanged", "so it must stay read-only", "; it must not change other/c.ts",
+]) {
+	test(`follow-up scope: preserve the earlier write before "${tail}"`, () => {
+		const brief = "Edit extensions/b.ts" + (/^[:;]/.test(tail) ? "" : " ") + tail;
+		assert.deepEqual(outside(brief), tail.includes("other/c.ts") ? ["extensions/b.ts", "other/c.ts"] : ["extensions/b.ts"]);
+	});
+}
+
+for (const predicate of [
+	"cannot stay unchanged", "can't stay unchanged", "mustn't stay unchanged", "won't remain unchanged",
+	"might stay unchanged", "may remain read-only", "shouldn't stay unchanged", "can stay unchanged",
+	"would stay untouched", "could remain read-only",
+]) {
+	test(`follow-up scope: weak or negated modal "${predicate}" keeps the write`, () => {
+		assert.deepEqual(outside(`Edit extensions/b.ts. other/c.ts ${predicate}.`), ["extensions/b.ts", "other/c.ts"]);
+	});
+}
+
+test("follow-up scope: only the subject of the keep predicate is excluded after a write", () => {
+	assert.deepEqual(outside("Update extensions/a.ts and other/c.ts must stay unchanged."), []);
+	assert.deepEqual(outside("Update other/c.ts and extensions/a.ts must stay unchanged."), ["other/c.ts"]);
+});
+
 test("follow-up scope: case is ignored only on win32", () => {
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "win32"), []);
 	assert.deepEqual(outside("Extensions/A.ts", FILES, CWD, "linux"), ["Extensions/A.ts"]);

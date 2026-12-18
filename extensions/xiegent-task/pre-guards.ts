@@ -164,7 +164,7 @@ function briefFieldBodies(prompt: string) {
 		// Repeated same-language labels are additive as before. Never choose between two
 		// different translations of a populated field, even if another form is complete.
 		if (prior && !briefContentIsEmpty(prior) && !briefContentIsEmpty(lines) && prior.join("\n").trim() !== lines.join("\n").trim()) {
-			conflicts.push(`Conflicting values for ${field}; clarify and submit one value`);
+			conflicts.push(`Conflicting values for ${field}; clarify and submit one value (a quoted line that starts with a field label must be prefixed with \`>\` or moved to a mustRead file)`);
 		}
 		bodies.set(field, prior ? [...prior, ...lines] : lines);
 	}
@@ -204,12 +204,56 @@ export function briefFollowupMissing(prompt: string): string[] {
 	return [...fixMissing, ...followMissing];
 }
 const SCOPE_NEGATION_RE = /건드리지|바꾸지\s*않|고치지\s*않|하지\s*않|말고|제외|읽기만|읽기\s*전용|그대로/;
+// Briefs are written in English now, so the same exclusions must read as exclusions there too. English names the write
+// and the exclusion in one sentence more often ("Edit b.ts instead of a.ts"), so only the part an exclusion governs is skipped.
+const EN_EDIT = "(?:touch|chang|edit|modif|writ|alter|updat|delet|remov|rewr|refactor|mov|renam|creat|add|includ)\\w*";
+const EN_NEGATION = "(?:do(?:es)?\\s+not|don't|doesn't|never|must\\s+not|mustn't|should\\s+not|shouldn't)";
+/** A leading exclusion must end immediately before its object. */
+const SCOPE_EXCLUDES_AFTER_EN_RE = new RegExp(`\\b(?:(?:${EN_NEGATION}|without)\\s+${EN_EDIT}|except(?:\\s+for)?|exclud(?:e|es|ing)|other\\s+than|(?:rather\\s+than|instead\\s+of)(?:\\s+${EN_EDIT})?|only\\s+read)\\b\\s*\\(?\\s*$`, "i");
+/** Require a predicate adjacent to its subject, not an adjective in "the read-only flag". */
+const SCOPE_EXCLUDES_BEFORE_EN_RE = /^\s*\(?\s*(?:(?:is|are|stays?|remains?|(?:must|should|will|shall|(?:needs|has|have)\s+to)\s+(?:stay|remain|be))\s+)?(?:read[\s-]?only|unchanged|untouched|as[\s-]is|(?:out\s+of|not\s+in)\s+scope|off[\s-]limits|excluded)(?=\s*(?:$|[,.!?:;()—–])|\s+(?:and|or|but|while|then)\b)/i;
+const EN_MODAL_CHANGE = "(?:(?:must|should|will)\\s+not|cannot)\\s+(?:change|be\\s+(?:changed|modified|touched))";
+const SCOPE_PASSIVE_EN_RE = new RegExp(`^\\s+(?:${EN_NEGATION}\\s+be\\s+${EN_EDIT}|${EN_MODAL_CHANGE})\\b`, "i");
+const SCOPE_PRONOUN_MODAL_EN_RE = new RegExp(`\\bit\\s+${EN_MODAL_CHANGE}\\s*$`, "i");
+const SCOPE_WRITE_VERB_EN_RE = new RegExp(`\\b(?:${EN_EDIT}|(?:fix|implement|replac|patch|extend|adjust)\\w*)\\s*$`, "i");
+const SCOPE_LIST_JOIN_EN_RE = /^\s*(?:,(?:\s*(?:and|or|nor))?|and|or|nor|&)\s*$/i;
+
+/** Only consecutive paths joined by list punctuation/conjunctions share an exclusion.
+ * In particular, ", only X" starts a new object even without another write verb. */
+function englishScopeExclusions(sentence: string, paths: readonly { tok: string; at: number }[]): [number, number][] {
+	const ranges: [number, number][] = [];
+	let previousEnd = 0;
+	for (let i = 0; i < paths.length; i++) {
+		const start = paths[i].at;
+		const prefix = sentence.slice(previousEnd, start);
+		let end = start + paths[i].tok.length;
+		while (i + 1 < paths.length && SCOPE_LIST_JOIN_EN_RE.test(sentence.slice(end, paths[i + 1].at))) {
+			i++;
+			end = paths[i].at + paths[i].tok.length;
+		}
+		const suffix = sentence.slice(end, paths[i + 1]?.at);
+		// In "Edit X; it must not change Y", the predicate belongs to "it", not to either path.
+		// Don't reuse it as a leading command on Y.
+		previousEnd = SCOPE_PRONOUN_MODAL_EN_RE.test(suffix) ? end + suffix.length : end;
+		if (SCOPE_EXCLUDES_AFTER_EN_RE.test(prefix)) {
+			ranges.push([start, end]);
+		} else if (SCOPE_EXCLUDES_BEFORE_EN_RE.test(suffix) || SCOPE_PASSIVE_EN_RE.test(suffix) ||
+			(/\bleav(?:e|ing)\s*$/i.test(prefix) && /^\s+alone\b/i.test(suffix))) {
+			// "Edit X, Y unchanged" must still check the explicit write to X.
+			if (!SCOPE_WRITE_VERB_EN_RE.test(prefix)) ranges.push([start, end]);
+			else if (paths[i].at !== start) ranges.push([paths[i].at, end]);
+		}
+	}
+	return ranges;
+}
 /**
  * Follow-up scope guard: a task_send/resume follow-up keeps the first task's `files`, so a path in its [Scope]/[Fix scope] outside them
- * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and sentences that negate
- * or exclude (SCOPE_NEGATION_RE), count as paths; a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * must go to a new task. Only extension-bearing ASCII tokens with a directory part, outside backticks, URLs and exclusions count as paths;
+ * a `files` entry ending in / or \ allows its folder. No files means nothing to check.
+ * A Korean sentence that negates or excludes (SCOPE_NEGATION_RE) is skipped whole. In English only the part the exclusion governs is
+ * skipped (englishScopeExclusions), so a write named in the same sentence is still judged.
  * Returns the paths outside.
- * shortcut: a bare file name (`index.ts`) is never judged, and a sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
+ * shortcut: a bare file name (`index.ts`) is never judged, and a Korean sentence mixing a write with a negation is skipped whole; upgrade if a wrong write slips through in practice.
  */
 export function followupScopeViolations(prompt: string, files: readonly string[] | undefined, cwd: string, platform: string = process.platform): string[] {
 	if (!files?.length) return [];
@@ -228,9 +272,18 @@ export function followupScopeViolations(prompt: string, files: readonly string[]
 			const text = line.replace(/(`+)(?:(?!\1)[^])*?\1/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
 			for (const sentence of text.split(/(?<=\.)\s+|。/)) {
 				if (SCOPE_NEGATION_RE.test(sentence)) continue;
-				for (const m of sentence.matchAll(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g)) {
-					const tok = m[0].replace(/\.+$/, "");
-					if (!/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok) || !/[\\/]/.test(tok)) continue;
+				const found: { tok: string; at: number }[] = [];
+				// Mask path text without shifting offsets: neither "unchanged.ts" nor "except/" is a directive.
+				const prose = sentence.replace(/(?:[A-Za-z]:)?[\w.\-/\\@~]+/g, (token, at: number) => {
+					if (!/[\\/]/.test(token)) return token;
+					const tok = token.replace(/\.+$/, "");
+					if (/[^/\\]\.[A-Za-z][A-Za-z0-9]+$/.test(tok)) found.push({ tok, at });
+					return "_".repeat(token.length);
+				});
+				if (!found.length) continue;
+				const excluded = englishScopeExclusions(prose, found);
+				for (const { tok, at } of found) {
+					if (excluded.some(([a, b]) => at >= a && at < b)) continue;
 					const n = norm(tok);
 					if (!allowed.some((a) => n === a.p || (a.dir && n.startsWith(a.p.endsWith("/") ? a.p : `${a.p}/`)))) outside.add(tok);
 				}

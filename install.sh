@@ -14,11 +14,29 @@ xg_requested_language
 xg_check_node
 xg_choose_language
 export XIEGENT_LANGUAGE="$xg_language"
+# The language is saved last, so a failed first install leaves no choice behind and the config links it already
+# made read as an older Korean install on the next run. Say how to keep an English choice instead of losing it silently.
+xg_language_saved=
+xg_unsaved_language_hint() {
+	local status=$?
+	if [ "$status" -ne 0 ] && [ -z "$xg_language_saved" ] && [ "${xg_first_install:-}" = 1 ] && [ "$xg_language" = en ]; then
+		xg_say language-unsaved "note    the install did not finish, so English was not saved. Rerun with XIEGENT_LANGUAGE=en to keep English." "참고    설치가 끝나지 않아 영어 선택을 저장하지 못했습니다. XIEGENT_LANGUAGE=en 으로 다시 실행하면 영어를 유지합니다." >&2
+	fi
+}
+trap xg_unsaved_language_hint EXIT
 # pi finds its agent folder through Node's os.homedir() (USERPROFILE on Windows), which can differ from Git Bash's HOME.
 if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
 	AGENT="$PI_CODING_AGENT_DIR"
 else
 	AGENT="$(node -p 'require("path").join(require("os").homedir(), ".pi", "agent").replace(/\\/g, "/")')"
+fi
+# Match the legacy-install markers in xg_choose_language before creating any links.
+xg_first_install=
+if [ "$xg_fingerprint" = missing ]; then
+	xg_first_install=1
+	for marker in xiegent-task.json xiegent-memory.json xiegent-clarify.json; do
+		if [ -e "$AGENT/$marker" ] || [ -L "$AGENT/$marker" ]; then xg_first_install=; break; fi
+	done
 fi
 PI="${PI:-pi}"
 mkdir -p "$AGENT"
@@ -265,4 +283,5 @@ then
 	xg_say ui-save-error "Error: could not save xiegent-ui.json. Check for a concurrent edit or a pending write and retry." "오류: xiegent-ui.json을 저장하지 못했습니다. 다른 변경이나 미완료 쓰기를 확인한 후 다시 실행하세요." >&2
 	exit 1
 fi
+xg_language_saved=1
 xg_say done "done. Log in to the providers in pi with /login, then run /reload." "설치가 끝났습니다. pi에서 /login 으로 로그인한 뒤 /reload 를 실행하세요."

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, test } from "node:test";
-import { tmpHome } from "./tmp.mjs";
+import { tmpDir, tmpHome } from "./tmp.mjs";
 import {
 	getUiLanguage, readUiLanguage, readUiSettings, saveUiLanguage, startUiSession, uiAgentDir, UI_SETTINGS_FILE,
 } from "../extensions/shared/ui-language.ts";
@@ -289,6 +289,67 @@ test("R3: legacy personal prompts are diagnosed privately, never edited or echoe
 	run.start("new", "three");
 	assert.equal(run.notices.length, 2, "the neutral defaults do not conflict");
 	assert.deepEqual(run.sent, []);
+});
+
+test("R3: a linked personal prompt is judged by what it says, not by being a link", { skip: process.platform === "win32" }, () => {
+	fs.writeFileSync(file, data("en"));
+	const store = tmpDir("xg-linked-prompt-");
+	const neutral = path.join(store, "neutral.md"), korean = path.join(store, "korean.md");
+	fs.writeFileSync(neutral, "Keep answers short. private-text");
+	fs.writeFileSync(korean, "Always answer the user in Korean. private-text");
+	const claude = path.join(home, "CLAUDE.md"), append = path.join(dir, "APPEND_SYSTEM.md");
+	fs.symlinkSync(neutral, claude);
+	fs.symlinkSync(neutral, append);
+	const run = wire();
+	run.start();
+	assert.deepEqual(run.notices, [], "an overlay or dotfiles link to a neutral prompt is not a conflict");
+	fs.rmSync(append);
+	fs.symlinkSync(korean, append);
+	run.start("new", "two");
+	assert.deepEqual(run.notices, [{ level: "warning", text: languageMessages.en.conflict }]);
+	fs.rmSync(append);
+	fs.symlinkSync(path.join(store, "missing.md"), append);
+	run.start("new", "three");
+	assert.equal(run.notices.length, 2, "a link that cannot be read is still reported");
+	fs.rmSync(append);
+	fs.symlinkSync(store, append);
+	run.start("new", "four");
+	assert.equal(run.notices.length, 3, "a link to something other than a regular file is still reported");
+	assert.doesNotMatch(JSON.stringify(run.notices), /private-text/);
+	assert.equal(fs.readFileSync(korean, "utf8"), "Always answer the user in Korean. private-text");
+});
+
+test("R3: a prompt link stops after one hop and is subject to the 128 KiB limit", (t) => {
+	fs.writeFileSync(file, data("en"));
+	const append = path.join(dir, "APPEND_SYSTEM.md");
+	const intermediate = path.join(dir, "second.md");
+	const target = path.join(dir, "personal.md");
+	fs.writeFileSync(target, "private-text");
+	// Model a relative link, including on Windows hosts without symlink privileges.
+	const links = new Map([[append, "second.md"], [intermediate, "personal.md"]]);
+	const { lstatSync, readlinkSync, realpathSync, openSync } = fs;
+	t.mock.method(fs, "lstatSync", (name, opts) => links.has(name) ? { isSymbolicLink: () => true, isFile: () => false } : lstatSync(name, opts));
+	t.mock.method(fs, "readlinkSync", (name, opts) => links.get(name) ?? readlinkSync(name, opts));
+	t.mock.method(fs, "realpathSync", (name, opts) => links.has(name) ? target : realpathSync(name, opts));
+	const opened = [];
+	t.mock.method(fs, "openSync", (name, flags, mode) => {
+		if (name === target) opened.push(flags);
+		return openSync(name, flags, mode);
+	});
+	const run = wire();
+	run.start();
+	assert.deepEqual(opened, [], "a second link must not be followed");
+	const warning = { level: "warning", text: languageMessages.en.conflict };
+	assert.deepEqual(run.notices, [warning]);
+	links.set(append, "personal.md");
+	for (const delta of [-1, 0, 1]) {
+		fs.writeFileSync(target, "x".repeat(128 * 1024 + delta));
+		opened.length = 0;
+		run.start("new", "size" + delta);
+		assert.equal(opened.length, delta <= 0 ? 1 : 0);
+		if (delta <= 0 && fs.constants.O_NOFOLLOW) assert.ok(opened[0] & fs.constants.O_NOFOLLOW);
+	}
+	assert.deepEqual(run.notices, [warning, warning]);
 });
 
 test("R3: no lead section for task children or supervised Orca workers, even with a stale section", () => {
