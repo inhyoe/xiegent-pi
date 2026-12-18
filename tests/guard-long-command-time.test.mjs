@@ -71,16 +71,17 @@ function timingSamples(t) {
 	};
 }
 
+const TIMED_PAIR_ROUNDS = 4;
+
 /**
- * The small and the large command, measured one after the other twice (small, large, small, large); the fastest run of each is kept.
- * A pause of a busy machine only lengthens a run, so the minimum is the least disturbed one, and because the two sizes alternate they
- * see the same load: a load that changes between "all the small runs" and "all the large runs" cannot make a linear step look quadratic
- * (agy issue #88). The ratio limit and the floors are unchanged.
+ * Measure both sizes in alternating rounds and keep the fastest run of each. Extra rounds give each size more chances
+ * to run without a pause. Alternating also keeps load changes between the small and large runs from making a linear step
+ * look quadratic (agy issue #88). The ratio limit and the floors are unchanged.
  */
 function timedPair(measure, small, large) {
 	let tSmall = Infinity;
 	let tLarge = Infinity;
-	for (let i = 0; i < 2; i++) {
+	for (let i = 0; i < TIMED_PAIR_ROUNDS; i++) {
 		tSmall = Math.min(tSmall, measure(small).ms);
 		tLarge = Math.min(tLarge, measure(large).ms);
 	}
@@ -120,7 +121,7 @@ test("long command: time grows with the length, not with its square (4x the leng
 			assertLinear(`${name} on ${shape} (${small.length} and ${large.length} chars)`, tSmall, tLarge);
 		}
 	}
-	timing.assertComplete(Object.keys(growthShapes).length * Object.keys(growth).length * 4);
+	timing.assertComplete(Object.keys(growthShapes).length * Object.keys(growth).length * TIMED_PAIR_ROUNDS * 2);
 });
 
 test("long command: 40,000 and 100,000 characters are judged by every judgement without a hang (generous ceiling)", (t) => {
