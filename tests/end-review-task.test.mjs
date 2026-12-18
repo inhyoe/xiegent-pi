@@ -475,6 +475,8 @@ test("final review is explicit, read-only, and needs an attested unchanged scope
 	const reviewing = await startTask(inst, "reviewer", "Review the whole change HOLD", repo, { final_review: true });
 	await until(() => held.length === 1, "final review starts");
 	assert.ok(held[0].scopeLine, "snapshot evidence comes from the harness, not the brief");
+	assert.match(held[0].systemText, /<change_review>/);
+	assert.doesNotMatch(held[0].systemText, /<(spec|plan)_review>/, "final_review implies change even without review_mode");
 	assert.ok(held[0].tools.includes("bash"));
 	assert.ok(!held[0].tools.includes("edit") && !held[0].tools.includes("write"));
 	// Alter the staging state without adding to the worktree; it must also be pinned.

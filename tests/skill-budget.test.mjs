@@ -30,6 +30,10 @@ test("the lead sees the whole automatic catalog, not the on-demand bodies", () =
 	budget("skill list", menu, 5700);
 });
 
+test("the on-demand delegation brief stays within its one-file read budget", () => {
+	budget("delegation-brief", skill("delegation-brief"), 6700);
+});
+
 test("standing style retains consent, completeness, and the exit phrases", () => {
 	const style = read("config/APPEND_SYSTEM.md");
 	for (const term of ["Korean", "stop adhd mode", "normal mode", "Confirm before", "completeness", "system prompt"]) {
