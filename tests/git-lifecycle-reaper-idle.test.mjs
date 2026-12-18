@@ -400,6 +400,113 @@ test("reaper: only ignored root node_modules entries are expendable, never track
 	}
 });
 
+test("reaper: unlinks ignored root, nested and dangling links before Git removes the worktree", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\nplans\nspecs\nbench\n");
+	const wt = addWt(repo, "links", "feat/links");
+	const target = path.join(tmp, `store${seq}`);
+	fs.mkdirSync(target);
+	fs.writeFileSync(path.join(target, "keep"), "private work");
+	fs.mkdirSync(path.join(wt, "docs"));
+	const links = [path.join(wt, "plans"), path.join(wt, "docs", "specs"), path.join(wt, "bench")];
+	for (const link of links) {
+		fs.symlinkSync(link === links[2] ? path.join(target, "missing") : target, link, process.platform === "win32" ? "junction" : "dir");
+	}
+	ageWorktrees(repo.root);
+	let remaining;
+	const probe = async (bin, args, opts) => {
+		if (bin === "git" && args.includes("worktree") && args.includes("remove")) {
+			remaining = links.filter((link) => fs.lstatSync(link, { throwIfNoEntry: false }));
+		}
+		return exec(bin, args, opts);
+	};
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec: probe });
+	assert.ok(hasPath(report.reapedWorktrees, wt), JSON.stringify(report));
+	assert.deepEqual(remaining, []);
+	assert.equal(fs.existsSync(wt), false);
+	assert.equal(fs.readFileSync(path.join(target, "keep"), "utf8"), "private work");
+});
+
+test("reaper: a failed ignored link unlink skips removal and preserves dependencies", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\nplans\n");
+	const wt = addWt(repo, "blocked", "feat/blocked");
+	const plans = path.join(wt, "plans");
+	fs.symlinkSync(repo.root, plans, process.platform === "win32" ? "junction" : "dir");
+	const pkg = path.join(wt, "node_modules", "pkg.js");
+	fs.mkdirSync(path.dirname(pkg));
+	fs.writeFileSync(pkg, "dependency");
+	ageWorktrees(repo.root);
+	const fsOps = {
+		unlinkSync(p) {
+			if (norm(p) === norm(plans)) throw Object.assign(new Error("locked"), { code: "EPERM" });
+			return fs.unlinkSync(p);
+		},
+	};
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec, fsOps });
+	assert.equal(reasonFor(report, wt), "link-remove-failed", JSON.stringify(report));
+	assert.equal(fs.lstatSync(plans).isSymbolicLink(), true);
+	assert.equal(fs.readFileSync(pkg, "utf8"), "dependency");
+	assert.equal(branchSha(repo, "feat/blocked"), repo.baseSha);
+});
+
+test("reaper: an ignored link replaced by a real folder after the final scan skips removal", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\nspecs\n");
+	const wt = addWt(repo, "swapped", "feat/swapped");
+	fs.mkdirSync(path.join(wt, "docs"));
+	const specs = path.join(wt, "docs", "specs");
+	fs.symlinkSync(repo.root, specs, process.platform === "win32" ? "junction" : "dir");
+	ageWorktrees(repo.root);
+	const local = path.join(specs, "local");
+	let statuses = 0;
+	let swapped = false;
+	const probe = async (bin, args, opts) => {
+		// Swap on the first Git call after the final scan has classified the link.
+		if (bin === "git" && statuses === 2 && !swapped) {
+			swapped = true;
+			fs.unlinkSync(specs);
+			fs.mkdirSync(specs);
+			fs.writeFileSync(local, "local work");
+		}
+		if (bin === "git" && args.includes("status") && norm(opts?.cwd ?? "") === norm(wt)) statuses += 1;
+		return exec(bin, args, opts);
+	};
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec: probe });
+	assert.equal(swapped, true, JSON.stringify(report));
+	assert.equal(reasonFor(report, wt), "link-remove-failed", JSON.stringify(report));
+	assert.equal(fs.readFileSync(local, "utf8"), "local work");
+	assert.equal(branchSha(repo, "feat/swapped"), repo.baseSha);
+});
+
+test("reaper: only the ignored root tsconfig.tsbuildinfo file is expendable", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\n*.tsbuildinfo\n.env\nplans\n");
+	const cache = "tsconfig.tsbuildinfo";
+	const clean = addWt(repo, "cache", "feat/cache");
+	fs.writeFileSync(path.join(clean, cache), "build cache");
+	const keep = [".env", "other.tsbuildinfo", path.join("sub", cache), path.join(cache, "local"), path.join("plans", "local")].map((file, i) => {
+		const wt = addWt(repo, `keep${i}`, `feat/keep${i}`);
+		const local = path.join(wt, file);
+		fs.mkdirSync(path.dirname(local), { recursive: true });
+		fs.writeFileSync(local, "local work");
+		assert.equal(git(wt, "status", "--porcelain"), "", file);
+		return { wt, local };
+	});
+	ageWorktrees(repo.root);
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.ok(hasPath(report.reapedWorktrees, clean), JSON.stringify(report));
+	assert.equal(fs.existsSync(clean), false);
+	for (const { wt, local } of keep) {
+		assert.equal(reasonFor(report, wt), "dirty", local);
+		assert.equal(fs.readFileSync(local, "utf8"), "local work");
+	}
+});
+
 for (const mode of ["late file", "scan failure", "scan warning"]) {
 	test("reaper: ignored-file check fails closed on " + mode, async () => {
 		resetShared();

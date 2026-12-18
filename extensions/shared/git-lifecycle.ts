@@ -1473,7 +1473,7 @@ export function parseWorktreeListZ(stdout: string): WorktreeEntry[] {
 	return entries;
 }
 
-export function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNodeModules = false): number {
+export function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNodeModules = false, exemptIgnored?: (entry: string) => boolean): number {
 	let count = 0;
 	const toks = stdout.split("\0");
 	for (let i = 0; i < toks.length; i++) {
@@ -1483,8 +1483,11 @@ export function countStatusEntries(stdout: string, nmIsLink: boolean, excludeNod
 		if (rec[0] === "R" || rec[0] === "C" || rec[1] === "R" || rec[1] === "C") i += 1;
 		const entry = rec.slice(3);
 		if (excludeNodeModules && entry.split(/[\\/]/, 1)[0] === "node_modules") continue;
-		// Only the root dependency tree is managed by the reaper. Git emits "/" in -z paths even on Windows.
-		if (rec.startsWith("!! ") && (entry.startsWith("node_modules/") || (nmIsLink && entry === "node_modules"))) continue;
+		// Git emits "/" in -z paths even on Windows. Root dependencies have their own removal checks.
+		if (rec.startsWith("!! ")) {
+			if (entry.startsWith("node_modules/") || (nmIsLink && entry === "node_modules")) continue;
+			if (exemptIgnored?.(entry.replace(/\/$/, ""))) continue;
+		}
 		if (nmIsLink && rec.startsWith("??") && (entry === "node_modules" || entry === "node_modules/")) continue;
 		count += 1;
 	}
@@ -1501,14 +1504,36 @@ export function nodeModulesState(F: typeof fs, wtPath: string): NmState {
 	}
 }
 
-async function isCleanWorktree(exec: ExecRunner, wtPath: string, nmIsLink: boolean, timeoutMs = 5000): Promise<"clean" | "dirty" | "failed"> {
+// A nested link's parent may have been replaced since status. Never traverse a link to reach another.
+function ignoredEntryStat(F: typeof fs, wtPath: string, entry: string): fs.Stats | undefined {
+	try {
+		const parts = entry.split("/");
+		let dir = wtPath;
+		for (const part of parts.slice(0, -1)) {
+			dir = path.join(dir, part);
+			if (!F.lstatSync(dir).isDirectory()) return undefined;
+		}
+		return F.lstatSync(path.join(wtPath, entry));
+	} catch {
+		return undefined;
+	}
+}
+
+async function isCleanWorktree(exec: ExecRunner, F: typeof fs, wtPath: string, nmIsLink: boolean, links?: string[]): Promise<"clean" | "dirty" | "failed"> {
 	// --no-optional-locks: status must not refresh and rewrite a racy index, which would move the index mtime (an activity
 	// signal of the idle rule) to now just because the worktree was looked at (#99).
 	// Even a non-forced worktree remove can delete ignored files. Ask for matching directories as a
 	// single entry, and fail closed on warnings (e.g. Git couldn't read a directory but exited zero).
-	const r = await runExec(exec, "git", ["--no-optional-locks", "-c", "status.showUntrackedFiles=all", "status", "--porcelain", "-z", "--ignored=matching"], wtPath, timeoutMs);
+	const r = await runExec(exec, "git", ["--no-optional-locks", "-c", "status.showUntrackedFiles=all", "status", "--porcelain", "-z", "--ignored=matching"], wtPath, 5000);
 	if (r.code !== 0 || r.stderr.trim()) return "failed";
-	return countStatusEntries(r.stdout, nmIsLink) === 0 ? "clean" : "dirty";
+	const count = countStatusEntries(r.stdout, nmIsLink, false, (entry) => {
+		const stat = ignoredEntryStat(F, wtPath, entry);
+		if (entry === "tsconfig.tsbuildinfo" && stat?.isFile()) return true;
+		if (!stat?.isSymbolicLink()) return false;
+		links?.push(entry);
+		return true;
+	});
+	return count === 0 ? "clean" : "dirty";
 }
 
 /**
@@ -1722,7 +1747,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		const activityMs = wtGit ? readActivity({ path: entry.path, gitDir: wtGit.gitDir, commonGitDir, branch }) : undefined;
 		const nm = nodeModulesState(F, entry.path);
 		if (nm === "error") { skip("node-modules-unreadable"); continue; }
-		const clean = await isCleanWorktree(exec, entry.path, nm === "link");
+		const clean = await isCleanWorktree(exec, F, entry.path, nm === "link");
 		if (clean === "failed") { skip("status-failed"); continue; }
 		if (clean === "dirty") { skip("dirty"); continue; }
 		const headSha = await revParseSha(exec, entry.path, "HEAD^{commit}");
@@ -1795,7 +1820,8 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				}
 				peers = parseWorktreeListZ(listed.stdout);
 			}
-			const cleanAgain = await isCleanWorktree(exec, cand.wtPath, nmAgain === "link");
+			const links: string[] = [];
+			const cleanAgain = await isCleanWorktree(exec, F, cand.wtPath, nmAgain === "link", links);
 			if (cleanAgain !== "clean") {
 				report.skipped.push({ target: cand.wtPath, reason: "dirty" });
 				continue;
@@ -1817,28 +1843,9 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				continue;
 			}
 
-			// Unlink the node_modules link first (junction target must survive), verify ENOENT.
 			const nmPath = path.join(cand.wtPath, "node_modules");
-			let linkTarget: string | undefined;
-			let linkRemoved = false;
-			if (nmAgain === "link") {
-				try {
-					linkTarget = F.readlinkSync(nmPath);
-					if (win) F.rmdirSync(nmPath);
-					else F.unlinkSync(nmPath);
-					F.lstatSync(nmPath);
-					// Still present: never let `git worktree remove` follow the link.
-					report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
-					continue;
-				} catch (e) {
-					if (linkTarget === undefined || errCode(e) !== "ENOENT") {
-						report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
-						continue;
-					}
-					linkRemoved = true;
-				}
-			} else if (nmAgain === "real") {
-				const source = path.posix.join(cand.wtCanon, "node_modules");
+			const source = path.posix.join(cand.wtCanon, "node_modules");
+			if (nmAgain === "real") {
 				try {
 					const shared = peers.some((entry) => {
 						if (entry.bare || entry.path === cand.wtPath) return false;
@@ -1860,6 +1867,40 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 					report.skipped.push({ target: cand.wtPath, reason: "node-modules-unreadable" });
 					continue;
 				}
+			}
+
+			// Do not let Git traverse an ignored junction, even if its target is outside the repository.
+			try {
+				for (const entry of links) {
+					if (!ignoredEntryStat(F, cand.wtPath, entry)?.isSymbolicLink()) throw new Error("link changed");
+					const link = path.join(cand.wtPath, entry);
+					F.unlinkSync(link);
+					if (F.lstatSync(link, { throwIfNoEntry: false })) throw new Error("link still present");
+				}
+			} catch {
+				report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
+				continue;
+			}
+
+			let linkTarget: string | undefined;
+			let linkRemoved = false;
+			if (nmAgain === "link") {
+				try {
+					linkTarget = F.readlinkSync(nmPath);
+					if (win) F.rmdirSync(nmPath);
+					else F.unlinkSync(nmPath);
+					F.lstatSync(nmPath);
+					// Still present: never let `git worktree remove` follow the link.
+					report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
+					continue;
+				} catch (e) {
+					if (linkTarget === undefined || errCode(e) !== "ENOENT") {
+						report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
+						continue;
+					}
+					linkRemoved = true;
+				}
+			} else if (nmAgain === "real") {
 				try {
 					if (!F.lstatSync(nmPath).isDirectory() || resolvedPathForCompare(F.realpathSync(nmPath), platform) !== source) {
 						report.skipped.push({ target: cand.wtPath, reason: "node-modules-remove-failed" });
