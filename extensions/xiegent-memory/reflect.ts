@@ -77,32 +77,93 @@ const textOf = (content: unknown): string =>
 					.join("\n")
 			: "";
 
+// Keep structured evidence out of the rendered conversation and the shared wiki snapshot's serialized shape.
+const lookupTools = new Set(["read", "grep", "find", "ls", "ffgrep", "fffind", "mcp__csearch__semantic_search"]);
+const toolEvidence = new WeakMap<ConvMessage, { kind: "call" | "success"; name: string; id: string }>();
+const unsafeForDeferral = new WeakSet<ConvMessage>();
+
+function locationQuestion(text: string): boolean {
+	const english = /^where is (?:the )?(file |function |class )?(`?)([\w./-]+)\2( defined| located| implemented)?\??$/i.exec(text);
+	if (english) {
+		const [, kind, quote, target, suffix] = english;
+		if (!/\w/.test(target) || /^(?:it|this|that)$/i.test(target)) return false;
+		return Boolean(kind || quote || /[A-Z_./\d-]/.test(target) || /^ (defined|implemented)$/i.test(suffix));
+	}
+	const korean = /^(?:설정 파일|(`?)[\w./-]+\1(?: (?:파일|함수|클래스))?)(?:은|는|이|가)? (.+?)\??$/.exec(text);
+	if (!korean) return false;
+	return /^(?:위치가 )?어디(?:야|인가요|에? ?(?:정의(?:돼|되어) ?)?(?:있어|있나요|있지))?$/.test(korean[2])
+		|| /^위치(?: 알려 ?(?:줘|주세요))?$/.test(korean[2]);
+}
+
+function lookupOnly(messages: ConvMessage[]): boolean {
+	const pending = new Map<string, string>();
+	const seen = new Set<string>();
+	let answered = false;
+	for (const [index, message] of messages.entries()) {
+		if (unsafeForDeferral.has(message)) return false;
+		if (message.role === "user") {
+			if (pending.size || (index > 0 && !answered) || !locationQuestion(message.text)) return false;
+			answered = false;
+			continue;
+		}
+		if (message.role === "assistant") {
+			if (!answered || !/^(`?)[\w./-]+\.\w+(?::\d+)?\1\.?$/.test(message.text)) return false;
+			continue;
+		}
+		const tool = toolEvidence.get(message);
+		if (!tool || typeof tool.id !== "string" || !tool.id.trim() || !lookupTools.has(tool.name)) return false;
+		if (tool.kind === "call") {
+			if (seen.has(tool.id)) return false;
+			seen.add(tool.id);
+			pending.set(tool.id, tool.name);
+		} else {
+			if (pending.get(tool.id) !== tool.name) return false;
+			pending.delete(tool.id);
+			answered = true;
+		}
+	}
+	return messages[0]?.role === "user" && answered && pending.size === 0;
+}
+
 /** Session entries to the plain conversation Reflection reads: user and assistant text, tool calls, and tool results (errors longer). */
 export function toConversation(entries: readonly any[]): ConvMessage[] {
 	const out: ConvMessage[] = [];
+	// A command or aborted response can have no rendered part. Flag the next part, or the tail.
+	let unsafe = false;
 	for (const e of entries) {
 		if (e?.type !== "message") continue;
 		const m = e.message;
 		let part = 0;
-		const push = (message: ConvMessage): void => {
+		const push = (message: ConvMessage): ConvMessage => {
 			if (typeof e.id === "string" && e.id !== "") message.entryKey = `${e.id}:${part++}`;
+			if (unsafe) unsafeForDeferral.add(message);
+			unsafe = false;
 			out.push(message);
+			return message;
 		};
 		if (m?.role === "user") {
 			const t = textOf(m.content).trim();
+			if (!t || (Array.isArray(m.content) && m.content.some((p: { type?: unknown } | null) => p?.type !== "text"))) unsafe = true;
 			if (t) push({ role: "user", text: t });
 		} else if (m?.role === "assistant") {
+			if (m.stopReason && m.stopReason !== "stop" && m.stopReason !== "toolUse") unsafe = true;
 			const t = textOf(m.content).trim();
 			if (t) push({ role: "assistant", text: t });
 			for (const p of Array.isArray(m.content) ? m.content : []) {
 				// Mask whole, then cut: a cut first can drop a key's END marker and leave its body unmatched.
-				if (p?.type === "toolCall") push({ role: "tool", text: `call ${p.name} ${maskMemory(JSON.stringify(p.arguments ?? {})).slice(0, 200)}` });
+				if (p?.type !== "toolCall") continue;
+				const call = push({ role: "tool", text: `call ${p.name} ${maskMemory(JSON.stringify(p.arguments ?? {})).slice(0, 200)}` });
+				toolEvidence.set(call, { kind: "call", name: p.name, id: p.id });
 			}
 		} else if (m?.role === "toolResult") {
 			const t = maskMemory(textOf(m.content));
-			push({ role: "tool", text: `${m.toolName} ${m.isError ? "error" : "result"}: ${t.slice(0, m.isError ? 1000 : 200)}`, isError: Boolean(m.isError) });
+			const result = push({ role: "tool", text: `${m.toolName} ${m.isError ? "error" : "result"}: ${t.slice(0, m.isError ? 1000 : 200)}`, isError: Boolean(m.isError) });
+			if (m.isError === false) toolEvidence.set(result, { kind: "success", name: m.toolName, id: m.toolCallId });
+		} else {
+			unsafe = true;
 		}
 	}
+	if (unsafe && out.length) unsafeForDeferral.add(out[out.length - 1]);
 	return out;
 }
 
@@ -124,6 +185,7 @@ export interface ReflectDeps {
 	notify(line: string): void;
 	/** Appends one JSON line to the reflection log; skipped triggers write nothing. */
 	appendLog?(line: string): void;
+	onDeferred?(): void;
 	/** Wait for a running tidy before draining a saved pre-compaction snapshot. */
 	waitBeforeCompact?(): Promise<void>;
 	/** Local diagnostic log (JSONL): one line per failed run with the whole masked error, never sent to the UI. Skipped when unset. */
@@ -223,7 +285,7 @@ export interface Reflector {
 
 export function createReflector(
 	deps: ReflectDeps,
-	opts: { everyToolCalls: number; maxInputBytes?: number },
+	opts: { everyToolCalls: number; maxInputBytes?: number; selective?: boolean },
 ): Reflector {
 	let toolCalls = 0;
 	let consumed: ConversationCursor | undefined;
@@ -282,6 +344,16 @@ export function createReflector(
 				const line = "memory: nothing new";
 				deps.notify(line);
 				return line;
+			}
+			return undefined;
+		}
+		// A failed manual or compact save still needs a retry, even for a pure lookup.
+		if (trigger === "settled" && opts.selective !== false && lastFailureLine === undefined && lookupOnly(fresh)) {
+			toolCalls = 0;
+			try {
+				deps.onDeferred?.();
+			} catch {
+				/* Recording a deferral is best-effort. */
 			}
 			return undefined;
 		}

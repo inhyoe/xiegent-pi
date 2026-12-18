@@ -27,6 +27,7 @@ import { classifyJev } from "../shared/jev-fallback.ts";
 import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { isChild } from "../shared/task-env.ts";
+import { getUiLanguage } from "../shared/ui-language.ts";
 import { rank } from "./bm25.ts";
 import { resolveMemoryModelCandidates, runWithModelFallback } from "./model-fallback.ts";
 import { CHANGE_FILE, flushMemoryChanges, lastChangeLine, readHead, recordBatch, takeMemoryNotice } from "./change-notice.ts";
@@ -46,8 +47,9 @@ import {
 	recordSeenFailureKeys,
 	unseenFailureEntries,
 } from "./failure-notice.ts";
+import { type Append, handleEffectiveness, recordDeferral } from "./effectiveness.ts";
 import { createRecaller } from "./recall.ts";
-import { clearRecall, queueRecall, showRecall } from "./recall-carry.ts";
+import { clearRecall, latestRecallUnrecorded, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
 import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
 import { createIngester, type Ingester } from "./ingest.ts";
@@ -375,6 +377,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	}
 
 	const home = opts.memoryHome ?? memoryHome();
+	const append = (pi as ExtensionAPI & { appendEntry?: Append }).appendEntry?.bind(pi);
 	const proposalsFile = opts.colabBatchProposalsFile ?? defaultProposalsFile(home);
 	const seenFile = defaultSeenFile(home);
 	const batchCfg = (config.colabBatch ?? {}) as { duplicateThreshold?: number; retroThreshold?: number };
@@ -539,7 +542,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	};
 
 	// ---- Reflection: a tool-less child proposes memory changes; this process validates and commits them (plans/memory.md, phase 2)
-	const reflCfg = (config.reflection ?? {}) as { model?: string; fallback?: unknown; thinking?: string; everyToolCalls?: number };
+	const reflCfg = (config.reflection ?? {}) as { model?: string; fallback?: unknown; thinking?: string; everyToolCalls?: number; selective?: boolean };
 	const cwdNow = () => sessionCwd ?? process.cwd();
 	let sessionModel: string | undefined;
 	const rememberSessionModel = (model?: { provider: string; id: string }) => {
@@ -619,6 +622,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 				}
 			},
 			appendLog: (line) => appendLogLine(reflectionLogFile, line),
+			onDeferred: () => recordDeferral(append),
 			waitBeforeCompact: async () => {
 				while (tidier?.running) await tidier.whenIdle();
 			},
@@ -642,7 +646,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			},
 			home,
 		},
-		{ everyToolCalls: reflCfg.everyToolCalls ?? 25 },
+		{ everyToolCalls: reflCfg.everyToolCalls ?? 25, selective: reflCfg.selective ?? true },
 	);
 	// ---- Tidy: archives stale notes and merges rules in one revertible commit, after Reflection when a gate fires
 	const tidyCfg = (config.tidy ?? {}) as { enabled?: boolean; cooldownHours?: number; maxArchivePerRun?: number; maxRuleRemovalRatio?: number };
@@ -1372,9 +1376,14 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	});
 
 	pi.registerCommand("memory", {
-		description: `Show memory rules, notes, and recent commits (/memory reload rebuilds the injected prompt; /memory tidy runs cleanup now; /memory proposals [clear] reviews batch proposals). ${SECRET_LIMIT}`,
+		description: `Show memory rules, notes, and recent commits (/memory stats shows branch recall batches and deferrals; /memory feedback helpful|irrelevant|repeated rates the latest batch; /memory reload rebuilds the injected prompt; /memory tidy runs cleanup now; /memory proposals [clear] reviews batch proposals). ${SECRET_LIMIT}`,
 		handler: async (args, ctx) => {
 			const trimmedArgs = args.trim();
+			if (/^(?:stats|feedback)(?:\s|$)/.test(trimmedArgs)) {
+				const message = handleEffectiveness(trimmedArgs, ctx.sessionManager.getBranch(), append, getUiLanguage(), latestRecallUnrecorded());
+				if (message !== undefined) ctx.ui.notify(message, "info");
+				return;
+			}
 			if (trimmedArgs === "reload") {
 				rebuild(ctx.cwd);
 				const pinKey = leadPinKey(ctx);
