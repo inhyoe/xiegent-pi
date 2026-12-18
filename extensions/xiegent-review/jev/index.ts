@@ -6,6 +6,15 @@
  *   ~250 chat models.
  * - This file registers provider `commandcode` with the fallback classifier `typesafe/jev`
  *   (POST https://api.commandcode.ai/provider/v1/systemone) and the chat model `deepseek/deepseek-v4.1-flash-fast`.
+ *   The chat model sets `compat.sendSessionAffinityHeaders`. From 2026-12-23 00:00 UTC, Command Code
+ *   rejects GOAT, Pro, and Max calls to `/v1/chat/completions`, `/v1/responses`, and `/v1/messages`
+ *   that have no session id (`400 session_id_required`). Pi sends the pi session id as
+ *   `x-session-affinity` (and `session_id`) on Chat Completions only when that flag is set.
+ *   Compaction and summaries set cache retention to none, and Pi then omits those headers, so
+ *   `before_provider_headers` also sets `CommandCode-Session-Id` from the same pi session id.
+ *   An in-memory `--no-session` child still has a session id. System One is a decision model and
+ *   does not get one. The flag stays on the chat model: `registerProvider` keeps each model's
+ *   compat and does not copy a provider-level compat field.
  *
  * Pi's built-in System One client is not exported to extensions, so the client below mirrors it, the way
  * senpi (oh-my-openagent's pi fork, MIT) keeps one shared System One client with thin per-provider transports:
@@ -41,6 +50,44 @@ export function parseUsage(u: unknown) {
 	return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total } };
 }
 
+const SESSION_HEADER = "commandcode-session-id";
+
+/** Chat calls need a session id. The System One classifier does not. */
+function isCommandCodeChat(model: { provider?: string; api?: string; type?: string } | undefined): boolean {
+	if (!model || model.provider !== PROVIDER) return false;
+	if (model.api === API || model.type === "classifier") return false;
+	return true;
+}
+
+/**
+ * Puts the pi session id on Command Code chat requests. Pi's affinity headers are omitted when
+ * cache retention is none (compaction and summaries), and Command Code still requires an id there.
+ * Leaves a header the caller already set.
+ */
+function attachCommandCodeSessionId(headers: Record<string, string | null>, model: { provider?: string; api?: string; type?: string } | undefined, sessionId: string): void {
+	if (!isCommandCodeChat(model)) return;
+	if (sessionId.trim() === "") return;
+	for (const [key, value] of Object.entries(headers)) {
+		if (key.toLowerCase() === SESSION_HEADER && typeof value === "string" && value.trim() !== "") return;
+	}
+	headers["CommandCode-Session-Id"] = sessionId;
+}
+
+/** System One does not take a session id. Drop one that the chat header hook attached because the session model is Command Code. */
+function systemOneHeaders(apiKey: string, extra: unknown): Record<string, string> {
+	const headers: Record<string, string> = {
+		authorization: `Bearer ${apiKey}`,
+		"content-type": "application/json",
+		"user-agent": USER_AGENT,
+	};
+	if (!isRecord(extra)) return headers;
+	for (const [key, value] of Object.entries(extra)) {
+		if (key.toLowerCase() === SESSION_HEADER || typeof value !== "string") continue;
+		headers[key] = value;
+	}
+	return headers;
+}
+
 async function post(url: string, apiKey: string, body: unknown, options: any): Promise<unknown> {
 	const doFetch = options?.fetch ?? globalThis.fetch;
 	const maxRetries = options?.maxRetries ?? 2;
@@ -50,7 +97,7 @@ async function post(url: string, apiKey: string, body: unknown, options: any): P
 		try {
 			const res = await doFetch(url, {
 				method: "POST",
-				headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", "user-agent": USER_AGENT, ...(options?.headers ?? {}) },
+				headers: systemOneHeaders(apiKey, options?.headers),
 				body: JSON.stringify(body),
 				signal,
 			});
@@ -203,6 +250,9 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 					maxTokensField: "max_tokens",
 					requiresReasoningContentOnAssistantMessages: true,
 					thinkingFormat: "deepseek",
+					// Pi's documented Command Code setting. Same id for every request of one pi session,
+					// including an in-memory `--no-session` child (pi still assigns that session an id).
+					sendSessionAffinityHeaders: true,
 				},
 				contextWindow: 1_000_000,
 				maxTokens: 384_000,
@@ -210,6 +260,12 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 		],
 		classifiers: { [API]: { classify } },
 	} as any);
+
+	// Compaction and summaries keep the pi session id but set cache retention to none, which drops
+	// the affinity headers. Command Code reads this header first.
+	pi.on("before_provider_headers", (event, ctx) => {
+		attachCommandCodeSessionId(event.headers, ctx.model, ctx.sessionManager.getSessionId());
+	});
 
 	pi.registerCommand("colab-judge", {
 		description: "Show Colab vs Jev shadow judge agreement statistics",
