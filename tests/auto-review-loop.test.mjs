@@ -3065,14 +3065,20 @@ void runChild(spec, state, 4, undefined, () => {}, {
 `,
 			);
 			const leadProc = realSpawn(process.execPath, [leadRunner], { stdio: ["pipe", "ignore", "ignore"] });
+			leadProc.stdin.on("error", () => { /* The lead can exit before stdin.end() (EPIPE). */ });
 			let leadClosed = false;
 			leadProc.once("close", () => { leadClosed = true; });
 			try {
 				await until(() => pidFrom(gcPidFile2) !== undefined, REAL_PROC_WAIT_MS, `hook ${sigMode} grandchild pid`);
-			} finally {
-				// Trigger the hook only after startup, or for cleanup if PID publication timed out.
 				leadProc.stdin.end();
 				await until(() => leadClosed, REAL_PROC_WAIT_MS, `hook ${sigMode} lead process closed`);
+			} catch (error) {
+				if (!leadClosed) {
+					try { leadProc.kill("SIGKILL"); } catch { /* Already gone. */ }
+					// A cleanup timeout must not replace the original wait error.
+					await until(() => leadClosed, 5000, `hook ${sigMode} lead closed after kill`).catch(() => {});
+				}
+				throw error;
 			}
 			const gcPid2 = pidFrom(gcPidFile2);
 			assert.ok(gcPid2 > 0, `hook ${sigMode}: no grandchild pid was read`);
