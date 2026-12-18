@@ -1519,6 +1519,22 @@ function ignoredEntryStat(F: typeof fs, wtPath: string, entry: string): fs.Stats
 	}
 }
 
+/** True when another registered worktree's node_modules link resolves to `source`. Throws when a link can't be read. */
+function nodeModulesLinkedByPeer(F: typeof fs, peers: WorktreeEntry[], wtPath: string, source: string, platform: string): boolean {
+	return peers.some((entry) => {
+		if (entry.bare || entry.path === wtPath) return false;
+		const other = path.join(entry.path, "node_modules");
+		try {
+			if (!F.lstatSync(other).isSymbolicLink()) return false;
+			const target = path.resolve(entry.path, F.readlinkSync(other));
+			return resolvedPathForCompare(F.realpathSync(target), platform) === source;
+		} catch (e) {
+			if (errCode(e) === "ENOENT") return false;
+			throw e;
+		}
+	});
+}
+
 async function isCleanWorktree(exec: ExecRunner, F: typeof fs, wtPath: string, nmIsLink: boolean, links?: string[]): Promise<"clean" | "dirty" | "failed"> {
 	// --no-optional-locks: status must not refresh and rewrite a racy index, which would move the index mtime (an activity
 	// signal of the idle rule) to now just because the worktree was looked at (#99).
@@ -1760,6 +1776,16 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		const unstarted = await branchNeverMoved(exec, repoRoot, branch, headSha);
 		const idle = reapIdleVerdict(nowFn(), activityMs, unstarted);
 		if (idle !== "ok") { skip(idle); continue; }
+		if (nm === "real") {
+			let shared: boolean;
+			try {
+				shared = nodeModulesLinkedByPeer(F, entries, entry.path, path.posix.join(wtCanon, "node_modules"), platform);
+			} catch {
+				skip("node-modules-unreadable");
+				continue;
+			}
+			if (shared) { skip("node-modules-shared"); continue; }
+		}
 		candidates.push({ wtPath: entry.path, wtCanon, branch, localTipSha: headSha, gitDir: wtGit.gitDir, activityMs, unstarted });
 	}
 
@@ -1810,16 +1836,6 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "node-modules-unreadable" });
 				continue;
 			}
-			// Refresh the registered paths under the lock, before the final clean/tip checks.
-			let peers: WorktreeEntry[] = [];
-			if (nmAgain === "real") {
-				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
-				if (listed.code !== 0) {
-					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
-					continue;
-				}
-				peers = parseWorktreeListZ(listed.stdout);
-			}
 			const links: string[] = [];
 			const cleanAgain = await isCleanWorktree(exec, F, cand.wtPath, nmAgain === "link", links);
 			if (cleanAgain !== "clean") {
@@ -1831,6 +1847,17 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 			if (headAgain !== cand.localTipSha || branchAgain !== cand.localTipSha) {
 				report.skipped.push({ target: cand.wtPath, reason: "tip-changed" });
 				continue;
+			}
+			// Refresh the registered paths under the lock as the last awaited probe, so no await separates
+			// the shared-dependency check below from the removal (a new worktree may link to these node_modules).
+			let peers: WorktreeEntry[] = [];
+			if (nmAgain === "real") {
+				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+				if (listed.code !== 0) {
+					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
+					continue;
+				}
+				peers = parseWorktreeListZ(listed.stdout);
 			}
 
 			// A fetch or a touch of the worktree folder can leave both status and tip unchanged.
@@ -1847,19 +1874,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 			const source = path.posix.join(cand.wtCanon, "node_modules");
 			if (nmAgain === "real") {
 				try {
-					const shared = peers.some((entry) => {
-						if (entry.bare || entry.path === cand.wtPath) return false;
-						const other = path.join(entry.path, "node_modules");
-						try {
-							if (!F.lstatSync(other).isSymbolicLink()) return false;
-							const target = path.resolve(entry.path, F.readlinkSync(other));
-							return resolvedPathForCompare(F.realpathSync(target), platform) === source;
-						} catch (e) {
-							if (errCode(e) === "ENOENT") return false;
-							throw e;
-						}
-					});
-					if (shared) {
+					if (nodeModulesLinkedByPeer(F, peers, cand.wtPath, source, platform)) {
 						report.skipped.push({ target: cand.wtPath, reason: "node-modules-shared" });
 						continue;
 					}

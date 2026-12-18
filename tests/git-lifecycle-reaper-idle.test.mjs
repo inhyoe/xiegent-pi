@@ -482,6 +482,63 @@ test("reaper: an ignored link replaced by a real folder after the final scan ski
 	assert.equal(branchSha(repo, "feat/swapped"), repo.baseSha);
 });
 
+test("reaper: a real node_modules that another worktree links to is kept until that worktree is gone", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const host = addWt(repo, "host", "feat/host");
+	const pkg = path.join(host, "node_modules", "pkg.js");
+	fs.mkdirSync(path.dirname(pkg));
+	fs.writeFileSync(pkg, "dependency");
+	// The dependent is not a candidate itself (dirty), like a worktree still in use.
+	const dependent = addWt(repo, "dependent", "feat/dependent");
+	fs.writeFileSync(path.join(dependent, "work.txt"), "in progress");
+	const link = path.join(dependent, "node_modules");
+	fs.symlinkSync(path.join(host, "node_modules"), link, process.platform === "win32" ? "junction" : "dir");
+	ageWorktrees(repo.root);
+	const first = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.equal(reasonFor(first, host), "node-modules-shared", JSON.stringify(first));
+	assert.equal(reasonFor(first, dependent), "dirty", JSON.stringify(first));
+	assert.equal(fs.readFileSync(pkg, "utf8"), "dependency");
+	assert.equal(fs.readFileSync(path.join(link, "pkg.js"), "utf8"), "dependency");
+	assert.equal(branchSha(repo, "feat/host"), repo.baseSha);
+
+	if (process.platform === "win32") fs.rmdirSync(link);
+	else fs.unlinkSync(link);
+	git(repo.root, "worktree", "remove", "--force", dependent);
+	ageWorktrees(repo.root);
+	const second = await gl.runSafeReaper({ cwd: repo.root, exec });
+	assert.ok(hasPath(second.reapedWorktrees, host), JSON.stringify(second));
+	assert.equal(fs.existsSync(host), false);
+});
+
+test("reaper: a node_modules link that appears after the final scan still keeps the real node_modules", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const host = addWt(repo, "late-host", "feat/late-host");
+	const pkg = path.join(host, "node_modules", "pkg.js");
+	fs.mkdirSync(path.dirname(pkg));
+	fs.writeFileSync(pkg, "dependency");
+	ageWorktrees(repo.root);
+	let statuses = 0;
+	let link;
+	const probe = async (bin, args, opts) => {
+		// Like the post-checkout hook: a new worktree links to the host while the reaper is between probes.
+		if (bin === "git" && statuses === 2 && !link) {
+			const late = addWt(repo, "late", "feat/late");
+			link = path.join(late, "node_modules");
+			fs.symlinkSync(path.join(host, "node_modules"), link, process.platform === "win32" ? "junction" : "dir");
+		}
+		if (bin === "git" && args.includes("status") && norm(opts?.cwd ?? "") === norm(host)) statuses += 1;
+		return exec(bin, args, opts);
+	};
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec: probe });
+	assert.ok(link, JSON.stringify(report));
+	assert.equal(reasonFor(report, host), "node-modules-shared", JSON.stringify(report));
+	assert.equal(fs.readFileSync(pkg, "utf8"), "dependency");
+	assert.equal(fs.readFileSync(path.join(link, "pkg.js"), "utf8"), "dependency");
+	assert.equal(branchSha(repo, "feat/late-host"), repo.baseSha);
+});
+
 test("reaper: only the ignored root tsconfig.tsbuildinfo file is expendable", async () => {
 	resetShared();
 	const repo = makeRepo();
