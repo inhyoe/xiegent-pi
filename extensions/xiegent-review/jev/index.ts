@@ -6,6 +6,15 @@
  *   ~250 chat models.
  * - This file registers provider `commandcode` with the fallback classifier `typesafe/jev`
  *   (POST https://api.commandcode.ai/provider/v1/systemone) and the chat model `deepseek/deepseek-v4.1-flash-fast`.
+ *   The chat model sets `compat.sendSessionAffinityHeaders`. From 2026-12-23 00:00 UTC, Command Code
+ *   rejects GOAT, Pro, and Max calls to `/v1/chat/completions`, `/v1/responses`, and `/v1/messages`
+ *   that have no session id (`400 session_id_required`). Pi sends the pi session id as
+ *   `x-session-affinity` (and `session_id`) on Chat Completions only when that flag is set.
+ *   Compaction and summaries set cache retention to none, and Pi then omits those headers, so
+ *   `before_provider_headers` also sets `CommandCode-Session-Id` from the same pi session id.
+ *   An in-memory `--no-session` child still has a session id. System One is a decision model and
+ *   does not get one. The flag stays on the chat model: `registerProvider` keeps each model's
+ *   compat and does not copy a provider-level compat field.
  *
  * Pi's built-in System One client is not exported to extensions, so the client below mirrors it, the way
  * senpi (oh-my-openagent's pi fork, MIT) keeps one shared System One client with thin per-provider transports:
@@ -13,6 +22,7 @@
  *
  * Key: `commandcode` entry in ~/.pi/agent/auth.json ({"type":"api_key","key":...}), else $COMMANDCODE_API_KEY.
  */
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultShadowLogFile } from "../../shared/jev-fallback.ts";
@@ -41,6 +51,39 @@ export function parseUsage(u: unknown) {
 	return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total } };
 }
 
+const SESSION_HEADER = "commandcode-session-id";
+
+const CHAT_MARKER = "x-xiegent-commandcode-chat";
+const SESSION_HEADERS = new Set([SESSION_HEADER, "session_id", "x-session-affinity"]);
+
+/**
+ * Puts the pi session id on Command Code chat requests. Pi's affinity headers are omitted when
+ * cache retention is none (compaction and summaries), and Command Code still requires an id there.
+ * Leaves a header the caller already set.
+ */
+function attachCommandCodeSessionId(headers: Record<string, string | null>, sessionId: string): void {
+	if (sessionId.trim() === "") return;
+	for (const [key, value] of Object.entries(headers)) {
+		if (key.toLowerCase() === SESSION_HEADER && typeof value === "string" && value.trim() !== "") return;
+	}
+	headers["CommandCode-Session-Id"] = sessionId;
+}
+
+/** Provider-wide and caller-supplied session headers must not reach System One. */
+function systemOneHeaders(apiKey: string, extra: unknown): Record<string, string> {
+	const headers: Record<string, string> = {
+		authorization: `Bearer ${apiKey}`,
+		"content-type": "application/json",
+		"user-agent": USER_AGENT,
+	};
+	if (!isRecord(extra)) return headers;
+	for (const [key, value] of Object.entries(extra)) {
+		if (SESSION_HEADERS.has(key.toLowerCase()) || typeof value !== "string") continue;
+		headers[key] = value;
+	}
+	return headers;
+}
+
 async function post(url: string, apiKey: string, body: unknown, options: any): Promise<unknown> {
 	const doFetch = options?.fetch ?? globalThis.fetch;
 	const maxRetries = options?.maxRetries ?? 2;
@@ -50,7 +93,7 @@ async function post(url: string, apiKey: string, body: unknown, options: any): P
 		try {
 			const res = await doFetch(url, {
 				method: "POST",
-				headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", "user-agent": USER_AGENT, ...(options?.headers ?? {}) },
+				headers: systemOneHeaders(apiKey, options?.headers),
 				body: JSON.stringify(body),
 				signal,
 			});
@@ -172,6 +215,9 @@ export function summarizeColabJudgeLog(logFile = defaultShadowLogFile()): { text
 }
 
 export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: string }) {
+	// The header event has no request model. ctx.model is the selection, which can differ after
+	// routing. Pi resolves model headers for the actual request; consume this marker in the hook.
+	const chatMarker = randomUUID();
 	// One registration holds both models: a second registerProvider("commandcode") call would replace the first.
 	// DeepSeek settings mirror pi's built-in opencode-go "deepseek-v4.1-flash"; Command Code lists no prices, so cost is 0.
 	pi.registerProvider(PROVIDER, {
@@ -193,6 +239,7 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 				id: "deepseek/deepseek-v4.1-flash-fast",
 				name: "DeepSeek V4.1 Flash Fast",
 				api: "openai-completions",
+				headers: { [CHAT_MARKER]: chatMarker },
 				reasoning: true,
 				thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
 				input: ["text"],
@@ -203,6 +250,9 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 					maxTokensField: "max_tokens",
 					requiresReasoningContentOnAssistantMessages: true,
 					thinkingFormat: "deepseek",
+					// Pi's documented Command Code setting. Same id for every request of one pi session,
+					// including an in-memory `--no-session` child (pi still assigns that session an id).
+					sendSessionAffinityHeaders: true,
 				},
 				contextWindow: 1_000_000,
 				maxTokens: 384_000,
@@ -210,6 +260,14 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 		],
 		classifiers: { [API]: { classify } },
 	} as any);
+
+	// Compaction and summaries keep the pi session id but set cache retention to none, which drops
+	// the affinity headers. Command Code reads this header first.
+	pi.on("before_provider_headers", (event, ctx) => {
+		if (event.headers[CHAT_MARKER] !== chatMarker) return;
+		delete event.headers[CHAT_MARKER];
+		attachCommandCodeSessionId(event.headers, ctx.sessionManager.getSessionId());
+	});
 
 	pi.registerCommand("colab-judge", {
 		description: "Show Colab vs Jev shadow judge agreement statistics",
