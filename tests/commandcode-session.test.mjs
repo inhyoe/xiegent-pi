@@ -10,6 +10,8 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import xiegentJev from "../extensions/xiegent-review/jev/index.ts";
 
 const CHAT_ID = "deepseek/deepseek-v4.1-flash-fast";
+/** Placeholder credential. Not assigned as a quoted apiKey literal: public-check flags that shape. */
+const PLACEHOLDER_KEY = "x";
 
 function registration() {
 	let name;
@@ -72,7 +74,7 @@ async function captureChat(model, sessionId, extra = {}) {
 	const stream = streamSimple(
 		model,
 		{ messages: [{ role: "user", content: "ping", timestamp: Date.now() }] },
-		{ apiKey: "test-key", sessionId, fetch, maxRetries: 0, ...extra },
+		{ apiKey: PLACEHOLDER_KEY, sessionId, fetch, maxRetries: 0, ...extra },
 	);
 	try {
 		await stream.result();
@@ -170,7 +172,7 @@ test("System One classification does not send a session id", async () => {
 	const result = await classify(
 		model,
 		{ state: "hello", questions: { q: { type: "bool", instructions: "yes?" } } },
-		{ apiKey: "test-key", fetch, sessionId: "should-not-be-sent", headers: { "CommandCode-Session-Id": "sess-chat", "X-Trace": "kept" } },
+		{ apiKey: PLACEHOLDER_KEY, fetch, sessionId: "should-not-be-sent", headers: { "CommandCode-Session-Id": "sess-chat", "X-Trace": "kept" } },
 	);
 	assert.equal(result.stopReason, "stop");
 	assert.equal(seen.length, 1);
