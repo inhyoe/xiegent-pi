@@ -860,7 +860,7 @@ describe("questionHubExtension factory entry point", () => {
 		});
 	});
 
-	test("path 2 (agent_settled): forwards 결정 요청 and suppresses 5-minute echo loop on Orca mail prompts", () => {
+	test("path 2 (agent_settled): forwards 결정 요청 only outside Orca mail turns", () => {
 		assertNoStderr(() => {
 			const t = setupActive();
 			const reply = "작업 검토를 마쳤습니다.\n**결정 요청:** 릴리스 태그를 v1.2.0으로 올릴까요?";
@@ -892,7 +892,7 @@ describe("questionHubExtension factory entry point", () => {
 			);
 			assert.equal(t.calls.length, 1, "echo within 5 minutes on Orca mail prompt must be suppressed");
 
-			// 5분 경과 후에는 같은 질문도 다시 보낼 수 있다
+			// 5분이 지나도 Orca 메일 턴의 결정 요청은 보내지 않는다
 			t.advanceMs(RECENT_HASH_TTL_MS + 1000);
 			t.fire("before_agent_start", { prompt: mailPrompt }, branchCtx(t.projectDir, []));
 			finish(
@@ -903,8 +903,53 @@ describe("questionHubExtension factory entry point", () => {
 					{ role: "assistant", content: reply },
 				]),
 			);
-			assert.equal(t.calls.length, 2, "after 5-minute window, forwarding resumes");
+			assert.equal(t.calls.length, 1, "Orca mail turns do not relay decisions even after 5 minutes");
 		});
+	});
+
+	test("path 2 (agent_settled): Orca mail turns do not relay a new decision request", () => {
+		const t = setupActive();
+		const prompt = "You have 1 orchestration message. Run orca mail to read it.";
+		const ctx = branchCtx(t.projectDir, [
+			{ role: "user", content: prompt },
+			{ role: "assistant", content: "Decision request: Should we publish the report?" },
+		]);
+		t.fire("before_agent_start", { prompt }, ctx);
+		finish(t, {}, ctx);
+		assert.equal(t.calls.length, 0, "an Orca mail turn must not relay even a new decision");
+	});
+
+	test("path 2 (agent_settled): an Orca mail continuation does not relay a reworded decision", () => {
+		const t = setupActive();
+		const ctx = branchCtx(t.projectDir, []);
+		t.fire("before_agent_start", { prompt: "You have 1 orchestration message." }, ctx);
+		t.fire("agent_end", { messages: [{ role: "assistant", content: "결정 요청: 보고서를 공개할까요?" }] }, ctx);
+		// Completion-gate continuations start another run without a new before_agent_start.
+		t.fire("agent_start", {}, ctx);
+		t.fire("agent_end", { messages: [{ role: "assistant", content: "결정 요청: 보고서 공개 여부를 정해 주세요." }] }, ctx);
+		t.fire("agent_settled", {}, ctx);
+		assert.equal(t.calls.length, 0);
+	});
+
+	test("path 2 (agent_settled): a normal turn after Orca mail still relays its decision", () => {
+		const t = setupActive();
+		const mailPrompt = "You have 1 orchestration message.";
+		const mailCtx = branchCtx(t.projectDir, [
+			{ role: "user", content: mailPrompt },
+			{ role: "assistant", content: "Decision request: Should we publish the report?" },
+		]);
+		t.fire("before_agent_start", { prompt: mailPrompt }, mailCtx);
+		finish(t, {}, mailCtx);
+
+		const prompt = "릴리스 준비해줘";
+		const ctx = branchCtx(t.projectDir, [
+			{ role: "user", content: prompt },
+			{ role: "assistant", content: "결정 요청: 태그를 올릴까요?" },
+		]);
+		t.fire("before_agent_start", { prompt }, ctx);
+		finish(t, {}, ctx);
+		assert.equal(t.calls.length, 1);
+		assert.match(t.calls[0].body, /태그를 올릴까요\?/);
 	});
 
 	test("path 2 (agent_settled): aborted or errored turns never re-send the previous turn's 결정 요청", () => {

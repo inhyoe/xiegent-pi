@@ -445,7 +445,7 @@ export function questionHubExtension(opts: QuestionHubOptions = {}) {
 			const assistant = finished;
 			finished = undefined;
 			try {
-				if (event?.aborted === true || !assistant) return;
+				if (fromOrcaMail || event?.aborted === true || !assistant) return;
 				const decisions = extractDecisionRequests(assistant);
 				if (!decisions.length) return;
 				const cwd = directory(ctx);
