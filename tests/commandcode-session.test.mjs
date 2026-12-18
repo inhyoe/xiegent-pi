@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import childEntry from "../extensions/child-entry.ts";
 import xiegentJev from "../extensions/xiegent-review/jev/index.ts";
+import { createScenario } from "./helpers/scenario-session.mjs";
 
 const CHAT_ID = "deepseek/deepseek-v4.1-flash-fast";
 /** Placeholder credential. Not assigned as a quoted apiKey literal: public-check flags that shape. */
@@ -62,7 +64,7 @@ function headerMap(headers) {
 }
 
 /** One Chat Completions attempt. The fake fetch records headers and fails the body so nothing is parsed. */
-async function captureChat(model, sessionId, extra = {}) {
+async function captureChat(model, sessionId, extra = {}, streamFn = streamSimple) {
 	const seen = [];
 	const fetch = async (url, init) => {
 		seen.push({ url: String(url), headers: headerMap(init?.headers) });
@@ -71,7 +73,7 @@ async function captureChat(model, sessionId, extra = {}) {
 			headers: { "content-type": "application/json" },
 		});
 	};
-	const stream = streamSimple(
+	const stream = await streamFn(
 		model,
 		{ messages: [{ role: "user", content: "ping", timestamp: Date.now() }] },
 		{ apiKey: PLACEHOLDER_KEY, sessionId, fetch, maxRetries: 0, ...extra },
@@ -125,17 +127,57 @@ test("compaction-style cache retention none still sends CommandCode-Session-Id w
 	assert.equal(kept["x-session-affinity"], undefined);
 });
 
+test("a child scopes the session id to the routed request, not the selected model", async (t) => {
+	const scenario = await createScenario({
+		factories: [childEntry],
+		hasUI: false,
+		env: { PI_TASK_DEPTH: "1", XIEGENT_TASK_CODEGRAPH: "", XIEGENT_DOCS_MCP: "off" },
+	});
+	t.after(() => scenario.dispose());
+	const { session } = scenario;
+	const runtime = session.modelRuntime;
+	await runtime.setRuntimeApiKey("commandcode", PLACEHOLDER_KEY);
+	const chat = runtime.getModel("commandcode", CHAT_ID);
+	assert.ok(chat);
+	assert.equal(chat.compat.sendSessionAffinityHeaders, true);
+	assert.equal(session.sessionManager.getSessionFile(), undefined);
+	const stream = session.agent.streamFunction;
+	// Virtual selections stay in agent state while pi passes the routed model to the stream.
+	assert.notEqual(session.model.provider, chat.provider);
+	const routed = await captureChat(chat, "summary-routing-id", { cacheRetention: "none" }, stream);
+	await session.setModel(chat);
+	const normal = await captureChat(chat, session.sessionId, {}, stream);
+	assert.equal(normal.session_id, session.sessionId);
+	assert.equal(normal["x-session-affinity"], session.sessionId);
+	assert.equal(normal["commandcode-session-id"], session.sessionId);
+	assert.equal(normal["x-xiegent-commandcode-chat"], undefined);
+	assert.equal(routed["x-xiegent-commandcode-chat"], undefined);
+
+	runtime.registerProvider("test-other", {
+		baseUrl: "https://other.invalid/v1",
+		apiKey: PLACEHOLDER_KEY,
+		models: [{ ...chat, compat: undefined }],
+	});
+	const other = await captureChat(runtime.getModel("test-other", CHAT_ID), session.sessionId, {}, stream);
+	assert.deepEqual(
+		[routed["commandcode-session-id"], other["commandcode-session-id"]],
+		[session.sessionId, undefined],
+	);
+	assert.deepEqual(scenario.errors, []);
+});
+
 test("the header hook uses the pi session id for Command Code chat and skips other models", () => {
-	const { handlers } = registration();
+	const { config, handlers } = registration();
 	const hook = sessionHandler(handlers);
-	const headers = { "User-Agent": "xiegent/0.1" };
+	const chatHeaders = config.models.find((model) => model.id === CHAT_ID).headers;
+	const headers = { ...chatHeaders, "User-Agent": "xiegent/0.1" };
 	hook({ type: "before_provider_headers", headers }, {
 		model: { provider: "commandcode", id: CHAT_ID, api: "openai-completions" },
 		sessionManager: { getSessionId: () => "sess-child" },
 	});
 	assert.equal(headers["CommandCode-Session-Id"], "sess-child");
 
-	const again = { "CommandCode-Session-Id": "already" };
+	const again = { ...chatHeaders, "CommandCode-Session-Id": "already" };
 	hook({ type: "before_provider_headers", headers: again }, {
 		model: { provider: "commandcode", api: "openai-completions" },
 		sessionManager: { getSessionId: () => "sess-other" },
@@ -172,7 +214,10 @@ test("System One classification does not send a session id", async () => {
 	const result = await classify(
 		model,
 		{ state: "hello", questions: { q: { type: "bool", instructions: "yes?" } } },
-		{ apiKey: PLACEHOLDER_KEY, fetch, sessionId: "should-not-be-sent", headers: { "CommandCode-Session-Id": "sess-chat", "X-Trace": "kept" } },
+		{
+			apiKey: PLACEHOLDER_KEY, fetch, sessionId: "should-not-be-sent",
+			headers: { "CommandCode-Session-Id": "sess-chat", "X-Session-Affinity": "sess-chat", session_id: "sess-chat", "X-Trace": "kept" },
+		},
 	);
 	assert.equal(result.stopReason, "stop");
 	assert.equal(seen.length, 1);

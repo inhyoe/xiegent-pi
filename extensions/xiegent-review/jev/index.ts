@@ -22,6 +22,7 @@
  *
  * Key: `commandcode` entry in ~/.pi/agent/auth.json ({"type":"api_key","key":...}), else $COMMANDCODE_API_KEY.
  */
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultShadowLogFile } from "../../shared/jev-fallback.ts";
@@ -52,20 +53,15 @@ export function parseUsage(u: unknown) {
 
 const SESSION_HEADER = "commandcode-session-id";
 
-/** Chat calls need a session id. The System One classifier does not. */
-function isCommandCodeChat(model: { provider?: string; api?: string; type?: string } | undefined): boolean {
-	if (!model || model.provider !== PROVIDER) return false;
-	if (model.api === API || model.type === "classifier") return false;
-	return true;
-}
+const CHAT_MARKER = "x-xiegent-commandcode-chat";
+const SESSION_HEADERS = new Set([SESSION_HEADER, "session_id", "x-session-affinity"]);
 
 /**
  * Puts the pi session id on Command Code chat requests. Pi's affinity headers are omitted when
  * cache retention is none (compaction and summaries), and Command Code still requires an id there.
  * Leaves a header the caller already set.
  */
-function attachCommandCodeSessionId(headers: Record<string, string | null>, model: { provider?: string; api?: string; type?: string } | undefined, sessionId: string): void {
-	if (!isCommandCodeChat(model)) return;
+function attachCommandCodeSessionId(headers: Record<string, string | null>, sessionId: string): void {
 	if (sessionId.trim() === "") return;
 	for (const [key, value] of Object.entries(headers)) {
 		if (key.toLowerCase() === SESSION_HEADER && typeof value === "string" && value.trim() !== "") return;
@@ -73,7 +69,7 @@ function attachCommandCodeSessionId(headers: Record<string, string | null>, mode
 	headers["CommandCode-Session-Id"] = sessionId;
 }
 
-/** System One does not take a session id. Drop one that the chat header hook attached because the session model is Command Code. */
+/** Provider-wide and caller-supplied session headers must not reach System One. */
 function systemOneHeaders(apiKey: string, extra: unknown): Record<string, string> {
 	const headers: Record<string, string> = {
 		authorization: `Bearer ${apiKey}`,
@@ -82,7 +78,7 @@ function systemOneHeaders(apiKey: string, extra: unknown): Record<string, string
 	};
 	if (!isRecord(extra)) return headers;
 	for (const [key, value] of Object.entries(extra)) {
-		if (key.toLowerCase() === SESSION_HEADER || typeof value !== "string") continue;
+		if (SESSION_HEADERS.has(key.toLowerCase()) || typeof value !== "string") continue;
 		headers[key] = value;
 	}
 	return headers;
@@ -219,6 +215,9 @@ export function summarizeColabJudgeLog(logFile = defaultShadowLogFile()): { text
 }
 
 export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: string }) {
+	// The header event has no request model. ctx.model is the selection, which can differ after
+	// routing. Pi resolves model headers for the actual request; consume this marker in the hook.
+	const chatMarker = randomUUID();
 	// One registration holds both models: a second registerProvider("commandcode") call would replace the first.
 	// DeepSeek settings mirror pi's built-in opencode-go "deepseek-v4.1-flash"; Command Code lists no prices, so cost is 0.
 	pi.registerProvider(PROVIDER, {
@@ -240,6 +239,7 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 				id: "deepseek/deepseek-v4.1-flash-fast",
 				name: "DeepSeek V4.1 Flash Fast",
 				api: "openai-completions",
+				headers: { [CHAT_MARKER]: chatMarker },
 				reasoning: true,
 				thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
 				input: ["text"],
@@ -264,7 +264,9 @@ export default function xiegentJev(pi: ExtensionAPI, opts?: { shadowLogFile?: st
 	// Compaction and summaries keep the pi session id but set cache retention to none, which drops
 	// the affinity headers. Command Code reads this header first.
 	pi.on("before_provider_headers", (event, ctx) => {
-		attachCommandCodeSessionId(event.headers, ctx.model, ctx.sessionManager.getSessionId());
+		if (event.headers[CHAT_MARKER] !== chatMarker) return;
+		delete event.headers[CHAT_MARKER];
+		attachCommandCodeSessionId(event.headers, ctx.sessionManager.getSessionId());
 	});
 
 	pi.registerCommand("colab-judge", {
