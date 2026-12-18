@@ -31,7 +31,7 @@ Copy the matching form. Start each label on its own line; fill it there or below
 [Stop conditions]
 [Output contract]
 ```
-Set 1–5 `checks` (≤200 characters, ≤12 words each) for the module and shared entry points only. If CI runs the full suite, don't include or run it (except devops).
+Set 1–5 `checks` (≤200 characters, ≤12 words each) for the changed module and shared entry points only. If CI runs the full suite, don't include or run it (except devops).
 
 ## Research (explore, librarian)
 
