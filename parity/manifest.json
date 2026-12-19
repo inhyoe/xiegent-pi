@@ -317,7 +317,7 @@
       "kind": "same",
       "pi": "extensions/shared/colab-client.ts",
       "agy": "core/shared/colab-client.ts",
-      "sha256": "a842461b3584cf7e79f2c4f67e6a1b94ce0c29a3e5feaa4b2652f36464b595d0"
+      "sha256": "71fe0b8b327384a3ed4dbe662b7cb86acb6ec02708e1842d66f0aa1ed007e393"
     },
     {
       "id": "core-shared-csearch-script",

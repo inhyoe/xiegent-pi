@@ -317,6 +317,34 @@ test("U1: every badge line is the shared colabStatusLine output for pi, and a po
 	await settle();
 });
 
+test("/colab-gpu status tracks the browser watchdog, not the previous CLI idle time", async () => {
+	const session = validSession({ kind: "browser", idle_stop_min: 30, gpu: "A100" });
+	const store = { lastOk: { atMs: 0, idleSeconds: 0, idleStopMin: 30 } };
+	let fetchStatus = refused;
+	const { command, dir } = load({ session, store, fetch: (...args) => fetchStatus(...args) });
+	const u = fakeUiCtx();
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.statuses.at(-1), ["colab-gpu", OFF_LINE]);
+
+	fetchStatus = healthy(29 * 60 + 1);
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.statuses.at(-1), ["colab-gpu", "GPU: A100 켜짐 · 브라우저 런타임 · 유휴 반납까지 0분"]);
+	fetchStatus = refused;
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.statuses.at(-1), ["colab-gpu", "GPU 반납됨(30분 유휴) · csearch up으로 켜기"]);
+
+	const file = path.join(dir, "colab_session.json");
+	fs.writeFileSync(file, JSON.stringify({ ...session, idle_stop_min: 0 }));
+	fetchStatus = healthy(29 * 60 + 1);
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.statuses.at(-1), ["colab-gpu", "GPU: A100 켜짐 · 브라우저 런타임 · 자동 반납 없음"]);
+	fs.writeFileSync(path.join(dir, "install.json"), JSON.stringify({ version: 1 }));
+	fs.rmSync(file);
+	fetchStatus = refused;
+	await command.handler("status", u.ctx);
+	assert.deepEqual(u.statuses.at(-1), ["colab-gpu", OFF_LINE]);
+});
+
 test("off + yes, but the log file cannot be opened: the report says it failed, not that it is starting", async () => {
 	const blocker = path.join(tmp, `a-file-${++seq}`);
 	fs.writeFileSync(blocker, "not a folder");

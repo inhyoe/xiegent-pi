@@ -100,7 +100,9 @@ test("#229-1 isBrowserTunnelBaseUrl accepts only https://<name>.trycloudflare.co
 });
 
 test("#229-2 loadColabSession still rejects a browser session file as non-loopback-host", () => {
-	assert.deepEqual(loadColabSession({ csearchHome: home(browserSession()) }), { ok: false, reason: "non-loopback-host" });
+	for (const idle_stop_min of [undefined, 45]) {
+		assert.deepEqual(loadColabSession({ csearchHome: home(browserSession({ idle_stop_min })) }), { ok: false, reason: "non-loopback-host" });
+	}
 	assert.equal(loadColabSession({ csearchHome: home(loopbackSession()) }).ok, true);
 });
 
@@ -178,13 +180,43 @@ test("#229-5 browser health success: exact line, lastOk kept, bus off, only GET 
 	assert.equal(fetcher.calls.length, tunnelCalls.length);
 });
 
-test("#229-6 a browser default session never reads as released; a 429 loopback session stays blocked", () => {
+test("a browser watchdog shows the countdown and can account for a later disconnect", async () => {
+	const dir = home(browserSession({ idle_stop_min: 30 }));
+	const bus = onlineBus();
+	const start = 1_000_000;
+	const online = await runStatusLine(dir, fakeFetch(() => ({ status: "ok", idle_seconds: 120 })), bus, () => start);
+	assert.equal(online.at(-1), "GPU: A100 켜짐 · 브라우저 런타임 · 유휴 반납까지 28분");
+	assert.equal(bus.isOnline, false);
+
+	const disconnected = fakeFetch(() => { throw new TypeError("fetch failed"); });
+	const early = await runStatusLine(dir, disconnected, bus, () => start + 26 * 60_000);
+	assert.equal(early.at(-1), "GPU 연결 안 됨 · 판정 Jev, 검색 로컬");
+	const late = await runStatusLine(dir, disconnected, bus, () => start + 28 * 60_000);
+	assert.equal(late.at(-1), "GPU 반납됨(30분 유휴) · csearch up으로 켜기");
+});
+
+test("#229-6 a browser session without a watchdog reads as off; a 429 loopback session stays blocked", () => {
 	const stale = { atMs: 0, idleSeconds: 0, idleStopMin: 45 };
 	const later = 10 * 3600_000;
-	assert.deepEqual(colabFailureStatus(home(browserSession()), stale, later), { state: "off" });
+	for (const idle_stop_min of [undefined, 0, -1, NaN, 1.5, "45"]) {
+		assert.deepEqual(colabFailureStatus(home(browserSession({ idle_stop_min })), stale, later), { state: "off" }, String(idle_stop_min));
+	}
+	assert.deepEqual(colabFailureStatus(home(browserSession({ idle_stop_min: 45 })), { ...stale, browser: true }, later), { state: "released", idleStopMin: 45 });
+	// A remembered CLI success (no browser flag) never infers a browser release.
+	assert.deepEqual(colabFailureStatus(home(browserSession({ idle_stop_min: 45 })), stale, later), { state: "off" });
+	assert.deepEqual(colabFailureStatus(home(browserSession({ idle_stop_min: 45, base_url: "https://example.test" })), stale, later), { state: "off" });
 	assert.deepEqual(colabFailureStatus(home(browserSession({ base_url: "http://127.0.0.1:8091" })), stale, later), { state: "off" });
 	assert.deepEqual(colabFailureStatus(home(loopbackSession({ tunnel_error: "ssh-429-already-active" })), stale, later), { state: "blocked" });
 	assert.deepEqual(colabFailureStatus(home(loopbackSession()), stale, later), { state: "released", idleStopMin: 45 });
+});
+
+test("missing and invalid browser idle limits keep the no-auto-release badge", async () => {
+	for (const base_url of [TUNNEL, "http://127.0.0.1:8091"]) {
+		for (const idle_stop_min of [undefined, 0, -1, NaN, 1.5, "45"]) {
+			const statuses = await runStatusLine(home(browserSession({ base_url, idle_stop_min })), fakeFetch(), onlineBus());
+			assert.equal(statuses.at(-1), "GPU: A100 켜짐 · 브라우저 런타임 · 자동 반납 없음", `${base_url}: ${String(idle_stop_min)}`);
+		}
+	}
 });
 
 test("#229-8 on-browser wording is fixed for pi/agy x ko/en", () => {
@@ -192,6 +224,7 @@ test("#229-8 on-browser wording is fixed for pi/agy x ko/en", () => {
 		assert.equal(colabStatusLine({ state: "on-browser", gpu: "A100" }, { platform }), "GPU: A100 켜짐 · 브라우저 런타임 · 자동 반납 없음");
 		assert.equal(colabStatusLine({ state: "on-browser", gpu: "A100" }, { platform, language: "en" }), "GPU: A100 online · browser runtime · no auto release");
 		assert.equal(colabStatusLine({ state: "on-browser", gpu: "bad gpu!" }, { platform }), "GPU 켜짐 · 브라우저 런타임 · 자동 반납 없음");
+		assert.equal(colabStatusLine({ state: "on-browser", gpu: "A100", remainingMin: 28 }, { platform, language: "en" }), "GPU: A100 online · browser runtime · idle release in 28 min");
 	}
 	const cu = { cuBalance: 100, cuRatePerHour: 2, cuCheckedAt: new Date(0).toISOString(), nowMs: 0 };
 	assert.equal(colabStatusLine({ state: "on-browser", ...cu }, { platform: "pi" }), "GPU 켜짐 · 브라우저 런타임 · 자동 반납 없음 · CU 약 100 (2/h)");
@@ -219,7 +252,7 @@ test("#229-9 only a csearch-format key is used, and it never reaches the line, t
 		assert.equal(f.calls.length, 0, key);
 	}
 	// A csearch-format key: the extras are shown, the key is not, and an echoed key in an error is scrubbed.
-	const dir = home(browserSession({ cu_balance: 1440.25, cu_rate_per_hour: 12.35, cu_checked_at: checkedAt }));
+	const dir = home(browserSession({ idle_stop_min: 45, cu_balance: 1440.25, cu_rate_per_hour: 12.35, cu_checked_at: checkedAt }));
 	const res = await checkHealth({ csearchHome: dir, fetch: fakeFetch(), allowBrowserTunnel: true });
 	assert.equal(res.ok, true);
 	assert.equal(res.gpu, "A100");
@@ -285,7 +318,7 @@ test("#229-11 browser failure shows off even while a CLI up is running", async (
 });
 
 test("#229-12 a loopback success that arrives after the session became a browser one is dropped and the bus goes off", async () => {
-	for (const switchTo of [browserSession(), null]) {
+	for (const switchTo of [browserSession(), browserSession({ base_url: "http://127.0.0.1:8091", idle_stop_min: 45 }), null]) {
 		const dir = home(loopbackSession());
 		const bus = onlineBus();
 		bus.isOnline = Boolean(switchTo);
