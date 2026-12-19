@@ -1764,15 +1764,48 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 			cur = parent;
 		}
 	};
+	// Resolves `p` one entry at a time and returns the physical spelling of every entry crossed
+	// (directories and links) plus the final path: a store reached through a link inside the
+	// candidate breaks when the candidate goes, wherever it lands. Undefined (fail closed) on a read
+	// error or a link loop; only a genuinely missing entry ends the walk early.
+	const crossedEntries = (p: string): { crossed: string[]; final: string } | undefined => {
+		const rp = typeof F.realpathSync?.native === "function" ? F.realpathSync.native : F.realpathSync;
+		const split = (q: string) => q.split(/[\\/]+/).filter((n) => n && n !== ".");
+		const abs = path.resolve(p);
+		let done = path.parse(abs).root;
+		const todo = split(abs.slice(done.length));
+		const crossed: string[] = [];
+		try {
+			for (let hops = 0; todo.length > 0; ) {
+				const name = todo.shift() as string;
+				if (name === "..") { done = path.dirname(done); continue; }
+				const next = path.join(done, name);
+				const st = F.lstatSync(next, { throwIfNoEntry: false });
+				if (!st) return { crossed, final: resolvedPathForCompare(path.join(rp(done), name, ...todo), platform) };
+				crossed.push(resolvedPathForCompare(path.join(rp(done), name), platform));
+				if (!st.isSymbolicLink()) { done = next; continue; }
+				if (++hops > 40) return undefined;
+				const target = F.readlinkSync(next);
+				if (path.isAbsolute(target)) done = path.parse(target).root;
+				todo.unshift(...split(path.isAbsolute(target) ? target.slice(done.length) : target));
+			}
+			return { crossed, final: resolvedPathForCompare(rp(done), platform) };
+		} catch {
+			return undefined;
+		}
+	};
 	const touchesSharedStore = (wtPath: string): boolean => sharedRoots.some((sharedRoot) => {
 		const storePhys = strictCanon(sharedRoot);
 		const wtPhys = strictCanon(wtPath);
-		if (storePhys === undefined || wtPhys === undefined) return true;
+		const chain = crossedEntries(sharedRoot);
+		if (storePhys === undefined || wtPhys === undefined || chain === undefined) return true;
 		const overlap = (a: string, b: string) => isInsideOrEqual(a, b) || isInsideOrEqual(b, a);
 		// Lexical too: a root link spelled beneath the worktree must not be deleted with it.
 		const storeLex = resolvedPathForCompare(path.resolve(sharedRoot), platform);
 		const wtLex = resolvedPathForCompare(path.resolve(wtPath), platform);
-		return overlap(wtPhys, storePhys) || overlap(wtLex, storeLex) || overlap(wtPhys, storeLex) || overlap(wtLex, storePhys);
+		return overlap(wtPhys, storePhys) || overlap(wtLex, storeLex) || overlap(wtPhys, storeLex) || overlap(wtLex, storePhys)
+			|| overlap(wtPhys, chain.final) || overlap(wtLex, chain.final)
+			|| chain.crossed.some((c) => isInsideOrEqual(c, wtPhys) || isInsideOrEqual(c, wtLex));
 	});
 
 	const readActivity = (probe: WorktreeActivityProbe): number | undefined => {

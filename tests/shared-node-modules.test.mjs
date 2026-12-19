@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -274,6 +273,71 @@ test("--replace-legacy swaps only a same-lock legacy link, restores it on a fail
 	const c = consumer("c");
 	assert.equal((await runSharedNodeModules("link", c, "--replace-legacy", trusted(fx))).code, 12);
 	assert.equal(real(path.join(c, "node_modules")), real(path.join(src, "node_modules")));
+});
+
+/** Links whose store install vanishes right after the new link is made; `after` may race another object in first. */
+function vanishing(fx, only) {
+	const nm = path.join(fx.root, fx.hash, "node_modules");
+	const away = path.join(fx.home, `away-${++seq}`);
+	const fsOps = (after) => ({
+		symlink: (target, p, type) => {
+			fs.symlinkSync(target, p, type);
+			if (!p.includes(only)) return;
+			after?.(p);
+			fs.renameSync(nm, away);
+		},
+	});
+	return async (wt, opt, after) => {
+		const { code } = await runSharedNodeModules("link", wt, opt, trusted(fx, { fsOps: fsOps(after) }));
+		if (fs.existsSync(away)) fs.renameSync(away, nm);
+		return code;
+	};
+}
+const dropLink = (p) => (win ? fs.rmdirSync(p) : fs.unlinkSync(p));
+const linkType = win ? "junction" : "dir";
+
+test("link removes only its own new link when the install vanishes after linking; raced-in objects stay", async () => {
+	const fx = fixture();
+	const wt = fx.add("vanish");
+	assert.equal((await runSharedNodeModules("populate", wt, fx.hash, trusted(fx))).code, 0);
+	const dest = path.join(wt, "node_modules");
+	const other = path.join(fx.home, "other-nm");
+	fs.mkdirSync(other);
+	const run = vanishing(fx, "node_modules");
+	assert.equal(await run(wt), 12);
+	assert.equal(isLink(dest) || fs.existsSync(dest), false, "no owned dangling link is left");
+	assert.equal(await run(wt, undefined, (p) => (dropLink(p), fs.symlinkSync(other, p, linkType))), 12);
+	assert.equal(real(dest), real(other), "a raced-in link is left alone");
+	dropLink(dest);
+	assert.equal(await run(wt, undefined, (p) => (dropLink(p), fs.mkdirSync(path.join(p, "own"), { recursive: true }))), 12);
+	assert.ok(fs.existsSync(path.join(dest, "own")) && !isLink(dest), "a raced-in directory is left alone");
+	fs.rmSync(dest, { recursive: true });
+	assert.equal(await run(wt, undefined, (p) => dropLink(p)), 12, "ENOENT after linking");
+	assert.equal(isLink(dest) || fs.existsSync(dest), false);
+	assert.equal((await runSharedNodeModules("link", wt, undefined, trusted(fx))).code, 0, "positive control");
+});
+
+test("--replace-legacy removes its own .next- link when the install vanishes, keeps a raced-in one and the legacy link", async () => {
+	const fx = fixture();
+	const src = fx.add("src");
+	fs.mkdirSync(path.join(src, "node_modules", "pkg"), { recursive: true });
+	const wt = fx.add("swapvanish");
+	const dest = path.join(wt, "node_modules");
+	fs.symlinkSync(path.join(src, "node_modules"), dest, linkType);
+	assert.equal((await runSharedNodeModules("populate", wt, fx.hash, trusted(fx))).code, 0);
+	const other = path.join(fx.home, "other-nm");
+	fs.mkdirSync(other);
+	const run = vanishing(fx, ".next-");
+	assert.equal(await run(wt, "--replace-legacy"), 12);
+	assert.deepEqual(leftovers(wt), [], "the owned .next- link is removed");
+	assert.equal(real(dest), real(path.join(src, "node_modules")), "the legacy link stays");
+	assert.equal(await run(wt, "--replace-legacy", (p) => (dropLink(p), fs.symlinkSync(other, p, linkType))), 12);
+	const [raced] = leftovers(wt);
+	assert.equal(real(path.join(wt, raced)), real(other), "a raced-in .next- link is left alone");
+	dropLink(path.join(wt, raced));
+	assert.equal(real(dest), real(path.join(src, "node_modules")));
+	assert.equal((await runSharedNodeModules("link", wt, "--replace-legacy", trusted(fx))).code, 0, "positive control");
+	assert.deepEqual(leftovers(wt), []);
 });
 
 test("R6: only the protected CRLF publication and exact receipt authorize a Windows link", async () => {

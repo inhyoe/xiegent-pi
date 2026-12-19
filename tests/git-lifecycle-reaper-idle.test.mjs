@@ -740,6 +740,38 @@ test("R5 5.1: a shared root spelled beneath the candidate is protected even when
 	assert.equal(fs.readFileSync(shared.pkg, "utf8"), "shared dependency");
 });
 
+test("R5 5.1: a shared root that resolves through the candidate's node_modules link is protected at both checks", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const shared = makeSharedEntry();
+	const wt = addWt(repo, "via-link", "feat/via-link");
+	dirLink(shared.root, path.join(wt, "node_modules"));
+	const control = addWt(repo, "via-peer", "feat/via-peer");
+	const root = path.join(tmp, `via${++seq}`);
+	dirLink(path.join(wt, "node_modules"), root);
+	const inner = path.join(tmp, `via${++seq}`);
+	fs.mkdirSync(inner);
+	const late = path.join(inner, ".node_modules");
+	ageWorktrees(repo.root);
+	const pkg = path.join("a".repeat(64), "node_modules", "pkg.js");
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec, sharedNodeModulesRoot: root });
+	assert.equal(reasonFor(report, wt), "shared-node-modules-root", JSON.stringify(report));
+	assert.equal(fs.readFileSync(path.join(root, pkg), "utf8"), "shared dependency");
+	assert.ok(hasPath(report.reapedWorktrees, control), JSON.stringify(report));
+	// Final check: the chain through the candidate appears only after the scan.
+	let statuses = 0;
+	const probe = async (bin, args, opts) => {
+		if (bin === "git" && statuses === 2 && !fs.existsSync(late)) dirLink(path.join(wt, "node_modules"), late);
+		if (bin === "git" && args.includes("status") && norm(opts?.cwd ?? "") === norm(wt)) statuses += 1;
+		return exec(bin, args, opts);
+	};
+	const final = await gl.runSafeReaper({ cwd: repo.root, exec: probe, sharedNodeModulesRoot: late });
+	assert.equal(reasonFor(final, wt), "shared-node-modules-root", JSON.stringify(final));
+	assert.equal(fs.readFileSync(path.join(late, pkg), "utf8"), "shared dependency");
+	unlinkDir(late);
+	unlinkDir(root);
+});
+
 for (const mode of ["dirty", "recent-activity"]) {
 	test(`R5 5.2: a legacy source whose last link is gone stays while it is ${mode}`, async () => {
 		resetShared();

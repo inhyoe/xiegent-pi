@@ -5,14 +5,15 @@
 // changes", `status.showUntrackedFiles=all` is passed so a `no`-configured repository still counts new
 // files, and `~/<repo>` / `~\<repo>` forms are remapped like absolute paths.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createWorktree, inspectWorktree, linkSharedNodeModules, remapPath, trustedSharedNodeModulesCli, remapPaths, remapText, worktreeNote, worktreePrompt } from "../extensions/xiegent-task/worktree.ts";
+import { createWorktree, fastForwardReviewWorktree, inspectWorktree, linkSharedNodeModules, remapPath, trustedSharedNodeModulesCli, remapPaths, remapText, worktreeNote, worktreePrompt } from "../extensions/xiegent-task/worktree.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -566,6 +567,114 @@ function liveRepo() {
 }
 const fallbackLines = (warnings) => warnings.filter((w) => w.startsWith("shared node_modules unavailable; using legacy lookup"));
 
+function livePeer(t) {
+	const { root, g } = repo();
+	const home = path.join(tmp, `shared home ${seq}`);
+	const peer = path.join(home, "xiegent-pi");
+	fs.writeFileSync(path.join(root, "package-lock.json"), "lock");
+	g("add", "package-lock.json");
+	g("commit", "-qm", "lock");
+	g("worktree", "add", "-q", "--detach", peer);
+	fs.mkdirSync(path.join(peer, "node_modules"));
+	fs.unlinkSync(path.join(root, "package-lock.json"));
+	t.mock.method(os, "homedir", () => home);
+	syncBuiltinESMExports();
+	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+	return { root, g, peer, home };
+}
+
+test("missing fixed Git keeps the live same-lock lookup and an unknown scope never takes the parent", async (t) => {
+	const { root, peer, home } = livePeer(t);
+	const { execFile } = childProcess;
+	let missing = true;
+	childProcess.execFile = (file, args, options, callback) => {
+		if (path.basename(file).toLowerCase() === "git.exe" || (file === "git" && args[0] === "-C" && !missing)) {
+			throw Object.assign(new Error("Git unavailable"), { code: missing ? "ENOENT" : "EACCES" });
+		}
+		if (file === "git" && args[0] === "-C") assert.equal(options.cwd, home);
+		return execFile(file, args, options, callback);
+	};
+	t.after(() => { childProcess.execFile = execFile; syncBuiltinESMExports(); });
+	syncBuiltinESMExports();
+	const made = await createWorktree({ cwd: root, taskId: "missing-fixed" });
+	assert.equal(made.ok, true, made.error);
+	assert.equal(fs.realpathSync(path.join(made.info.path, "node_modules")), fs.realpathSync(path.join(peer, "node_modules")));
+	missing = false;
+	const unknown = await createWorktree({ cwd: root, taskId: "unknown-scope" });
+	assert.equal(unknown.ok, true, unknown.error);
+	assert.equal(fs.lstatSync(path.join(unknown.info.path, "node_modules"), { throwIfNoEntry: false }), undefined);
+});
+
+test("review fast-forward trusts only the creator's unchanged same-lock peer link, even without a parent lock", async (t) => {
+	const { root, peer, g } = livePeer(t);
+	const deps = path.join(peer, "node_modules");
+	fs.writeFileSync(path.join(deps, "dependency"), "peer");
+	const { info } = await createWorktree({ cwd: root, taskId: "peer-review" });
+	const link = path.join(info.path, "node_modules");
+	assert.equal(fs.realpathSync(link), fs.realpathSync(deps));
+	fs.writeFileSync(path.join(root, "reviewed"), "first");
+	g("add", "reviewed");
+	g("commit", "-qm", "adopt");
+	const head = g("rev-parse", "HEAD");
+	await fastForwardReviewWorktree(info, head);
+	assert.equal(g("-C", info.path, "rev-parse", "HEAD"), head);
+	assert.equal(fs.readFileSync(path.join(info.path, "reviewed"), "utf8"), "first");
+	g("commit", "--allow-empty", "-qm", "next");
+	const next = g("rev-parse", "HEAD");
+	const reject = () => assert.rejects(fastForwardReviewWorktree(info, next), /uncommitted changes/);
+	const dirt = path.join(info.path, "mine");
+	fs.writeFileSync(dirt, "mine");
+	await reject();
+	fs.unlinkSync(dirt);
+	fs.writeFileSync(path.join(peer, "package-lock.json"), "different");
+	await reject();
+	fs.writeFileSync(path.join(peer, "package-lock.json"), "lock");
+	const registration = path.join(peer, ".git");
+	fs.renameSync(registration, `${registration}.saved`);
+	await reject();
+	fs.renameSync(`${registration}.saved`, registration);
+	ignoreNodeModules(info.path);
+	fs.unlinkSync(link);
+	fs.symlinkSync(deps, link, "junction");
+	await reject();
+	assert.equal(g("-C", info.path, "rev-parse", "HEAD"), head);
+});
+
+test("review fast-forward preserves creator provenance through the agy adoption-base spread", async (t) => {
+	const { root, peer, g } = livePeer(t);
+	const deps = path.join(peer, "node_modules");
+	fs.writeFileSync(path.join(deps, "dependency"), "peer");
+	const adoptedBase = g("rev-parse", "HEAD^");
+	const made = await createWorktree({ cwd: root, taskId: "spread-review", startOid: g("rev-parse", "HEAD") });
+	assert.equal(made.ok, true, made.error);
+	const info = { ...made.info, base: adoptedBase };
+	const link = path.join(info.path, "node_modules");
+	assert.equal(fs.realpathSync(link), fs.realpathSync(deps));
+	assert.match(g("-C", info.path, "status", "--porcelain=v2"), /^\? node_modules\/?$/);
+	g("commit", "--allow-empty", "-qm", "next adopted head");
+	const next = g("rev-parse", "HEAD");
+	await assert.rejects(fastForwardReviewWorktree(JSON.parse(JSON.stringify(info)), next), /uncommitted changes/);
+	await fastForwardReviewWorktree(info, next);
+	assert.equal(g("-C", info.path, "rev-parse", "HEAD"), next);
+	g("commit", "--allow-empty", "-qm", "later");
+	fs.unlinkSync(link);
+	fs.symlinkSync(deps, link, "junction");
+	await assert.rejects(fastForwardReviewWorktree(info, g("rev-parse", "HEAD")), /uncommitted changes/);
+	assert.equal(g("-C", info.path, "rev-parse", "HEAD"), next);
+});
+
+test("review fast-forward refuses a user-created link to an otherwise eligible peer", async (t) => {
+	const { root, peer, g } = livePeer(t);
+	const deps = path.join(peer, "node_modules");
+	fs.rmdirSync(deps);
+	const { info } = await createWorktree({ cwd: root, taskId: "user-review" });
+	fs.mkdirSync(deps);
+	fs.writeFileSync(path.join(deps, "dependency"), "peer");
+	fs.symlinkSync(deps, path.join(info.path, "node_modules"), "junction");
+	g("commit", "--allow-empty", "-qm", "next");
+	await assert.rejects(fastForwardReviewWorktree(info, g("rev-parse", "HEAD")), /uncommitted changes/);
+});
+
 test("the live repository without trusted capabilities: one warning, the same-lock lookup in worktree order, the parent only by that rule, no lock links nothing", async () => {
 	const { root, g } = liveRepo();
 	// The parent's node_modules is a link: the generic parent-first rule would take it, the shared scope must not.
@@ -626,8 +735,28 @@ test("linkSharedNodeModules: a verified link needs no fallback; a cache miss sta
 	assert.ok(warnings[0].includes("node_modules linked from"), warnings[0]);
 	assert.ok(fs.lstatSync(path.join(wt, "node_modules")).isSymbolicLink());
 	const failed = [];
-	await linkSharedNodeModules(wt, failed, { link: async () => ({ code: 12, hash }), startPopulate: () => assert.fail("no worker on 12") });
+	let workersOn12 = 0;
+	await linkSharedNodeModules(wt, failed, { link: async () => ({ code: 12, hash }), startPopulate: () => { workersOn12++; } });
+	assert.equal(workersOn12, 0, "no worker on 12");
 	assert.deepEqual(failed, ["shared node_modules unavailable; using legacy lookup"], "an existing node_modules is never overwritten");
+});
+
+test("a dangling cache still permits outside peers but a cache access error fails closed", async (t) => {
+	const { root, peer, home } = livePeer(t);
+	const cache = path.join(home, ".xiegent-worktrees", ".node_modules");
+	fs.mkdirSync(path.dirname(cache));
+	fs.symlinkSync(path.join(home, "absent"), cache, "junction");
+	const made = await createWorktree({ cwd: root, taskId: "dangling-cache" });
+	assert.equal(made.ok, true, made.error);
+	assert.equal(fs.realpathSync(path.join(made.info.path, "node_modules")), fs.realpathSync(path.join(peer, "node_modules")));
+	const { native } = fs.realpathSync;
+	t.mock.method(fs.realpathSync, "native", (p, ...args) => {
+		if (p === cache) throw Object.assign(new Error("denied"), { code: "EACCES" });
+		return native(p, ...args);
+	});
+	const denied = await createWorktree({ cwd: root, taskId: "unreadable-cache" });
+	assert.equal(denied.ok, true, denied.error);
+	assert.equal(fs.existsSync(path.join(denied.info.path, "node_modules")), false);
 });
 
 test("the legacy lookup skips a peer inside the shared cache and a peer whose package-lock.json is a link", async (t) => {
@@ -661,6 +790,33 @@ test("the legacy lookup skips a peer inside the shared cache and a peer whose pa
 	assert.equal(fs.realpathSync(path.join(wt, "node_modules")), fs.realpathSync(path.join(good, "node_modules")), "a regular peer is the positive control");
 });
 
+test("a peer losing its lock during lookup yields to the next peer without replacing a racing destination", async (t) => {
+	const { root, peer, g } = livePeer(t);
+	const firstLock = path.join(root, "package-lock.json");
+	fs.writeFileSync(firstLock, "lock");
+	const { readFileSync } = fs;
+	let preserve = false;
+	const wt = path.join(tmp, `racing target ${seq}`);
+	g("worktree", "add", "-q", "--detach", wt);
+	const link = path.join(wt, "node_modules");
+	t.mock.method(fs, "readFileSync", (file, ...args) => {
+		if (file === firstLock) {
+			if (preserve) fs.mkdirSync(link);
+			fs.unlinkSync(firstLock);
+		}
+		return readFileSync(file, ...args);
+	});
+	syncBuiltinESMExports();
+	await linkSharedNodeModules(wt, []);
+	assert.equal(fs.existsSync(firstLock), false);
+	assert.equal(fs.realpathSync(link), fs.realpathSync(path.join(peer, "node_modules")));
+	fs.unlinkSync(link);
+	fs.writeFileSync(firstLock, "lock");
+	preserve = true;
+	await linkSharedNodeModules(wt, []);
+	assert.ok(fs.lstatSync(link).isDirectory());
+});
+
 test("fallback rejects a registered peer replaced by an unrelated directory and rechecks the target lock after lookup", async () => {
 	const { root, other } = repoWithoutDeps();
 	const wt = path.join(tmp, `changed-target${seq}`);
@@ -682,10 +838,31 @@ test("fallback rejects a registered peer replaced by an unrelated directory and 
 });
 
 test("R6: pi pins the LF release helper, not a modified script", async () => {
-	const { WINDOWS_HELPER_SHA256 } = await import("../extensions/xiegent-task/worktree.ts");
+	const { WINDOWS_HELPER_SHA256: released, WINDOWS_PUBLICATION_SHA256: archive, releaseHelperMatches } = await import("../extensions/xiegent-task/worktree.ts");
+	// Next reviewed source of the helper (LF), not yet published; the launcher never trusts it.
+	const NEXT_SOURCE_HELPER_SHA256 = "a51c41bbf079d895c186da2a0ddcb115c5a54313d1d2fb2a8fa3e0a4692355b5";
 	const source = fs.readFileSync(new URL("../scripts/shared-node-modules.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-	assert.equal(WINDOWS_HELPER_SHA256, createHash("sha256").update(source).digest("hex"));
-	assert.notEqual(WINDOWS_HELPER_SHA256, createHash("sha256").update(source + "\n").digest("hex"));
+	assert.equal(NEXT_SOURCE_HELPER_SHA256, createHash("sha256").update(source).digest("hex"));
+	assert.notEqual(NEXT_SOURCE_HELPER_SHA256, createHash("sha256").update(source + "\n").digest("hex"));
+	// The frozen installed release pair (provenance: scripts/shared-node-modules.mjs at 1e85abf and its archive receipt).
+	assert.equal(released, "fa7b4328e58a7c03358b4e84cc73bab2199371a4e9d39861f9fe29689d33f990");
+	assert.equal(archive, "6196e5a74bdbcdc3bf09d58d10011f5a861869cd4481a77783d990fc3ea9a17e");
+	assert.notEqual(released, NEXT_SOURCE_HELPER_SHA256, "the released file and the next source are distinct pins");
+	// Pre-launch decision: a helper that is not the released file fails closed, including the current source.
+	const dir = fs.mkdtempSync(path.join(tmp, "release-helper-"));
+	const current = path.join(dir, "shared-node-modules.mjs");
+	fs.writeFileSync(current, source);
+	assert.equal(releaseHelperMatches(current), false, "the checkout's helper is not the release");
+	assert.equal(releaseHelperMatches(current, NEXT_SOURCE_HELPER_SHA256), true);
+	assert.equal(releaseHelperMatches(current, NEXT_SOURCE_HELPER_SHA256.toUpperCase()), false);
+	fs.writeFileSync(current, source + "\n");
+	assert.equal(releaseHelperMatches(current, NEXT_SOURCE_HELPER_SHA256), false, "one extra byte is refused");
+	assert.equal(releaseHelperMatches(path.join(dir, "missing.mjs"), released), false);
+	assert.equal(releaseHelperMatches(dir, released), false);
+	const src = fs.readFileSync(new URL("../extensions/xiegent-task/worktree.ts", import.meta.url), "utf8");
+	const body = src.slice(src.indexOf("const productionPlatform"), src.indexOf("export function trustedSharedNodeModulesCli"));
+	const check = body.indexOf('if (stdout !== "verified" || !releaseHelperMatches(script)) return failed;');
+	assert.ok(check > 0 && check < body.indexOf("trustedSharedNodeModulesCli("), "the released-helper pin precedes the helper launch");
 });
 
 test("R6: pi launches the helper only for the exact pinned publication receipt", async () => {

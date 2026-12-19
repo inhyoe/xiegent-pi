@@ -272,26 +272,36 @@ export async function createWorktree(opts: {
 		const kept = removed.code === 0 ? "" : ` The just-made worktree could not be removed and is kept: ${wtPath} (branch ${branch}).`;
 		return { ok: false, error: `worktree activation held (${lease.reason}): the git lifecycle lease was not confirmed${lease.lockPath ? ` (lock: ${lease.lockPath})` : ""}; the task was NOT started in ${wtPath}.${kept}${lease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(lease.lockPath)}`}` };
 	}
+	const info = { repoRoot, path: wtPath, branch, base, cwd: leaseCwd };
 	const warnings: string[] = [];
 	try {
-		const source = (await sharedScope(wtPath)) ? await linkSharedNodeModules(wtPath, warnings) : await nodeModulesSource(repoRoot, wtPath);
-		const link = path.join(wtPath, "node_modules");
-		if (source && !fs.existsSync(link)) {
-			fs.symlinkSync(source.path, link, "junction");
-			if (source.from) warnings.push(`node_modules linked from the worktree ${source.from}: ${repoRoot} has none, and both have the same package-lock.json`);
+		let from: string | undefined;
+		if (await sharedScope(wtPath)) {
+			from = await linkSharedPeer(wtPath, warnings, productionPlatform);
+		} else {
+			const source = await nodeModulesSource(repoRoot, wtPath);
+			const link = path.join(wtPath, "node_modules");
+			if (source && !fs.existsSync(link)) {
+				fs.symlinkSync(source.path, link, "junction");
+				from = source.from;
+				if (from) warnings.push(`node_modules linked from the worktree ${from}: ${repoRoot} has none, and both have the same package-lock.json`);
+			}
+		}
+		if (from && !samePath(from, repoRoot)) {
+			const token = {};
+			reviewPeers.set(token, { path: wtPath, from, identity: peerLinkIdentity(info, from) });
+			Object.assign(info, { [reviewToken]: token });
 		}
 	} catch (e) {
 		warnings.push(`node_modules was not linked into ${wtPath}: ${message(e)}`);
 	}
-	const rel = path.relative(repoRoot, cwd);
-	const childCwd = rel && rel !== "." ? path.join(wtPath, rel) : wtPath;
 	try {
-		fs.mkdirSync(childCwd, { recursive: true }); // the subdirectory may hold only untracked files
+		fs.mkdirSync(info.cwd, { recursive: true }); // the subdirectory may hold only untracked files
 	} catch {
 		/* git created the path: the child can run there */
 	}
 	const dirty = (await git(repoRoot, ["status", "--porcelain"])).stdout.trim().length > 0;
-	return { ok: true, info: { repoRoot, path: wtPath, branch, base, cwd: childCwd }, dirty, warnings };
+	return { ok: true, info, dirty, warnings };
 }
 
 const samePath = (a: string, b: string): boolean => {
@@ -308,12 +318,28 @@ export interface SharedNodeModulesPlatform {
 	startPopulate?: (worktree: string, hash: string) => void;
 }
 
+/**
+ * Raw SHA-256 of the released helper installed as C:\Program Files\Xiegent\SharedDeps\shared-node-modules.mjs, never of the
+ * checkout's script. Provenance: the LF blob of scripts/shared-node-modules.mjs at commit 1e85abf, the reviewed source of that
+ * publication. It pairs with WINDOWS_PUBLICATION_SHA256 and changes only together with a new reviewed publication.
+ */
 export const WINDOWS_HELPER_SHA256 = "fa7b4328e58a7c03358b4e84cc73bab2199371a4e9d39861f9fe29689d33f990";
 /**
  * The one administrator-published archive this release trusts (its publication.sha256 receipt). It changes only with a
  * new reviewed publication, never with a branch's package.json: an unpublished lock still gets 10 and the legacy lookup.
  */
 export const WINDOWS_PUBLICATION_SHA256 = "6196e5a74bdbcdc3bf09d58d10011f5a861869cd4481a77783d990fc3ea9a17e";
+
+/** True only for a regular file whose raw bytes hash exactly to `expected` (the released helper by default); any doubt is false. */
+export function releaseHelperMatches(script: string, expected: string = WINDOWS_HELPER_SHA256): boolean {
+	if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+	try {
+		if (!fs.lstatSync(script).isFile()) return false;
+		return createHash("sha256").update(fs.readFileSync(script)).digest("hex") === expected;
+	} catch {
+		return false;
+	}
+}
 
 /** True only for a single-link regular file whose bytes are exactly `<expected>\n` (lowercase hex + LF); any doubt is false. */
 export function publicationReceiptMatches(receipt: string, expected: string = WINDOWS_PUBLICATION_SHA256): boolean {
@@ -369,7 +395,7 @@ const productionPlatform: SharedNodeModulesPlatform = {
 		if (!samePath(home, os.homedir()) || !lstatOrNull(script)?.isFile()) return failed;
 		const { stdout } = await promisify(execFile)(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
 			["-NoProfile", "-NonInteractive", "-Command", checkLauncher], { cwd: "C:\\Windows\\System32", env: windowsEnv, windowsHide: true, timeout: 15_000 });
-		if (stdout !== "verified" || createHash("sha256").update(fs.readFileSync(script)).digest("hex") !== WINDOWS_HELPER_SHA256) return failed;
+		if (stdout !== "verified" || !releaseHelperMatches(script)) return failed;
 		// The verified SharedDeps folder admits no ordinary writer; its receipt must name the pinned archive exactly.
 		if (!publicationReceiptMatches(path.join(WINDOWS_SHARED_DEPS, "publication.sha256"))) return failed;
 		return trustedSharedNodeModulesCli({ node, script, home })?.link(worktree) ?? failed;
@@ -418,7 +444,7 @@ export function trustedSharedNodeModulesCli(input: { node: string; script: strin
 	};
 }
 
-/** The same fixed Git and isolated configuration as the published Windows helper. */
+/** Prefer the helper's fixed Git. Only ordinary worktree discovery may fall back to PATH, always from home. */
 async function sharedGit(wt: string, args: string[]): Promise<GitResult> {
 	const argv = ["-C", wt, ...args];
 	if (process.platform !== "win32") return git(os.homedir(), argv);
@@ -428,7 +454,8 @@ async function sharedGit(wt: string, args: string[]): Promise<GitResult> {
 			env: { ...windowsEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL", GIT_TERMINAL_PROMPT: "0" },
 		});
 		return { code: 0, ...result };
-	} catch {
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return git(os.homedir(), argv);
 		return { code: 1, stdout: "", stderr: "" };
 	}
 }
@@ -448,14 +475,11 @@ async function worktreeIdentity(wt: string): Promise<string | undefined> {
 /** True when `wtPath` shares its git common directory with the live checkout `~/xiegent-pi` (the shared cache scope, R1). */
 async function sharedScope(wtPath: string): Promise<boolean> {
 	const live = path.join(os.homedir(), "xiegent-pi");
-	if (!fs.existsSync(live)) return false;
+	if (!fs.lstatSync(live, { throwIfNoEntry: false })) return false;
 	const dirs = await Promise.all([live, wtPath].map((d) => sharedGit(d, ["rev-parse", "--path-format=absolute", "--git-common-dir"])));
-	try {
-		const [a, b] = dirs.map((r) => (r.code === 0 && r.stdout.trim() ? fs.realpathSync.native(r.stdout.trim()) : ""));
-		return !!a && !!b && samePath(a, b);
-	} catch {
-		return false;
-	}
+	if (dirs.some((r) => r.code !== 0 || !r.stdout.trim())) throw new Error("cannot determine shared worktree scope");
+	const [a, b] = dirs.map((r) => fs.realpathSync.native(r.stdout.trim()));
+	return samePath(a, b);
 }
 
 function lstatOrNull(p: string): fs.Stats | null {
@@ -466,6 +490,23 @@ function lstatOrNull(p: string): fs.Stats | null {
 	}
 }
 
+function inSharedCache(wt: string): boolean {
+	try {
+		const real = fs.realpathSync.native(wt);
+		const inside = (root: string) => insideRepo(real, root) !== undefined || insideRepo(path.resolve(wt), root) !== undefined;
+		return sharedNodeModulesRoots(process.platform).some((cache) => {
+			if (inside(cache)) return true;
+			try {
+				return inside(fs.realpathSync.native(cache));
+			} catch (e) {
+				return (e as NodeJS.ErrnoException).code !== "ENOENT";
+			}
+		});
+	} catch {
+		return true;
+	}
+}
+
 /**
  * R1/R2 for the live repository: the verified shared cache link first. Otherwise a trusted populate worker is started without
  * waiting, and the first other worktree in `git worktree list --porcelain -z` order with a real node_modules and the same lock
@@ -473,6 +514,11 @@ function lstatOrNull(p: string): fs.Stats | null {
  * An existing node_modules is never overwritten. Exported so tests can inject the platform.
  */
 export async function linkSharedNodeModules(wtPath: string, warnings: string[], platform: SharedNodeModulesPlatform = productionPlatform): Promise<undefined> {
+	await linkSharedPeer(wtPath, warnings, platform);
+	return undefined;
+}
+
+async function linkSharedPeer(wtPath: string, warnings: string[], platform: SharedNodeModulesPlatform): Promise<string | undefined> {
 	let lock: Buffer;
 	try {
 		if (!fs.lstatSync(path.join(wtPath, "package-lock.json")).isFile()) return undefined;
@@ -498,44 +544,32 @@ export async function linkSharedNodeModules(wtPath: string, warnings: string[], 
 	const link = path.join(wtPath, "node_modules");
 	let from = "";
 	if (!lstatOrNull(link)) {
-		const caches = sharedNodeModulesRoots(process.platform);
-		const inCache = (wt: string): boolean => {
-			try {
-				const real = fs.realpathSync.native(wt);
-				return caches.some((cache) => {
-					const physical = fs.lstatSync(cache, { throwIfNoEntry: false }) ? fs.realpathSync.native(cache) : cache;
-					return [cache, physical].some((c) => insideRepo(real, c) !== undefined || insideRepo(path.resolve(wt), c) !== undefined);
-				});
-			} catch {
-				return true;
-			}
-		};
 		const common = await worktreeIdentity(wtPath);
 		const list = await sharedGit(wtPath, ["worktree", "list", "--porcelain", "-z"]);
 		for (const field of common && list.code === 0 ? list.stdout.split("\0") : []) {
 			if (!field.startsWith("worktree ")) continue;
 			const wt = field.slice("worktree ".length);
-			if (samePath(wt, wtPath) || inCache(wt)) continue;
+			if (samePath(wt, wtPath) || inSharedCache(wt)) continue;
 			const candidate = path.join(wt, "node_modules");
 			const st = lstatOrNull(candidate);
 			if (!st || st.isSymbolicLink() || !st.isDirectory() || lstatOrNull(path.join(wt, "package-lock.json"))?.isFile() !== true) continue;
 			const peer = await worktreeIdentity(wt);
 			if (!common || !peer || !samePath(common, peer)) continue;
 			try {
-				if (inCache(wt) || !fs.lstatSync(candidate).isDirectory() || ![wt, wtPath].every((p) => {
+				if (inSharedCache(wt) || ![wt, wtPath].every((p) => {
 					const file = path.join(p, "package-lock.json");
 					return fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(lock);
-				})) continue;
+				}) || !fs.lstatSync(candidate).isDirectory()) continue;
 				fs.symlinkSync(path.resolve(candidate), link, "junction");
 				from = path.resolve(wt);
+				break;
 			} catch {
-				// Preserve any item that appeared during lookup; still return the R2 warning.
+				if (lstatOrNull(link)) break; // Preserve a racing destination; otherwise try the next peer.
 			}
-			break;
 		}
 	}
 	warnings.push(`shared node_modules unavailable; using legacy lookup${from ? `; node_modules linked from ${from}` : ""}`);
-	return undefined;
+	return from || undefined;
 }
 
 /**
@@ -586,14 +620,45 @@ function nodeModulesJunction(info: WorktreeInfo): boolean {
 	}
 }
 
+// agy spreads the info to adjust its base. An enumerable symbol carries the token through that copy, not JSON.
+const reviewToken = Symbol("reviewPeer");
+const reviewPeers = new WeakMap<object, { path: string; from: string; identity: string }>();
+
+function peerLinkIdentity(info: WorktreeInfo, from: string): string {
+	const link = path.join(info.path, "node_modules");
+	const source = path.join(from, "node_modules");
+	const entry = fs.lstatSync(link, { bigint: true });
+	const target = fs.lstatSync(source, { bigint: true });
+	if (!entry.isSymbolicLink() || !target.isDirectory() || !samePath(fs.realpathSync.native(link), fs.realpathSync.native(source))) {
+		throw new Error("peer node_modules link changed");
+	}
+	return `${entry.dev}:${entry.ino}:${entry.ctimeNs}:${target.dev}:${target.ino}:${target.birthtimeNs}`;
+}
+
+async function reviewLinkMatches(info: WorktreeInfo & { [reviewToken]?: object }): Promise<boolean> {
+	try {
+		const token = info[reviewToken];
+		if (!token) return nodeModulesJunction(info) && fs.realpathSync.native(path.join(info.path, "node_modules")) === fs.realpathSync.native(path.join(info.repoRoot, "node_modules"));
+		const peer = reviewPeers.get(token);
+		if (!peer || !samePath(info.path, peer.path)) return false;
+		const [common, owner] = await Promise.all([worktreeIdentity(info.path), worktreeIdentity(peer.from)]);
+		if (!common || !owner || !samePath(common, owner) || inSharedCache(peer.from)) return false;
+		const locks = [info.path, peer.from].map((wt) => path.join(wt, "package-lock.json"));
+		return locks.every((file) => fs.lstatSync(file).isFile()) && fs.readFileSync(locks[0]).equals(fs.readFileSync(locks[1]))
+			&& peerLinkIdentity(info, peer.from) === peer.identity;
+	} catch {
+		return false;
+	}
+}
+
 /** Project the next adopted agy commit, never switch branches or overwrite work left by the lead or checks. */
 export async function fastForwardReviewWorktree(info: WorktreeInfo, head: string): Promise<void> {
 	const status = (await runControlledGit(info.path, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=none"])).split("\0").filter(Boolean);
 	if (!status.includes(`# branch.head ${info.branch}`)) throw new Error("review branch mismatch");
 	if (status.includes(`# branch.oid ${head}`)) return;
 	const dirty = status.filter((r) => !r.startsWith("# "));
-	if (dirty.length && !(dirty.length === 1 && /^\? node_modules\/?$/.test(dirty[0]) && nodeModulesJunction(info)
-		&& fs.realpathSync.native(path.join(info.path, "node_modules")) === fs.realpathSync.native(path.join(info.repoRoot, "node_modules")))) {
+	if ((dirty.length && !(dirty.length === 1 && /^\? node_modules\/?$/.test(dirty[0])))
+		|| ((dirty.length || reviewToken in info) && !(await reviewLinkMatches(info)))) {
 		throw new Error("review worktree has uncommitted changes");
 	}
 	await runControlledGit(info.path, ["merge-base", "--is-ancestor", "HEAD", head]);

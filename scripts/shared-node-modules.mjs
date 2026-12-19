@@ -55,6 +55,19 @@ const unlinkLink = (p) => {
 	if (win) fs.rmdirSync(p);
 	else fs.unlinkSync(p);
 };
+/** The link at `p` when its own text names `target` (a junction may carry an NT `\\?\` or `\??\` prefix); read before any realpath. */
+const linkTo = (p, target) => {
+	const st = lstat(p);
+	return st?.isSymbolicLink() && same(fs.readlinkSync(p).replace(/^\\(?:\\\?|\?\?)\\/, ""), target) ? st : undefined;
+};
+/** Removes the link at `p` only while it is still `mine` with the same text; a substituted or raced-in object stays. */
+const dropOwn = (p, mine, target) => {
+	try {
+		if (sameId(linkTo(p, target), mine)) unlinkLink(p);
+	} catch {
+		/* left in place: not provably ours */
+	}
+};
 
 /** The approved byte pairs from the trusted baseline: the LF blobs, plus their full CRLF form when the policy allows it. */
 export function approvedPairs(baseline, policy) {
@@ -216,22 +229,12 @@ function swapLink(dest, nm, seen, deps) {
 	const prev = `${dest}.prev-${token}`;
 	if (lstat(next) || lstat(prev)) return FAILED;
 	let mine;
-	let mineTarget;
 	/** Compare the link text as well as identity: the verified destination might have disappeared during the swap. */
-	const dropMine = (p) => {
-		try {
-			const st = lstat(p);
-			if (st?.isSymbolicLink() && sameId(st, mine) && fs.readlinkSync(p) === mineTarget) unlinkLink(p);
-		} catch {
-			/* left in place: not provably ours */
-		}
-	};
+	const dropMine = (p) => dropOwn(p, mine, nm);
 	try {
 		ops.symlink(nm, next, win ? "junction" : "dir");
-		const created = lstat(next);
-		if (!created?.isSymbolicLink() || !same(fs.realpathSync.native(next), nm)) throw new Error("next link mismatch");
-		mineTarget = fs.readlinkSync(next);
-		mine = created;
+		mine = linkTo(next, nm);
+		if (!mine || !same(fs.realpathSync.native(next), nm)) throw new Error("next link mismatch");
 		if (!readablePackage(next) || !seen.current()) throw new Error("next link validation failed");
 	} catch {
 		dropMine(next);
@@ -293,12 +296,16 @@ function link(worktree, replaceLegacy, deps, out) {
 	const valid = !!pair && entryValid(ctx.root, ctx.hash, pair, deps) && ctx.current();
 	if (!st) {
 		if (!valid) return NOT_READY;
+		let mine;
 		try {
 			(deps.fsOps?.symlink ?? fs.symlinkSync)(nm, dest, win ? "junction" : "dir");
-			return same(fs.realpathSync.native(dest), nm) ? OK : FAILED;
+			mine = linkTo(dest, nm);
+			if (mine && same(fs.realpathSync.native(dest), nm)) return OK;
 		} catch {
-			return FAILED;
+			/* removed below while still ours */
 		}
+		dropOwn(dest, mine, nm);
+		return FAILED;
 	}
 	if (!st.isSymbolicLink()) return FAILED;
 	let real;
