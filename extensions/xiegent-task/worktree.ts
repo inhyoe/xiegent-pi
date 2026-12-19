@@ -6,7 +6,8 @@
  * branch `xiegent/task-<taskId>` created at HEAD or an explicit commit — so its edits never land in the parent's
  * working tree. The parent's `node_modules` is linked in (a junction on Windows) when it exists; a parent
  * without one links a real `node_modules` of another worktree of the same repository with the same
- * package-lock.json instead (nodeModulesSource).
+ * package-lock.json instead (nodeModulesSource). Worktrees of the live checkout `~/xiegent-pi` use the shared cache helper
+ * instead (linkSharedNodeModules): no parent-first rule, only the same-lock lookup in worktree order while the cache is not trusted.
  *
  * Everything here fails closed: a cwd outside a git repository, a detached HEAD (with no start commit given), an existing
  * branch or worktree path, or a failed `git worktree add` returns an error and the caller starts
@@ -20,12 +21,14 @@
  * No pi imports and no long command lines: every git call is execFile with an argument array and
  * windowsHide, so tests import this module directly.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { runControlledGit } from "./agy-acceptance.ts";
-import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, lifecycleLockHint, writeSessionLease } from "../shared/git-lifecycle.ts";
+import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, lifecycleLockHint, sharedNodeModulesRoots, WINDOWS_SHARED_DEPS, writeSessionLease } from "../shared/git-lifecycle.ts";
 
 /** Everything needed to run in a worktree, remap paths into it, and report it afterwards. */
 export interface WorktreeInfo {
@@ -271,7 +274,7 @@ export async function createWorktree(opts: {
 	}
 	const warnings: string[] = [];
 	try {
-		const source = await nodeModulesSource(repoRoot, wtPath);
+		const source = (await sharedScope(wtPath)) ? await linkSharedNodeModules(wtPath, warnings) : await nodeModulesSource(repoRoot, wtPath);
 		const link = path.join(wtPath, "node_modules");
 		if (source && !fs.existsSync(link)) {
 			fs.symlinkSync(source.path, link, "junction");
@@ -296,6 +299,244 @@ const samePath = (a: string, b: string): boolean => {
 	const y = path.resolve(b);
 	return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
+
+/** How a creation path reaches the shared cache helper (scripts/shared-node-modules.mjs), never chosen by the target worktree. */
+export interface SharedNodeModulesPlatform {
+	/** `link <worktree>`: 0 linked, 10 no usable entry, 11 not applicable or no lock, 12 error; `hash` is the lock hash line or "". */
+	link(worktree: string): Promise<{ code: number; hash: string }>;
+	/** Starts a detached `populate` worker without waiting for it; absent while no worker is independently trusted. */
+	startPopulate?: (worktree: string, hash: string) => void;
+}
+
+export const WINDOWS_HELPER_SHA256 = "fa7b4328e58a7c03358b4e84cc73bab2199371a4e9d39861f9fe29689d33f990";
+/**
+ * The one administrator-published archive this release trusts (its publication.sha256 receipt). It changes only with a
+ * new reviewed publication, never with a branch's package.json: an unpublished lock still gets 10 and the legacy lookup.
+ */
+export const WINDOWS_PUBLICATION_SHA256 = "6196e5a74bdbcdc3bf09d58d10011f5a861869cd4481a77783d990fc3ea9a17e";
+
+/** True only for a single-link regular file whose bytes are exactly `<expected>\n` (lowercase hex + LF); any doubt is false. */
+export function publicationReceiptMatches(receipt: string, expected: string = WINDOWS_PUBLICATION_SHA256): boolean {
+	if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+	const want = Buffer.from(`${expected}\n`, "ascii");
+	let fd: number | undefined;
+	try {
+		const before = fs.lstatSync(receipt);
+		if (!before.isFile() || before.nlink !== 1 || before.size !== want.length) return false;
+		fd = fs.openSync(receipt, "r");
+		const opened = fs.fstatSync(fd);
+		if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== want.length) return false;
+		const got = Buffer.alloc(want.length + 1);
+		const read = fs.readSync(fd, got, 0, got.length, 0);
+		return read === want.length && got.subarray(0, read).equals(want);
+	} catch {
+		return false;
+	} finally {
+		if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already failed closed */ }
+	}
+}
+const windowsEnv = { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" };
+
+// Check the launch path before hashing: an ordinary account must not be able to swap
+// the file, its interpreter or any ancestor between the digest check and execFile.
+const checkLauncher = String.raw`
+$ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+$trusted = @('S-1-5-32-544','S-1-5-18')
+$installer = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+foreach ($p in @('C:\','C:\Program Files','C:\Program Files\nodejs','C:\Program Files\nodejs\node.exe',
+    'C:\Program Files\Xiegent','C:\Program Files\Xiegent\SharedDeps','C:\Program Files\Xiegent\SharedDeps\shared-node-modules.mjs')) {
+  if ([int][IO.File]::GetAttributes($p) -band 1024) { exit 1 }
+  $acl = [Security.AccessControl.RawSecurityDescriptor]::new([IO.File]::GetAccessControl($p).GetSecurityDescriptorSddlForm('Owner,Access'))
+  $owners = if ($p -in @('C:\','C:\Program Files')) { $trusted + $installer } else { $trusted }
+  if (!$acl.DiscretionaryAcl -or $acl.Owner.Value -notin $owners) { exit 1 }
+  foreach ($ace in $acl.DiscretionaryAcl) {
+    if ($ace.AceType -ne 'AccessAllowed') { exit 1 }
+    if (([int]$ace.AceFlags -band 8) -or $ace.SecurityIdentifier.Value -in $owners) { continue }
+    $mask = if ($p -eq 'C:\') { 0x1200ad } else { 0x1200a9 }
+    if ($ace.AccessMask -band (-bnot $mask)) { exit 1 }
+  }
+}
+[Console]::Write('verified')`;
+
+const productionPlatform: SharedNodeModulesPlatform = {
+	async link(worktree) {
+		const failed = { code: 12, hash: "" };
+		if (process.platform !== "win32") return failed;
+		const node = String.raw`C:\Program Files\nodejs\node.exe`;
+		const script = path.join(WINDOWS_SHARED_DEPS, "shared-node-modules.mjs");
+		const home = os.userInfo().homedir;
+		if (!samePath(home, os.homedir()) || !lstatOrNull(script)?.isFile()) return failed;
+		const { stdout } = await promisify(execFile)(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+			["-NoProfile", "-NonInteractive", "-Command", checkLauncher], { cwd: "C:\\Windows\\System32", env: windowsEnv, windowsHide: true, timeout: 15_000 });
+		if (stdout !== "verified" || createHash("sha256").update(fs.readFileSync(script)).digest("hex") !== WINDOWS_HELPER_SHA256) return failed;
+		// The verified SharedDeps folder admits no ordinary writer; its receipt must name the pinned archive exactly.
+		if (!publicationReceiptMatches(path.join(WINDOWS_SHARED_DEPS, "publication.sha256"))) return failed;
+		return trustedSharedNodeModulesCli({ node, script, home })?.link(worktree) ?? failed;
+	},
+};
+
+/**
+ * Opt-in adapter for a trusted helper deployment: `node` and `script` are fixed absolute regular files outside every target
+ * worktree, run from `home` with no inherited configuration, no shell and windowsHide. `link` waits for the exit code and hash line;
+ * only `link` is exposed by productionPlatform. Undefined when a path is not trustworthy.
+ */
+export function trustedSharedNodeModulesCli(input: { node: string; script: string; home: string }): SharedNodeModulesPlatform | undefined {
+	const opts = { ...input };
+	const pins = [opts.node, opts.script, opts.home].map((p) => ({ p, id: lstatOrNull(p) }));
+	if (pins.some(({ p, id }, index) => !path.isAbsolute(p) || !id || (index === 2 ? !id.isDirectory() : !id.isFile()))) return undefined;
+	const unchanged = () => pins.every(({ p, id }) => {
+		const now = lstatOrNull(p);
+		return !!id && !!now && id.dev === now.dev && id.ino === now.ino && !now.isSymbolicLink() &&
+			(id.isDirectory() ? now.isDirectory() : now.isFile() && id.size === now.size && id.mtimeMs === now.mtimeMs);
+	});
+	// Without the supplied home a non-deployed helper falls back to the OS account's profile.
+	const protectedCli = process.platform === "win32" && opts.script === path.join(WINDOWS_SHARED_DEPS, "shared-node-modules.mjs");
+	const env = { HOME: opts.home, USERPROFILE: opts.home, ...(protectedCli ? windowsEnv : {}) };
+	return {
+		link: (worktree) =>
+			new Promise((resolve) => {
+				try {
+					if (!unchanged()) return resolve({ code: 12, hash: "" });
+					execFile(opts.node, [opts.script, "link", worktree], { cwd: opts.home, env, shell: false, timeout: protectedCli ? 150_000 : 60_000, windowsHide: true }, (error, stdout) => {
+						const raw = (error as { code?: unknown } | null)?.code;
+						const hash = String(stdout ?? "").trim();
+						resolve({ code: error ? (typeof raw === "number" ? raw : 12) : 0, hash: /^[0-9a-f]{64}$/.test(hash) ? hash : "" });
+					});
+				} catch {
+					resolve({ code: 12, hash: "" });
+				}
+			}),
+		startPopulate: (worktree, hash) => {
+			if (!unchanged()) return;
+			const child = spawn(opts.node, [opts.script, "populate", worktree, hash], { cwd: opts.home, env, shell: false, detached: true, stdio: "ignore", windowsHide: true });
+			child.on("error", () => {
+				/* a worker that cannot start leaves the legacy link in place */
+			});
+			child.unref();
+		},
+	};
+}
+
+/** The same fixed Git and isolated configuration as the published Windows helper. */
+async function sharedGit(wt: string, args: string[]): Promise<GitResult> {
+	const argv = ["-C", wt, ...args];
+	if (process.platform !== "win32") return git(os.homedir(), argv);
+	try {
+		const result = await promisify(execFile)(String.raw`C:\Program Files\Git\cmd\git.exe`, argv, {
+			cwd: os.homedir(), timeout: 15_000, windowsHide: true,
+			env: { ...windowsEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL", GIT_TERMINAL_PROMPT: "0" },
+		});
+		return { code: 0, ...result };
+	} catch {
+		return { code: 1, stdout: "", stderr: "" };
+	}
+}
+
+/** A stale worktree-list entry can now be an ordinary directory or a checkout of a different repository. */
+async function worktreeIdentity(wt: string): Promise<string | undefined> {
+	const result = await sharedGit(wt, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
+	const [top, common] = result.stdout.trimEnd().split(/\r?\n/);
+	try {
+		if (result.code !== 0 || !top || !common || !samePath(fs.realpathSync.native(top), fs.realpathSync.native(wt))) return undefined;
+		return fs.realpathSync.native(common);
+	} catch {
+		return undefined;
+	}
+}
+
+/** True when `wtPath` shares its git common directory with the live checkout `~/xiegent-pi` (the shared cache scope, R1). */
+async function sharedScope(wtPath: string): Promise<boolean> {
+	const live = path.join(os.homedir(), "xiegent-pi");
+	if (!fs.existsSync(live)) return false;
+	const dirs = await Promise.all([live, wtPath].map((d) => sharedGit(d, ["rev-parse", "--path-format=absolute", "--git-common-dir"])));
+	try {
+		const [a, b] = dirs.map((r) => (r.code === 0 && r.stdout.trim() ? fs.realpathSync.native(r.stdout.trim()) : ""));
+		return !!a && !!b && samePath(a, b);
+	} catch {
+		return false;
+	}
+}
+
+function lstatOrNull(p: string): fs.Stats | null {
+	try {
+		return fs.lstatSync(p);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * R1/R2 for the live repository: the verified shared cache link first. Otherwise a trusted populate worker is started without
+ * waiting, and the first other worktree in `git worktree list --porcelain -z` order with a real node_modules and the same lock
+ * bytes is linked (the parent only by that same rule), with one warning line. No lock: nothing is linked or installed.
+ * An existing node_modules is never overwritten. Exported so tests can inject the platform.
+ */
+export async function linkSharedNodeModules(wtPath: string, warnings: string[], platform: SharedNodeModulesPlatform = productionPlatform): Promise<undefined> {
+	let lock: Buffer;
+	try {
+		if (!fs.lstatSync(path.join(wtPath, "package-lock.json")).isFile()) return undefined;
+		lock = fs.readFileSync(path.join(wtPath, "package-lock.json"));
+	} catch {
+		return undefined;
+	}
+	let code = 12;
+	let hash = "";
+	try {
+		({ code, hash } = await platform.link(wtPath));
+	} catch {
+		// A helper failure must not disable the same-lock fallback.
+	}
+	if (code === 0 || code === 11) return undefined;
+	if (code === 10 && hash && platform.startPopulate) {
+		try {
+			platform.startPopulate(wtPath, hash);
+		} catch {
+			/* creation neither waits on nor fails for the worker */
+		}
+	}
+	const link = path.join(wtPath, "node_modules");
+	let from = "";
+	if (!lstatOrNull(link)) {
+		const caches = sharedNodeModulesRoots(process.platform);
+		const inCache = (wt: string): boolean => {
+			try {
+				const real = fs.realpathSync.native(wt);
+				return caches.some((cache) => {
+					const physical = fs.lstatSync(cache, { throwIfNoEntry: false }) ? fs.realpathSync.native(cache) : cache;
+					return [cache, physical].some((c) => insideRepo(real, c) !== undefined || insideRepo(path.resolve(wt), c) !== undefined);
+				});
+			} catch {
+				return true;
+			}
+		};
+		const common = await worktreeIdentity(wtPath);
+		const list = await sharedGit(wtPath, ["worktree", "list", "--porcelain", "-z"]);
+		for (const field of common && list.code === 0 ? list.stdout.split("\0") : []) {
+			if (!field.startsWith("worktree ")) continue;
+			const wt = field.slice("worktree ".length);
+			if (samePath(wt, wtPath) || inCache(wt)) continue;
+			const candidate = path.join(wt, "node_modules");
+			const st = lstatOrNull(candidate);
+			if (!st || st.isSymbolicLink() || !st.isDirectory() || lstatOrNull(path.join(wt, "package-lock.json"))?.isFile() !== true) continue;
+			const peer = await worktreeIdentity(wt);
+			if (!common || !peer || !samePath(common, peer)) continue;
+			try {
+				if (inCache(wt) || !fs.lstatSync(candidate).isDirectory() || ![wt, wtPath].every((p) => {
+					const file = path.join(p, "package-lock.json");
+					return fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(lock);
+				})) continue;
+				fs.symlinkSync(path.resolve(candidate), link, "junction");
+				from = path.resolve(wt);
+			} catch {
+				// Preserve any item that appeared during lookup; still return the R2 warning.
+			}
+			break;
+		}
+	}
+	warnings.push(`shared node_modules unavailable; using legacy lookup${from ? `; node_modules linked from ${from}` : ""}`);
+	return undefined;
+}
 
 /**
  * The node_modules a new worktree links to. The repository's own comes first. A main checkout kept without

@@ -23,6 +23,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { isOff } from "./flags.ts";
 import { redactText } from "./redact.ts";
@@ -134,6 +135,8 @@ export interface GitLifecycleOptions {
 	 * preserves the worktree). Defaults to readWorktreeLastActivityMs over `fsOps`.
 	 */
 	readActivityMs?: (probe: WorktreeActivityProbe) => number | undefined;
+	/** #155 shared dependency store root (argument seam); defaults to ~/.xiegent-worktrees/.node_modules. */
+	sharedNodeModulesRoot?: string;
 }
 
 export interface WorktreeActivityProbe {
@@ -412,6 +415,12 @@ export function normalizeRealPath(p: string, F: typeof fs = fs): string {
 			// keep walking up
 		}
 	}
+}
+
+export const WINDOWS_SHARED_DEPS = String.raw`C:\Program Files\Xiegent\SharedDeps`;
+
+export function sharedNodeModulesRoots(platform: string, homeStore = path.join(os.homedir(), ".xiegent-worktrees", ".node_modules")): string[] {
+	return platform === "win32" ? [homeStore, WINDOWS_SHARED_DEPS] : [homeStore];
 }
 
 /** One spelling for compared paths: realpath'd, forward slashes, folded on darwin/win32. */
@@ -1730,6 +1739,41 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		canonicalPathForCompare(opts.cwd, platform, F),
 		canonicalPathForCompare(opts.processCwd ?? process.cwd(), platform, F),
 	];
+	// #155 R5: never reap a worktree inside the shared store or one that contains it. Both sides are
+	// resolved again on every call, so an alias created between scan and removal is still caught.
+	const sharedRoots = sharedNodeModulesRoots(platform, opts.sharedNodeModulesRoot);
+	// Physical spelling, or undefined when it cannot be determined: only a genuinely missing tail
+	// (ENOENT with no entry, not a dangling link) walks up; any other read error fails closed.
+	const strictCanon = (p: string): string | undefined => {
+		const rp = typeof F.realpathSync?.native === "function" ? F.realpathSync.native : F.realpathSync;
+		const rest: string[] = [];
+		for (let cur = path.resolve(p); ; ) {
+			try {
+				return resolvedPathForCompare(path.join(rp(cur), ...rest), platform);
+			} catch (e) {
+				if (errCode(e) !== "ENOENT") return undefined;
+			}
+			try {
+				if (F.lstatSync(cur, { throwIfNoEntry: false })) return undefined;
+			} catch {
+				return undefined;
+			}
+			const parent = path.dirname(cur);
+			if (parent === cur) return undefined;
+			rest.unshift(path.basename(cur));
+			cur = parent;
+		}
+	};
+	const touchesSharedStore = (wtPath: string): boolean => sharedRoots.some((sharedRoot) => {
+		const storePhys = strictCanon(sharedRoot);
+		const wtPhys = strictCanon(wtPath);
+		if (storePhys === undefined || wtPhys === undefined) return true;
+		const overlap = (a: string, b: string) => isInsideOrEqual(a, b) || isInsideOrEqual(b, a);
+		// Lexical too: a root link spelled beneath the worktree must not be deleted with it.
+		const storeLex = resolvedPathForCompare(path.resolve(sharedRoot), platform);
+		const wtLex = resolvedPathForCompare(path.resolve(wtPath), platform);
+		return overlap(wtPhys, storePhys) || overlap(wtLex, storeLex) || overlap(wtPhys, storeLex) || overlap(wtLex, storePhys);
+	});
 
 	const readActivity = (probe: WorktreeActivityProbe): number | undefined => {
 		try {
@@ -1757,6 +1801,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		const wtGit = await probeWorktreeGitDir(exec, entry.path, platform, F);
 		if (wtGit?.isMain) { skip("main-worktree"); continue; }
 		const wtCanon = canonicalPathForCompare(entry.path, platform, F);
+		if (touchesSharedStore(entry.path)) { skip("shared-node-modules-root"); continue; }
 		if (isActiveFor(active0.active, wtCanon, branch, protectCwdsCanon)) { skip("active"); continue; }
 		// Take a baseline before the clean/tip probes. Judge it last to keep the existing
 		// reasons (dirty, unmerged, ...) first in the report.
@@ -1879,6 +1924,10 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				continue;
 			}
 
+			if (touchesSharedStore(cand.wtPath)) {
+				report.skipped.push({ target: cand.wtPath, reason: "shared-node-modules-root" });
+				continue;
+			}
 			const nmPath = path.join(cand.wtPath, "node_modules");
 			const source = path.posix.join(cand.wtCanon, "node_modules");
 			if (nmAgain === "real") {
@@ -1906,6 +1955,10 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				continue;
 			}
 
+			if (nodeModulesState(F, cand.wtPath) !== nmAgain) {
+				report.skipped.push({ target: cand.wtPath, reason: nmAgain === "real" ? "node-modules-remove-failed" : "link-remove-failed" });
+				continue;
+			}
 			let linkTarget: string | undefined;
 			let linkRemoved = false;
 			if (nmAgain === "link") {
@@ -1913,6 +1966,12 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 					linkTarget = F.readlinkSync(nmPath);
 					if (win) F.rmdirSync(nmPath);
 					else F.unlinkSync(nmPath);
+				} catch {
+					// ENOENT from removal is not the subsequent, independent absence check.
+					report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
+					continue;
+				}
+				try {
 					F.lstatSync(nmPath);
 					// Still present: never let `git worktree remove` follow the link.
 					report.skipped.push({ target: cand.wtPath, reason: "link-remove-failed" });
