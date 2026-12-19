@@ -360,7 +360,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 			// A stale CLI event must not be replayable while a browser check is in flight.
 			// Reuse a validated loopback snapshot so the session cannot change between this guard and dispatch.
 			const prior = bus.isOnline ? loadColabSession({ csearchHome: opts.csearchHome }) : undefined;
-			if (prior && !prior.ok) publishColabStatus(false, undefined, bus);
+			if (prior && (!prior.ok || prior.session.browser)) publishColabStatus(false, undefined, bus);
 			const main = checkHealth({ ...clientOpts, allowBrowserTunnel: true, session: prior?.ok ? prior.session : undefined });
 			const pendingOthers = checkOtherColabSessions(clientOpts);
 			const health = await main;
@@ -372,26 +372,32 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 
 		/** Shows one health result on the badge and the bus; returns the status it showed. */
 		const applyHealth = (ctx: unknown, health: BadgeHealth): ColabLineStatus => {
-			// A browser runtime (#229) never turns the bus on, and its failure is plain off without a release guess.
-			if (!health.ok && health.browser) return showFailure(ctx, { state: "off" });
+			// Browser runtimes never turn the bus on, and only their own watchdog health can imply release.
+			if (!health.ok && health.browser) {
+				const lastOk = store.lastOk;
+				if (lastOk?.browser && lastOk.idleStopMin === health.idleStopMin) {
+					return showFailure(ctx, colabFailureStatus(opts.csearchHome, lastOk, (opts.now ?? Date.now)()));
+				}
+				if (lastOk?.browser) store.lastOk = undefined;
+				return showFailure(ctx, { state: "off" });
+			}
 			if (!health.ok) return showFailure(ctx);
 			if ("browser" in health) {
+				if (health.idle) {
+					const { idleSeconds, idleStopMin } = health.idle;
+					store.lastOk = { atMs: health.atMs, idleSeconds, idleStopMin, browser: true };
+				} else if (store.lastOk?.browser) {
+					store.lastOk = undefined;
+				}
 				hideWidget(ctx);
-				const status: ColabLineStatus = {
-					state: "on-browser",
-					nowMs: health.atMs,
-					...(typeof health.gpu === "string" ? { gpu: health.gpu } : {}),
-					...(typeof health.cuBalance === "number" ? { cuBalance: health.cuBalance } : {}),
-					...(typeof health.cuRatePerHour === "number" ? { cuRatePerHour: health.cuRatePerHour } : {}),
-					...(typeof health.cuCheckedAt === "string" ? { cuCheckedAt: health.cuCheckedAt } : {}),
-				};
+				const status: ColabLineStatus = { ...health, state: "on-browser", nowMs: health.atMs, remainingMin: health.idle?.remainingMin };
 				setStatus(ctx, lineOf(status));
 				publishColabStatus(false, undefined, bus);
 				return status;
 			}
-			// The default session may have become a remote one while this loopback answer was in flight.
+			// A late loopback answer cannot establish the status of a replacement browser or remote session.
 			const current = loadColabSession({ csearchHome: opts.csearchHome });
-			if (!current.ok && current.reason === "non-loopback-host") return showFailure(ctx);
+			if (current.ok ? current.session.browser : current.reason === "non-loopback-host") return showFailure(ctx, { state: "off" });
 			const event: ColabOnlineEvent = {
 				atMs: health.atMs,
 				idleSeconds: health.idleSeconds,

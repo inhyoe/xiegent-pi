@@ -202,6 +202,15 @@ test("1-1 remaining minutes clamp at 0 and a bad idle_stop_min falls back to 45"
 	assert.equal(health.remainingMin, 0);
 });
 
+test("a loopback browser record only has a watchdog with an explicit positive integer limit", () => {
+	for (const [idle_stop_min, expected] of [[undefined, 0], [0, 0], [-1, 0], [NaN, 0], [1.5, 0], ["45", 0], [45, 45]]) {
+		const dir = home(validSession({ kind: "browser", idle_stop_min }));
+		const loaded = loadColabSession({ csearchHome: dir });
+		assert.equal(loaded.ok, true);
+		assert.equal(loaded.session.idleStopMin, expected, String(idle_stop_min));
+	}
+});
+
 test("1-1 postJudge posts the request to /v1/judge with the Bearer token and a 3000ms default timeout", async () => {
 	const dir = home(validSession());
 	const fetch = fakeFetch(() => jsonResponse({ answers: { risky: { type: "noul", noul: 0.9 } } }));
