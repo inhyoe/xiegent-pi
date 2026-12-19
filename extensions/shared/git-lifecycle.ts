@@ -1865,15 +1865,21 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "tip-changed" });
 				continue;
 			}
-			// List again as the last awaited probe, so no await separates the shared-dependency check
-			// below from the removal (a worktree added during the final checks may link to these node_modules).
-			if (nmAgain === "real") {
-				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
-				if (listed.code !== 0) {
-					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
-					continue;
-				}
-				peers = parseWorktreeListZ(listed.stdout);
+			// Refresh both checkout ownership and shared dependencies as the last awaited probe.
+			// An external Git process is not serialized by our lifecycle lock.
+			const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+			if (listed.code !== 0 || !listed.stdout.trim() || listed.stderr.trim()) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
+				continue;
+			}
+			peers = parseWorktreeListZ(listed.stdout);
+			const checkedOut = peers.filter((wt) => wt.branch === cand.branch);
+			if (checkedOut.length !== 1 || checkedOut[0].locked ||
+				canonicalPathForCompare(checkedOut[0].path, platform, F) !== cand.wtCanon) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.wtPath, reason: checkedOut.length > 1 ? "branch-checked-out-elsewhere" : "checkout-changed" });
+				continue;
 			}
 
 			// A fetch or a touch of the worktree folder can leave both status and tip unchanged.
