@@ -113,7 +113,7 @@ process.stdin.on("end", () => {
 	}
 	if (B.kind === "noresult") process.exit(0);
 	if (B.kind === "error") { out({ event: "result", result: { status: "ERROR", response: "", error: "model quota gone", usage: {} } }); process.exit(1); }
-	out({ event: "result", result: { status: "SUCCESS", response: B.response ?? "summary ok", duration_seconds: 2, num_turns: 1, usage: { input_tokens: 1200, output_tokens: 300, thinking_tokens: 50, cache_read_tokens: 800, total_tokens: 1550 } } });
+	out({ event: "result", result: { status: "SUCCESS", response: B.response ?? "summary ok", duration_seconds: 2, num_turns: 1, usage: { input_tokens: 10418, output_tokens: 589, thinking_tokens: 551, cache_read_tokens: 8113, total_tokens: 11007 } } });
 });
 ${USAGE_END}
 `,
@@ -345,9 +345,11 @@ test("3-1 result.status SUCCESS면 보고는 result.response이고 토큰은 res
 	const { state } = await runFake(fake);
 	assert.equal(state.status, "completed");
 	assert.equal(state.output, "The PDF says hello.");
-	assert.equal(state.usage.input, 1200);
-	assert.equal(state.usage.output, 350, "output + thinking tokens");
-	assert.equal(state.usage.cacheRead, 800);
+	// Published agy stream-json result: thinking is a subset of output, not an extra bucket.
+	assert.equal(state.usage.input, 10418);
+	assert.equal(state.usage.output, 589);
+	assert.equal(state.usage.input + state.usage.output, 11007);
+	assert.equal(state.usage.cacheRead, 8113);
 	assert.equal(state.usage.turns, 1);
 });
 

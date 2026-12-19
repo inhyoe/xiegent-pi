@@ -837,7 +837,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 		const u = state.usage;
 		u.input += num(usage.input_tokens);
-		u.output += num(usage.output_tokens) + num(usage.thinking_tokens);
+		u.output += num(usage.output_tokens); // AgY already includes thinking tokens in output.
 		u.cacheRead += num(usage.cache_read_tokens);
 		if (result) u.turns += Math.max(1, num(result.num_turns));
 		u.genMs = (u.genMs ?? 0) + num(result?.duration_seconds) * 1000;
