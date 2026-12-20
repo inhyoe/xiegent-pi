@@ -8,7 +8,7 @@ Only this lead delegates. Orca workers run solo; tell each “do not delegate fu
 - T3 Orca `antigravity` (agy/Gemini): PDF, image or video input, or broad multi-file sweeps.
 
 Before T2/T3, state the qualifying reason in one line. With `.pi/design-gate.json`, get design approval here before delegating frontend/design: Orca bypasses that gate.
-Default: one T1 end review with `impl_model` for another family. For guards, security, concurrency, process control or prompt boundaries also run T1 `security-reviewer` and, for Claude changes, T1 `cross-review` (native `google-ai-ultra/gemini-4-neon`).
+Default: before commit, run one fresh T1 `reviewer` task over the whole diff with `impl_model` for another family. If end review is pending, set `final_review: true` on that task. For guards, security, concurrency, process control or prompt boundaries also run T1 `security-reviewer` and, for Claude changes, T1 `cross-review` (native `google-ai-ultra/gemini-4-neon`).
 
 ## Starting a worker
 1. Write the spec with the `write` tool to a new `.md` file in the OS temp dir. Start line 1 with `[xiegent-orca-worker]`. Include delegation-brief fields (goal, verified facts, scope, files, verbatim requirements, tests, end conditions), relevant project rules, T2 role path if applicable and “do not delegate further”.
