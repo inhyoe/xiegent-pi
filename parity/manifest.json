@@ -176,7 +176,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/reflect-run.ts",
       "agy": "core/memory/reflect-run.ts",
-      "sha256": "6db2f94b88991b36a66b1479c6171c81d371e404a3d1fc72713a93f81b53a7ba"
+      "sha256": "cfd2cb49a82a1940d7ba77a76e167bd36fcb8275b79ddff0d4965ec7add6549a"
     },
     {
       "id": "core-memory-reflect",
@@ -261,7 +261,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/tidy.ts",
       "agy": "core/memory/tidy.ts",
-      "sha256": "e0b60f3df85cb9519a5bc347be0506f2b72d66139ebfc94d538a8d148e5912a9"
+      "sha256": "b793734c508ade7765c6ec403090728ce5303d4c71e06ebfe22f09f48d76df5f"
     },
     {
       "id": "core-review-completion-gate-completion-gate",

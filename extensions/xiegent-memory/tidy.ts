@@ -654,11 +654,16 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 				["project", rules[1].text],
 			]);
 			let v = validateTidyProposals(proposals, { rulesTextByScope }, opts.config);
-			if (!retryUsed && !v.ok && (v.error.includes("too many archives") || v.error.includes("too many proposals"))) {
-				const archives = proposals.filter((p) => isArchiveAction(p.action)).length;
-				const limitSuffix = buildLimitSuffix(archives, proposals.length, opts.config.maxArchivePerRun, MAX_PROPOSALS);
-				const retryPrompt = `${prompt}${limitSuffix}`;
-				if (Buffer.byteLength(retryPrompt, "utf8") <= maxBytes) {
+			if (!retryUsed && !v.ok) {
+				let suffix: string | undefined;
+				if (v.error.includes("too many archives") || v.error.includes("too many proposals")) {
+					const archives = proposals.filter((p) => isArchiveAction(p.action)).length;
+					suffix = buildLimitSuffix(archives, proposals.length, opts.config.maxArchivePerRun, MAX_PROPOSALS);
+				} else if (/^tidy: proposal \d+: "old" must occur exactly once \(found \d+, \d+ before this batch\)$/.test(v.error)) {
+					suffix = `\n\nYour previous answer failed validation:\n${v.error}\nCopy "old" exactly from the rules block above or drop that proposal. Output ONLY a JSON array of proposals.`;
+				}
+				const retryPrompt = suffix === undefined ? undefined : `${prompt}${suffix}`;
+				if (retryPrompt !== undefined && Buffer.byteLength(retryPrompt, "utf8") <= maxBytes) {
 					let retryText: string;
 					try {
 						retryUsed = true;
