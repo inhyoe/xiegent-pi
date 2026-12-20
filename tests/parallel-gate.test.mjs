@@ -1173,11 +1173,11 @@ test("gate.ts re-enters the read-only judgment only through readOnlyCommandLine"
 	source.split("\n").forEach((raw, i) => {
 		if (!/\bisReadOnlyBash\s*\(/.test(raw)) return;
 		const line = raw.trim();
-		const definition = /^(export\s+)?function\s+isReadOnlyBash\s*\(command: string\): boolean \{$/.test(line);
+		const definition = /^(export\s+)?function\s+isReadOnlyBash\s*\(command: string, opts\?: ReadOnlyOptions\): boolean \{$/.test(line);
 		// isMutatingBash and gateToolCall, the two documented callers.
 		const known =
 			line === "return !isReadOnlyBash(command);" ||
-			line === 'if (typeof command !== "string" || isReadOnlyBash(command)) return undefined;';
+			line === 'if (typeof command !== "string" || isReadOnlyBash(command, opts)) return undefined;';
 		if (!definition && !known) unexpected.push(`${i + 1}: ${line}`);
 	});
 	assert.deepEqual(

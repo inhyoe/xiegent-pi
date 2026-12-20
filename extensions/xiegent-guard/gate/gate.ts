@@ -840,6 +840,48 @@ function ghAuthStatusReadOnly(rest: string[]): boolean {
 	return true;
 }
 
+/** Read-only orca subcommands: value flags (take the next word or `=value`) and boolean flags. `--help` is allowed in each. */
+const ORCA_READONLY: Record<string, { value: string[]; bool: string[] }> = {
+	"orchestration check": {
+		value: ["--terminal", "--run", "--types", "--timeout-ms"],
+		bool: ["--unread", "--peek", "--all", "--format", "--wait", "--full", "--json"],
+	},
+	"orchestration brief": { value: ["--dispatch"], bool: ["--full", "--json"] },
+	"orchestration worker-read": { value: ["--dispatch", "--source", "--cursor", "--limit"], bool: ["--full", "--json"] },
+	"orchestration inbox": { value: ["--limit", "--terminal", "--run"], bool: ["--full", "--json"] },
+	"terminal read": { value: ["--terminal", "--cursor", "--limit"], bool: ["--screen", "--json"] },
+	"terminal list": { value: ["--worktree", "--limit"], bool: ["--include-visual-layouts", "--json"] },
+	"terminal show": { value: ["--terminal"], bool: ["--json"] },
+};
+
+/** True when orca only reads: one ORCA_READONLY subcommand followed only by its listed flags. */
+function orcaArgsReadOnly(args: string[]): boolean {
+	const key = `${args[0]} ${args[1]}`;
+	if (args.length < 2 || !Object.hasOwn(ORCA_READONLY, key)) return false;
+	const spec = ORCA_READONLY[key];
+	const flags = new Map<string, string | undefined>();
+	for (let i = 2; i < args.length; i++) {
+		const a = args[i];
+		const eq = a.indexOf("=");
+		const name = eq === -1 ? a : a.slice(0, eq);
+		if (flags.has(name)) return false;
+		if (a === "--help" || spec.bool.includes(a)) {
+			flags.set(a, undefined);
+			continue;
+		}
+		if (!spec.value.includes(name)) return false;
+		const value = eq === -1 ? args[++i] : a.slice(eq + 1);
+		if (!value || value.startsWith("-")) return false;
+		flags.set(name, value);
+	}
+	if (key !== "orchestration check") return true;
+	if (flags.has("--wait") && !flags.has("--timeout-ms")) return false;
+	if (flags.has("--help") || flags.has("--peek") || flags.has("--all")) return true;
+	// A consuming check marks the returned batch handled, so only the caller's own mailbox reads.
+	const term = flags.get("--terminal");
+	return !!orcaOwnTerminal && !flags.has("--run") && (term === undefined || term === orcaOwnTerminal);
+}
+
 /** True when gh only reads: fixed verb sets, or api without a writing option. */
 function ghArgsReadOnly(args: string[]): boolean {
 	if (args.length === 0) return false;
@@ -1515,9 +1557,9 @@ interface SpelledWord {
  * disagree on the word count: an unaligned pair would judge one word by another
  * word's spelling, so the caller fails closed instead.
  */
-function spelledWords(raw: string, words: WordToken[]): SpelledWord[] | null {
-	const spans = rawWordSpellings(raw);
-	if (spans.length !== words.length) return null;
+function spelledWords(raw: string, words: WordToken[], commandIndex = -1): SpelledWord[] | null {
+	const spans = rawWordSpellings(raw, commandIndex);
+	if (spans === null || spans.length !== words.length) return null;
 	return words.map((w, i) => ({ text: w.text, quoted: w.quoted, raw: spans[i] }));
 }
 
@@ -1534,7 +1576,7 @@ const STATIC_ARG_COMMANDS = new Set([
 	"find", "sed", "awk", "gawk", "mawk", "nawk", "xargs", "git", "gh", "flutter",
 	"dart", "node", "python", "python3", "npm", "pnpm", "yarn", "pip", "pip3",
 	"docker", "pi", "adb", "curl", "wget", "PlistBuddy", "ffprobe", "lsof",
-	"memory_pressure", "printf", "export", "read", "[", "test", "[[", "time", "timeout", "ssh",
+	"memory_pressure", "printf", "export", "read", "[", "test", "[[", "time", "timeout", "ssh", "orca",
 ]);
 
 /** Bare literal git revision (`HEAD~1`, `main~2~1`): the one approved spelling of an unquoted `~` in a static git argument (Requirement 11). */
@@ -1733,7 +1775,7 @@ function finalCommandIndex(words: WordToken[]): number {
  * Split on the same characters as tokenizeWords so index `i` here is word `i`
  * of `tokenizeWords(segment)`.
  */
-function rawWordSpellings(raw: string): string[] {
+function rawWordSpellings(raw: string, commandIndex: number): string[] | null {
 	const out: string[] = [];
 	let buf = "";
 	let quote: "'" | '"' | "$'" | null = null;
@@ -1778,6 +1820,8 @@ function rawWordSpellings(raw: string): string[] {
 		}
 		if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === ";" || c === "|" || c === "&" || c === "(" || c === ")" || c === ">" || c === "<") {
 			push();
+			// A redirect target can spell the very same word as the command (`<ls ls`).
+			if ((c === ">" || c === "<") && out.length <= commandIndex) return null;
 			continue;
 		}
 		buf += c;
@@ -1864,6 +1908,8 @@ function sshSegmentReadOnly(segment: BashSegment): boolean {
 	if (/[`$\\(){}<>!#]/.test(c)) return denyAs("ssh-form");
 	if (c.replaceAll("&&", "").includes("&")) return denyAs("ssh-form");
 	if (c.split(" ").some((p) => p.startsWith("="))) return denyAs("ssh-form");
+	// orca on the remote host is never read-only (fail closed on any `orca` word).
+	if (/\borca\b/.test(c)) return denyAs("ssh-form");
 	const ctx = buildReadOnlyCtx(c);
 	if (ctx === null) return denyAs("ssh-form");
 	const innerReadOnly = readOnlyCommandLine(c, false, ctx);
@@ -1883,6 +1929,11 @@ function wordsAreReadOnly(words: WordToken[], raw: string, segment?: BashSegment
 	// segment of only assignments has no command word, so it is judged by
 	// Requirement 3's safe-name rule rather than by the prefix allowlist.
 	const end = finalCommandIndex(words);
+	if (segment === undefined) return deny("shell-form-unproven");
+	const parsedCommand = segment.words[finalCommandIndex(segment.words)];
+	if (parsedCommand?.text !== words[end]?.text) return deny("shell-form-unproven");
+	const spelled = spelledWords(raw, words, end === -1 ? words.length : end);
+	if (spelled === null) return deny("shell-form-unproven");
 	// A segment of only assignments sets shell state, so every assigned name must
 	// be safe (Requirement 3): `PATH=/tmp/x; ls` changes what the next segment
 	// runs. `+=` and array forms never reach here (ASSIGNMENT_WORD does not match
@@ -1910,9 +1961,8 @@ function wordsAreReadOnly(words: WordToken[], raw: string, segment?: BashSegment
 		return deny("wrapper");
 	}
 	if (idx !== end) return deny("shell-form-unproven");
-	const spelled = spelledWords(raw, words);
-	if (spelled === null || !commandWordIsBare(spelled, end)) return deny("shell-form-unproven");
-	const base = spelled[end].text;
+	if (!commandWordIsBare(spelled, end)) return deny("shell-form-unproven");
+	const base = parsedCommand.text;
 	const rest = spelled.slice(end + 1);
 	const args = rest.map((w) => w.text);
 	// The `-v`/`-R` unaries of `[`, `test` and `[[` evaluate their operand as a
@@ -2009,20 +2059,26 @@ function wordsAreReadOnly(words: WordToken[], raw: string, segment?: BashSegment
 			return checked(flutterArgsReadOnly(args), "tool-subcommand");
 		case "dart":
 			return checked(dartArgsReadOnly(args), "tool-subcommand");
+		case "orca":
 		case "node": {
-			// Judged on the parsed segment's words, the ones the shell hands to node: `args` still holds redirection operands
+			if (base === "orca") {
+				if (!segmentCommandIs(segment, "orca")) return deny("tool-subcommand");
+				if (words.slice(0, end).some((w) => !w.quoted && ASSIGNMENT_WORD.test(w.text))) return deny("assignment");
+			}
+			// Judge the parsed segment's words, the ones the shell hands to the command: `args` still holds redirection operands
 			// (`<<< spec`) and loses empty quoted words (`node '' --test` runs stdin as the script). An input redirection
 			// (here-string, here-document, `< file`, `<(...)`; the here-document body is cut before the parse, so its `<<` is read from the raw text) can feed node code or option values, so only `< /dev/null` stays.
-			const segArgs = segment === undefined ? null : segmentArgWords(segment);
+			const segArgs = segmentArgWords(segment);
 			const feedsInput =
-				segment !== undefined &&
-				(segment.heredocs.length > 0 || /<<|[<>]\(/.test(segment.raw) || segment.redirects.some((r) => r.op.includes("<") && r.target !== "/dev/null"));
+				segment.heredocs.length > 0 || /<<|[<>]\(/.test(segment.raw) ||
+				segment.redirects.some((r) => r.op.includes("<") && (r.target !== "/dev/null" || (base === "orca" && r.op !== "<")));
 			// The parser reads digits right after a closing quote (`'spec'1>/dev/null`) as a file descriptor and drops them, while the shell
 			// keeps them in the word (`spec1`). Digits followed by a redirection that do not start a word are refused rather than guessed.
-			const gluedDescriptor = segment !== undefined && /[^\s;|&()<>0-9][0-9]+[<>]/.test(segment.raw);
-			// A `#` that starts a word begins a shell comment: the words after it never reach node, so the judged words and the real ones differ.
-			const comment = segment !== undefined && /(?:^|\s)#/.test(segment.raw);
-			return checked(segArgs !== null && segment !== undefined && !feedsInput && !gluedDescriptor && !comment &&!/''|""/.test(segment.raw) && nodeArgsReadOnly(segArgs.map((w) => w.text)), "tool-subcommand");
+			const gluedDescriptor = /[^\s;|&()<>0-9][0-9]+[<>]/.test(segment.raw);
+			// A `#` that starts a word begins a shell comment: the following words never reach the command.
+			const comment = /(?:^|\s)#/.test(segment.raw);
+			const checkArgs = base === "orca" ? orcaArgsReadOnly : nodeArgsReadOnly;
+			return checked(segArgs !== null && !feedsInput && !gluedDescriptor && !comment && !/''|""/.test(segment.raw) && checkArgs(segArgs.map((w) => w.text)), "tool-subcommand");
 		}
 		case "python":
 		case "python3":
@@ -2099,6 +2155,21 @@ function segmentIsReadOnly(seg: string, ctx: ReadOnlyCtx): boolean {
 		if (!readOnlyCommandLine(sub.body, false, ctx)) {
 			return denyAs("substitution");
 		}
+	}
+	// A substitution must land in a standalone assignment value or after the command word, never build the command bash runs.
+	for (const sub of subs) {
+		let probe = "";
+		let pos = 0;
+		for (const r of [...subs].sort((a, b) => a.start - b.start)) {
+			// Other substitutions must not split the same assignment word (`n=$(ls)$(date)`).
+			probe += core.slice(pos, r.start) + (r === sub ? "\u0001" : "\u0002");
+			pos = r.end;
+		}
+		const words = tokenizeWords(probe + core.slice(pos));
+		const si = words.findIndex((w) => w.text.includes("\u0001"));
+		const end = finalCommandIndex(words);
+		if (end === -1 && si !== -1 && !words[si].quoted && ASSIGNMENT_WORD.test(words[si].text)) continue;
+		if (si === -1 || end === -1 || si <= end) return deny("substitution");
 	}
 	if (subs.length > 0) {
 		let out = "";
@@ -2964,9 +3035,15 @@ export function isNewFormLine(command: string): boolean {
  * (`npm run typecheck`, `git branch --merged ...`) is also read-only, but only
  * for this outermost judgment: nested command lines are judged without it.
  */
-export function isReadOnlyBash(command: string): boolean {
-	return readOnlyVerdict(command).readOnly;
+export function isReadOnlyBash(command: string, opts?: ReadOnlyOptions): boolean {
+	return readOnlyVerdict(command, opts).readOnly;
 }
+
+/** `orcaOwnTerminal`: the caller's own Orca terminal handle; a consuming `orca orchestration check` is read-only only for that mailbox. */
+export type ReadOnlyOptions = { orcaOwnTerminal?: string };
+
+/** The caller's own Orca terminal handle during one readOnlyVerdict call (see ReadOnlyOptions). */
+let orcaOwnTerminal: string | undefined;
 
 /**
  * The verdict of isReadOnlyBash with the reason it was rejected.
@@ -2975,14 +3052,17 @@ export function isReadOnlyBash(command: string): boolean {
  * recursive substitution branch, which names the substitution), and a
  * rejection that recorded nothing reads as "not-listed".
  */
-export function readOnlyVerdict(command: string): ReadOnlyVerdict {
+export function readOnlyVerdict(command: string, opts?: ReadOnlyOptions): ReadOnlyVerdict {
 	const outer = reasonSink;
+	const outerOrca = orcaOwnTerminal;
 	const sink: { reason?: ReasonCode } = {};
 	reasonSink = sink;
+	orcaOwnTerminal = opts?.orcaOwnTerminal;
 	try {
 		return judgeReadOnly(command) ? { readOnly: true } : { readOnly: false, reason: sink.reason ?? "not-listed" };
 	} finally {
 		reasonSink = outer;
+		orcaOwnTerminal = outerOrca;
 	}
 }
 
@@ -2992,7 +3072,8 @@ function judgeReadOnly(command: string): boolean {
 	// different token paths, so reject it before parsing or the whole-line
 	// special forms (Requirement 11).
 	if (typeof command === "string" && /\\(?:\r\n|\n)/.test(command)) return deny("line-continuation");
-	if (typeof command !== "string") return deny("shell-form-unproven");
+	// Bash keeps CR in a word; the splitter can mistake a following # for a comment.
+	if (typeof command !== "string" || command.includes("\r")) return deny("shell-form-unproven");
 	// The arithmetic ctx is computed once, here, from the original raw line
 	// (Requirement 6/7) and passed unchanged into every nested re-entry.
 	const ctx = buildReadOnlyCtx(command);
@@ -3640,11 +3721,12 @@ export function gateToolCall(
 	input: Record<string, unknown>,
 	state: GateState,
 	cwd: string,
+	opts?: ReadOnlyOptions,
 ): { block: true; reason: string } | undefined {
 	if (toolName !== "edit" && toolName !== "write" && toolName !== "bash" && toolName !== "task") return undefined;
 	if (toolName === "bash") {
 		const command = input.command;
-		if (typeof command !== "string" || isReadOnlyBash(command)) return undefined;
+		if (typeof command !== "string" || isReadOnlyBash(command, opts)) return undefined;
 		if (gitForcesOrAmends(command)) return { block: true, reason: FORCED_GIT_REASON };
 		// Plain git staging/commit/push needs no plan.
 		if (isGitStagingOnly(command)) return undefined;
