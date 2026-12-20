@@ -313,7 +313,7 @@ test("XIEGENT_PARALLEL_GATE=off drops parallel_plan from the guard group while t
 
 		assert.deepEqual(names(guardOn.tools), ["parallel_plan"]);
 		assert.deepEqual(names(guardOff.tools), [], "the gate sub registered no tool when switched off");
-		// Only the gate sub's own three handlers went away; the other four subs registered as before.
+		// Only the gate sub's tool_result handler is dropped; before_agent_start and tool_call stay for safety.
 		const on = countsByEvent(guardOn.handlers);
 		const off = countsByEvent(guardOff.handlers);
 		const dropped = {};
@@ -321,7 +321,7 @@ test("XIEGENT_PARALLEL_GATE=off drops parallel_plan from the guard group while t
 			const delta = (on[event] ?? 0) - (off[event] ?? 0);
 			if (delta !== 0) dropped[event] = delta;
 		}
-		assert.deepEqual(dropped, { before_agent_start: 1, tool_call: 1, tool_result: 1 });
+		assert.deepEqual(dropped, { tool_result: 1 });
 	} finally {
 		delete process.env.XIEGENT_PARALLEL_GATE;
 	}

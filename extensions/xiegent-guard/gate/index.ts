@@ -1,7 +1,8 @@
 /**
  * Xiegent parallel-gate: the lead assesses parallelism before working.
  *
- * - Lead only (`PI_TASK_DEPTH` 0); `XIEGENT_PARALLEL_GATE=off` disables it.
+ * - Lead only (`PI_TASK_DEPTH` 0); `XIEGENT_PARALLEL_GATE=off` drops only the plan rules (no parallel_plan,
+ *   hint or plan guidelines) and keeps the forced-git, end-review and Orca worker blocks below.
  * - `parallel_plan` records the parts of the work (role, files, dependencies).
  * - `tool_call` blocks the lead's first file change, or a task call with two or
  *   more parallel implementer items, until a plan exists; blocks edits while
@@ -149,13 +150,15 @@ export const GATE_HINT_MESSAGE =
 	"[gate-hint] Before a gate step (parallel_plan, verdict, saving a retro), bash runs only when every part is a known read. Blocked: unknown programs (pi-bolt, node -e, python -c, tasklist with options), git fetch/pull/checkout, X=1 assignment before a command, xargs other than cat/wc/echo, and ~, $, backticks, or globs in rg/find/sed/awk/git arguments (including loop variable \"$s\"). Use -g '*.md' and absolute paths instead.";
 export const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 
+const FORCED_GIT_GUIDELINE = "A force push, commit --amend, or branch deletion is always blocked: fix it with a new commit.";
+
 const GUIDELINES = [
 	"Before the first file change (edit, write, mutating bash) or a task call with two or more backend/frontend/designer/planner items in this request, call parallel_plan: list the parts with the role, files, and dependencies of each (one part is normal when the work is one feature). Reading, research, a single implementer task, devops/qa tasks, and plain git add/commit/push are never blocked.",
 	"When a request is judged light, you may edit up to 3 non-.md files without a plan. However, if the masked text exceeds 8000 characters or the text judged with prior conversation exceeds 2000 characters, the middle was not checked, so a plan is required even when judged light.",
 	"For small tasks (at most 3 non-.md files; not guards, secrets, or auth), fix them directly as the lead without research subtasks, a design doc, or a reviewer. Run only typecheck and tests that use the changed module before submitting (CI runs full verification).",
 	"After the plan, dispatch every ready part (no dependency, another role) in one task call with [Pn] in each description before editing anything.",
 	"Edit only files of your own lead parts (at most 3 non-.md files in total) or of parts already dispatched; anything else needs a new parallel_plan call.",
-	"A force push, commit --amend, or branch deletion is always blocked: fix it with a new commit.",
+	FORCED_GIT_GUIDELINE,
 	"Read-only data analysis (counting, filtering, or aggregating logs, JSON, or session JSONL files) needs no parallel_plan: use read, grep, or find, or ctx_execute with language javascript when that tool is available. Do not write scripts to temp files or pipe heredocs into node or python through bash for this: the gates count those as file changes and block them.",
 	GATE_FORMS_GUIDELINE,
 	...(process.platform === "win32" ? ["On Windows, do not use ctx_execute with language shell or ctx_batch_execute: their shell processes hang."] : []),
@@ -201,10 +204,64 @@ const PLAN_STATUS_KEY = "parallel-gate";
 
 type BlockResult = { block: true; reason: string };
 
+/** An Orca worker's tool_call answer: no delegation, no forced git, no Orca hand-off; everything else passes. */
+function orcaWorkerToolCall(toolName: string, input: Record<string, unknown>, cwd: string, env: NodeJS.ProcessEnv): BlockResult | undefined {
+	if (isOrcaWorkerDelegationBlocked(toolName, env)) {
+		return { block: true, reason: ORCA_WORKER_DELEGATION_BLOCK_REASON };
+	}
+	const call = asShellToolCall(toolName, input, cwd);
+	if (call.toolName === "bash") {
+		const command = (call.input as Record<string, unknown>)?.command;
+		if (typeof command === "string" && gitForcesOrAmends(command)) {
+			return { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` };
+		}
+		// A worker does not start or hand off Orca work (spec 3.3 D4); the same switch as the task/Agent block opens it.
+		if (typeof command === "string" && !isOrcaRedelegationAllowed(env)) {
+			const delegation = findOrcaDelegation(command);
+			if (delegation) return { block: true, reason: orcaDelegationReason(delegation.kind) };
+		}
+	}
+	return undefined;
+}
+
+/** XIEGENT_PARALLEL_GATE=off: the plan rules are gone, the safety blocks and their one guideline stay. */
+function registerSafetyOnly(pi: ExtensionAPI, currentEnv: () => NodeJS.ProcessEnv): void {
+	pi.on("before_agent_start", (event) => {
+		try {
+			if (syncOrcaWorkerFromPrompt(typeof event.prompt === "string" ? event.prompt : "", currentEnv())) return undefined;
+			const options = event.systemPromptOptions as { promptGuidelines?: string[] } | undefined;
+			if (Array.isArray(options?.promptGuidelines)) options.promptGuidelines.push(FORCED_GIT_GUIDELINE);
+		} catch (e) {
+			console.error("[parallel-gate] before_agent_start failed:", e);
+		}
+		return undefined;
+	});
+
+	pi.on("tool_call", (event, ctx) => {
+		try {
+			if (isOrcaWorker(currentEnv())) return orcaWorkerToolCall(event.toolName, event.input ?? {}, ctx.cwd, currentEnv());
+			const call = asShellToolCall(event.toolName, event.input ?? {}, ctx.cwd);
+			const input = (call.input ?? {}) as Record<string, unknown>;
+			const endReview = endReviewBlock(call.toolName, input, call.cwd ?? ctx.cwd, currentEnv());
+			if (endReview) return { block: true, reason: endReview };
+			if (call.toolName === "bash" && typeof input.command === "string" && gitForcesOrAmends(input.command)) {
+				return { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` };
+			}
+			return undefined;
+		} catch (e) {
+			console.error("[parallel-gate] tool_call failed:", e);
+			return undefined;
+		}
+	});
+}
+
 export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void {
 	const currentEnv = (): NodeJS.ProcessEnv => opts?.env ?? process.env;
 	if (taskDepth(currentEnv()) !== 0) return;
-	if (isOff("XIEGENT_PARALLEL_GATE", currentEnv())) return;
+	if (isOff("XIEGENT_PARALLEL_GATE", currentEnv())) {
+		registerSafetyOnly(pi, currentEnv);
+		return;
+	}
 
 	const classifyOpt = opts?.classify;
 	const nowFn = opts?.now ?? (() => Date.now());
@@ -523,24 +580,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 	pi.on("tool_call", (event, ctx) => {
 		try {
 			captureCtx(ctx);
-			if (isOrcaWorker(currentEnv())) {
-				if (isOrcaWorkerDelegationBlocked(event.toolName, currentEnv())) {
-					return { block: true, reason: ORCA_WORKER_DELEGATION_BLOCK_REASON };
-				}
-				const call = asShellToolCall(event.toolName, event.input ?? {}, ctx.cwd);
-				if (call.toolName === "bash") {
-					const command = (call.input as Record<string, unknown>)?.command;
-					if (typeof command === "string" && gitForcesOrAmends(command)) {
-						return { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` };
-					}
-					// A worker does not start or hand off Orca work (spec 3.3 D4); the same switch as the task/Agent block opens it.
-					if (typeof command === "string" && !isOrcaRedelegationAllowed(currentEnv())) {
-						const delegation = findOrcaDelegation(command);
-						if (delegation) return { block: true, reason: orcaDelegationReason(delegation.kind) };
-					}
-				}
-				return undefined;
-			}
+			if (isOrcaWorker(currentEnv())) return orcaWorkerToolCall(event.toolName, event.input ?? {}, ctx.cwd, currentEnv());
 			const call = asShellToolCall(event.toolName, event.input ?? {}, ctx.cwd);
 			const cwd = call.cwd ?? ctx.cwd;
 			const endReview = endReviewBlock(call.toolName, (call.input ?? {}) as Record<string, unknown>, cwd, currentEnv());
