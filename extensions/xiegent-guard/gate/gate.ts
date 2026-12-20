@@ -19,7 +19,7 @@ import {
 } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord, WordToken } from "../../shared/bash-parse.ts";
 import { parseGitInvocation } from "../../shared/git-invocation.ts";
-import { baseName, commandIndex } from "../../shared/bash-analyze.ts";
+import { baseName, commandIndex, isPipeBefore, reinterpCodes } from "../../shared/bash-analyze.ts";
 
 /** Role of one plan part. */
 export type PlanRole = "lead" | "backend" | "frontend" | "designer" | "devops" | "qa" | "reviewer" | "explore" | "librarian" | "security-reviewer" | "planner" | "debugger";
@@ -3292,22 +3292,68 @@ function isGitStagingOnly(command: string): boolean {
 /** Reason for a force push, amend, or branch deletion, which no plan lifts. */
 export const FORCED_GIT_REASON = "force push, amend, and branch deletion are blocked: fix with a new commit";
 
+const GIT_FORCE_MAX_DEPTH = 8;
+
+// `git --list-cmds=builtins`: aliases cannot shadow these. Importing guardrails/gate here would create a cycle.
+const GIT_BUILTINS = new Set(`add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file
+	check-attr check-ignore check-mailmap checkout checkout-index checkout--worker check-ref-format cherry cherry-pick
+	clean clone column commit commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon
+	credential-store describe diagnose diff diff-files diff-index diff-pairs difftool diff-tree fast-export fast-import fetch
+	fetch-pack fmt-merge-msg for-each-ref for-each-repo format-patch format-rev fsck fsck-objects fsmonitor--daemon gc
+	get-tar-commit-id grep hash-object help history hook index-pack init init-db interpret-trailers last-modified log ls-files
+	ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-ours merge-recursive
+	merge-recursive-ours merge-recursive-theirs merge-subtree merge-tree mktag mktree multi-pack-index mv name-rev notes
+	pack-objects pack-redundant pack-refs patch-id pickaxe prune prune-packed pull push range-diff read-tree rebase receive-pack
+	reflog refs remote remote-ext remote-fd repack replace replay repo rerere reset restore revert rev-list rev-parse rm send-pack
+	shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule--helper survey switch
+	symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive upload-archive--writer
+	upload-pack url-parse var verify-commit verify-pack verify-tag version whatchanged worktree write-tree`.split(/\s+/));
+
+function gitArgsForceOrAmend(args: string[], depth: number, seen: string[] = []): boolean {
+	const { subcommand, rest, globals } = parseGitInvocation(args);
+	if (subcommand === "push") return gitPushIsForced(rest);
+	if (subcommand === "commit") return rest.some(isAmendFlag);
+	if (!subcommand || GIT_BUILTINS.has(subcommand)) return false;
+
+	// Git takes the last definition of the invoked alias. Other config is not executable code.
+	const prefix = `alias.${subcommand.toLowerCase()}=`;
+	let value: string | undefined;
+	for (let i = 0; i < globals.length; i++) {
+		const g = globals[i];
+		if (!g.startsWith("-c")) continue;
+		const config = g === "-c" ? globals[++i] : g.slice(2);
+		if (config?.slice(0, prefix.length).toLowerCase() === prefix) value = config.slice(prefix.length);
+	}
+	// Git rejects alias cycles; a fresh alias beyond the limit could still force a push.
+	if (!value || seen.includes(subcommand)) return false;
+	if (depth >= GIT_FORCE_MAX_DEPTH) return true;
+	if (value.startsWith("!")) {
+		// Git appends the arguments as "$@", not as more shell syntax.
+		const quoted = rest.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`);
+		return gitForcesOrAmends([value.slice(1), ...quoted].join(" "), depth + 1);
+	}
+	const expanded = tokenizeWords(value).map((w) => w.text);
+	return gitArgsForceOrAmend([...globals, ...expanded, ...rest], depth + 1, [...seen, subcommand]);
+}
+
 /**
  * True when the command runs a `git push` that forces/deletes/mirrors or a
- * `git commit --amend`, at the top level or inside a substitution. Such a call
- * is blocked even with a plan.
+ * `git commit --amend`, directly, via an inline alias or in re-parsed shell code.
+ * Such a call is blocked even with a plan.
  */
 export function gitForcesOrAmends(command: string, depth = 0): boolean {
-	if (depth > 8) return false;
-	for (const seg of parseBash(command)) {
+	if (depth > GIT_FORCE_MAX_DEPTH) return /\bgit\b/i.test(command);
+	const segments = parseBash(command, { bodiesToOpener: true });
+	for (const [i, seg] of segments.entries()) {
 		// Look past wrappers (sudo/env/command/timeout ...) and a path or .exe spelling of git.
 		const at = commandIndex(seg.words);
 		if (at < seg.words.length && baseName(seg.words[at].text) === "git") {
-			const inv = parseGitInvocation(seg.words.slice(at + 1).map((w) => w.text));
-			if (inv.subcommand === "push" && gitPushIsForced(inv.rest)) return true;
-			if (inv.subcommand === "commit" && inv.rest.some(isAmendFlag)) return true;
+			if (gitArgsForceOrAmend(seg.words.slice(at + 1).map((w) => w.text), depth)) return true;
 		}
-		for (const sub of seg.substitutions) if (gitForcesOrAmends(sub, depth + 1)) return true;
+		const layers = new Set(seg.substitutions);
+		const piped = isPipeBefore(command, segments, i);
+		for (const code of reinterpCodes(seg, segments[i - 1], piped, command)) layers.add(code);
+		for (const code of layers) if (code.trim() && gitForcesOrAmends(code, depth + 1)) return true;
 	}
 	return false;
 }
