@@ -2104,7 +2104,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	/**
 	 * Balanced spec R4-b (W6d): an agy write's change is only in its clone and in refs/xiegent/agy/<task>, so its auto review
-	 * moves into a linked worktree of the source made at the adopted commit (createWorktree: branch xiegent/task-<id>, lease,
+	 * moves into a linked worktree of the source made at the adopted commit (createWorktree: branch xiegent/task-<id> or a suffixed name, lease,
 	 * node_modules link). The loop's cwd, start fingerprint (the adoption base's tree), reviewer and checks run there, and the
 	 * task reports the worktree like `worktree: true`. No adopted change ends the loop as no changes; a worktree that cannot be
 	 * made fails the loop, because the source holds none of the change and a review there would pass on nothing.
@@ -3688,7 +3688,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			),
 			cwd: Type.Optional(Type.String({ description: "Working directory for this task. Default: the call's cwd, then the current directory." })),
 			worktree: Type.Optional(
-				Type.Boolean(help("Run this task in its own git worktree (branch xiegent/task-<id>) so its edits never touch the shared working tree. Uncommitted parent changes are not carried over. Fails if the cwd is not a git repository.")),
+				Type.Boolean(help("Run this task in its own git worktree (branch xiegent/task-<id>, with an eight-hex-character suffix on the branch and folder if either name is taken) so its edits never touch the shared working tree. Uncommitted parent changes are not carried over. Fails if the cwd is not a git repository.")),
 			),
 			resume: Type.Optional(
 				Type.String(help("Continue a finished task's conversation instead of starting a fresh one: its resume key (<taskId>@<8 chars of the parent session id>, e.g. t3@1a2b3c4d) or a bare <taskId> for this session. The child keeps its role, tools, model and cwd; `prompt` becomes the next user message. Tasks that are still running are continued with task_send instead.")),

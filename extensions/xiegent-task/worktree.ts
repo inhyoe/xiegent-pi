@@ -3,14 +3,15 @@
  * Hermes Agent's `delegation.worktree_isolation`.
  *
  * The child runs in its own checkout — `<repoParent>/.xiegent-worktrees/<repoName>/<taskId>` on
- * branch `xiegent/task-<taskId>` created at HEAD or an explicit commit — so its edits never land in the parent's
+ * branch `xiegent/task-<taskId>` created at HEAD or an explicit commit (both take a random 8-hex suffix, `<taskId>-<hex>`,
+ * when a stale branch or folder already holds the name; ids restart per process) — so its edits never land in the parent's
  * working tree. The parent's `node_modules` is linked in (a junction on Windows) when it exists; a parent
  * without one links a real `node_modules` of another worktree of the same repository with the same
  * package-lock.json instead (nodeModulesSource). Worktrees of the live checkout `~/xiegent-pi` use the shared cache helper
  * instead (linkSharedNodeModules): no parent-first rule, only the same-lock lookup in worktree order while the cache is not trusted.
  *
- * Everything here fails closed: a cwd outside a git repository, a detached HEAD (with no start commit given), an existing
- * branch or worktree path, or a failed `git worktree add` returns an error and the caller starts
+ * Everything here fails closed: a cwd outside a git repository, a detached HEAD (with no start commit given), every
+ * candidate name taken, a refused lease, or a failed `git worktree add` returns an error and the caller starts
  * no child in the shared tree. The parent's uncommitted changes are NOT carried over; the caller
  * reports that in the start message.
  *
@@ -22,7 +23,7 @@
  * windowsHide, so tests import this module directly.
  */
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -34,7 +35,7 @@ import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, l
 export interface WorktreeInfo {
 	/** Repository the worktree was made from. */
 	repoRoot: string;
-	/** Worktree root: `<repoParent>/.xiegent-worktrees/<repoName>/<taskId>`. */
+	/** Worktree root: `<repoParent>/.xiegent-worktrees/<repoName>/<taskId>`, or `<taskId>-<hex>` when that name was taken. */
 	path: string;
 	branch: string;
 	/** Commit the branch was created at: "no commits beyond the base" is counted from here. */
@@ -176,8 +177,8 @@ export function worktreePrompt(prompt: string, info: WorktreeInfo): string {
 }
 
 /**
- * Creates the worktree for one task. Fails closed with a message naming the reason; on a failed
- * `git worktree add` the branch it may have created is deleted so a retry can reuse the name.
+ * Creates the worktree for one task, trying a fresh name on collision. A failed `git worktree add`
+ * never deletes a branch: only a successful add establishes ownership for rollback.
  */
 export async function createWorktree(opts: {
 	cwd: string;
@@ -187,6 +188,9 @@ export async function createWorktree(opts: {
 	 * commit the host adopted). It names the commit itself, so a detached HEAD in the repository is no reason to refuse.
 	 */
 	startOid?: string;
+	/** Naming and add-race seams (tests only). */
+	randomSuffix?: () => string;
+	addGit?: typeof git;
 	/** Lease-barrier seams (tests only): how long activation may wait for the lifecycle lock, and how liveness is judged. */
 	lockTimeoutMs?: number;
 	lockPollMs?: number;
@@ -213,18 +217,8 @@ export async function createWorktree(opts: {
 		if (sha.code !== 0 || !sha.stdout.trim()) return { ok: false, error: `cannot resolve HEAD in ${repoRoot}: ${oneLine(sha.stderr) || "git failed"}` };
 		base = sha.stdout.trim();
 	}
-	const branch = `xiegent/task-${opts.taskId}`;
-	if ((await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0)
-		return { ok: false, error: `branch ${branch} already exists in ${repoRoot}; delete it (git branch -D ${branch}) or start a task with another id` };
 	const parent = path.join(path.dirname(repoRoot), ".xiegent-worktrees", path.basename(repoRoot));
-	const wtPath = path.join(parent, opts.taskId);
-	if (fs.existsSync(wtPath)) return { ok: false, error: `${wtPath} already exists; remove it (git worktree remove --force "${wtPath}") first` };
-	// Pre-barrier: take the lifecycle lock and pre-register the lease before `git worktree add`
-	// touches .git/worktrees, so a lock held by another session stops creation before it starts.
-	const preLease = await writeSessionLease({
-		cwd: repoRoot,
-		paths: [wtPath],
-		branches: [branch],
+	const leaseOpts = {
 		exec: opts.exec,
 		fsOps: opts.fsOps,
 		now: opts.now,
@@ -232,17 +226,34 @@ export async function createWorktree(opts: {
 		lockPollMs: opts.lockPollMs,
 		pidAlive: opts.pidAlive,
 		processStartTime: opts.processStartTime,
-	});
-	if (!preLease.ok)
-		return { ok: false, error: `worktree activation held (${preLease.reason}): the git lifecycle lease was not confirmed${preLease.lockPath ? ` (lock: ${preLease.lockPath})` : ""}; git worktree add was not run and the task was NOT started in ${wtPath}.${preLease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(preLease.lockPath)}`}` };
-	try {
-		fs.mkdirSync(parent, { recursive: true });
-	} catch (e) {
-		return { ok: false, error: `cannot create ${parent}: ${message(e)}` };
+	};
+	let branch: string;
+	let wtPath: string;
+	let lastStderr = "";
+	for (let tried = 0; ; tried++) {
+		if (tried === 4)
+			return { ok: false, error: `a worktree branch or folder for ${opts.taskId} already exists in ${repoRoot} (tried ${tried} names)${lastStderr ? `; last git stderr: ${lastStderr}` : ""}` };
+		const name = tried === 0 ? opts.taskId : `${opts.taskId}-${opts.randomSuffix ? opts.randomSuffix() : randomBytes(4).toString("hex")}`;
+		branch = `xiegent/task-${name}`;
+		wtPath = path.join(parent, name);
+		const candidateExists = async () =>
+			(await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0 || fs.existsSync(wtPath);
+		if (await candidateExists()) continue;
+		// Lease this candidate before add touches .git/worktrees.
+		const preLease = await writeSessionLease({ ...leaseOpts, cwd: repoRoot, paths: [wtPath], branches: [branch] });
+		if (!preLease.ok)
+			return { ok: false, error: `worktree activation held (${preLease.reason}): the git lifecycle lease was not confirmed${preLease.lockPath ? ` (lock: ${preLease.lockPath})` : ""}; git worktree add was not run and the task was NOT started in ${wtPath}.${preLease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(preLease.lockPath)}`}` };
+		try {
+			fs.mkdirSync(parent, { recursive: true });
+		} catch (e) {
+			return { ok: false, error: `cannot create ${parent}: ${message(e)}` };
+		}
+		// HEAD may have moved while we waited for the lifecycle lease. Keep the recorded base.
+		const add = await (opts.addGit ?? git)(repoRoot, ["worktree", "add", "-b", branch, wtPath, base], 180_000);
+		if (add.code === 0) break;
+		if (!(await candidateExists())) return { ok: false, error: `git worktree add failed: ${oneLine(add.stderr || add.stdout) || `exit code ${add.code}`}` };
+		lastStderr = oneLine(add.stderr);
 	}
-	// HEAD may have moved while we waited for the lifecycle lease. Keep the recorded base.
-	const add = await git(repoRoot, ["worktree", "add", "-b", branch, wtPath, base], 180_000);
-	if (add.code !== 0) return { ok: false, error: `git worktree add failed: ${oneLine(add.stderr || add.stdout) || `exit code ${add.code}`}` };
 	const relEarly = path.relative(repoRoot, cwd);
 	const leaseCwd = relEarly && relEarly !== "." ? path.join(wtPath, relEarly) : wtPath;
 	try {
@@ -253,19 +264,7 @@ export async function createWorktree(opts: {
 	// Activation barrier: the new worktree is entered only after the lease is confirmed under the
 	// lifecycle lock (a reaper in another process may be deleting right now). A refusal removes
 	// the just-made worktree and branch again, so a retry can reuse the task id.
-	const lease = await writeSessionLease({
-		cwd: leaseCwd,
-		paths: [wtPath],
-		branches: [branch],
-		mustExistPaths: [wtPath, leaseCwd],
-		exec: opts.exec,
-		fsOps: opts.fsOps,
-		now: opts.now,
-		lockTimeoutMs: opts.lockTimeoutMs,
-		lockPollMs: opts.lockPollMs,
-		pidAlive: opts.pidAlive,
-		processStartTime: opts.processStartTime,
-	});
+	const lease = await writeSessionLease({ ...leaseOpts, cwd: leaseCwd, paths: [wtPath], branches: [branch], mustExistPaths: [wtPath, leaseCwd] });
 	if (!lease.ok) {
 		const removed = await git(repoRoot, ["worktree", "remove", "--", wtPath], 60_000);
 		if (removed.code === 0) await git(repoRoot, ["branch", "-D", branch]);
