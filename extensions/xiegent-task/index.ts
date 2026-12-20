@@ -70,6 +70,7 @@ import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, t
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
 import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
+import { appendTaskUsage } from "./task-usage.ts";
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
 import { registerWakeSource } from "../shared/wake-state.ts";
 import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSessionId, qualifyKey, resumeKey } from "./session-store.ts";
@@ -1221,6 +1222,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return text;
 	};
 	const tasks = createTaskRegistry({
+		recordUsage: (t) => appendTaskUsage(pi, t),
 		send: ({ content, tasks: states, quiet }) =>
 			void pi.sendMessage<CompletionDetails>(
 				// A firing's children carry a `[schedule jN fired]` line above their notifications.
@@ -2864,6 +2866,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const childOpts: AgyRunOpts = {
 				modelRules,
 				...opts,
+				onRunEnd: () => {
+					state.lastRunModel = state.model;
+					opts?.onRunEnd?.();
+				},
 				agyNote: (line) => {
 					logRoute(line);
 					skipped = line;
@@ -4027,7 +4033,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 									...(codegraphRunOpts ? { codegraphOpts: codegraphRunOpts } : {}),
 								}
 							: undefined,
-					),
+					).finally(() => appendTaskUsage(pi, { id: states[i].id ?? `${_id}/${i + 1}`, state: states[i] })),
 				),
 			);
 			if (emitTimer) clearTimeout(emitTimer);

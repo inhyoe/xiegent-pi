@@ -129,6 +129,8 @@ export interface ChildState {
 	toolTiming?: ToolTiming;
 	output: string;
 	model?: string;
+	/** The last ended attempt's model, before the retrier can display a queued fallback. */
+	lastRunModel?: string;
 	thinking?: string;
 	usage: Usage;
 	error?: string;
