@@ -62,6 +62,25 @@ delete process.env.ORCA_TERMINAL_HANDLE;
 // the log goes under the temp home above.
 delete process.env.XIEGENT_ROUTE_LOG_FILE;
 
+// The run context must not leak in either, so a local run gives the CI result (2026-12-20: orca-worker.test.mjs failed
+// 1 of 13 tests in a lead shell with XIEGENT_RETRO=off and 4 of 13 inside a child agent, and passed 13 of 13 with both
+// unset). A test run from a child agent inherits its PI_TASK_* contract (PI_TASK_DEPTH makes every extension skip its
+// lead handlers); a user's shell can carry feature switches and the lead's checkpoint store. Only the top-level test
+// process drops them: a child node a test spawns keeps the values the test gave it.
+if (!nested) {
+	for (const key of Object.keys(process.env)) {
+		if (
+			key.startsWith("PI_TASK_") ||
+			key === "XIEGENT_RETRO" ||
+			key === "XIEGENT_COLAB_JUDGE_MODE" ||
+			key === "XIEGENT_CHECKPOINT_STORE" ||
+			key === "XIEGENT_CHECKPOINT_TURN"
+		) {
+			delete process.env[key];
+		}
+	}
+}
+
 // No test may start the real agy. Without XIEGENT_AGY_BIN, xiegent-task finds agy.exe on PATH or under %LOCALAPPDATA%
 // (agy-child.ts resolveAgyBin); started with the temp HOME it leaves a `--bg-updater` and a hung `--version` running
 // (about 220 MB each, 2026-12-07: 45 pairs since 12-04) that hold the temp home, so its removal fails with EPERM. A
