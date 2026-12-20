@@ -216,7 +216,8 @@ test("the shipped rule fits the cap, names the off switch in its source, and car
 	assert.ok(!/--model\s+opus/i.test(src), "no Opus worker launch");
 	// Free text never rides argv: backticks and $ in a double-quoted --body would run in the lead's shell.
 	assert.ok(!/--body(?![-\w])/.test(src), "no --body flag in any form (only --body-file)");
-	assert.match(text, /write the spec with the `write` tool/i);
+	assert.match(text, /write the spec with the `write` tool to a new `\.md` file in the OS temp dir/i);
+	assert.match(text, /follow up[^\n]*`write` tool to a new `\.md` file in the OS temp dir/i);
 	assert.match(text, /that includes a shell heredoc, so write the file with the `write` tool/);
 	assert.match(text, /--body-file "<file path>"/);
 	assert.match(text, /--spec-file "<spec path>"/);
