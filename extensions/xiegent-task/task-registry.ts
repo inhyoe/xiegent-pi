@@ -17,6 +17,7 @@ import { type WorktreeInfo, type WorktreeReport, worktreeNote } from "./worktree
 import { CHECK_KEY, type ChecksResult, abortChecksFor, checksAttrValue, formatChecksFailureBlock, formatChecksSummary, getCheckSemaphore, harnessErrorResult, isCheckTarget, leadText, runTaskChecks } from "./checks.ts";
 import { autoReviewPhaseLabel, getAutoReviewState, sanitizeRelay } from "./auto-review.ts";
 import { formatReviewerTaskRow } from "./session-view.ts";
+import type { TaskUsageCheckpoint } from "./task-usage.ts";
 
 export interface BgTask {
 	id: string;
@@ -41,6 +42,9 @@ export interface BgTask {
 	worktreeCollected?: number;
 	/** Run generation; bumped on reopen so a stale verify/collect settles nothing. */
 	run?: number;
+	usageCheckpoint?: TaskUsageCheckpoint;
+	/** A child ended before the active registry could record its usage (e.g. during handoff). */
+	usagePending?: boolean;
 	/** Hard time limit of one run (spec.timeoutMs); the pre-timeout grace steer is timed from it. */
 	timeoutMs?: number;
 	/** Deterministic check commands stored verbatim; re-run on every run of this task. */
@@ -101,6 +105,7 @@ export interface RegistryLoopAdapter {
 export interface RegistryHooks {
 	/** Delivers one batched completion message (pi.sendMessage in the extension). */
 	send: (msg: { content: string; tasks: ChildState[]; quiet?: boolean }) => void;
+	recordUsage?: (t: BgTask) => void;
 	/** Advisory reviewer Jev check; runs before settle, at most once per task. Never throws. */
 	verifyReviewer?: (t: BgTask) => Promise<void>;
 	/**
@@ -539,10 +544,18 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		t.queuedRun = run;
 		return true;
 	};
+	const recordEndedRun = (t: BgTask) => {
+		if (!t.usagePending) return;
+		t.usagePending = false;
+		hooks.recordUsage?.(t);
+	};
 	/** Settles a finished task here, or in the instance that adopted it after /reload. */
 	const settle = (t: BgTask) => {
 		if (retired) retired.settle?.(t);
-		else if (!closed) verifyThenSettle(t);
+		else if (!closed) {
+			recordEndedRun(t);
+			verifyThenSettle(t);
+		}
 	};
 
 	return {
@@ -561,7 +574,11 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			return t;
 		},
 
-		settle,
+		settle: (t) => {
+			// cancel() releases waiters before the child exits; count only at actual run end.
+			if (isDone(t.state)) t.usagePending = true;
+			settle(t);
+		},
 
 		reopen: (id) => {
 			const t = bg.get(id);
@@ -646,6 +663,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			seq = Math.max(seq, h.seq);
 			for (const t of h.tasks) {
 				bg.set(t.id, t);
+				recordEndedRun(t);
 				if (!isDone(t.state)) hooks.track?.(t.state);
 				else if (!t.settled) verifyThenSettle(t);
 				else if (!t.hidden && !t.delivered && !t.holdDelivery && t.state.status !== "cancelled") queue(t);
