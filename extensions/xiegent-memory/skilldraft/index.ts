@@ -61,6 +61,9 @@ export default function xiegentSkilldraft(pi: ExtensionAPI, options: SkillDraftO
 	pi.registerTool<any, unknown>({
 		name: "skill_draft",
 		label: "Skill draft",
+		// Deferred: 0 lead calls in 20 days (2026-12-01..20) against about 1,700 declared characters on
+		// every request; tool_search finds and activates it after a retro.
+		exposure: "deferred",
 		description: TOOL_DESCRIPTION,
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("create"), Type.Literal("patch"), Type.Literal("list"), Type.Literal("show")]),

@@ -30,6 +30,7 @@ import {
 	win32Browsers,
 } from "../extensions/xiegent-ux/visual/page.ts";
 import xiegentVisual, { fileUrlForPath, needsWslPathMapping, openCommandFor, shotPathsFor } from "../extensions/xiegent-ux/visual/index.ts";
+import registerSkilldraft from "../extensions/xiegent-memory/skilldraft/index.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -635,6 +636,20 @@ for (const toolName of ["show_html_page", "html_preview"]) {
 		});
 	}
 }
+
+test("rarely used page and skill-draft tools are deferred until tool_search loads them", (t) => {
+	// Exercise the default lead registration even when a child runs this test.
+	for (const key of ["PI_TASK_DEPTH", "XIEGENT_SKILLDRAFT"]) {
+		const saved = process.env[key];
+		if (saved === undefined) continue;
+		t.after(() => { process.env[key] = saved; });
+		delete process.env[key];
+	}
+	const tools = new Map();
+	xiegentVisual({ registerTool: (t) => tools.set(t.name, t) });
+	registerSkilldraft({ on() {}, registerTool: (t) => tools.set(t.name, t), registerCommand() {} });
+	for (const name of ["show_html_page", "html_preview", "skill_draft"]) assert.equal(tools.get(name)?.exposure, "deferred", name);
+});
 
 test("truncationRefusal stays fast on a 400KB data: image", () => {
 	const big = '<html><img src="data:image/png;base64,' + "A".repeat(400_000);

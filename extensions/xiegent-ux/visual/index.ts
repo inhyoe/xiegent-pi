@@ -308,6 +308,9 @@ export default function xiegentVisual(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "show_html_page",
 		label: "Show HTML page",
+		// Deferred: 5 lead calls in 20 days (2026-12-01..20) against about 1,500 declared characters on every
+		// request for both page tools; tool_search finds and activates them when a page is needed.
+		exposure: "deferred",
 		description:
 			"Shows a finished self-contained HTML page (chart, table, diagram, dashboard) to the user by opening it in their browser. The page must be fully self-contained with no network loads: inline every script, style, font, and image as data: URIs. Pages with remote references are refused. When unsure how it looks, render it with html_preview first.",
 		parameters: Type.Object({
@@ -339,6 +342,7 @@ export default function xiegentVisual(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "html_preview",
 		label: "HTML preview",
+		exposure: "deferred",
 		description:
 			"Renders an HTML page in a headless browser in dark and light themes at each width and returns the screenshots so you can look before showing it. Same self-containment rules as show_html_page: no network loads, inline everything as data: URIs.",
 		parameters: Type.Object({
