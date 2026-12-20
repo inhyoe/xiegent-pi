@@ -416,7 +416,7 @@
       "kind": "same",
       "pi": "extensions/shared/redact.ts",
       "agy": "core/shared/redact.ts",
-      "sha256": "b7284dbbf58d6d2d8b790f9ffca7f718b2a4d927c86aff376b55b9ef47ff005e"
+      "sha256": "5c415398d62a9c24aef1d6c5b74ec26d3d78583a9dbd511704983868526224a3"
     },
     {
       "id": "core-shared-secret-scan",

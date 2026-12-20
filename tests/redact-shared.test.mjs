@@ -83,6 +83,19 @@ for (const [label, input, expected, count] of [
 	});
 }
 
+test("standard private envelope labels are masked and public envelopes are preserved", () => {
+	for (const [label, privateLabel] of [
+		["PGP PRIVATE KEY BLOCK", true],
+		["TSS2 PRIVATE KEY", true],
+		["PGP PUBLIC KEY BLOCK", false],
+		["CERTIFICATE", false],
+	]) {
+		const block = [`-----BEGIN ${label}-----`, "synthetic fixture only", `-----END ${label}-----`].join("\n");
+		const input = `before\n${block}\nafter`;
+		assert.deepEqual(redact(input), privateLabel ? { text: `before\n${maskedKey}\nafter`, count: 1 } : { text: input, count: 0 });
+	}
+});
+
 test("redact handles 1 MiB of invalid BEGIN candidates before one tail", (t) => {
 	const line = "-----BEGIN " + "x\n";
 	const tail = "PRIVA" + "TE KEY-----";

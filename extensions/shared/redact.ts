@@ -25,7 +25,7 @@ function redactPrivateKeys(text: string, bump: () => void): string {
 	const BEGIN = "-----BEGIN ";
 	const END = "-----END ";
 	// Anchored at each marker: the uppercase/space run cannot cross the next marker's dashes.
-	const tail = /[A-Z ]*PRIVATE KEY-----/y;
+	const tail = /(?:PGP PRIVATE KEY BLOCK|TSS2 PRIVATE KEY|[A-Z ]*PRIVATE KEY)-----/y;
 	let out = "";
 	let at = 0; // copied up to here
 	let scan = 0;
