@@ -585,7 +585,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			const cwd = call.cwd ?? ctx.cwd;
 			const endReview = endReviewBlock(call.toolName, (call.input ?? {}) as Record<string, unknown>, cwd, currentEnv());
 			if (endReview) return { block: true, reason: endReview };
-			const v = gateToolCall(call.toolName, call.input as Record<string, unknown>, state, cwd);
+			const v = gateToolCall(call.toolName, call.input as Record<string, unknown>, state, cwd, { orcaOwnTerminal: currentEnv().ORCA_TERMINAL_HANDLE?.trim() });
 			if (!v) {
 				if (event.toolName === "task") pendingTasks.set(event.toolCallId, event.input ?? {});
 				return undefined;
