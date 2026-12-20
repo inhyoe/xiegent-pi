@@ -532,7 +532,7 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "4bceff3f1808a73623c45ab7f2de172de6e21bafd48c0e14300936300f513a86"
+      "sha256": "17e032c14b635d66e904047cf18e686676f61acb235169c50c650540420b0798"
     },
     {
       "id": "config-model-prompts",
