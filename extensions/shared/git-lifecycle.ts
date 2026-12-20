@@ -764,16 +764,18 @@ function removeStaleUnderGate(
 	if (!RECLAIM_TOKEN.test(observed.token)) return "held";
 	const gatePath = `${filePath}.reclaim.${observed.token}`;
 	const gateToken = randomHex(16);
-	const gateJson = JSON.stringify({ v: 1, pid: process.pid, token: gateToken, role: "reclaim", createdAt: nowFn() });
-	let gated = publishExclusive(F, gatePath, gateJson);
+	// A failed publication can wait behind a nested gate. Stamp the retry, not the first attempt.
+	const publishGate = () => publishExclusive(F, gatePath,
+		JSON.stringify({ v: 1, pid: process.pid, token: gateToken, role: "reclaim", createdAt: nowFn() }));
+	let gated = publishGate();
 	if (!gated) {
 		// Another session is reclaiming this very lock: leave it to them unless they are gone.
 		const gate = readLockRecord(F, gatePath);
 		if (gate.kind === "missing") {
-			gated = publishExclusive(F, gatePath, gateJson);
+			gated = publishGate();
 		} else if (gate.kind === "ok" && depth < MAX_RECLAIM_GATE_DEPTH && reclaimGateIsStale(gate.record, nowFn(), pidAlive)) {
 			if (removeStaleUnderGate(F, gatePath, gate.record, nowFn, pidAlive, depth + 1) !== "held")
-				gated = publishExclusive(F, gatePath, gateJson);
+				gated = publishGate();
 		}
 		if (!gated) return "held";
 	}
@@ -1142,13 +1144,14 @@ async function writeSessionLeaseInner(opts: WriteSessionLeaseOptions): Promise<L
 	// whose owner pid is dead and older than STALE_LOCK_MIN_AGE_MS is reclaimed (#83).
 	const timeoutMs = opts.lockTimeoutMs ?? 5000;
 	const pollMs = opts.lockPollMs ?? 25;
-	const deadline = Date.now() + Math.max(0, timeoutMs);
+	// Elapsed wait time is local; persisted lock and lease timestamps stay on the wall clock.
+	const deadline = performance.now() + Math.max(0, timeoutMs);
 	const probe = newOwnerStartProbe();
 	const reader = opts.processStartTime ?? readProcessStartTime;
 	const attempt = () => acquireOrReclaimWithStart(F, commonGitDir, "activate", nowFn, opts.pidAlive, reader, probe);
 	let handle = await attempt();
-	while (!handle && Date.now() < deadline) {
-		await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+	while (!handle && performance.now() < deadline) {
+		await sleep(Math.min(pollMs, Math.max(1, deadline - performance.now())));
 		handle = await attempt();
 	}
 	if (!handle) {
