@@ -81,6 +81,15 @@ test("a lead session gets the rule and the role-file line in <three_tier>", () =
 	assert.ok(text.endsWith("T2 role files present in ~/.claude/agents/: frontend, reviewer. Any other role runs as T1 `task`."), text.slice(-160));
 });
 
+test("the Orca lead prompt explains how to clear a pending end review before commit", () => {
+	const text = lead({ env: ORCA_PANE }).turn()[THREE_TIER_SECTION];
+	const review = text.split("\n").find((line) => line.includes("`impl_model`"));
+	assert.ok(review, "the lead gets cross-family review instructions");
+	for (const term of ["`reviewer` task", "whole diff", "pending", "`final_review: true`", "before commit"]) {
+		assert.ok(review.includes(term), `review instructions mention ${term}`);
+	}
+});
+
 test("the section is byte-identical across turns and follows an edit of the rule file", () => {
 	const file = path.join(tmpDir("three-tier-rule-"), "three-tier.md");
 	fs.writeFileSync(file, "# Rule\n\n\n\nfirst\r\n<!-- note -->\n");
