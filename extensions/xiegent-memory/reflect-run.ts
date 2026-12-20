@@ -17,7 +17,7 @@ export function buildReflectionPrompt(input: ReflectionInput): string {
 		`- ${scope} rules: ${rulesBytes[scope].toLocaleString("en-US")} of ${cap} bytes`,
 		...(rulesBytes[scope] >= SCOPE_CAP
 			? [`- For ${scope} rules, do not add rules lines to this scope; use replace or remove to shrink it, or save as a note.`]
-			: []),
+			: [`- For ${scope} rules, ${(SCOPE_CAP - rulesBytes[scope]).toLocaleString("en-US")} bytes left (a Korean character takes 3 UTF-8 bytes). A batch that would leave this scope's rules above the cap fails whole and saves nothing. When adding rules lines, stay within the bytes left, shorten the lines, merge with replace/remove, or save details as a note.`]),
 	]) : [];
 	const nearCap = input.nearCap.length > 0
 		? input.nearCap
