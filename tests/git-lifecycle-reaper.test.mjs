@@ -1005,3 +1005,58 @@ test("lease-release input 6b: prune leaves the lease untouched when the active s
 		resetShared();
 	}
 });
+
+// #7: a branch forcibly checked out twice is not exclusively owned by either tree.
+test("same branch in two worktrees keeps both checkouts and their shared ref", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/shared-ref";
+	const first = addWt(repo, "first", name);
+	const second = path.join(tmp, `wt${++seq}-second`);
+	git(repo.root, "worktree", "add", "--force", second, name);
+	ageWorktrees(repo.root);
+	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }), processCwd: second });
+	assert.equal(branchSha(repo, name), repo.baseSha, JSON.stringify(report));
+	assert.equal(fs.existsSync(first), true);
+	assert.equal(fs.existsSync(second), true);
+	assert.equal(reasonFor(report, first), "branch-checked-out-elsewhere");
+});
+
+test("a peer checking out the branch after worktree removal keeps its ref", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/new-peer";
+	const first = addWt(repo, "first", name);
+	const second = path.join(tmp, `wt${++seq}-joined`);
+	ageWorktrees(repo.root);
+	const exec = fakeExec({ merged: [repo.baseSha], onGit: async (args, opts) => {
+		if (args[0] !== "worktree" || args[1] !== "remove") return;
+		const result = await defaultExecRunner("git", args, opts);
+		if (result.code === 0) git(repo.root, "worktree", "add", "-q", second, name);
+		return result;
+	} });
+	const report = await runSafeReaper({ cwd: repo.root, exec });
+	assert.ok(hasPath(report.reapedWorktrees, first), JSON.stringify(report));
+	assert.equal(branchSha(repo, name), repo.baseSha, JSON.stringify(report));
+	assert.equal(git(second, "rev-parse", "HEAD"), repo.baseSha);
+	assert.equal(reasonFor(report, name), "branch-checked-out-elsewhere");
+});
+
+test("a new same-ref peer visible at the last pre-remove check keeps both worktrees", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/pre-remove-peer";
+	const first = addWt(repo, "first", name);
+	const peer = path.join(tmp, `wt${++seq}-joined`);
+	let tipReads = 0;
+	const exec = fakeExec({ merged: [repo.baseSha], onGit: (args) => {
+		if (args[0] === "rev-parse" && args.includes(`refs/heads/${name}^{commit}`) && ++tipReads === 2)
+			git(repo.root, "worktree", "add", "--force", peer, name);
+	} });
+	const report = await runSafeReaper({ cwd: repo.root, exec, readActivityMs: () => 1 });
+	assert.equal(tipReads, 2);
+	assert.equal(fs.existsSync(first), true, JSON.stringify(report));
+	assert.equal(git(peer, "rev-parse", "HEAD"), repo.baseSha);
+	assert.equal(branchSha(repo, name), repo.baseSha);
+	assert.equal(reasonFor(report, first), "branch-checked-out-elsewhere");
+});

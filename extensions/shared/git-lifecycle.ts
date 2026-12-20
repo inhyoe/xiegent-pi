@@ -1823,7 +1823,12 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		return report;
 	}
 	const candidates: ReapCandidate[] = [];
+	const keepBranches = new Set<string>();
 	const entries = parseWorktreeListZ(listRes.stdout);
+	const checkoutCounts = new Map<string, number>();
+	for (const wt of entries) {
+		if (wt.branch && !wt.bare && !wt.detached) checkoutCounts.set(wt.branch, (checkoutCounts.get(wt.branch) ?? 0) + 1);
+	}
 	for (let idx = 0; idx < entries.length; idx++) {
 		const entry = entries[idx];
 		if (idx === 0 || entry.bare) continue; // the main worktree is never a target
@@ -1831,6 +1836,8 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 		if (entry.locked) { skip("locked"); continue; }
 		if (entry.detached || !entry.branch) { skip("detached"); continue; }
 		const branch = entry.branch;
+		// Git permits a forced second checkout of the same ref. Neither working copy is exclusively ours.
+		if ((checkoutCounts.get(branch) ?? 0) > 1) { keepBranches.add(branch); skip("branch-checked-out-elsewhere"); continue; }
 		const wtGit = await probeWorktreeGitDir(exec, entry.path, platform, F);
 		if (wtGit?.isMain) { skip("main-worktree"); continue; }
 		const wtCanon = canonicalPathForCompare(entry.path, platform, F);
@@ -1936,15 +1943,21 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "tip-changed" });
 				continue;
 			}
-			// List again as the last awaited probe, so no await separates the shared-dependency check
-			// below from the removal (a worktree added during the final checks may link to these node_modules).
-			if (nmAgain === "real") {
-				const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
-				if (listed.code !== 0) {
-					report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
-					continue;
-				}
-				peers = parseWorktreeListZ(listed.stdout);
+			// Refresh both checkout ownership and shared dependencies as the last awaited probe.
+			// An external Git process is not serialized by our lifecycle lock.
+			const listed = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+			if (listed.code !== 0 || !listed.stdout.trim() || listed.stderr.trim()) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.wtPath, reason: "worktree-list-failed" });
+				continue;
+			}
+			peers = parseWorktreeListZ(listed.stdout);
+			const checkedOut = peers.filter((wt) => wt.branch === cand.branch);
+			if (checkedOut.length !== 1 || checkedOut[0].locked ||
+				canonicalPathForCompare(checkedOut[0].path, platform, F) !== cand.wtCanon) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.wtPath, reason: checkedOut.length > 1 ? "branch-checked-out-elsewhere" : "checkout-changed" });
+				continue;
 			}
 
 			// A fetch or a touch of the worktree folder can leave both status and tip unchanged.
@@ -2046,6 +2059,20 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				report.skipped.push({ target: cand.wtPath, reason: "leftover-shell" });
 			}
 
+			// A checkout may have joined since our initial snapshot. update-ref's oid CAS
+			// does not protect a branch still used by another worktree. Keep it on errors too.
+			const checkout = await runExec(exec, "git", ["worktree", "list", "--porcelain", "-z"], repoRoot, 5000);
+			if (checkout.code !== 0 || !checkout.stdout.trim() || checkout.stderr.trim()) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.branch, reason: "worktree-list-failed" });
+				continue;
+			}
+			if (parseWorktreeListZ(checkout.stdout).some((wt) => wt.branch === cand.branch)) {
+				keepBranches.add(cand.branch);
+				report.skipped.push({ target: cand.branch, reason: "branch-checked-out-elsewhere" });
+				continue;
+			}
+
 			// A lease may have landed while `worktree remove` was awaited; the CAS below only
 			// checks the SHA, not activation, so refresh the active set before deleting the
 			// branch. Unreadable leases / provider errors abort the rest of the pass.
@@ -2092,7 +2119,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 					for (const line of refRes.stdout.split(/\r?\n/)) {
 						if (!line) continue;
 						const [branch, oidRaw, wtpath] = line.split("\0");
-						if (!branch || !isValidBranchForCas(branch)) continue;
+						if (!branch || keepBranches.has(branch) || !isValidBranchForCas(branch)) continue;
 						if (wtpath) continue; // checked out somewhere
 						const oid = (oidRaw ?? "").trim().toLowerCase();
 						if (!SHA40.test(oid)) continue;
