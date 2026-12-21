@@ -21,34 +21,38 @@ export interface EndReviewScope {
 }
 
 async function oid(cwd: string, revision: string): Promise<string> {
-	return (await runControlledGit(cwd, ["rev-parse", "--verify", revision])).trim();
+	try {
+		return (await runControlledGit(cwd, ["rev-parse", "--verify", revision])).trim();
+	} catch {
+		return "";
+	}
 }
 
-async function snapshot(repo: RepoId, mark: EndReviewPending): Promise<ReviewSnapshot | undefined> {
-	try {
-		const roots = [...new Set([repo.top, ...(mark.worktreeRoots ?? [mark.label])])].sort();
-		const worktrees = await Promise.all(roots.map(async (root) => {
-			if (resolveRepo(root)?.key !== repo.key) throw new Error("worktree no longer belongs to the pending repository");
-			const [head, stage, tree] = await Promise.all([
-				oid(root, "HEAD^{commit}"),
-				computeTreeFingerprint(root, 15_000, { quiet: true, stagedOnly: true }),
-				computeTreeFingerprint(root, 15_000, { quiet: true }),
-			]);
-			if (![head, stage, tree].every((value) => OID.test(value))) throw new Error("worktree snapshot unavailable");
-			return { root, head, stage, tree };
-		}));
-		const refs = await Promise.all([...mark.agyRefs].sort().map(async (ref) => {
-			if (!ref.startsWith(AGY_REF_PREFIX) || !validAgyTaskId(ref.slice(AGY_REF_PREFIX.length))) throw new Error("unexpected adopted ref");
-			const commit = await oid(repo.top, ref + "^{commit}");
-			if (!OID.test(commit)) throw new Error("adopted commit unavailable");
-			const parent = await oid(repo.top, commit + "^");
-			if (!OID.test(parent)) throw new Error("adopted commit base unavailable");
-			return { ref, commit, parent };
-		}));
-		return { worktrees, refs };
-	} catch {
-		return undefined;
-	}
+async function snapshot(repo: RepoId, mark: EndReviewPending): Promise<ReviewSnapshot> {
+	const roots = [...new Set([repo.top, ...(mark.worktreeRoots ?? [mark.label])])].sort();
+	const worktrees = await Promise.all(roots.map(async (root) => {
+		const current = resolveRepo(root);
+		if (!current) throw new Error("worktree root no longer resolves");
+		if (current.key !== repo.key) throw new Error("worktree no longer belongs to the pending repository");
+		const [head, stage, tree] = await Promise.all([
+			oid(root, "HEAD^{commit}"),
+			computeTreeFingerprint(root, 15_000, { quiet: true, stagedOnly: true }),
+			computeTreeFingerprint(root, 15_000, { quiet: true }),
+		]);
+		if (!OID.test(head)) throw new Error("worktree HEAD could not be resolved");
+		if (!OID.test(stage)) throw new Error("staged Git tree could not be fingerprinted");
+		if (!OID.test(tree)) throw new Error("working Git tree could not be fingerprinted");
+		return { root, head, stage, tree };
+	}));
+	const refs = await Promise.all([...mark.agyRefs].sort().map(async (ref) => {
+		if (!ref.startsWith(AGY_REF_PREFIX) || !validAgyTaskId(ref.slice(AGY_REF_PREFIX.length))) throw new Error("unexpected adopted ref");
+		const commit = await oid(repo.top, ref + "^{commit}");
+		if (!OID.test(commit)) throw new Error("adopted commit unavailable");
+		const parent = await oid(repo.top, commit + "^");
+		if (!OID.test(parent)) throw new Error("adopted commit base unavailable");
+		return { ref, commit, parent };
+	}));
+	return { worktrees, refs };
 }
 
 const snapshotId = (value: ReviewSnapshot): string =>
@@ -76,14 +80,26 @@ function scopeInstructions(id: string, value: ReviewSnapshot): string {
 	].join("\n");
 }
 
-export async function prepareEndReview(cwd: string): Promise<EndReviewScope | undefined> {
+type PrepareEndReviewResult =
+	| { kind: "ready"; scope: EndReviewScope }
+	| { kind: "no-mark"; repo: RepoId }
+	| { kind: "not-in-repo" }
+	| { kind: "snapshot-error"; reason: string }
+	| { kind: "mark-changed" };
+
+export async function prepareEndReview(cwd: string): Promise<PrepareEndReviewResult> {
 	const repo = resolveRepo(cwd);
-	const mark = repo && pendingFor(repo);
-	if (!repo || !mark) return undefined;
-	const value = await snapshot(repo, mark);
-	if (!value || pendingFor(repo) !== mark) return undefined;
-	const id = snapshotId(value);
-	return { repo, mark, id, instructions: scopeInstructions(id, value) };
+	if (!repo) return { kind: "not-in-repo" };
+	const mark = pendingFor(repo);
+	if (!mark) return { kind: "no-mark", repo };
+	try {
+		const value = await snapshot(repo, mark);
+		if (pendingFor(repo) !== mark) return { kind: "mark-changed" };
+		const id = snapshotId(value);
+		return { kind: "ready", scope: { repo, mark, id, instructions: scopeInstructions(id, value) } };
+	} catch (error) {
+		return { kind: "snapshot-error", reason: error instanceof Error ? error.message : "Git snapshot unavailable" };
+	}
 }
 
 export function reportsWholeChange(scope: EndReviewScope, report: string): boolean {
@@ -93,6 +109,10 @@ export function reportsWholeChange(scope: EndReviewScope, report: string): boole
 export async function sameEndReviewSnapshot(scope: EndReviewScope, cwd: string): Promise<boolean> {
 	const repo = resolveRepo(cwd);
 	if (!repo || repo.key !== scope.repo.key || repo.top !== scope.repo.top || pendingFor(repo) !== scope.mark) return false;
-	const value = await snapshot(repo, scope.mark);
-	return !!value && snapshotId(value) === scope.id && pendingFor(repo) === scope.mark;
+	try {
+		const value = await snapshot(repo, scope.mark);
+		return snapshotId(value) === scope.id && pendingFor(repo) === scope.mark;
+	} catch {
+		return false;
+	}
 }

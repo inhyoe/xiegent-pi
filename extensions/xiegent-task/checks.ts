@@ -279,21 +279,25 @@ export function isInsideRoots(cwd: string, roots: string[], deps: PathDeps = {})
 	return roots.some((r) => isInsidePath(rc, r, deps.platform));
 }
 
-export type LoadRootsResult = { ok: true; roots: string[] } | { ok: false };
+export type LoadRootsResult = { ok: true; roots: string[] } | { ok: false; reason: "not-in-work-tree" | "worktree-list-failed" };
 export async function loadCheckRoots(
-	sessionCwd: string,
+	cwd: string,
 	deps: { gitFn?: typeof git; realpathNative?: (p: string) => string } = {},
 ): Promise<LoadRootsResult> {
 	const gitFn = deps.gitFn ?? git;
 	const real = deps.realpathNative ?? ((p: string) => fs.realpathSync.native(p));
+	const cwdReal = tryReal(real, cwd);
+	if (cwdReal === undefined) return { ok: false, reason: "not-in-work-tree" };
+	let failure: "not-in-work-tree" | "worktree-list-failed" = "not-in-work-tree";
 	try {
-		const top = await gitFn(sessionCwd, ["rev-parse", "--show-toplevel"], 3000);
-		if (top.code !== 0 || !top.stdout.trim()) return { ok: false };
+		const top = await gitFn(cwdReal, ["rev-parse", "--show-toplevel"], 3000);
+		if (top.code !== 0 || !top.stdout.trim()) return { ok: false, reason: failure };
 		const topPath = top.stdout.split(/\r?\n/)[0].trim();
 		const topReal = tryReal(real, path.resolve(topPath));
-		if (topReal === undefined) return { ok: false };
-		const list = await gitFn(sessionCwd, ["worktree", "list", "--porcelain", "-z"], 3000);
-		if (list.code !== 0) return { ok: false };
+		if (topReal === undefined) return { ok: false, reason: failure };
+		failure = "worktree-list-failed";
+		const list = await gitFn(cwdReal, ["worktree", "list", "--porcelain", "-z"], 3000);
+		if (list.code !== 0) return { ok: false, reason: failure };
 		const roots = new Set<string>([topReal]);
 		for (const tok of list.stdout.split("\0")) {
 			for (const line of tok.split(/\r?\n/)) {
@@ -305,7 +309,7 @@ export async function loadCheckRoots(
 		}
 		return { ok: true, roots: [...roots] };
 	} catch {
-		return { ok: false };
+		return { ok: false, reason: failure };
 	}
 }
 

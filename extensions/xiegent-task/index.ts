@@ -95,7 +95,7 @@ import {
 	maybeIndexCsearchWorkspace,
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
-import { CHECK_ROLES, type ChecksResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
+import { CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
@@ -672,7 +672,7 @@ export function sameCwd(a: string, b: string, deps?: SameCwdDeps): boolean {
  */
 export interface TaskTestDeps {
 	runTaskChecks?: (args: RunTaskChecksArgs & { signal?: AbortSignal }) => Promise<ChecksResult>;
-	loadCheckRoots?: (cwd: string) => Promise<{ ok: boolean; roots?: string[] }>;
+	loadCheckRoots?: (cwd: string) => Promise<LoadRootsResult>;
 	resolveDeps?: ResolveDeps;
 	stall?: Partial<Pick<StallDeps, "stallAfterMs" | "scanMs">>;
 	now?: () => number;
@@ -797,8 +797,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (sessionEnded) return "The session ended before this batch started: no task was started.";
 		return undefined;
 	};
-	/** Lead session cwd captured at session_start; the checks repository boundary is read from here, never from an item/call cwd. */
-	let sessionCwd: string | undefined;
 	const runChecksFor = (args: RunTaskChecksArgs & { signal?: AbortSignal }): Promise<ChecksResult> =>
 		testDeps?.runTaskChecks ? testDeps.runTaskChecks(args) : runTaskChecks(args);
 	let ui: any; // ctx.ui of the live TUI session, set on session_start
@@ -1171,9 +1169,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// instance, which settles a task started before the reload. Ids (`t1`...) restart per session, so they are not the key.
 	const END_REVIEW_STARTS_KEY = Symbol.for("xiegent-task.end-review-starts");
 	const endReviewStarts: WeakMap<BgTask, string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, string>());
-	// Shared across reloads, but only for the fresh task/run that was given the exact scope.
+	// Shared across reloads, but only for the fresh final_review run: either an exact scope or a notice.
 	const endReviewScopesKey = Symbol.for("xiegent-task.end-review-scopes");
-	const endReviewScopes = ((globalThis as Record<symbol, unknown>)[endReviewScopesKey] ??= new WeakMap<BgTask, EndReviewScope>()) as WeakMap<BgTask, EndReviewScope>;
+	const endReviewRuns = ((globalThis as Record<symbol, unknown>)[endReviewScopesKey] ??= new WeakMap<BgTask, EndReviewScope | string>()) as WeakMap<BgTask, EndReviewScope | string>;
 	const endReviewNotes = new Map<string, string>();
 	const isEndReviewImplTarget = (target: string | undefined): boolean => target === "agent:backend" || target === "agent:frontend";
 	/** One async step of a settling task: an implementer that changed the tree marks its repository pending (cancelled and error runs too), a reviewer that passed clears the mark. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
@@ -1182,9 +1180,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (!isEndReviewEnabled()) return;
 			const s = t.state;
 			if (s.target === "agent:reviewer") {
-				const scope = endReviewScopes.get(t);
+				const scope = endReviewRuns.get(t);
 				if (!scope) return;
-				endReviewScopes.delete(t); // a resumed/follow-up reviewer must never reuse a final review scope
+				endReviewRuns.delete(t); // a resumed/follow-up reviewer must never reuse a final review scope
+				if (typeof scope === "string") {
+					endReviewNotes.set(t.id, scope);
+					return;
+				}
 				if (s.status !== "completed" || s.startedAt === undefined || parseReviewVerdict(s.output) !== "pass") return;
 				const run = t.run;
 				const startedAt = s.startedAt;
@@ -1207,7 +1209,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (entry) endReviewNotes.set(t.id, endReviewPendingNote(entry));
 		} catch { /* a bookkeeping failure never blocks delivery */ }
 	};
-	/** Appends the owed end-review line inside the completion notification of each task that made a mark. */
+	/** Appends the owed end-review line inside each task's completion notification. */
 	const withEndReviewNotes = (content: string, states: ChildState[]): string => {
 		let text = content;
 		for (const st of states) {
@@ -2346,7 +2348,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	let refreshMappingLanguage: ReturnType<typeof registerMapping> | undefined;
 	pi.on("session_start", (event, ctx) => {
 		try { refreshMappingLanguage?.(event, ctx); } catch { /* command help must not stop task re-adoption */ }
-		sessionCwd = ctx.cwd;
 		getCodegraphSlot().stopped = false;
 		void maybeInitCodegraphIndex({
 			...testDeps?.codegraphOpts,
@@ -3294,13 +3295,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 	};
 
-	const startBackground = (spec: ChildSpec, id: string | undefined, worktree: WorktreeSetup | undefined, planned: PlannedSession | undefined, checksInfo?: { checks?: string[]; checksRoots?: string[]; checksExtraRoots?: string[] }): BgTask => {
+	const startBackground = (spec: ChildSpec, id: string | undefined, worktree: WorktreeSetup | undefined, planned: PlannedSession | undefined, checksInfo?: { checks: string[]; checksRoots: string[] }): BgTask => {
 		let finish!: () => void;
 		const done = new Promise<void>((r) => {
 			finish = r;
 		});
 		const state = worktree ? worktreeState(spec, worktree) : newState(spec);
-		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, checksExtraRoots: checksInfo?.checksExtraRoots, sessionId: planned?.sessionId });
+		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, sessionId: planned?.sessionId });
 		rememberTask(t.id, { target: state.target, cwd: state.cwd });
 		if (planned && sessionStore && spec.session) {
 			state.resumeKey = freeKey(t.id, planned.sessionId);
@@ -3687,7 +3688,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			impl_model: Type.Optional(Type.String(help("Only when subagent_type is reviewer: the implementation model of the change under review (the \"구현 모델:\" line of the PR, e.g. anthropic/claude-opus-5-5). The reviewer then runs on a company other than the implementation's (spec 2-1). Leave it out when unknown."))),
 			review_mode: Type.Optional(Type.String(help("Reviewer: change, spec or plan. Omit for mixed or unknown scope."))),
 			reviewer_model: Type.Optional(Type.String(help("Only with impl_model and subagent_type reviewer: the model that reviewed the change. The child then acts as the verifier and runs on Opus or Fable, whichever is neither the implementation model nor that reviewer; with none left the call is refused (No usable reviewer)."))),
-			final_review: Type.Optional(Type.Boolean(help("Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. Use only for final review before committing; omit for specs, plans, subsets, or ordinary reviews."))),
+			final_review: Type.Optional(Type.Boolean(help("Start a fresh read-only reviewer for the entire pending implementation in this repository, bound to its exact Git snapshot. If nothing is pending, this runs an ordinary change review. Omit for specs, plans, subsets, or ordinary reviews."))),
 			thinking: Type.Optional(Type.String({ description: "Reasoning effort for this task only, overriding the role default: low for simple checks, medium for longer multi-step work. One of off, minimal, low, medium, high, xhigh, max." })),
 			mustRead: Type.Optional(
 				Type.Array(Type.String(), help("Files the child must read in full with the read tool before its first edit. SKILL.md paths and .md files on lines mentioning read in the prompt are added automatically.")),
@@ -3793,10 +3794,15 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, unsplittable: params.unsplittable, single_reason: params.single_reason, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, final_review: params.final_review, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
 			if (items.some((it) => it.final_review === true)) {
 				if (!ctx.hasUI || !isEndReviewEnabled()) throw new Error("final_review needs an interactive end-review session; omit it for an ordinary reviewer.");
-				if (items.length !== 1 || items.some((it) => it.subagent_type !== "reviewer" || it.category || it.scope || it.files?.length || it.worktree || it.resume)) {
-					throw new Error("final_review needs one fresh reviewer over the whole repository change, without files, scope, a new worktree, or resume.");
-				}
-				if (items[0].review_mode !== undefined && items[0].review_mode !== "change") throw new Error("final_review reviews the change; set review_mode to change or omit it.");
+				if (items.length !== 1) throw new Error("send final_review alone in its own task call, not inside tasks with other items");
+				const it = items[0];
+				if (it.category) throw new Error("final_review does not accept category; set subagent_type to reviewer.");
+				if (it.subagent_type !== "reviewer") throw new Error("final_review needs one fresh reviewer; set subagent_type to reviewer.");
+				if (it.files?.length) throw new Error("final_review covers the whole repository change; omit files.");
+				if (it.scope) throw new Error("final_review covers the whole repository change; omit scope.");
+				if (it.worktree) throw new Error("final_review must use the existing work tree; omit worktree.");
+				if (it.resume) throw new Error("final_review must start a fresh reviewer; omit resume.");
+				if (it.review_mode !== undefined && it.review_mode !== "change") throw new Error("final_review reviews the change; set review_mode to change or omit it.");
 			}
 			// Resume planning comes first: it throws the tool's own errors (unknown key, missing session file,
 			// still running) and replaces the item's role/files/cwd with the recorded ones, so the guards
@@ -3812,11 +3818,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
-			const checksValidation = await validateChecksCall(runItems, params.cwd, ctx.cwd);
+			const checksRoots = await validateChecksCall(runItems, params.cwd, ctx.cwd);
 			checkCall(runItems, params.cwd, plans);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			const prepared = await prepareWorktrees(runItems, built);
-			await recheckWorktreeChecks(runItems, prepared);
+			await recheckWorktreeChecks(runItems, prepared, checksRoots);
 			const endedAfterPrepare = firingStopped(params);
 			if (endedAfterPrepare) throw new Error(endedAfterPrepare);
 			const worktreeItems = runItems.map((it, i) => (prepared[i] ? applyWorktree(it, prepared[i]!) : it));
@@ -3854,7 +3860,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						const attached = attachSession(specForSession, item, plans[i]);
 						const contractPrompt = attached.spec.prompt;
 						const spec = includeRoleReads(attached.spec, skills, item.checks);
-						const checksInfo = item.checks?.length ? { checks: [...item.checks], checksRoots: checksValidation.roots, checksExtraRoots: prepared[i] ? [realNative(prepared[i]!.info.path)] : [] } : undefined;
+						const roots = checksRoots[i];
+						const checksInfo = item.checks?.length && roots ? { checks: [...item.checks], checksRoots: roots } : undefined;
 						return { skillSource: runItems[i], firstFiles: item.files?.length ? item.files : plans[i].base?.files, spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
@@ -3884,8 +3891,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 				const finalReview = items[0]?.final_review === true;
 				if (finalReview && routed.length !== 1) throw new Error("final_review needs one reviewer, not a model panel.");
-				const finalScope = finalReview ? await prepareEndReview(routed[0].spec.cwd) : undefined;
-				if (finalReview && !finalScope) throw new Error("final_review has no readable, stable pending repository snapshot; the final review remains pending if changes were marked.");
+				const finalResult = finalReview ? await prepareEndReview(routed[0].spec.cwd) : undefined;
+				if (finalResult?.kind === "not-in-repo") {
+					throw new Error(`final_review needs a git repository: ${path.resolve(routed[0].spec.cwd)} is not inside a git work tree.`);
+				}
+				if (finalResult?.kind === "snapshot-error") throw new Error(`final_review snapshot could not be read: ${finalResult.reason}.`);
+				if (finalResult?.kind === "mark-changed") throw new Error("final_review pending mark changed while preparing; retry final_review.");
+				const finalScope = finalResult?.kind === "ready" ? finalResult.scope : undefined;
 				const endedDuringReviewScope = firingStopped(params);
 				if (endedDuringReviewScope) throw new Error(endedDuringReviewScope);
 				const started = routed.map((r) => {
@@ -3899,7 +3911,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						systemPrompt: r.spec.systemPrompt + "\n\n" + finalScope.instructions,
 					} : r.spec;
 					const t = startBackground(spec, r.id, r.worktree, r.planned, r.checksInfo);
-					if (finalScope) endReviewScopes.set(t, finalScope);
+					if (finalScope) endReviewRuns.set(t, finalScope);
+					else if (finalResult?.kind === "no-mark") endReviewRuns.set(t,
+						`end-review: no implementer change was pending for ${finalResult.repo.top}; ran as an ordinary change review (nothing to clear).`);
 					if (r.firstFiles?.length) taskFiles.set(t.id, { files: r.firstFiles, cwd: r.spec.cwd });
 					if (r.leaseEntries && !t.state.worktree) { t.leaseEntries = r.leaseEntries; pendingLeaseEntries.delete(r.leaseEntries); }
 					return t;
@@ -4048,7 +4062,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const forwardAbort = (): void => ctl.abort();
 				if (signal?.aborted) ctl.abort();
 				else signal?.addEventListener?.("abort", forwardAbort, { once: true });
-				try { return await runChecksFor({ checks: [...info.checks], cwd: s.cwd, taskId: s.id ?? `noui-${i + 1}`, run: 0, roots: info.checksRoots, extraRoots: info.checksExtraRoots, signal: ctl.signal }); }
+				try { return await runChecksFor({ checks: [...info.checks], cwd: s.cwd, taskId: s.id ?? `noui-${i + 1}`, run: 0, roots: info.checksRoots, signal: ctl.signal }); }
 				catch { return { status: "fail" as const, commands: [], reason: "harness error" }; }
 				finally { unregister(); signal?.removeEventListener?.("abort", forwardAbort); }
 			}));
@@ -4171,20 +4185,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (skill.length) throw new Error(skill.join("\n"));
 	};
 
-	/**
-	 * Whole-batch checks validation (R2/R3-1), before any worktree or child starts. Returns the
-	 * repository roots captured at call time (execution-time revalidation reuses these and never
-	 * re-reads the git worktree list), or undefined when no item carries checks.
-	 */
-	const loadRoots = async (): Promise<{ ok: boolean; roots?: string[] }> => {
-		const hook = testDeps?.loadCheckRoots;
-		const cwd = sessionCwd ?? process.cwd();
-		if (hook) return hook(cwd);
-		const r = await loadCheckRoots(cwd);
-		return r.ok ? { ok: true, roots: r.roots } : { ok: false };
+	const requireCheckRoots = async (it: Item, cwd: string): Promise<string[]> => {
+		const loaded = await (testDeps?.loadCheckRoots ?? loadCheckRoots)(cwd);
+		if (!loaded.ok && loaded.reason === "worktree-list-failed") {
+			throw new Error(`checks could not list git worktrees: "${it.description}" runs in ${cwd}; git worktree list failed.`);
+		}
+		if (!loaded.ok || !isInsideRoots(cwd, loaded.roots)) {
+			throw new Error(`checks cwd outside the repository: "${it.description}" runs in ${cwd}, which is not inside a git work tree; set cwd inside a repository or drop checks.`);
+		}
+		return loaded.roots;
 	};
-	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctxCwd: string): Promise<{ roots?: string[] }> => {
-		let any = false;
+	/** Whole-batch validation before any worktree or child starts; pin each item's own repository roots. */
+	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctxCwd: string): Promise<(string[] | undefined)[]> => {
 		for (const it of items) {
 			const raw: unknown = (it as { checks?: unknown }).checks;
 			if (raw === undefined) continue;
@@ -4196,18 +4208,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const bad = checkEntryRejection(entry);
 				if (bad) throw new Error(bad);
 			}
-			any = true;
 		}
-		if (!any) return {};
-		sessionCwd ??= ctxCwd;
-		const loaded = await loadRoots();
-		const first = items.find((it) => it.checks?.length);
-		if (!loaded.ok || !loaded.roots) throw new Error(`checks cwd outside the repository: "${first?.description}"`);
-		const roots = loaded.roots;
-		for (const it of items) {
+		const roots: (string[] | undefined)[] = [];
+		for (const [i, it] of items.entries()) {
 			if (!it.checks?.length) continue;
 			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctxCwd);
-			if (!isInsideRoots(plannedCwd, roots)) throw new Error(`checks cwd outside the repository: "${it.description}"`);
+			roots[i] = await requireCheckRoots(it, plannedCwd);
 			const fullSuiteGuard = !isOff("XIEGENT_FULL_TEST_GUARD") && (it.subagent_type === "backend" || it.subagent_type === "frontend") && repoRunsTestsInCi(plannedCwd);
 			const testScript = fullSuiteGuard ? readTestScript(plannedCwd) : undefined;
 			for (const entry of it.checks) {
@@ -4218,16 +4224,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					throw new Error(`checks entry rejected (not runnable here): "${formatCheckEntry(entry)}"`);
 			}
 		}
-		return { roots };
+		return roots;
 	};
-	/** After prepareWorktrees: re-read the worktree list and re-check each created worktree cwd before any child starts. */
-	const recheckWorktreeChecks = async (items: Item[], prepared: (WorktreeSetup | undefined)[]): Promise<void> => {
-		if (!items.some((it, i) => it.checks?.length && prepared[i])) return;
-		const loaded = await loadRoots();
+	/** Re-check and pin the actual worktree's repository roots before any child starts. */
+	const recheckWorktreeChecks = async (items: Item[], prepared: (WorktreeSetup | undefined)[], roots: (string[] | undefined)[]): Promise<void> => {
 		for (const [i, it] of items.entries()) {
 			const w = prepared[i];
 			if (!it.checks?.length || !w) continue;
-			if (!loaded.ok || !loaded.roots || !isInsideRoots(w.info.cwd, loaded.roots)) throw new Error(`checks cwd outside the repository: "${it.description}"`);
+			roots[i] = await requireCheckRoots(it, path.resolve(w.info.cwd));
 		}
 	};
 
