@@ -186,8 +186,8 @@ test("no hooks, only openai-codex-3 logged in: a usage limit on every OpenAI acc
 		const { models, log } = await run(registryFor(["openai-codex-3"]), { jobs: [{ settleMs: 1500 }] });
 		assert.equal(models[0], "openai-codex-3/gpt-6.2-astra", log);
 		assert.match(log, /usage limit on openai-codex-3\/gpt-6\.2-astra/, log);
-		assert.match(log, /switching to configured fallback anthropic\/claude-sonnet-5-5/, log);
-		assert.ok(models.includes("anthropic/claude-sonnet-5-5"), `the configured fallback runs\n${models.join("\n")}\n${log}`);
+		assert.match(log, /switching to configured fallback anthropic\/claude-sonnet-5-6/, log);
+		assert.ok(models.includes("anthropic/claude-sonnet-5-6"), `the configured fallback runs\n${models.join("\n")}\n${log}`);
 	} finally {
 		delete process.env.XG_LIMIT_PREFIX;
 	}
@@ -211,7 +211,7 @@ test("a registered spreadChain hook still gets the configured limit fallback and
 	try {
 		const { models, log } = await run(registryFor(["openai-codex", "anthropic-work"]), { jobs: [{ settleMs: 1500 }] });
 		assert.equal(models[0], "openai-codex/gpt-6.2-astra", log);
-		assert.ok(models.includes("anthropic-work/claude-sonnet-5-5"), `the hook-moved configured fallback runs\n${models.join("\n")}\n${log}`);
+		assert.ok(models.includes("anthropic-work/claude-sonnet-5-6"), `the hook-moved configured fallback runs\n${models.join("\n")}\n${log}`);
 	} finally {
 		delete process.env.XG_LIMIT_PREFIX;
 		delete globalThis[HOOKS_KEY];
@@ -221,7 +221,7 @@ test("a registered spreadChain hook still gets the configured limit fallback and
 test("XIEGENT_TASK_FOLLOW_SUBS=off: a registry that throws only for the configured Sonnet fallback does not stop Astra from starting", async () => {
 	process.env.XIEGENT_TASK_FOLLOW_SUBS = "off";
 	try {
-		const { model, log } = await run(registryFor(["openai-codex", "anthropic"], { authThrows: (m) => m.provider === "anthropic" && m.id === "claude-sonnet-5-5" }));
+		const { model, log } = await run(registryFor(["openai-codex", "anthropic"], { authThrows: (m) => m.provider === "anthropic" && m.id === "claude-sonnet-5-6" }));
 		assert.equal(model, "openai-codex/gpt-6.2-astra", log);
 	} finally {
 		delete process.env.XIEGENT_TASK_FOLLOW_SUBS;

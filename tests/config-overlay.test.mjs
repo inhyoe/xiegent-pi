@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { tmpDir } from "./tmp.mjs";
 import * as overlay from "../extensions/shared/config-overlay.ts";
-import { loadMergedRoleModelTable, loadRoleModelTable, overlayDecidesRole, pickReviewModel } from "../extensions/xiegent-task/role-routing.ts";
+import { loadMergedRoleModelTable, loadRoleModelTable, overlayDecidesRole, pickReviewModel, pickRoleModel } from "../extensions/xiegent-task/role-routing.ts";
 import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
 import * as loginNotice from "../extensions/xiegent-ux/portable-env/login-notice.ts";
 import * as sharedEnv from "../extensions/shared/portable-env.ts";
@@ -210,18 +210,40 @@ test("loadMergedRoleModelTable: a user table with only models.*.pi keeps every s
 		rule: "range",
 		min: "high",
 		max: "xhigh",
-		byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+		byModel: { "claude-opus-5-6": { min: "high", max: "high" }, "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
 	});
 	assert.equal(t.table.models["gpt-6.3-astra"].pi.ref, "openai/gpt-6.3-astra");
 	assert.equal(t.table.models["gpt-6.3-astra"].company, "openai", "the shipped fields of the model stay");
-	assert.deepEqual(t.table.models["claude-opus-5-5"], SHIPPED_TABLE.models["claude-opus-5-5"]);
+	assert.deepEqual(t.table.models["claude-opus-5-6"], SHIPPED_TABLE.models["claude-opus-5-6"]);
 	// the routing function reads the merged reviewer effort
-	const route = pickReviewModel({ table: t.table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-5", advanceTurn: false, check: () => undefined });
+	const route = pickReviewModel({ table: t.table, role: "reviewer", implModel: "anthropic/claude-sonnet-5-6", advanceTurn: false, check: () => undefined });
 	assert.equal(route.ok, true);
 	// A Sonnet implementation is reviewed by Astra or Neon, both at xhigh (byModel).
 	assert.equal(route.thinking, "xhigh");
 	assert.deepEqual(route.thinkingRange, { min: "xhigh", max: "xhigh" });
 });
+
+for (const role of ["reviewer", "verifier", "backend", "debugger", "frontend", "designer", "devops"]) {
+	test(`a personal ${role} list keeps the shipped effort for native Claude 5.5 and 5.6`, () => {
+		const review = role === "reviewer" || role === "verifier";
+		for (const version of ["5-6", "5-5"]) {
+			const id = `claude-${review ? "opus" : "sonnet"}-${version}`;
+			const user = { roles: { [role]: { hard: [id], other: [id], rotationOrder: [[id, 1]] } } };
+			const merged = loadMergedRoleModelTable(text(SHIPPED_TABLE), text(user));
+			assert.equal(merged.ok, true);
+			for (const hard of [true, false]) {
+				const args = { table: merged.table, role, hard, advanceTurn: false, check: () => undefined };
+				const route = review ? pickReviewModel({
+					...args, implModel: "gpt-6.3-astra", reviewerModel: role === "verifier" ? "gemini-4-neon" : undefined,
+				}) : pickRoleModel(args);
+				assert.equal(route.ok, true, route.line);
+				assert.equal(route.model, `anthropic/${id}`);
+				assert.equal(route.thinking, review ? "high" : "max", id);
+				assert.deepEqual(route.thinkingRange, review ? { min: "high", max: "high" } : undefined, id);
+			}
+		}
+	});
+}
 
 test("loadMergedRoleModelTable: a key the user sets wins, an array is replaced, the shipped table text is not changed", () => {
 	const user = { roles: { reviewer: { effort: { rule: "jev" } }, backend: { hard: ["claude-opus-5-5"] } } };

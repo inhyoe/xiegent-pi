@@ -235,6 +235,9 @@ async function run(args) {
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
+// The test's own table routes 5.5; the shipped config/xiegent-task.json mapping and fallbacks use 5.6.
+const CURRENT_OPUS = "anthropic/claude-opus-5-6";
+const CURRENT_SONNET = "anthropic/claude-sonnet-5-6";
 const ASTRA = "openai/gpt-6.2-astra";
 const SOL = "openai/gpt-6.2-sol";
 const NEON = "agy/gemini-4-neon-xhigh";
@@ -286,13 +289,13 @@ test("X2: 429 after the child made a commit: the company stays; no same-company 
 });
 
 test("X3: every candidate (table + configured fallback) at its limit: each is tried once, then stop; no loop", async () => {
-	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 3 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 }, [OPUS]: { error: E429 }, [SONNET]: { error: E429 } }, waitSettleMs: 1800 });
-	assert.deepEqual(models(r), [ASTRA, OPUS, SONNET]);
+	const r = await run({ jobs: [{ role: "backend", hard: true, expect: 3 }], providers: WITH_OPENAI, plan: { [ASTRA]: { error: E429 }, [OPUS]: { error: E429 }, [CURRENT_SONNET]: { error: E429 } }, waitSettleMs: 1800 });
+	assert.deepEqual(models(r), [ASTRA, OPUS, CURRENT_SONNET]);
 });
 
 test("X4: single-candidate role (planner hard without an openai login) falls back to config before commit, stops after commit; frontend (no fallback) stops", async () => {
 	const beforeCommit = await run({ jobs: [{ role: "planner", hard: true, expect: 2 }], providers: NO_OPENAI, plan: { [OPUS]: { error: E429 } }, waitSettleMs: 1200 });
-	assert.deepEqual(models(beforeCommit), [OPUS, SONNET], "before commit, a single-candidate role hands over to its configured fallback with a reason line");
+	assert.deepEqual(models(beforeCommit), [OPUS, CURRENT_SONNET], "before commit, a single-candidate role hands over to its configured fallback with a reason line");
 	assert.match(beforeCommit.logs.join("\n"), /configured fallback/);
 	const afterCommit = await run({ jobs: [{ role: "planner", hard: true }], providers: NO_OPENAI, plan: { [OPUS]: { commit: true, error: E429 } }, waitSettleMs: 1200 });
 	assert.deepEqual(models(afterCommit), [OPUS], "after a commit, configured fallback is never used: stops and notifies a human");
@@ -307,8 +310,8 @@ test("X5: hard backend retries a non-limit Astra failure on Opus before its conf
 
 test("X6: modes C and D keep the old 429 behavior (next config fallback, no table)", async () => {
 	for (const env of [{ ORCA_PANE_KEY: "pane-1", ORCA_DISPATCH_ID: "ctx_1" }, { ORCA_DISPATCH_ID: "ctx_1" }, { ORCA_BOT_TOOLS_TOKEN: "t" }]) {
-		const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, env, plan: { [OPUS]: { error: E429, commit: true } } });
-		assert.deepEqual(models(r), [OPUS, SONNET], JSON.stringify(env));
+		const r = await run({ jobs: [{ role: "backend", hard: true, expect: 2 }], providers: WITH_OPENAI, env, plan: { [CURRENT_OPUS]: { error: E429, commit: true } } });
+		assert.deepEqual(models(r), [CURRENT_OPUS, CURRENT_SONNET], JSON.stringify(env));
 		assert.deepEqual(r.logs, [], "no table line outside modes A and B");
 	}
 });

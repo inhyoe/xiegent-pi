@@ -58,6 +58,18 @@ test("noteFor: case-insensitive fragment match on provider/id, first block wins,
 	assert.equal(noteFor(notes, "commandcode/deepseek/deepseek-v4.1-flash-fast")?.match, "deepseek-v4.1-flash");
 	assert.equal(noteFor(notes, "google/antigravity-gemini-4-neon")?.match, "gemini", "the earlier family block wins");
 	assert.equal(noteFor(notes, "anthropic/claude-sonnet-5-5"), undefined);
+	// Opus/Sonnet 5.6 without a block of their own use the 5.5 block; nothing else borrows it.
+	assert.equal(noteFor(notes, "anthropic/claude-opus-5-6")?.match, "claude-opus-5-5");
+	assert.equal(noteFor(notes, "anthropic/claude-sonnet-5-6"), undefined, "no Sonnet 5.5 block in SAMPLE to fall back to");
+	assert.equal(noteFor(notes, "anthropic/claude-opus-5-7"), undefined);
+	// Only the exact final id borrows: a longer id or a 5.6 path segment does not.
+	assert.equal(noteFor(notes, "anthropic/claude-opus-5-60"), undefined);
+	assert.equal(noteFor(notes, "claude-opus-5-6/another-model"), undefined);
+	const sonnet = parseModelPrompts("## claude-sonnet-5-5\n- s55\n");
+	assert.equal(noteFor(sonnet, "anthropic/claude-sonnet-5-6")?.text, "- s55", "Sonnet 5.6 uses the Sonnet 5.5 block");
+	assert.equal(noteFor(sonnet, "anthropic/claude-sonnet-5-60"), undefined);
+	const own = parseModelPrompts("## claude-opus-5-5\n- old\n## claude-opus-5-6\n- new\n");
+	assert.equal(noteFor(own, "anthropic/claude-opus-5-6")?.text, "- new", "a 5.6 block of its own wins over the 5.5 fallback");
 	assert.equal(noteFor(notes, undefined), undefined);
 	assert.equal(noteFor(notes, ""), undefined);
 });
@@ -91,6 +103,18 @@ test("registerModelPrompts: sets the section for a matching model and clears it 
 	assert.equal(sections[MODEL_NOTES_SECTION], again, "same file, same model: byte-identical section");
 	fire(h, { provider: "anthropic", id: "claude-sonnet-5-5" }, sections);
 	assert.equal(MODEL_NOTES_SECTION in sections, false, "a model switch to one without a block removes the old notes");
+});
+
+test("registerModelPrompts: inherited Opus notes keep the guidance without claiming evidence for 5.6", () => {
+	const file = path.join(tmpDir("xg-model-notes-inherited-"), "model-prompts.md");
+	fs.writeFileSync(file, SAMPLE);
+	const h = hooks({ file, env: {} });
+	const sections = fire(h, { provider: "anthropic", id: "claude-opus-5-6" });
+	assert.equal(sections[MODEL_NOTES_SECTION], [
+		"Failure patterns documented in two or more independent reports or past sessions. Before you report, check your own work against each one:",
+		"- opus rule one",
+		"- opus rule two",
+	].join("\n"));
 });
 
 test("registerModelPrompts: missing file, missing model, or missing sections never throw and add nothing", () => {

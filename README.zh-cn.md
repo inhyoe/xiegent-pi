@@ -169,8 +169,8 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 | 提供商 | 用途 | 设置 |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer，以及除 frontend·designer 以外九个角色的后备（Sonnet 5.5·Opus 5.5） | 在 pi 中运行 `/login` |
-| `commandcode` | explore·librarian·devops·qa（DeepSeek V4.1 Flash Fast）、记忆的反思与整理、Jev 分类（任务难度和轻量请求检测） | 在 pi 中运行 `/login`。没有它时，各角色使用 `fallback`（Sonnet 5.5），Jev 改用 OpenCode Zen 免费模型，再之后是 Vercel AI Gateway |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer，以及除 frontend·designer 以外九个角色的后备（Sonnet 5.6·Opus 5.6） | 在 pi 中运行 `/login` |
+| `commandcode` | explore·librarian·devops·qa（DeepSeek V4.1 Flash Fast）、记忆的反思与整理、Jev 分类（任务难度和轻量请求检测） | 在 pi 中运行 `/login`。没有它时，各角色使用 `fallback`（Sonnet 5.6），Jev 改用 OpenCode Zen 免费模型，再之后是 Vercel AI Gateway |
 
 订阅较少时有两种做法。
 - 保持原样。如果某个你没有登录的提供商的模型失败了，该角色 `fallback` 列表中的下一个模型会接手。
@@ -239,9 +239,11 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 | 模型 | 角色 | Terminal-Bench 4.0（Vals） | Coding Agent Index（AA） |
 |---|---|---|---|
-| Claude Opus 5.5 | lead·planner·backend·reviewer·debugger（security-reviewer 的后备） | 65.2 | 61.7 |
+| Claude Opus 5.6 | lead·planner·backend·reviewer·debugger（security-reviewer 的后备） | — | — |
+| Claude Opus 5.5 | （旧版本，分数仅供参考） | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer（planner·backend·reviewer·debugger·explore·librarian·devops·qa 的后备） | 64.1 | 59.3 |
+| Claude Sonnet 5.6 | frontend·designer（planner·backend·reviewer·debugger·explore·librarian·devops·qa 的后备） | — | — |
+| Claude Sonnet 5.5 | （旧版本，分数仅供参考） | 64.1 | 59.3 |
 | DeepSeek V4.1 Flash (1017 build) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
 分数的来源、为什么不能只看分数，以及每个模型的设置和后备顺序见 [docs/models.md](docs/models.md)。

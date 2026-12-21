@@ -100,8 +100,8 @@ const OWNER_TABLE = JSON.stringify({
 	},
 });
 
-const OPUS = "anthropic/claude-opus-5-5";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const OPUS = "anthropic/claude-opus-5-6";
+const SONNET = "anthropic/claude-sonnet-5-6";
 const ASTRA = "openai/gpt-6.3-astra";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";

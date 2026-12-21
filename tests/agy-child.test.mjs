@@ -568,7 +568,7 @@ test("4 저장소 설정의 categories에 multimodal과 cross-review가 설계 �
 	const mm = config.categories.multimodal;
 	const cr = config.categories["cross-review"];
 	assert.equal(mm.model, "agy/gemini-4-hydrogen-medium");
-	assert.deepEqual(mm.fallback, ["anthropic/claude-sonnet-5-5"]);
+	assert.deepEqual(mm.fallback, ["anthropic/claude-sonnet-5-6"]);
 	assert.deepEqual(mm.tools, ["read", "grep", "find", "ls"]);
 	assert.equal(cr.model, "google-ai-ultra/gemini-4-neon");
 	assert.deepEqual(cr.fallback, ["commandcode/deepseek/deepseek-v4.1-flash-fast"]);
@@ -756,7 +756,7 @@ test("multimodal은 agy가 없고 설정된 대체 모델에 미로그인 상태
 				find: (provider, id) => ({ provider, id }),
 				hasConfiguredAuth: ({ provider, id }) => stored || (provider === model.provider && id === model.id),
 			},
-			noLoginModel: "anthropic/claude-sonnet-5-5",
+			noLoginModel: "anthropic/claude-sonnet-5-6",
 		});
 		const line = h.tools.task.description.split("\n").find((s) => s.startsWith("- multimodal "));
 		assert.match(line, /mustRead/);
@@ -765,7 +765,7 @@ test("multimodal은 agy가 없고 설정된 대체 모델에 미로그인 상태
 		const child = res.details.children[0];
 		assert.equal(child.status, "completed", child.error);
 		assert.equal(child.output, "pi fallback summary");
-		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-6", "openai-codex/session-model"]);
 	}
 });
 
@@ -883,7 +883,7 @@ test("multimodal이 agy 미설치 시 세션 모델로 완료된 뒤 agy가 설�
 			{ categories: { multimodal: shipped.categories.multimodal }, retries: 0 },
 			{
 				model: sessionModel,
-				noLoginModel: "anthropic/claude-sonnet-5-5",
+				noLoginModel: "anthropic/claude-sonnet-5-6",
 				writePiSession: true,
 			},
 		);
@@ -891,7 +891,7 @@ test("multimodal이 agy 미설치 시 세션 모델로 완료된 뒤 agy가 설�
 		const firstChild = first.details.children[0];
 		assert.equal(firstChild.status, "completed", firstChild.error);
 		assert.ok(firstChild.resumeKey, "pi session model completion must yield a resume key");
-		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-5", "openai-codex/session-model"]);
+		assert.deepEqual(h.piRuns().map((r) => r.model), ["anthropic/claude-sonnet-5-6", "openai-codex/session-model"]);
 
 		// Install agy before resuming.
 		const fake = fakeAgy({ kind: "success", response: "agy hijacked session" });

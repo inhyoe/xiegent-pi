@@ -421,7 +421,7 @@ test("R3.3: broken settings.json, symlink, non-object compaction, and explicit n
 
 test("R3.4: shipped config/xiegent-task.json includes categories.writing and preserves existing categories and limits", () => {
 	const task = JSON.parse(fs.readFileSync(path.join(REPO_DIR, "config", "xiegent-task.json"), "utf8"));
-	assert.equal(task.categories.writing.model, "anthropic/claude-sonnet-5-5");
+	assert.equal(task.categories.writing.model, "anthropic/claude-sonnet-5-6");
 	assert.equal(task.categories.writing.thinking, "high");
 	assert.deepEqual(task.categories.writing.tools, ["read", "grep", "find", "ls", "write"]);
 	assert.equal(typeof task.categories.writing.description, "string");

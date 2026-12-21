@@ -64,6 +64,27 @@ function makeTable(overrides = {}) {
 	};
 }
 
+test("R3-opus56: the shipped table reviews on Opus 5.6 at high, never max, and drops it for an Opus 5.6 implementation on any account", () => {
+	const shipped = JSON.parse(fs.readFileSync(new URL("../config/role-model-table.json", import.meta.url), "utf8"));
+	const OPUS56 = "anthropic/claude-opus-5-6";
+	setTurn(0);
+	const first = pickReviewModel({ table: shipped, role: "reviewer", implModel: undefined, check: ALL_OK });
+	assert.equal(first.model, OPUS56);
+	assert.equal(first.thinking, "high");
+	const maxed = structuredClone(shipped);
+	maxed.roles.reviewer.effort.byModel["claude-opus-5-6"] = { value: "max" };
+	setTurn(0);
+	assert.equal(pickReviewModel({ table: maxed, role: "reviewer", implModel: undefined, check: ALL_OK }).thinking, "xhigh", "Opus 5.6 byModel max becomes xhigh");
+	for (const impl of [OPUS56, "anthropic-work/claude-opus-5-6"]) {
+		setTurn(0);
+		const r = pickReviewModel({ table: shipped, role: "reviewer", implModel: impl, accounts: new Map([["anthropic-work", "anthropic"]]), check: ALL_OK });
+		assert.ok(r && r.model !== OPUS56 && !r.candidates.some((c) => c.model === OPUS56), `${impl} never reviews itself`);
+	}
+	// A Google implementation reaches Opus 5.6 once Astra rests (REVIEWER_INDEPENDENT).
+	setTurn(1);
+	assert.equal(pickReviewModel({ table: shipped, role: "reviewer", implModel: "google-ai-ultra/gemini-4-neon", check: rest(["openai-codex/gpt-6.3-astra"]) }).model, OPUS56);
+});
+
 test("R2-1: Sonnet implementation rotates [Neon, Neon, Astra] (2:1) and reports turn n/3", () => {
 	const table = makeTable();
 	setTurn(0);

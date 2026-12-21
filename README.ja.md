@@ -169,8 +169,8 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
 
 | プロバイダー | 用途 | 設定 |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer、および frontend·designer 以外の9個の役割のフォールバック(Sonnet 5.5·Opus 5.5) | pi で `/login` |
-| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast)、メモリの振り返りと整理、Jev の分類(作業の難易度と軽い依頼の検出) | pi で `/login`。ない場合、役割は `fallback`(Sonnet 5.5)を使い、Jev は OpenCode Zen の無料モデル、その次に Vercel AI Gateway へ移ります |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer、および frontend·designer 以外の9個の役割のフォールバック(Sonnet 5.6·Opus 5.6) | pi で `/login` |
+| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast)、メモリの振り返りと整理、Jev の分類(作業の難易度と軽い依頼の検出) | pi で `/login`。ない場合、役割は `fallback`(Sonnet 5.6)を使い、Jev は OpenCode Zen の無料モデル、その次に Vercel AI Gateway へ移ります |
 
 サブスクリプションが少ない場合は、次の2つから選べます。
 - そのままにする。ログインしていないプロバイダーのモデルが失敗すると、その役割の `fallback` リストの次のモデルが引き継ぎます。
@@ -239,9 +239,11 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 | モデル | 役割 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
-| Claude Opus 5.5 | Lead·planner·backend·reviewer·debugger(security-reviewer のフォールバック) | 65.2 | 61.7 |
+| Claude Opus 5.6 | Lead·planner·backend·reviewer·debugger(security-reviewer のフォールバック) | — | — |
+| Claude Opus 5.5 | (以前のバージョン、スコアは参考) | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer(planner·backend·reviewer·debugger·explore·librarian·devops·qa のフォールバック) | 64.1 | 59.3 |
+| Claude Sonnet 5.6 | frontend·designer(planner·backend·reviewer·debugger·explore·librarian·devops·qa のフォールバック) | — | — |
+| Claude Sonnet 5.5 | (以前のバージョン、スコアは参考) | 64.1 | 59.3 |
 | DeepSeek V4.1 Flash (1017 build) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
 スコアの出典、スコアだけでは決めなかった理由、モデルごとの設定とフォールバックの順番は [docs/models.md](docs/models.md) にあります。

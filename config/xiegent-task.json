@@ -9,60 +9,60 @@
     "explore": {
       "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
       "thinking": "high",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "librarian": {
       "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
       "thinking": "high",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "designer": {
-      "model": "anthropic/claude-sonnet-5-5",
+      "model": "anthropic/claude-sonnet-5-6",
       "thinking": "xhigh"
     },
     "frontend": {
-      "model": "anthropic/claude-sonnet-5-5",
+      "model": "anthropic/claude-sonnet-5-6",
       "thinking": "xhigh"
     },
     "backend": {
-      "model": "anthropic/claude-opus-5-5",
+      "model": "anthropic/claude-opus-5-6",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "reviewer": {
-      "model": "anthropic/claude-opus-5-5",
+      "model": "anthropic/claude-opus-5-6",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "devops": {
       "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "qa": {
       "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
       "thinking": "low",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "security-reviewer": {
       "model": "anthropic/claude-fable-5-2",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-opus-5-5"]
+      "fallback": ["anthropic/claude-opus-5-6"]
     },
     "planner": {
-      "model": "anthropic/claude-opus-5-5",
+      "model": "anthropic/claude-opus-5-6",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     },
     "debugger": {
-      "model": "anthropic/claude-opus-5-5",
+      "model": "anthropic/claude-opus-5-6",
       "thinking": "xhigh",
-      "fallback": ["anthropic/claude-sonnet-5-5"]
+      "fallback": ["anthropic/claude-sonnet-5-6"]
     }
   },
   "categories": {
     "writing": {
-      "model": "anthropic/claude-sonnet-5-5",
+      "model": "anthropic/claude-sonnet-5-6",
       "thinking": "high",
       "description": "User-facing copy: release notes (whatsnew), store listing, social posts. Sonnet writes it; avoid AI-sounding phrasing.",
       "prompt_append": "Before drafting, write one line each: who reads this, what they should know or do after reading, and the one point the piece makes. Keep the author's voice, terms and facts; when the lead gives an author draft, edit that draft instead of writing a new one. Then edit as a first reader would: mark where a reader gets lost, every hedge, every 'very', and every sentence that only announces the next one, and cut at least 10% of the author's own words. Facts the lead asks you to add may make the result longer than the draft; when they do, say so under Open with both lengths. End your report with the edits that changed meaning, order or tone, one line each with its reason, so the author can learn from them.",
@@ -71,7 +71,7 @@
     "multimodal": {
       "description": "Read and summarize PDFs, images and videos; never changes files. Pass the files to read in mustRead: the headless agy child gets copies of exactly those files in an empty temporary folder and cannot see the repository.",
       "model": "agy/gemini-4-hydrogen-medium",
-      "fallback": ["anthropic/claude-sonnet-5-5"],
+      "fallback": ["anthropic/claude-sonnet-5-6"],
       "tools": ["read", "grep", "find", "ls"]
     },
     "cross-review": {

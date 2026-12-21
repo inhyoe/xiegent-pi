@@ -151,8 +151,8 @@ macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소>
 
 | 공급자 | 쓰는 곳 | 준비 |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, 그리고 frontend·designer를 뺀 아홉 역할의 대체(Sonnet 5.5·Opus 5.5) | pi에서 `/login` |
-| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast), 기억 반성·정리, Jev 분류(작업 난이도·가벼운 요청 판정) | pi에서 `/login`. 없으면 역할은 `fallback`(Sonnet 5.5)으로, Jev는 OpenCode Zen 무료 모델, Vercel AI Gateway 순서로 넘어갑니다 |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, 그리고 frontend·designer를 뺀 아홉 역할의 대체(Sonnet 5.6·Opus 5.6) | pi에서 `/login` |
+| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast), 기억 반성·정리, Jev 분류(작업 난이도·가벼운 요청 판정) | pi에서 `/login`. 없으면 역할은 `fallback`(Sonnet 5.6)으로, Jev는 OpenCode Zen 무료 모델, Vercel AI Gateway 순서로 넘어갑니다 |
 
 구독이 적을 때는 두 가지 길이 있습니다.
 - 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
@@ -222,9 +222,11 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 | 모델 | 맡는 역할 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
-| Claude Opus 5.5 | 리드·planner·backend·reviewer·debugger (security-reviewer 대체) | 65.2 | 61.7 |
+| Claude Opus 5.6 | 리드·planner·backend·reviewer·debugger (security-reviewer 대체) | — | — |
+| Claude Opus 5.5 | (이전 버전, 점수 참고) | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer (planner·backend·reviewer·debugger·explore·librarian·devops·qa 대체) | 64.1 | 59.3 |
+| Claude Sonnet 5.6 | frontend·designer (planner·backend·reviewer·debugger·explore·librarian·devops·qa 대체) | — | — |
+| Claude Sonnet 5.5 | (이전 버전, 점수 참고) | 64.1 | 59.3 |
 | DeepSeek V4.1 Flash (1017판) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
 점수의 출처, 점수만으로 정하지 않은 이유, 모델별 준비와 대체 순서는 [docs/models.md](docs/models.md)에 있습니다.
