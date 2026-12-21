@@ -176,8 +176,8 @@ test("A1-2: the new roles' final-format patterns accept and reject the specified
 // Decision D6 of docs/specs/2026-11-29-agy-pi-split.md (Xiegent-Pi split, 2026-11-29): the shipped mapping
 // is the live overlay's of 2026-11-27, Anthropic plus Command Code DeepSeek only. Other provider models
 // left it: the live pi has no such provider package.
-const OPUS = "anthropic/claude-opus-5-5";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const OPUS = "anthropic/claude-opus-5-6";
+const SONNET = "anthropic/claude-sonnet-5-6";
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 const MODELS = {
 	"security-reviewer": { model: "anthropic/claude-fable-5-2", thinking: "xhigh", fallback: [OPUS] },
@@ -374,8 +374,8 @@ test("the setup skill and the models.json template name only the providers the r
 // backend stopped routing to DeepSeek, the Gemini providers left the roles). Each role named in
 // config.agents must be the primary role of exactly one row, and that row's model name must match the id.
 const MODEL_NAMES = {
-	"claude-opus-5-5": "Claude Opus 5.5",
-	"claude-sonnet-5-5": "Claude Sonnet 5.5",
+	"claude-opus-5-6": "Claude Opus 5.6",
+	"claude-sonnet-5-6": "Claude Sonnet 5.6",
 	"claude-fable-5-2": "Claude Fable 5.2",
 	"deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
 };

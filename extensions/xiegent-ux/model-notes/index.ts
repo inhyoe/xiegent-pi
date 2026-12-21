@@ -73,11 +73,25 @@ export function parseModelPrompts(src: string): ModelNote[] {
 	return notes;
 }
 
-/** The first block whose fragment occurs in `model` (`provider/id`, any case), or undefined. */
+/** A newer model id -> the earlier id whose block it uses while the file has no block of its own (config/model-prompts.md). */
+const NOTE_PREDECESSOR: ReadonlyArray<readonly [string, string]> = [
+	["claude-opus-5-6", "claude-opus-5-5"],
+	["claude-sonnet-5-6", "claude-sonnet-5-5"],
+];
+
+/**
+ * The first block whose fragment occurs in `model` (`provider/id`, any case), or undefined. A model listed in
+ * NOTE_PREDECESSOR (exact final id after the last `/`) with no matching block falls back to the block named exactly after
+ * its predecessor.
+ */
 export function noteFor(notes: readonly ModelNote[], model: string | undefined): ModelNote | undefined {
 	if (!model) return undefined;
 	const id = model.toLowerCase();
-	return notes.find((n) => id.includes(n.match));
+	const own = notes.find((n) => id.includes(n.match));
+	if (own) return own;
+	const base = id.slice(id.lastIndexOf("/") + 1);
+	const prev = NOTE_PREDECESSOR.find(([next]) => base === next)?.[1];
+	return prev === undefined ? undefined : notes.find((n) => n.match === prev);
 }
 
 /** Section text for one block: the intro line, then the body. */

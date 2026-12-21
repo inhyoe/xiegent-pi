@@ -929,8 +929,8 @@ test("기본 배포 표(config/role-model-table.json)를 읽어 추천 및 저�
 				ui: ui.ui,
 				modelRegistry: makeFakeRegistry({
 					"google-ai-ultra/gemini-4-neon": { auth: true },
-					"anthropic/claude-opus-5-5": { auth: true },
-					"anthropic/claude-sonnet-5-5": { auth: true },
+					"anthropic/claude-opus-5-6": { auth: true },
+					"anthropic/claude-sonnet-5-6": { auth: true },
 					"anthropic/claude-fable-5-2": { auth: true },
 					"commandcode/deepseek/deepseek-v4.1-flash-fast": { auth: true },
 				}),

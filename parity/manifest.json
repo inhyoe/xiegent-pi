@@ -504,7 +504,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/model-notes/index.ts",
       "agy": "core/ux/model-notes/index.ts",
-      "sha256": "6d99b33d5cff2487b4437b5cd3072d01b805b2f368c998a3d04c56b66ece676b"
+      "sha256": "1015ac3452e898e06b6ee0f6a72949e59e118b87918698391b7159c79cd88885"
     },
     {
       "id": "core-ux-notify-notify",
@@ -539,7 +539,7 @@
       "kind": "adapted",
       "pi": "config/model-prompts.md",
       "agy": "config/model-prompts.md",
-      "piSha256": "c7b284d38b66533152a91ac6d4ea250e22e1c906c3bada0dbeb5f5b7b53d5fce",
+      "piSha256": "3040eed9dee99fcb30313dd81ce82e17f9e20ff3ca444b442632ee140fdd4cdd",
       "agySha256": "a7963b5e2523444b8bb9c4954894639f5b4c67d150ae6bfc59e9289eccaced45"
     },
     {

@@ -17,12 +17,16 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 | frontend·designer | hard·other 모두 Sonnet → Neon(한도 대체), thinking Sonnet max, Neon high..xhigh |
 | explore·librarian·qa | hard: Terra → DeepSeek / other: DeepSeek → Terra, `effort`는 `fixed` max |
 | security-reviewer | 그대로입니다(Fable → Opus, `fixed` xhigh) |
-| reviewer·verifier 후보 | 표의 `reviewer`·`verifier`는 `hard`·`other` 모두 `claude-opus-5-5`, `gpt-6.3-astra`, `gemini-4-neon` 3사 고정이고, thinking은 Opus high, Astra xhigh, Neon xhigh(`byModel`, 역할 기본 `range` high..xhigh)입니다. agy 모델·Fable·DeepSeek·Sonnet·Sol·Terra는 리뷰어도 검증자도 되지 않습니다 |
-| reviewer 순번(`rotation`) | 표의 `reviewer.rotation`은 `{ claude-opus-5-5: 1, gpt-6.3-astra: 1, gemini-4-neon: 1 }`이며, 같은 가중치는 키 순서로 정렬되어 3칸 주기 `[opus, astra, neon]`가 됩니다(Astra는 Codex 한도가 가장 빨리 닳으니 지켜봄). 구현과 다른 회사이면서 사용 가능한 독립 후보만 남긴 슬롯 목록에서 `turn % 길이` 칸을 고릅니다(구현 Sonnet·Opus → Astra, Neon 차례, 구현 Neon → Opus, Astra, 구현 Sol → Opus, Neon, 구현 모름 → 3칸 주기 그대로). 교대에서 뺀(예비로 바꾼) 목록 속 모델은 교대 후보 뒤에 이어지며, 독립 후보가 같은 회사 후보보다 먼저이고 교대에서 이미 확인한 후보는 다시 확인하지 않습니다. 교대 차례는 상위 모델(Opus·Astra·Neon·Fable)만 받습니다. 순번 상태는 `globalThis[Symbol.for("xiegent.reviewerTurn.v1")]`이며 새 리뷰어 자식을 띄울 때만 전진합니다(`resume`·`dry`·`verifier`·같은 호출 내 재시도는 전진하지 않음). route 로그에 `turn <n>/<길이>`가 남고, `rotation`이 없는 사용자 표는 기존 `REVIEWER_INDEPENDENT` 순서를 씁니다 |
+| reviewer·verifier 후보 | 표의 `reviewer`·`verifier`는 `hard`·`other` 모두 `claude-opus-5-6`, `gpt-6.3-astra`, `gemini-4-neon` 3사 고정이고, thinking은 Opus high, Astra xhigh, Neon xhigh(`byModel`, 역할 기본 `range` high..xhigh)입니다. agy 모델·Fable·DeepSeek·Sonnet·Sol·Terra는 리뷰어도 검증자도 되지 않습니다 |
+| reviewer 순번(`rotation`) | 표의 `reviewer.rotation`은 `{ claude-opus-5-6: 1, gpt-6.3-astra: 1, gemini-4-neon: 1 }`이며, 같은 가중치는 키 순서로 정렬되어 3칸 주기 `[opus, astra, neon]`가 됩니다(Astra는 Codex 한도가 가장 빨리 닳으니 지켜봄). 구현과 다른 회사이면서 사용 가능한 독립 후보만 남긴 슬롯 목록에서 `turn % 길이` 칸을 고릅니다(구현 Sonnet·Opus → Astra, Neon 차례, 구현 Neon → Opus, Astra, 구현 Sol → Opus, Neon, 구현 모름 → 3칸 주기 그대로). 교대에서 뺀(예비로 바꾼) 목록 속 모델은 교대 후보 뒤에 이어지며, 독립 후보가 같은 회사 후보보다 먼저이고 교대에서 이미 확인한 후보는 다시 확인하지 않습니다. 교대 차례는 상위 모델(Opus·Astra·Neon·Fable)만 받습니다. 순번 상태는 `globalThis[Symbol.for("xiegent.reviewerTurn.v1")]`이며 새 리뷰어 자식을 띄울 때만 전진합니다(`resume`·`dry`·`verifier`·같은 호출 내 재시도는 전진하지 않음). route 로그에 `turn <n>/<길이>`가 남고, `rotation`이 없는 사용자 표는 기존 `REVIEWER_INDEPENDENT` 순서를 씁니다 |
 | 리뷰어 한도·없음 | 독립 후보가 모두 쉬면 같은 회사의 상위 모델(`low independence`, 단 구현 모델 본인은 제외)로 내려가고, 그래도 없으면 `No usable reviewer`(NO_REVIEWER) 오류입니다. DeepSeek도 설정의 Sonnet도 대신하지 않습니다 |
 | verifier | 구현 모델과 리뷰어 모델을 후보에서 뺍니다(`canonicalModel` 기준, 모든 경로·계정 포함). Opus·Astra·Neon 3사가 후보이므로 서로 다른 회사의 구현+리뷰어 뒤에는 제3의 독립 회사를 우선으로 고릅니다(배포 표의 `openai-codex/gpt-6.3-astra`로 Astra를 해석하며, 공식 Codex 구독 로그인이 없으면 건너뜀). 남은 후보가 없으면 `noCandidate`를 달아 NO_REVIEWER로 거절합니다 |
 | effort `range` | reviewer·verifier의 역할 기본 `effort`는 `{ "rule": "range", "min": "high", "max": "xhigh" }`이고 모델별 `byModel`이 그 위에 덮습니다. 범위는 Jev 수준을 `[min, max]`로 자르고(예: `[high, xhigh]`에서 `low`·`medium` → `high`, `max` → `xhigh`), Jev가 꺼졌거나 실패하면 `max` 쪽 값을 씁니다. 명시 `thinking` 인자가 있으면 그 값이 이기고, 모델별 상한(`capThinking`)은 그대로 적용됩니다. 다른 역할도 같은 `range` 규칙을 쓸 수 있습니다 |
 | 시험 | 2026-12-11 개편 전 표는 `tests/fixtures/role-model-table.before-2026-12-11.json`(12-09 결정 전 표는 `before-opus-fable.json`)에 고정했습니다. 새 순번·범위·표 계약은 `tests/role-routing{,-task}.test.mjs`, `tests/reviewer-rotation.test.mjs`, `tests/reviewer-opus-fable*.test.mjs`, `tests/role-model-table.test.mjs`가 고정합니다 |
+
+## Claude 5.6 전환 (Opus·Sonnet 5.6 출시)
+
+배포 표와 `config/xiegent-task.json`의 네이티브 Anthropic 후보는 `claude-opus-5-6`·`claude-sonnet-5-6`(`anthropic/…`)입니다. 역할 순서·비율·thinking·대체·리뷰어 회사 규칙은 그대로이고 모델 id만 바뀌었습니다. Opus 5.6도 Opus 5.5처럼 max를 쓰지 않습니다(`NO_MAX_MODELS`). `claude-opus-5-5`·`claude-sonnet-5-5` 항목은 옛 표와 PR의 `구현 모델:` 줄을 읽기 위해 남기고 어느 역할도 기본으로 쓰지 않습니다. agy 경로(`agy-claude-*-5-5`)는 여전히 5.5이고 `canonicalModel`도 5.5이므로 Opus 5.6과 같은 모델로 보지 않습니다(같은 모델 제외는 같은 버전끼리만, 계정을 넘어 적용). 아래 절의 `claude-opus-5-5` 등은 그 시점 기록입니다.
 
 ## 2026-12-06 균형형 배치가 바꾼 것 (기록, 2026-12-11 결정으로 대체됨)
 
@@ -60,9 +64,9 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 | `roles` | 1-1, 1-2 | 역할 12개(planner, backend, debugger, reviewer, verifier, security-reviewer, frontend, designer, explore, librarian, devops, qa). 역할마다 `cli`, 어려운 일 순서 `hard`, 그 밖의 일 순서 `other`, `effort` 규칙 |
 | `taskTypes` | 1-3 | 작업 유형 10개와 유형별 첫 후보 `first`, 피할 것 `avoid`(사양서 문구 그대로). 근거(강점) 칸은 사양서 1-3절에 두고 옮기지 않았습니다 |
 | `handoff` | 1-3 | 다음 순서로 넘기는 때, 같은 회사 안의 계정 순서, 커밋 뒤 회사 고정, PR 본문의 `구현 모델:` 줄 |
-| `models` | 1-1, 1-2, 4 | 모델 항목 12개(기본 모델 id 9개 + agy 경로 2개 + native Hydrogen 1개). 모델마다 회사, 워커 CLI, pi가 부르는 이름과 pi 자식이 파일을 고칠 수 있는지(`pi.canEdit`) |
+| `models` | 1-1, 1-2, 4 | 모델 항목 14개(현재 기본 모델 id 9개 + 이전 5.5 모델 2개 + agy 경로 2개 + native Hydrogen 1개). 모델마다 회사, 워커 CLI, pi가 부르는 이름과 pi 자식이 파일을 고칠 수 있는지(`pi.canEdit`) |
 
-모델 id는 실제 id입니다: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-hydrogen-native`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `deepseek-v4.1-flash-fast`, `agy-claude-opus-5-5`, `agy-claude-sonnet-5-5`. `tests/role-model-table.test.mjs`가 이 목록과 대조하므로 오타는 시험에서 걸립니다. Anthropic과 DeepSeek의 pi 이름은 `config/xiegent-task.json`이 이미 쓰는 id와도 대조합니다.
+모델 id는 실제 id입니다: `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-hydrogen-native`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `deepseek-v4.1-flash-fast`, `agy-claude-opus-5-5`, `agy-claude-sonnet-5-5`. `tests/role-model-table.test.mjs`가 이 목록과 대조하므로 오타는 시험에서 걸립니다. Anthropic과 DeepSeek의 pi 이름은 `config/xiegent-task.json`이 이미 쓰는 id와도 대조합니다.
 
 ## 형식과 이유
 
@@ -139,15 +143,15 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 
 | 역할 | 표(`config/role-model-table.json`, 2026-12-11) | 기본 매핑(`config/xiegent-task.json`) |
 |---|---|---|
-| planner | Sol ↔ Neon 교대, 대체 Sonnet, xhigh 고정 | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| backend | Sol ↔ Neon 교대, 대체 Sonnet, thinking Sol high..max, Neon high..xhigh, Sonnet max | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| debugger | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
-| reviewer | Opus·Astra·Neon 3사, 구현과 다른 회사 후보 중 `rotation` Opus → Astra → Neon 같은 비율 순번, thinking Opus high, Astra·Neon xhigh | Opus 5.5 xhigh, 대체 Sonnet 5.5 |
+| planner | Sol ↔ Neon 교대, 대체 Sonnet, xhigh 고정 | Opus 5.6 xhigh, 대체 Sonnet 5.6 |
+| backend | Sol ↔ Neon 교대, 대체 Sonnet, thinking Sol high..max, Neon high..xhigh, Sonnet max | Opus 5.6 xhigh, 대체 Sonnet 5.6 |
+| debugger | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | Opus 5.6 xhigh, 대체 Sonnet 5.6 |
+| reviewer | Opus·Astra·Neon 3사, 구현과 다른 회사 후보 중 `rotation` Opus → Astra → Neon 같은 비율 순번, thinking Opus high, Astra·Neon xhigh | Opus 5.6 xhigh, 대체 Sonnet 5.6 |
 | verifier | Opus·Astra·Neon 중 구현·리뷰어 모델 제외(제3의 회사 우선), 없으면 거절, thinking은 reviewer와 같음 | 없음(표로만 고름) |
 | security-reviewer | Fable 5.2, 대체 Opus, xhigh 고정 | 같음 |
-| frontend, designer | Sonnet → Neon, thinking Sonnet max, Neon high..xhigh | Sonnet 5.5 xhigh 고정 |
+| frontend, designer | Sonnet → Neon, thinking Sonnet max, Neon high..xhigh | Sonnet 5.6 xhigh 고정 |
 | explore, librarian, qa | hard: Terra → DeepSeek / other: DeepSeek → Terra, max 고정 | DeepSeek, thinking이 역할마다 고정 |
-| devops | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | DeepSeek xhigh, 대체 Sonnet 5.5 |
+| devops | Sol ↔ Neon 교대, 대체 Sonnet, thinking은 backend와 같음 | DeepSeek xhigh, 대체 Sonnet 5.6 |
 
 ## OpenAI(Codex 구독) 확인 (사양서 4절, 8절 "미확인"의 답)
 

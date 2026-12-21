@@ -167,8 +167,8 @@ CI runs an isolated install smoke check on Linux, macOS and Windows.
 
 | Provider | Used for | Setup |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, and fallback for the nine roles other than frontend·designer (Sonnet 5.5·Opus 5.5) | `/login` in pi |
-| `commandcode` | explore·librarian·devops·qa (DeepSeek V4.1 Flash Fast), memory reflection and tidying, Jev classification (task difficulty and light-request detection) | `/login` in pi. Without it, roles use `fallback` (Sonnet 5.5) and Jev moves to OpenCode Zen free models, then Vercel AI Gateway |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, and fallback for the nine roles other than frontend·designer (Sonnet 5.6·Opus 5.6) | `/login` in pi |
+| `commandcode` | explore·librarian·devops·qa (DeepSeek V4.1 Flash Fast), memory reflection and tidying, Jev classification (task difficulty and light-request detection) | `/login` in pi. Without it, roles use `fallback` (Sonnet 5.6) and Jev moves to OpenCode Zen free models, then Vercel AI Gateway |
 
 With fewer subscriptions you have two options.
 - Leave it as is. If a model from a provider you are not logged in to fails, the next model in that role's `fallback` list takes over.
@@ -237,9 +237,11 @@ The source of truth is `config/xiegent-task.json`. The scores below are why each
 
 | Model | Roles | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
-| Claude Opus 5.5 | Lead·planner·backend·reviewer·debugger (fallback for security-reviewer) | 65.2 | 61.7 |
+| Claude Opus 5.6 | Lead·planner·backend·reviewer·debugger (fallback for security-reviewer) | — | — |
+| Claude Opus 5.5 | (previous version, scores for reference) | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer (fallback for planner·backend·reviewer·debugger·explore·librarian·devops·qa) | 64.1 | 59.3 |
+| Claude Sonnet 5.6 | frontend·designer (fallback for planner·backend·reviewer·debugger·explore·librarian·devops·qa) | — | — |
+| Claude Sonnet 5.5 | (previous version, scores for reference) | 64.1 | 59.3 |
 | DeepSeek V4.1 Flash (1017 build) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
 Where the scores come from, why scores alone did not decide, and per-model setup and fallback order are in [docs/models.md](docs/models.md).
