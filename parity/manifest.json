@@ -451,7 +451,7 @@
         "path": "core/task/check-validate.ts",
         "from": "export type ValidateResult"
       },
-      "sha256": "990c4943a690d699dbabc0599a9ae314c60c89c8bf6a6ddb99524036cc4e52bf",
+      "sha256": "53f25ac2cc7e2afa3fef1de07298d8eea8255153cef1eda0833e692686516865",
       "note": "pure block of pi checks.ts copied for agy run_checks (D34)"
     },
     {

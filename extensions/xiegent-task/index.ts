@@ -95,7 +95,7 @@ import {
 	maybeIndexCsearchWorkspace,
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
-import { CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
+import { CHECK_ENTRY_HINT, CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkEntryRejection, checksPromptBlock, formatCheckEntry, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
@@ -3701,7 +3701,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				Type.String(help("Continue a finished task's conversation instead of starting a fresh one: its resume key (<taskId>@<8 chars of the parent session id>, e.g. t3@1a2b3c4d) or a bare <taskId> for this session. The child keeps its role, tools, model and cwd; `prompt` becomes the next user message. Tasks that are still running are continued with task_send instead.")),
 			),
 			checks: Type.Optional(
-				Type.Array(Type.String(), help("backend/frontend/devops only: 1-5 allowlisted commands (npm test, npm run typecheck, node --test, python -m pytest, pytest, each optionally followed by relative paths) the harness runs in the child's cwd when it finishes; the completion notice carries checks: PASS or FAIL.")),
+				Type.Array(Type.String(), help(`backend/frontend/devops only: 1-5 allowlisted commands the harness runs in the child's cwd when it finishes; the completion notice carries checks: PASS or FAIL. ${CHECK_ENTRY_HINT}`)),
 			),
 		};
 	};
@@ -4202,7 +4202,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (raw === undefined) continue;
 			if (Array.isArray(raw) && raw.length === 0) { it.checks = undefined; continue; }
 			if (!it.subagent_type || !CHECK_ROLES.has(it.subagent_type)) throw new Error(`checks is only for backend/frontend/devops items: "${it.description}"`);
-			if (!Array.isArray(raw)) throw new Error(`checks entry rejected (characters): "${formatCheckEntry(raw)}"`);
+			if (!Array.isArray(raw)) throw new Error(`checks entry rejected (characters): "${formatCheckEntry(raw)}" ${CHECK_ENTRY_HINT}`);
 			if (raw.length > 5) throw new Error(`checks takes at most 5 commands: "${it.description}"`);
 			for (const entry of raw) {
 				const bad = checkEntryRejection(entry);
@@ -4218,10 +4218,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const testScript = fullSuiteGuard ? readTestScript(plannedCwd) : undefined;
 			for (const entry of it.checks) {
 				if (fullSuiteGuard && fullSuiteCommand(entry, { testScript }) !== undefined)
-					throw new Error(`checks entry rejected (full suite: CI runs every test before merge; list only the test files for this change, e.g. "${scopedTestSuggestion(testScript)}"): "${formatCheckEntry(entry)}"`);
+					throw new Error(`checks entry rejected (full suite: CI runs every test before merge; list only the test files for this change, e.g. "${scopedTestSuggestion(testScript)}"): "${formatCheckEntry(entry)}" ${CHECK_ENTRY_HINT}`);
 				const v = validateCheck(entry);
 				if (!v.ok || !resolveCheckCommand(v.argv, plannedCwd, testDeps?.resolveDeps ?? {}).ok)
-					throw new Error(`checks entry rejected (not runnable here): "${formatCheckEntry(entry)}"`);
+					throw new Error(`checks entry rejected (not runnable here): "${formatCheckEntry(entry)}" ${CHECK_ENTRY_HINT}`);
 			}
 		}
 		return roots;

@@ -65,6 +65,8 @@ test("R3-S2: allowlisted commands validate and split on single spaces", () => {
 	}
 });
 
+const ACCEPTED_CHECKS = "Accepted: npm test, npm run typecheck, node --test, python -m pytest, python3 -m pytest, and pytest, with optional relative paths; pytest forms also take -q -x -v -vv.";
+
 test("R3-S3: overlong entries are rejected and the shown entry is at most 80 chars", () => {
 	const long201 = `npm test ${"a".repeat(192)}`;
 	assert.equal(long201.length, 201);
@@ -76,8 +78,7 @@ test("R3-S3: overlong entries are rejected and the shown entry is at most 80 cha
 	assert.equal(validateCheck(huge).ok, false);
 	for (const bad of [long201, huge]) {
 		assert.ok(formatCheckEntry(bad).length <= 80);
-		const shown = checkEntryRejection(bad).match(/: "(.*)"$/)[1];
-		assert.ok(shown.length <= 80, `shown ${shown.length}`);
+		assert.equal(checkEntryRejection(bad), `checks entry rejected (characters): "${bad.slice(0, 80)}" ${ACCEPTED_CHECKS}`);
 	}
 });
 
@@ -97,6 +98,25 @@ function allowedAll(cmds) {
 		assert.deepEqual(v.argv, cmd.split(" "));
 	}
 }
+
+test("validateCheck: all three pytest forms allow only -q -x -v -vv, before or after paths", () => {
+	allowedAll([
+		"python3 -m pytest", "python3 -m pytest -q tests/test_a.py", "python3 -m pytest solver/tests -q",
+		"pytest -x -q tests", "python -m pytest -vv test_slug.py", "python -m pytest -v tests -x",
+	]);
+});
+
+test("validateCheck: other Python commands, pytest options and unsafe paths stay rejected", () => {
+	refusedAll([
+		["python3 -c x", "not allowed"], ["python3 -m pip install x", "not allowed"],
+		["python3 -m pytest -p no:cacheprovider", "characters"],
+		["npm test -q", "argument"], ["node --test -q x.test.mjs", "argument"],
+	]);
+	for (const prefix of ["pytest", "python -m pytest", "python3 -m pytest"]) {
+		refusedAll(["-k x", "-p plugin", "-c x", "--rootdir x", "-o x", "--import ./x", "-s", "-vvv", "-qx", "../x", "/etc"]
+			.map((tail) => [`${prefix} ${tail}`, "argument"]));
+	}
+});
 
 test("validateCheck: --import takes only a ./ file under the cwd, and --require nothing", () => {
 	refusedAll([
@@ -615,6 +635,29 @@ test("R3-S9/R3-S25/R3-S29/R3-S30(exec): cwd missing, no manifest, revalidation o
 	assert.equal(r.commands[0].ok, false); assert.equal(r.status, "fail");
 });
 
+test("runTaskChecks: python3 needs a pytest manifest and resolves on PATH without python", async () => {
+	resetSem();
+	const dir = tmpDir("xg-checks-pytest-");
+	const binDir = tmpDir("xg-checks-python-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "python3.exe" : "python3");
+	const spawns = [];
+	const args = {
+		checks: ["python3 -m pytest tests/test_a.py -q"], cwd: dir, taskId: "pytest", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe])) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	};
+	const missing = await runTaskChecks(args);
+	assert.equal(missing.commands[0].reason, "no manifest in cwd");
+	assert.deepEqual(spawns, []);
+	fs.writeFileSync(path.join(dir, "pytest.ini"), "[pytest]\n");
+	const present = await runTaskChecks(args);
+	assert.equal(present.status, "pass");
+	assert.deepEqual(spawns, [[exe, ["-m", "pytest", "tests/test_a.py", "-q"]]]);
+});
+
 test("R3-S19: spawn uses shell:false and an allowlist env with the filtered PATH", async () => {
 	resetSem();
 	const dir = tmpDir("xg-checks-env-");
@@ -873,10 +916,10 @@ test("R2-2/R2-3/R2-4/R3-S1(non-array): whole-batch rejections start nothing", as
 	const before = spawns();
 	await assert.rejects(t.run(BE({ subagent_type: "explore", checks: ["npm test"] })), /checks is only for backend\/frontend\/devops items: "impl work"/);
 	await assert.rejects(t.run(BE({ checks: Array(6).fill("npm test") })), /checks takes at most 5 commands/);
-	await assert.rejects(t.run(BE({ checks: "npm test" })), /checks entry rejected \(characters\)/);
+	await assert.rejects(t.run(BE({ checks: "npm test" })), { message: `checks entry rejected (characters): "npm test" ${ACCEPTED_CHECKS}` });
 	await assert.rejects(
 		t.run({ tasks: [BE({ description: "good one", checks: ["npm test"] }), BE({ description: "bad one", checks: ["npm test; rm x"] })] }),
-		/checks entry rejected \(characters\): "npm test; rm x"/,
+		{ message: `checks entry rejected (characters): "npm test; rm x" ${ACCEPTED_CHECKS}` },
 	);
 	// N2: a call-level checks next to a tasks batch is refused, not silently dropped.
 	await assert.rejects(t.run({ tasks: [BE({ description: "only one" })], checks: ["npm test"] }), /checks must be set on each item when tasks is used/);
@@ -906,7 +949,23 @@ test("R3-S24/R3-S30: cwd outside the repo and a non-repo lead cwd are refused; a
 test("R3-S25(factory): a command whose executable cannot be resolved is refused as not runnable here", async () => {
 	const repo = gitRepo();
 	const t = await instance(repo, undefined, { testDeps: { resolveDeps: { pathEnv: "" } } });
-	await assert.rejects(t.run(BE({ checks: ["pytest"] })), /checks entry rejected \(not runnable here\): "pytest"/);
+	await assert.rejects(t.run(BE({ checks: ["pytest"] })), { message: `checks entry rejected (not runnable here): "pytest" ${ACCEPTED_CHECKS}` });
+});
+
+test("factory: the CI full-suite guard treats python3 like python and lists accepted forms", async () => {
+	const repo = gitRepo();
+	const workflows = path.join(repo, ".github", "workflows");
+	fs.mkdirSync(workflows, { recursive: true });
+	fs.writeFileSync(path.join(workflows, "test.yml"), "steps:\n  - run: python3 -m pytest -q\n");
+	const t = await instance(repo, undefined, { testDeps: { resolveDeps: { pathEnv: "" } } });
+	const before = spawns();
+	await assert.rejects(t.run(BE({ checks: ["python3 -m pytest -q"] })), {
+		message: `checks entry rejected (full suite: CI runs every test before merge; list only the test files for this change, e.g. "node --test <test files>"): "python3 -m pytest -q" ${ACCEPTED_CHECKS}`,
+	});
+	await assert.rejects(t.run(BE({ checks: ["python3 -m pytest -q tests/test_a.py"] })), {
+		message: `checks entry rejected (not runnable here): "python3 -m pytest -q tests/test_a.py" ${ACCEPTED_CHECKS}`,
+	});
+	assert.equal(spawns(), before);
 });
 
 test("R3-S17/R3-S28: non-UI result carries the summary after usage and the failure block; forged headers are neutralized", async () => {
