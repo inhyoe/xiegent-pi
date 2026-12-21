@@ -180,13 +180,14 @@ test("any hook object (an identity spreadChain) with only openai-codex-3 logged 
 	}
 });
 
-test("no hooks, only openai-codex-3 logged in: a usage limit on every OpenAI account never hands over to the unauthenticated configured fallback", async () => {
+test("no hooks, only openai-codex-3 logged in: a usage limit on every OpenAI account hands over to the configured fallback as before this branch (no login filter)", async () => {
 	process.env.XG_LIMIT_PREFIX = "openai-codex-3/";
 	try {
 		const { models, log } = await run(registryFor(["openai-codex-3"]), { jobs: [{ settleMs: 1500 }] });
 		assert.equal(models[0], "openai-codex-3/gpt-6.2-astra", log);
 		assert.match(log, /usage limit on openai-codex-3\/gpt-6\.2-astra/, log);
-		for (const model of models) assert.match(model, /^openai-codex-3\//, `only the logged-in account runs\n${log}`);
+		assert.match(log, /switching to configured fallback anthropic\/claude-sonnet-5-5/, log);
+		assert.ok(models.includes("anthropic/claude-sonnet-5-5"), `the configured fallback runs\n${models.join("\n")}\n${log}`);
 	} finally {
 		delete process.env.XG_LIMIT_PREFIX;
 	}

@@ -3195,19 +3195,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 				const companyOf = review ? review.companyOf : (ref: string) => (t.ok ? companyOfRef(t.table, ref, accounts) : undefined);
 				// A reviewer or verifier retries along its own candidates only (Requirement 4: never the configured Sonnet fallback).
-				// Without hooks (account following on) a configured fallback without a usable login is dropped, so a usage limit
-				// never hands over to it; a registry error counts as unusable. agy is a CLI with no pi login.
-				const login = makeLoginCheck(accounts);
-				const checkLogin = !hasHookObject() && !isOff(FOLLOW_SUBS_ENV, baseEnv);
-				const usable = (f: string): boolean => {
-					try {
-						return login(f) === undefined;
-					} catch {
-						return false;
-					}
-				};
 				const fallback = (review ? [] : rc?.fallback ?? [])
-					.filter((f) => typeof f === "string" && f !== "" && !candModels.has(f) && (!checkLogin || isAgyModel(f) || usable(f)))
+					.filter((f) => typeof f === "string" && f !== "" && !candModels.has(f))
 					.map((f) => {
 						const company = companyOf(f);
 						const low = review
