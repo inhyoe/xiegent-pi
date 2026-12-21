@@ -105,6 +105,18 @@ test("registerModelPrompts: sets the section for a matching model and clears it 
 	assert.equal(MODEL_NOTES_SECTION in sections, false, "a model switch to one without a block removes the old notes");
 });
 
+test("registerModelPrompts: inherited Opus notes keep the guidance without claiming evidence for 5.6", () => {
+	const file = path.join(tmpDir("xg-model-notes-inherited-"), "model-prompts.md");
+	fs.writeFileSync(file, SAMPLE);
+	const h = hooks({ file, env: {} });
+	const sections = fire(h, { provider: "anthropic", id: "claude-opus-5-6" });
+	assert.equal(sections[MODEL_NOTES_SECTION], [
+		"Failure patterns documented in two or more independent reports or past sessions. Before you report, check your own work against each one:",
+		"- opus rule one",
+		"- opus rule two",
+	].join("\n"));
+});
+
 test("registerModelPrompts: missing file, missing model, or missing sections never throw and add nothing", () => {
 	const h = hooks({ file: path.join(tmpDir("xg-model-notes-missing-"), "nope.md"), env: {} });
 	assert.deepEqual(fire(h, { provider: "anthropic", id: "claude-opus-5-5" }), {});

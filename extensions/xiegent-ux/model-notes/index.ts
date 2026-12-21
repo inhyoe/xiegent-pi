@@ -36,7 +36,7 @@ export const MAX_NOTE_CHARS = 2000;
 
 /** Line placed above every block body, so the model knows what the list is and what to do with it. */
 export const NOTES_INTRO =
-	"Failure patterns seen for the model you run on, each in two or more independent reports or past sessions. Before you report, check your own work against each one:";
+	"Failure patterns documented in two or more independent reports or past sessions. Before you report, check your own work against each one:";
 
 export interface ModelNote {
 	/** Lowercase fragment matched against `provider/id`. */

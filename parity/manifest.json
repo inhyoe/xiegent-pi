@@ -504,7 +504,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/model-notes/index.ts",
       "agy": "core/ux/model-notes/index.ts",
-      "sha256": "1015ac3452e898e06b6ee0f6a72949e59e118b87918698391b7159c79cd88885"
+      "sha256": "72d0bed6bdc1857744ad696c5759e4098b797c5eece520dceefdd2cecda36dbb"
     },
     {
       "id": "core-ux-notify-notify",

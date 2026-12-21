@@ -56,7 +56,7 @@ test("the shipped reviewer and verifier lists are Opus, Astra and Neon, for hard
 			rule: "range",
 			min: "high",
 			max: "xhigh",
-			byModel: { "claude-opus-5-6": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+			byModel: { "claude-opus-5-6": { min: "high", max: "high" }, "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
 		});
 	}
 	assert.deepEqual(REAL.roles.reviewer.rotation, { "claude-opus-5-6": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 });

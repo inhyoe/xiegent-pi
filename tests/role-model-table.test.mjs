@@ -48,9 +48,9 @@ const STAGES = ["hard", "other"];
 // Spec 1-1 (table) with the 2026-12-11 role-mapping orders filled in. effort: Jev = chosen per task, fixed = owner's value, range = Jev clamped to [min, max].
 const xhigh = { rule: "fixed", value: "xhigh" };
 // Owner decision 2026-12-11: each picked model gets its own thinking (effort.byModel).
-const CODING = { rule: "jev", byModel: { [SOL]: { min: "high", max: "max" }, [NEON]: { min: "high", max: "xhigh" }, [SONNET]: { value: "max" } } };
-const UI = { rule: "jev", byModel: { [SONNET]: { value: "max" }, [NEON]: { min: "high", max: "xhigh" } } };
-const REVIEW = { rule: "range", min: "high", max: "xhigh", byModel: { [OPUS]: { min: "high", max: "high" }, [ASTRA]: { min: "xhigh", max: "xhigh" }, [NEON]: { min: "xhigh", max: "xhigh" } } };
+const CODING = { rule: "jev", byModel: { [SOL]: { min: "high", max: "max" }, [NEON]: { min: "high", max: "xhigh" }, [SONNET]: { value: "max" }, [SONNET_55]: { value: "max" } } };
+const UI = { rule: "jev", byModel: { [SONNET]: { value: "max" }, [SONNET_55]: { value: "max" }, [NEON]: { min: "high", max: "xhigh" } } };
+const REVIEW = { rule: "range", min: "high", max: "xhigh", byModel: { [OPUS]: { min: "high", max: "high" }, [OPUS_55]: { min: "high", max: "high" }, [ASTRA]: { min: "xhigh", max: "xhigh" }, [NEON]: { min: "xhigh", max: "xhigh" } } };
 const maxFixed = { rule: "fixed", value: "max" };
 const SPEC_1_1 = {
 	planner: { cli: ["claude", "pi", "codex"], hard: [SOL, NEON, SONNET], other: [SOL, NEON, SONNET], rotation: { [SOL]: 1, [NEON]: 1 }, effort: xhigh },

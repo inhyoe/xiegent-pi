@@ -106,14 +106,14 @@
       "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
-      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" } } }
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" }, "claude-sonnet-5-5": { "value": "max" } } }
     },
     "debugger": {
       "cli": ["pi", "claude", "codex"],
       "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
-      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" } } },
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" }, "claude-sonnet-5-5": { "value": "max" } } },
       "note": "no independent debugging benchmark exists, so confidence in this order is low; require evidence lines and a reproduction in the result (spec 1-2)"
     },
     "reviewer": {
@@ -122,7 +122,7 @@
       "hard": ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"],
       "other": ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"],
       "rotation": { "claude-opus-5-6": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 },
-      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-6": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-6": { "min": "high", "max": "high" }, "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
       "rule": "Opus, Astra or Neon (owner decision 2026-12-11): the implementation's own model and company are skipped first, then the reviewer takes equal turns in the order Opus, Astra, Neon (`rotation`) among the usable candidates (watch Astra's Codex allowance: it runs out fastest); candidates, not an order"
     },
     "verifier": {
@@ -130,7 +130,7 @@
       "selection": "company-pair",
       "hard": ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"],
       "other": ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"],
-      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-6": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
+      "effort": { "rule": "range", "min": "high", "max": "xhigh", "byModel": { "claude-opus-5-6": { "min": "high", "max": "high" }, "claude-opus-5-5": { "min": "high", "max": "high" }, "gpt-6.3-astra": { "min": "xhigh", "max": "xhigh" }, "gemini-4-neon": { "min": "xhigh", "max": "xhigh" } } },
       "rule": "Opus, Astra or Neon (owner decision 2026-12-11): neither the implementation model nor the reviewer model, on any path or account; with no model left there is no verifier (pickReviewModel); candidates, not an order"
     },
     "security-reviewer": {
@@ -144,13 +144,13 @@
       "cli": ["claude", "pi"],
       "hard": ["claude-sonnet-5-6", "gemini-4-neon"],
       "other": ["claude-sonnet-5-6", "gemini-4-neon"],
-      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-6": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
+      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-6": { "value": "max" }, "claude-sonnet-5-5": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
     },
     "designer": {
       "cli": ["claude", "pi"],
       "hard": ["claude-sonnet-5-6", "gemini-4-neon"],
       "other": ["claude-sonnet-5-6", "gemini-4-neon"],
-      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-6": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
+      "effort": { "rule": "jev", "byModel": { "claude-sonnet-5-6": { "value": "max" }, "claude-sonnet-5-5": { "value": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" } } }
     },
     "explore": {
       "cli": ["pi", "codex", "claude"],
@@ -169,7 +169,7 @@
       "hard": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "other": ["gpt-6.2-sol", "gemini-4-neon", "claude-sonnet-5-6"],
       "rotation": { "gpt-6.2-sol": 1, "gemini-4-neon": 1 },
-      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" } } }
+      "effort": { "rule": "jev", "byModel": { "gpt-6.2-sol": { "min": "high", "max": "max" }, "gemini-4-neon": { "min": "high", "max": "xhigh" }, "claude-sonnet-5-6": { "value": "max" }, "claude-sonnet-5-5": { "value": "max" } } }
     },
     "qa": {
       "cli": ["pi", "codex", "claude"],
