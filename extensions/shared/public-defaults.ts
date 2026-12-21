@@ -26,6 +26,12 @@ export interface ApplyPublicDefaultsResult {
 
 const DEFAULT_THINKING_LEVEL = "high";
 const DEFAULT_COMPACTION_THRESHOLD_PERCENT = 60;
+// pi's default agent-level retry is 3 attempts with 2 s exponential backoff (2+4+8 = 14 s total),
+// too short for a brief network outage (e.g. getaddrinfo ENOTFOUND) and the lead stops mid-task.
+// 8 attempts with the default 60 s cap wait about 2+4+8+16+32+60+60+60 = 242 s. Usage-limit errors
+// are not retried by pi (pi-ai utils/retry.js NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN), so
+// account failover is not delayed.
+const DEFAULT_RETRY_MAX_RETRIES = 8;
 const REQUIRED_MCP_SERVER_KEY = "context-mode";
 const OPEN_READ_NO_FOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
 
@@ -354,6 +360,7 @@ function applySettingsDefault(opts: ApplyPublicDefaultsOptions, result: ApplyPub
 					compaction: {
 						thresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
 					},
+					retry: { maxRetries: DEFAULT_RETRY_MAX_RETRIES },
 				},
 				null,
 				2,
@@ -407,6 +414,18 @@ function applySettingsDefault(opts: ApplyPublicDefaultsOptions, result: ApplyPub
 		}
 	} else {
 		result.warnings.push(`kept non-object compaction in ${dst}`);
+	}
+
+	if (!hasOwn(parsed, "retry")) {
+		next.retry = { maxRetries: DEFAULT_RETRY_MAX_RETRIES };
+		changed = true;
+	} else if (isPlainObject(parsed.retry)) {
+		if (!hasOwn(parsed.retry, "maxRetries")) {
+			next.retry = { ...parsed.retry, maxRetries: DEFAULT_RETRY_MAX_RETRIES };
+			changed = true;
+		}
+	} else {
+		result.warnings.push(`kept non-object retry in ${dst}`);
 	}
 
 	if (!changed) {
