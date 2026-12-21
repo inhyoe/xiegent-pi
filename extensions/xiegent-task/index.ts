@@ -64,7 +64,7 @@ import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgy
 import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReadsBody } from "./inline-reads.ts";
 import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingStore } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
-import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, pinSession, readAccounts, spreadChain, subscriptionOnly } from "./account-hooks.ts";
+import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, hasHookObject, pinSession, readAccounts, setAccountRegistry, spreadChain, subscriptionOnly } from "./account-hooks.ts";
 import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
 import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
@@ -2374,6 +2374,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 		ui = ctx.hasUI && ctx.mode === "tui" ? ctx.ui : undefined;
 		registry = (ctx as any).modelRegistry ?? registry;
+		setAccountRegistry(registry);
 		noteLeadModel(ctx.model, true);
 		parentSessionId = ctx.sessionManager?.getSessionId?.() ?? parentSessionId;
 		mappingSessions.sync(parentSessionId);
@@ -2792,7 +2793,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const m = registry.find(provider, id);
 			if (m && registry.hasConfiguredAuth(m) && (!oauthOnly(base) || subscriptionUsable(ref))) return ref;
 		} catch {
-			return ref;
+			// Without hooks (account following on) a throwing registry means this account is unusable: try its siblings.
+			if (hasHookObject() || isOff(FOLLOW_SUBS_ENV, baseEnv)) return ref;
 		}
 		const acct = accountsOf(base, accounts).find((a) => a !== provider && subscriptionUsable(`${a}/${id}`));
 		return acct ? `${acct}/${id}` : ref;
@@ -3503,7 +3505,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// that can run now (login checked; for a reviewer, an upper model of another company than this implementation).
 			// Otherwise nothing is forced: the child starts on the routed model and the log says why.
 			const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
-			const norm = (r: string): string => accountGroupOf(r, accounts) ?? r;
+			const norm = (r: string): string => (isOff(FOLLOW_SUBS_ENV, baseEnv) && !hasHookObject() ? r : (accountGroupOf(r, accounts) ?? r));
 			const review = role === "reviewer" ? routeReview(item, { dry: true }) : undefined;
 			// Only a model that can continue the conversation counts: a headless agy child gets no session (agy-child.ts agyArgs).
 			// A same-company stand-in (`low`) is kept only while no other company's upper model of those can run (#164): a
@@ -3615,7 +3617,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const worktree = liveState?.worktree ?? p.base?.worktree;
 		const lastModel = liveState?.model;
 		const subs = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
-		const norm = (r: string): string => accountGroupOf(r, subs) ?? r;
+		const norm = (r: string): string => (isOff(FOLLOW_SUBS_ENV, baseEnv) && !hasHookObject() ? r : (accountGroupOf(r, subs) ?? r));
 		const lr = p.spec.limitRoute;
 		const chain = new Set(
 			[p.spec.model, ...(p.spec.fallback ?? []), ...(lr?.candidates ?? []).map((c) => c.model), ...(lr?.fallback ?? []).map((c) => c.model)]
@@ -3782,6 +3784,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			try {
 			if (ctx.hasUI && ctx.mode === "tui") ui = ctx.ui;
 			registry = (ctx as any).modelRegistry ?? registry;
+			setAccountRegistry(registry);
 			// A scheduled firing re-enters with the saved callCtx; leadProvider keeps following model_select/session_start until the firing, and the firing uses that latest value (not the one at scheduling).
 			if (!scheduledCalls.has(params)) noteLeadModel(ctx.model);
 			callCtx = ctx;
