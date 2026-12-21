@@ -19,8 +19,10 @@ const PREFIXES: string[][] = [
 	["npm", "test"],
 	["node", "--test"],
 	["python", "-m", "pytest"],
+	["python3", "-m", "pytest"],
 	["pytest"],
 ];
+const PYTEST_FLAGS = new Set(["-q", "-x", "-v", "-vv"]);
 const ENTRY_RE = /^[A-Za-z0-9 ._/-]+$/;
 /**
  * A word that can only be read as a path: it holds a `/` or ends in a file extension. node reads its
@@ -34,9 +36,10 @@ export function formatCheckEntry(entry: unknown): string {
 	const s = typeof entry === "string" ? entry : String(entry ?? "");
 	return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 80);
 }
+export const CHECK_ENTRY_HINT = "Accepted: npm test, npm run typecheck, node --test, python -m pytest, python3 -m pytest, and pytest, with optional relative paths; pytest forms also take -q -x -v -vv.";
 export function checkEntryRejection(entry: unknown): string {
 	const v = validateCheck(entry);
-	return v.ok ? "" : `checks entry rejected (${v.reason}): "${formatCheckEntry(entry)}"`;
+	return v.ok ? "" : `checks entry rejected (${v.reason}): "${formatCheckEntry(entry)}" ${CHECK_ENTRY_HINT}`;
 }
 
 export function validateCheck(entry: unknown): ValidateResult {
@@ -47,6 +50,7 @@ export function validateCheck(entry: unknown): ValidateResult {
 	if (!prefix) return { ok: false, reason: "not allowed" };
 	const rest = tokens.slice(prefix.length);
 	const pathsOnly = prefix[0] === "node" || prefix[0] === "npm";
+	const isPytest = prefix.at(-1) === "pytest";
 	let dashes = 0;
 	let imports = 0;
 	for (let i = 0; i < rest.length; i++) {
@@ -63,6 +67,7 @@ export function validateCheck(entry: unknown): ValidateResult {
 			if (prefix[0] !== "npm" || ++dashes > 1) return { ok: false, reason: "argument" };
 			continue;
 		}
+		if (isPytest && PYTEST_FLAGS.has(tok)) continue;
 		if (tok.startsWith("-") || tok.startsWith("/")) return { ok: false, reason: "argument" };
 		if (tok.split("/").includes("..")) return { ok: false, reason: "argument" };
 		if (pathsOnly && !PATH_SHAPED.test(tok)) return { ok: false, reason: "argument" };
@@ -815,7 +820,7 @@ function runOne(exe: string, argv: string[], cwd: string, timeoutMs: number, arg
 }
 
 function manifestOk(argv0: string, argv: string[], cwd: string): boolean {
-	const isPytest = argv0 === "pytest" || (argv0 === "python" && argv[1] === "-m");
+	const isPytest = argv0 === "pytest" || ((argv0 === "python" || argv0 === "python3") && argv[1] === "-m");
 	if (argv0 === "npm") return fs.existsSync(path.join(cwd, "package.json"));
 	if (isPytest) return ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"].some((f) => fs.existsSync(path.join(cwd, f)));
 	return true;
