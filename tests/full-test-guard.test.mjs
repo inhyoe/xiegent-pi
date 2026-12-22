@@ -81,6 +81,9 @@ test("fullSuiteCommand: groups, loops, conditions, timeout and nohup are seen th
 		"(npm test)",
 		"(npm test > /tmp/x.log 2>&1; echo DONE >> /tmp/x.log) & p=$!",
 		"cd a && (cd b; (npm test))",
+		// The `)` of a substitution does not close the group around it.
+		"(cd $(git rev-parse --show-toplevel) && npm test) &",
+		"(true; node --test --test-concurrency $(echo 1) tests/*.test.mjs)",
 		"{ npm test; }",
 		"for i in 1 2; do npm test; done",
 		"if ! npm test; then echo no; fi",

@@ -3,6 +3,7 @@
 // (find + hasConfiguredAuth) and the repository's real config files. The mode, the table path and the log sink are
 // arguments (testDeps.roleRouting), not environment variables.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -190,6 +191,7 @@ async function run(args) {
 					...(job.impl_model !== undefined ? { impl_model: job.impl_model } : {}),
 					...(job.reviewer_model !== undefined ? { reviewer_model: job.reviewer_model } : {}),
 					...(job.resume !== undefined ? { resume: job.resume } : {}),
+					...(job.worktree ? { worktree: true, cwd: job.cwd } : {}),
 					single_reason: "one prompt check of one task; nothing to split",
 				},
 				undefined,
@@ -560,6 +562,13 @@ test("T16c: a level in the role config is a ceiling: Jev lowers it, never raises
 	const { thinking: _unset, ...backend } = JSON.parse(SHIPPED_CONFIG).agents.backend;
 	const free = await run({ providers: WITH_OPENAI, difficulty: jevSays("low"), config: JSON.stringify({ agents: { backend } }), jobs: [{ role: "backend" }] });
 	assert.equal(free.spawned[0].thinking, "low", "a role with no configured level takes Jev's");
+	// A task in its own worktree runs from a copy of its item, which must carry the ceiling.
+	const repo = path.join(tmp, "ceiling-repo");
+	fs.mkdirSync(repo);
+	fs.writeFileSync(path.join(repo, "a.txt"), "x\n");
+	for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "a"]]) execFileSync("git", args, { cwd: repo });
+	const inTree = await run({ providers: WITH_OPENAI, difficulty: jevSays("max"), config: JSON.stringify({ agents: { backend: { ...backend, thinking: "medium" } } }), jobs: [{ role: "backend" }, { role: "backend", worktree: true, cwd: repo }] });
+	assert.deepEqual(inTree.spawned.map((s) => s.thinking), ["medium", "medium"], "with and without a worktree");
 });
 
 test("T16d: a config that names Opus: hard work runs at high, risky work at the configured xhigh; planner keeps its level", async () => {

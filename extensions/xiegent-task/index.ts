@@ -3706,6 +3706,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (fixedEffortItems.has(item)) fixedEffortItems.add(next);
 		const range = rangeEffortItems.get(item);
 		if (range) rangeEffortItems.set(next, range);
+		const ceiling = levelCeilings.get(item);
+		if (ceiling !== undefined) levelCeilings.set(next, ceiling);
 		return next;
 	};
 

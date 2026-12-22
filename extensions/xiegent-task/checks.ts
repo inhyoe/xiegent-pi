@@ -150,7 +150,8 @@ function splitShellSegments(cmd: string): string[] {
 	let cur = "";
 	let quote: string | undefined;
 	let escaped = false;
-	let groups = 0;
+	/** The open parentheses, innermost last: true for a subshell, which opens where a command starts; false for `$(` or `f(`. */
+	const open: boolean[] = [];
 	const end = (): void => { const s = cur.trim(); if (s) segments.push(s); cur = ""; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
@@ -160,9 +161,8 @@ function splitShellSegments(cmd: string): string[] {
 		if (c === "'" || c === '"') { quote = c; cur += c; continue; }
 		if (c === "\n" || c === "\r" || c === ";") { end(); continue; }
 		if (c === "&" || c === "|") { end(); if (cmd[i + 1] === c) i++; continue; }
-		// A subshell opens where a command starts; `$(` and `f(` do not.
-		if (c === "(" && cur.trim() === "") { groups++; continue; }
-		if (c === ")" && groups > 0) { groups--; end(); continue; }
+		if (c === "(") { open.push(cur.trim() === ""); if (open[open.length - 1]) continue; }
+		if (c === ")" && open.pop() === true) { end(); continue; }
 		cur += c;
 	}
 	end();
