@@ -324,7 +324,23 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 			assert.ok(registered() > 0, `${name}: a file of that name that Orca did not write`);
 			fs.writeFileSync(copy, "// @orca-managed-pi-extension\nexport default function () {}\n");
 			assert.equal(registered(), 0, `${name}: Orca's own copy is loaded by pi already`);
+			for (const entry of [`-extensions/${name}`, `!${path.join(agentDir, "extensions", name)}`]) {
+				fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ extensions: [entry] }));
+				assert.ok(registered() > 0, `${name}: switched off by ${entry}, so the package's copy takes over`);
+			}
+			fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ extensions: ["-extensions/other.ts", `+extensions/${name}`] }));
+			assert.equal(registered(), 0, `${name}: entries about other files or that enable it change nothing`);
+			fs.rmSync(path.join(agentDir, "settings.json"));
 		}
+	});
+
+	test("hasOrcaManagedCopy expands a leading ~ like pi does", () => {
+		const home = os.homedir();
+		const dir = fs.mkdtempSync(path.join(home, "xg-orca-home-"));
+		dirs.push(dir);
+		fs.mkdirSync(path.join(dir, "extensions"));
+		fs.writeFileSync(path.join(dir, "extensions", "orca-prefill.ts"), "// @orca-managed-pi-extension\n");
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", { PI_CODING_AGENT_DIR: `~/${path.basename(dir)}` }), true);
 	});
 
 	test("hasOrcaManagedCopy: a missing folder or a hostile env is no copy", () => {
