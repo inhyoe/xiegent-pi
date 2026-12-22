@@ -106,7 +106,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/gate.ts",
       "agy": "core/guard/guardrails/gate.ts",
-      "sha256": "6f14db67553671074ee03a994d24e6ea84e122ed75b720b3d1086886f955cb37"
+      "sha256": "b189e8dcef813e1767379e17631deadce4937a60a7f4a019f95f6b801129a4eb"
     },
     {
       "id": "core-guard-guardrails-network",

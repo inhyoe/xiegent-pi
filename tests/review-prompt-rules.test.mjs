@@ -125,6 +125,7 @@ test("delegation-brief: edge cases, checks and review criteria live in the secti
 	assert.match(implementation, /`\[Requirements\]`.*verbatim from the user.*edge cases.*inputs that must be rejected/);
 	assert.match(implementation, /`checks`; the harness runs them/);
 	assert.match(section(brief, "## Review (reviewer, security-reviewer)"), /`\[Acceptance criteria\]`.*blocker.*checks to run/);
+	assert.match(section(brief, "## Review (reviewer, security-reviewer)"), /A `reviewer` fixes blocking defects itself: do not write “read-only”/);
 	assert.match(section(brief, "## Research (explore, librarian)"), /unopened items to be marked unverified/);
 	assert.doesNotMatch(brief, /64\s*\/\s*118/, "measurement belongs in the research notes");
 });

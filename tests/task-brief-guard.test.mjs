@@ -2,6 +2,7 @@
 // with a missing or empty required field starts anyway, and the lead gets one note that names the field.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -279,13 +280,25 @@ async function instance(config = BASE_CONFIG, ctxOver = {}) {
 	const { default: factory } = await import(`${href}?copy=${++copies}`);
 	const handlers = {};
 	const tools = {};
+	const completions = new EventEmitter();
+	const notified = new Set();
 	factory({
 		on: (e, h) => ((handlers[e] ??= []).push(h), () => {}),
 		registerTool: (t) => (tools[t.name] = t),
 		registerCommand: () => {},
 		registerMessageRenderer: () => {},
-		sendMessage: async () => {},
+		sendMessage(message) {
+			if (message.customType !== "xiegent-task:completion") return;
+			for (const task of message.details.tasks) {
+				notified.add(task.id);
+				completions.emit(task.id);
+			}
+		},
 	});
+	const waitForCompletion = async (state) => {
+		if (!notified.has(state.id)) await once(completions, state.id, { signal: AbortSignal.timeout(30_000) });
+		assert.equal(state.status, "completed");
+	};
 	const ctx = { hasUI: false, mode: "print", ui: undefined, cwd: tmp, modelRegistry: { findOfType: () => undefined, classify: async () => ({ answers: {}, stopReason: "stop" }) }, ...ctxOver };
 	const toolCall = async (toolName, input) => {
 		for (const h of handlers.tool_call ?? []) {
@@ -301,7 +314,7 @@ async function instance(config = BASE_CONFIG, ctxOver = {}) {
 		}
 		return undefined;
 	};
-	return { toolResult, run: (params) => tools.task.execute("call", params, undefined, undefined, ctx), send: (params) => tools.task_send.execute("call", params), cancel: (task_id) => tools.task_cancel.execute("call", { task_id }), close: (task_id) => tools.task_close.execute("call", { task_id }), toolCall, tools };
+	return { waitForCompletion, toolResult, run: (params) => tools.task.execute("call", params, undefined, undefined, ctx), send: (params) => tools.task_send.execute("call", params), cancel: (task_id) => tools.task_cancel.execute("call", { task_id }), close: (task_id) => tools.task_close.execute("call", { task_id }), toolCall, tools };
 }
 
 const reason = "one connected change; parts cannot run apart";
@@ -390,6 +403,11 @@ test("R5: config briefGuard:false lets the same empty-field prompt spawn a child
 test("R1: the task tool's prompt description points at the delegation-brief fields", async () => {
 	const t = await instance();
 	assert.match(JSON.stringify(t.tools.task.parameters), /skills\/delegation-brief\/SKILL\.md/);
+});
+
+test("the task tool tells the lead that a reviewer fixes the blocking defects it finds", async () => {
+	const t = await instance();
+	assert.match(t.tools.task.description, /^- reviewer: .*\bfix the blocking defects it finds\.$/m);
 });
 
 test("R7-1: a resume item whose prompt is only 이어서 해 starts with a note", async () => {
@@ -931,7 +949,9 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 	const t = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
 	const res = await t.run({ description: "워크트리 작업", prompt: filledPrompt("backend"), subagent_type: "devops", files: [`${root}/extensions/a.ts`], worktree: true, single_reason: reason });
 	const state = res.details.children[0];
-	await waitFor(state, "completed");
+	// "completed" precedes verification. Until the notification, the previous task can still
+	// protect this same worktree and hide whether the resumed idle child holds its own lease.
+	await t.waitForCompletion(state);
 	const again = (scope) => t.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, subagent_type: "devops", single_reason: reason });
 	await t.close(state.id);
 	const checkResume = async (inst, resume) => {
@@ -941,7 +961,7 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 			const ok = await resume(`${root}/extensions/a.ts`);
 			assert.equal(ok.details.children.length, 1);
 			resumed = ok.details.children[0];
-			await waitFor(resumed, "completed");
+			await inst.waitForCompletion(resumed);
 			const wt = state.worktree.path;
 			const snap = getGitLifecycleState().taskProvider.snapshot();
 			assert.deepEqual({
@@ -959,7 +979,7 @@ test("follow-up scope: resuming a worktree task takes the shared-tree path of it
 	const t2 = await instance(BASE_CONFIG, { hasUI: true, mode: "tui", cwd: root });
 	const cross = (scope) => t2.run({ description: "이어가기", prompt: scopeBrief(scope), resume: state.resumeKey, cwd: state.cwd, subagent_type: "devops", single_reason: reason });
 	const wide = await cross(`${root}/extensions/b.ts, ${root}/../elsewhere/c.ts`);
-	await waitFor(wide.details.children[0], "completed");
+	await t2.waitForCompletion(wide.details.children[0]);
 	const allowed = /Files you may edit: (.*)\. Edits to other files/.exec(wide.details.children[0].prompt)[1].split(", ");
 	assert.deepEqual(allowed.map((f) => path.relative(state.worktree.path, f)), [path.join("extensions", "a.ts"), path.join("extensions", "b.ts")]);
 	const notes = noteLines(wide);

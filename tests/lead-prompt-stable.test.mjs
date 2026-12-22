@@ -311,6 +311,18 @@ test("pin: session_compact, another session id, another cwd and /memory reload t
 	assert.equal(globalThis[PIN_KEY].text, sectionOf((await h.turn("y")).event), "reload re-pins the new text");
 });
 
+test("pin: a compaction between turns, which sends no session_compact, takes the new text once", async () => {
+	const { cwd, first } = await pinSetup();
+	const branch = () => [{ type: "compaction", id: "c1", summary: "s", firstKeptEntryId: "c1" }];
+	first.ctx.sessionManager.getBranch = branch;
+	const text = sectionOf((await first.turn("x")).event);
+	assert.match(text, /PIN_NEW_LINE/);
+	await applyWrite(process.env.XIEGENT_MEMORY_HOME, { scope: "global", target: "rules:all", action: "add", text: "PIN_LATER_LINE", cwd });
+	const reloaded = pinned(cwd, "s1");
+	reloaded.ctx.sessionManager.getBranch = branch;
+	assert.equal(sectionOf((await reloaded.turn("y")).event), text, "the same compaction keeps its text across a reload");
+});
+
 test("pin: changing only the session id in a running extension reads the new rules", async () => {
 	const { first } = await pinSetup();
 	first.ctx.sessionManager.getSessionId = () => "s2";
