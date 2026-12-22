@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import {
 	findOrcaBin,
+	hasOrcaManagedCopy,
 	isOrcaAvailable,
 	isOrcaInstalled,
 	isOrcaSessionActive,
@@ -236,6 +237,7 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 			"XIEGENT_ORCA_BIN",
 			"ORCA_PI_STATUS_OWNED",
 			"ORCA_PI_TITLE_MARKER_OWNED",
+			"PI_CODING_AGENT_DIR",
 		];
 		const saved = new Map();
 		for (const k of keys) {
@@ -302,5 +304,31 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 				assert.ok(f.handlers.size > 0, `${name}: must register handlers when inside Orca with orca installed`);
 			}
 		});
+	});
+
+	test("each stays silent when Orca's own copy is in the agent dir, so one pi process reports a status event once", () => {
+		const dir = mkTmp("xg-orca-ext-");
+		const bin = makeFile(dir, process.platform === "win32" ? "orca.exe" : "orca", 0o755);
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
+		for (const [name, factory] of extensions) {
+			const copy = path.join(agentDir, "extensions", name);
+			const registered = () =>
+				withEnv({ ORCA_PANE_KEY: "test-orca-install-pane", XIEGENT_ORCA_BIN: bin, PI_CODING_AGENT_DIR: agentDir }, () => {
+					const f = fakePi();
+					factory(f.api);
+					return f.handlers.size;
+				});
+			assert.ok(registered() > 0, `${name}: no copy in the agent dir`);
+			fs.writeFileSync(copy, "export default function () {}\n");
+			assert.ok(registered() > 0, `${name}: a file of that name that Orca did not write`);
+			fs.writeFileSync(copy, "// @orca-managed-pi-extension\nexport default function () {}\n");
+			assert.equal(registered(), 0, `${name}: Orca's own copy is loaded by pi already`);
+		}
+	});
+
+	test("hasOrcaManagedCopy: a missing folder or a hostile env is no copy", () => {
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", { PI_CODING_AGENT_DIR: path.join(mkTmp(), "none") }), false);
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", new Proxy({}, { get: () => { throw new Error("boom"); } })), false);
 	});
 });

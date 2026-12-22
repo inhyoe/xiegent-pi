@@ -6,6 +6,7 @@
  * 2. This process is running inside an Orca session (non-blank Orca session env vars).
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const DEFAULT_WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD";
@@ -130,6 +131,24 @@ export function isOrcaAvailable(env: NodeJS.ProcessEnv = process.env, opts?: Orc
 		if (typeof opts === "string") return isOrcaInstalled(env, opts);
 		if (typeof opts?.orcaInstalled === "function") return Boolean(opts.orcaInstalled());
 		return isOrcaInstalled(env, opts?.platform ?? process.platform);
+	} catch {
+		return false;
+	}
+}
+
+/** First line of every pi extension Orca writes; the package's own copies start with it too. */
+const ORCA_MANAGED_MARK = "@orca-managed-pi-extension";
+
+/**
+ * True when Orca's own copy of `name` sits in `<agentDir>/extensions/`, which pi loads next to this package. Orca keeps that
+ * copy up to date, so the package's copy registers nothing: Orca's ownership check compares process ids only, and two copies in
+ * one process each reported every status event.
+ */
+export function hasOrcaManagedCopy(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	try {
+		const agentDir = env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
+		const text = fs.readFileSync(path.join(agentDir, "extensions", name), "utf8");
+		return text.slice(0, 200).includes(ORCA_MANAGED_MARK);
 	} catch {
 		return false;
 	}

@@ -138,6 +138,14 @@ function describeWhenFailure(cond: unknown, ctx: PlatformContext): string {
 	return `unsupported on ${ctx.os}`;
 }
 
+/**
+ * `when: { os: [] }` runs nowhere: an extension the owner removed. Its manifest entry stays so that every PC unlinks its copy
+ * (a deleted overlay file would leave a dangling link that pi reports at every start), but it is no news to anyone.
+ */
+function isRetired(cond: PlatformCondition | undefined): boolean {
+	return isRecord(cond) && Array.isArray(cond.os) && cond.os.length === 0;
+}
+
 function cleanPackageEntry(entry: PackageEntry, tokens: PathTokens): PackageEntry {
 	if (typeof entry === "string") {
 		return expandPathTokens(entry, tokens);
@@ -869,7 +877,7 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 				continue;
 			}
 			if (hasWhen && !evalWhen(whenCond, opts.ctx)) {
-				skipped.push({ id: key, reason: describeWhenFailure(whenCond, opts.ctx) });
+				if (!isRetired(whenCond)) skipped.push({ id: key, reason: describeWhenFailure(whenCond, opts.ctx) });
 				extPlans.push({ name: key, active: false });
 				continue;
 			}
