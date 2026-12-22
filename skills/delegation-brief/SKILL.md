@@ -27,7 +27,7 @@ Add `[Requirements]`: what must be true at the end, verbatim from the user or as
 Say how thorough to be and what counts as evidence. Ask for the files or URLs actually opened, and for unopened items to be marked unverified.
 
 ## Review (reviewer, security-reviewer)
-Add `[Acceptance criteria]`: the requirements, what counts as a blocker, and the checks to run. Leave out your own opinion of the change. A `reviewer` fixes blocking defects itself: do not write “read-only” or “do not edit”, which sends each one back to you for another round. A `security-reviewer` only reports. For a recheck, start `[Scope]` with the earlier findings and fixes, then: “Recheck only the fixes above and inconsistencies they could cause. Outside these, FAIL only for new blockers; put the rest in Notes.”
+Add `[Acceptance criteria]`: the requirements, what counts as a blocker, and the checks to run. Leave out your own opinion of the change. A `reviewer` fixes blocking defects itself: do not write “read-only” or “do not edit”. Without edit access (e.g. RO mode or `final_review` of pending changes), it only reports, as does a `security-reviewer`. For a recheck, start `[Scope]` with the earlier findings and fixes, then: “Recheck only the fixes above and inconsistencies they could cause. Outside these, FAIL only for new blockers; put the rest in Notes.”
 
 ## Fix and follow-up (`task_send`, `resume`)
 

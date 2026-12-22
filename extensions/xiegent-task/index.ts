@@ -2607,7 +2607,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		["librarian", "Research external sources and cite verified references."],
 		["planner", "Turn agreed requirements and verified facts into a design or plan."],
 		["qa", "Run manual, device and end-to-end checks against a live system."],
-		["reviewer", "Independently review a design, plan or code change and fix the blocking defects it finds."],
+		["reviewer", "Independently review designs, plans or code; with edit access, fix the blocking defects it finds."],
 		["security-reviewer", "Review security-sensitive changes for boundary, concurrency and bypass failures."],
 	]);
 	const agentLines = [...agents.values()].map((a) => purposeLine(a.name, a.description && (rolePurposes.get(a.name) ?? a.description)));
