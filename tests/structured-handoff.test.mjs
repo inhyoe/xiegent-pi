@@ -613,7 +613,8 @@ function turnEnd(manager, tokens, over = {}) {
 	const [call, result] = manager.getBranch().slice(-2);
 	return {
 		type: "turn_end", turnIndex: 1, message: { ...call.message, usage: usageOf((tokens ?? 0) - 6_000) }, toolResults: [result.message],
-		messageEntryId: call.id, toolResultEntryIds: [result.id], outcome: "completed", entries: [], continue: false, ...over,
+		messageEntryId: call.id, toolResultEntryIds: [result.id], outcome: "completed", entries: [], continue: false,
+		context: { contextEntries: manager.buildSessionProjection().entries }, ...over,
 	};
 }
 
@@ -675,6 +676,8 @@ test("S3-4b turn_end leaves the run alone below the line, at its end, and where 
 	resetSlots();
 	const own = { thresholdPercent: 99, modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 30 } } };
 	assert.ok(await midRun(own).end(300_001), "the model's own percentage wins");
+	resetSlots();
+	assert.ok(await midRun(percent, undefined, {}, { model: { provider: "router", id: "auto" } }).end(600_001), "a routed model has no window of its own: Pi's count names the one that holds");
 });
 
 test("S3-4f a trusted project's compaction settings count over the global ones, as they do for Pi", async (t) => {
@@ -682,7 +685,7 @@ test("S3-4f a trusted project's compaction settings count over the global ones, 
 	t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 	fs.mkdirSync(path.join(cwd, ".pi"));
 	const compacts = async (project, trusted = true) => {
-		fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ compaction: project }));
+		fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), typeof project === "string" ? project : JSON.stringify({ compaction: project }));
 		resetSlots();
 		return (await midRun({ thresholdPercent: 60 }, undefined, {}, { cwd, trusted }).end(600_001)) !== undefined;
 	};
@@ -692,6 +695,7 @@ test("S3-4f a trusted project's compaction settings count over the global ones, 
 	assert.equal(await compacts({ reserveTokens: 400_000 }), false, "Pi's own line comes first");
 	assert.equal(await compacts({ modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 90 } } }), false);
 	assert.equal(await compacts({ keepRecentTokens: 45_000 }), false, "the kept part it asks for leaves too little to free");
+	assert.equal(await compacts('{"compaction":{"enabled":fal'), false, "Pi still goes by what a broken file said before");
 });
 
 test("S3-4c a run that stays above the line compacts whenever that frees enough, not on every turn", async () => {
@@ -724,13 +728,27 @@ test("S3-4d the cut is the one Pi's own compaction makes, after an earlier compa
 	const edited = runningSession(7);
 	edited.appendContextEdit(edited.getBranch().at(-1).id, { content: "shortened" });
 	addToolTurns(edited, 7, 8);
-	for (const [name, manager, keepRecentTokens] of [["plain", runningSession(), 20_000], ["keeps less", runningSession(), 8_000], ["earlier", earlier, 20_000], ["twice", twice, 20_000], ["edited", edited, 20_000]]) {
+	// What an earlier handler of the same turn end only proposes is in the context Pi hands on, not in the session yet.
+	const proposing = runningSession();
+	const proposed = (...drafts) => {
+		const preview = SessionManager.inMemory(ROOT, undefined, [proposing.getHeader(), ...proposing.getBranch()]);
+		for (const { type, targetId, replacement, content } of drafts) {
+			if (type === "context_edit") preview.appendContextEdit(targetId, replacement);
+			else preview.appendCustomMessageEntry("earlier-handler", content, false);
+		}
+		return { preview, over: { entries: drafts, context: { contextEntries: preview.buildSessionProjection().entries } } };
+	};
+	const edit = proposed({ type: "context_edit", targetId: proposing.getBranch().at(-3).id, replacement: { content: "shortened" } });
+	for (const [name, manager, keepRecentTokens, { preview, over } = {}] of [["plain", runningSession(), 20_000], ["keeps less", runningSession(), 8_000], ["earlier", earlier, 20_000], ["twice", twice, 20_000], ["edited", edited, 20_000], ["proposed edit", proposing, 20_000, edit]]) {
 		resetSlots();
-		const draft = (await midRun({ thresholdPercent: 60, keepRecentTokens }, manager).end(650_000)).entries[0];
+		const draft = (await midRun({ thresholdPercent: 60, keepRecentTokens }, manager).end(650_000, over)).entries.at(-1);
 		const branch = manager.getBranch();
-		assert.equal(draft.firstKeptEntryId, prepareCompaction(branch, { enabled: true, reserveTokens: 16_384, keepRecentTokens }).firstKeptEntryId, name);
+		assert.equal(draft.firstKeptEntryId, prepareCompaction((preview ?? manager).getBranch(), { enabled: true, reserveTokens: 16_384, keepRecentTokens }).firstKeptEntryId, name);
 		if (manager === earlier) assert.ok(branch.findIndex((e) => e.id === draft.firstKeptEntryId) > branch.findIndex((e) => e.id === kept), "what it summarized never comes back");
 	}
+	resetSlots();
+	const { over } = proposed({ type: "custom_message", content: "y".repeat(120_000) });
+	assert.equal(await midRun({ thresholdPercent: 60 }, proposing).end(650_000, over), undefined, "a cut at a message without a lasting id waits for the next turn");
 });
 
 test("S3-4e a summary that fails warns once and leaves the run to Pi until its next compaction", async () => {
