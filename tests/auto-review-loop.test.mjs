@@ -5062,7 +5062,7 @@ test("PF Scenario 2-1: same-session resume without role or cwd uses in-memory re
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("PF Scenario 2-2: disk-only key takes its recorded role but keeps requiring cwd, while same-session key in same instance starts without them", async () => {
+test("PF Scenario 2-2: disk-only key keeps requiring role and cwd, while same-session key in same instance starts without them", async () => {
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const dirL = path.join(tmpRoot, "pf-s22-lead");
@@ -5090,14 +5090,14 @@ test("PF Scenario 2-2: disk-only key takes its recorded role but keeps requiring
 		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
 	});
 
-	// Disk-only key with a role other than the record -> rejected, 0 spawns
+	// Disk-only key without role -> rejected, 0 spawns
 	await assert.rejects(
-		() => inst.tools.task.execute("r1", { description: "cont", prompt: "go", subagent_type: "backend", resume: diskKey }, undefined, undefined, inst.ctx),
-		/a resume cannot change its role/,
+		() => inst.tools.task.execute("r1", { description: "cont", prompt: "go", resume: diskKey }, undefined, undefined, inst.ctx),
+		/needs the role it ran with/,
 	);
 	// Disk-only key without cwd (ctx.cwd = dirL != dirD) -> rejected, 0 spawns
 	await assert.rejects(
-		() => inst.tools.task.execute("r2", { description: "cont", prompt: "go", resume: diskKey }, undefined, undefined, inst.ctx),
+		() => inst.tools.task.execute("r2", { description: "cont", prompt: "go", subagent_type: "explore", resume: diskKey }, undefined, undefined, inst.ctx),
 		/would move it from/,
 	);
 	assert.equal(spawns.length, 0);
