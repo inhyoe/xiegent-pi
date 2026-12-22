@@ -91,7 +91,7 @@ test("installed csearch without a session file: /colab-gpu asks, then starts cse
 	await w.commands.get(COLAB_GPU_COMMAND).handler("", u.ctx);
 	assert.equal(u.confirms.length, 1);
 	assert.equal(w.spawns.length, 1);
-	assert.deepEqual(w.spawns[0], ["uv", ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]]);
+	assert.deepEqual(w.spawns[0], ["uv", ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4", "--web-fallback"]]);
 	assert.equal(w.fetchCalls(), 0);
 });
 

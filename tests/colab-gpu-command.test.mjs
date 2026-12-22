@@ -136,7 +136,7 @@ test("#132: English Colab status and widget don't start a GPU; only explicit con
 	const widget = u.widgets.at(-1)[1]({});
 	assert.deepEqual(widget.render(200), ["▶ Start GPU (click)"]);
 	await command.handler("", u.ctx);
-	assert.deepEqual(u.confirms, [["Start GPU", "Start the Colab GPU? This uses Colab compute units (CU)."]]);
+	assert.deepEqual(u.confirms, [["Start GPU", "Start the Colab GPU? If Colab refuses, it continues in your browser. This uses Colab compute units (CU)."]]);
 	assert.match(u.notes.at(-1)[0], /^GPU was not started/);
 	assert.equal(sp.calls.length, 0);
 	const yes = fakeUiCtx({ confirm: async () => true });
@@ -253,10 +253,10 @@ test("off + yes: the button's confirm dialog, one `uv run --script csearch.py up
 	const starting = colabStatusLine({ state: "starting", pid: 4321 }, { platform: "pi" });
 	assert.equal(starting, "GPU 켜는 중… (PID 4321)");
 	assert.deepEqual(u.statuses, [["colab-gpu", OFF_LINE], ["colab-gpu", starting]]);
-	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
+	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? 거절되면 브라우저에서 이어서 켭니다. (Colab CU 사용)"]]);
 	assert.equal(sp.calls.length, 1);
 	assert.equal(sp.calls[0][0], "uv");
-	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]);
+	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4", "--web-fallback"]);
 	assert.equal(sp.calls[0][2].shell, false);
 	assert.deepEqual(u.notes.at(-1), [`${starting} · 로그: ${LOG}`, "info"]);
 	assert.equal(store.upState, "running");
@@ -393,9 +393,9 @@ test("blocked (csearch recorded the 429): the same dialog as off, since `csearch
 		const u = fakeUiCtx({ confirm: async () => true });
 		await command.handler("", u.ctx);
 		assert.deepEqual(u.statuses[0], ["colab-gpu", BLOCKED_LINE]);
-		assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
+		assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? 거절되면 브라우저에서 이어서 켭니다. (Colab CU 사용)"]]);
 		assert.equal(sp.calls.length, 1);
-		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]);
+		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4", "--web-fallback"]);
 	}
 	// No: nothing spawns and the report keeps the blocked line.
 	{
