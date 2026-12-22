@@ -170,7 +170,8 @@ function markupOf(html: string): string {
   while ((m = reOpen.exec(html)) !== null) {
     const kind = m[1]?.toLowerCase() ?? "comment";
     if (unclosed.has(kind)) continue;
-    const reClose = kind === "comment" ? /-->/g : kind === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+    // A browser ends a comment at `--!>` too.
+    const reClose = kind === "comment" ? /--!?>/g : kind === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
     reClose.lastIndex = reOpen.lastIndex;
     if (!reClose.exec(html)) {
       unclosed.add(kind);

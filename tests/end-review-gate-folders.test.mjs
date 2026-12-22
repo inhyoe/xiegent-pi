@@ -90,10 +90,12 @@ test("a commit in a folder with an open mark is never let through, wherever real
 		let there = 0;
 		const all = forms(place);
 		/** The folders real bash runs the commits of each form in. */
-		const ran = await Promise.all(all.map((command) => new Promise((resolve) => {
+		const ran = await Promise.all(all.map((command, i) => new Promise((resolve) => {
 			const ask = command.replaceAll("commit -am x", "rev-parse --show-toplevel");
 			assert.notEqual(ask, command, command);
-			execFile("bash", ["-c", ask], { cwd: place.here, env, encoding: "utf8" }, (_error, stdout) => resolve([...new Set(stdout.split("\n").filter((l) => l === place.here || l === place.there))]));
+			const script = path.join(root, `form-${i}.sh`);
+			fs.writeFileSync(script, ask);
+			execFile("bash", [script], { cwd: place.here, env, encoding: "utf8" }, (_error, stdout) => resolve([...new Set(stdout.split("\n").filter((l) => l === place.here || l === place.there))]));
 		})));
 		for (const [i, command] of all.entries()) {
 			for (const folder of ran[i]) {

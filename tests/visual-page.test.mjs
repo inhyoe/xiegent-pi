@@ -615,6 +615,7 @@ test("truncationRefusal rejects <html> without </html>", () => {
 test("truncationRefusal judges the markup, not text inside a closed script or comment", () => {
 	assert.equal(truncationRefusal('<div id="o"></div><script>o.textContent = "<html> tag missing";</script>'), undefined);
 	assert.equal(truncationRefusal("<!-- an <html> page --><p>hi</p>"), undefined);
+	assert.match(truncationRefusal("<!-- x --!><html><body><!-- y -->").content[0].text, /<\/html> is missing/);
 	assert.match(truncationRefusal('<html><body><script>var s = "</html>";</script><p>hi</p>').content[0].text, /<\/html> is missing/);
 	assert.match(truncationRefusal("<html><body><script>draw(1, 2").content[0].text, /<\/html> is missing/);
 });
