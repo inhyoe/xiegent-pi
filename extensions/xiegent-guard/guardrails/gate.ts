@@ -4831,7 +4831,9 @@ function gitWordsLiteral(v: SegmentVisit, rawToks: string[]): boolean {
 function rawGitArgs(v: SegmentVisit, rawToks: string[], sub: string, args: string[]): string[] | undefined {
 	const bare = (w: string): string => w.replace(/\\/g, "");
 	const out = rawToks.slice(rawToks.indexOf(sub) + 1);
-	for (const { target } of v.segment.redirects) {
+	for (const { op, target } of v.segment.redirects) {
+		// `2>&1` names no file, and the raw words leave it out already.
+		if (op.endsWith("&") && /^[0-9-]+$/.test(target)) continue;
 		const exact = out.indexOf(target);
 		const at = exact === -1 ? out.findIndex((w) => bare(w) === bare(target)) : exact;
 		if (at !== -1) out.splice(at, 1);

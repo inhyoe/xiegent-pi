@@ -552,6 +552,8 @@ test("F16 git: worktree add takes -q and --detach among its arguments, no other 
 	// The folder is the word git gets, not the target of a redirection in front of it.
 	expectDenied([`echo don\\'t; git worktree add > ${OUT}/log.txt sub`, `git worktree add sub > ${OUT}/log.txt`], live);
 	expectAllowed([`git -C ${SL} worktree add > ${OUT}/log.txt ../wt`, `git -C ${SL} worktree add -b x ../wt origin/main >/dev/null 2>&1`, `git -C ${SL} worktree add ../wt 2> "${NO}${path.sep}log.txt"`]);
+	// `2>&1` names no file, so a branch called 1 stays one of git's words.
+	expectAllowed([`git -C ${SL} worktree add ../wt -b 1 2>&1`, `git -C ${SL} fetch origin 1 2>&1`, `git -C ${SL} worktree add ../wt >&${OUT}/log.txt`]);
 });
 
 // `echo don\'t;` in front: PowerShell reads the quote as the start of a string that never ends, so only the bash reading sees
