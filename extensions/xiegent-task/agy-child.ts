@@ -9,9 +9,9 @@
  *   tool preset, and deny rules for writes, commands, MCP and web tools. agy 1.5.21 ignores `--mode default`
  *   ("unrecognized --mode value") and rejects `agentMode: "default"`, so the design's `--mode default` (E4) is
  *   carried by this settings object instead.
- * - The child runs in a fresh, empty temporary folder, never the repository. Only the files the task names in
- *   `mustRead` are copied in (sha256 recorded first). After the run the folder is counted again: any new entry,
- *   or a changed or missing copy, fails the attempt. The folder is then removed.
+ * - Read-only reviewer and cross-review runs use the repository as cwd; write runs use a separate clone with
+ *   the write profile. Other read-only runs (including multimodal) use an empty temporary folder with copies of
+ *   `mustRead` files. A new entry or a changed or missing copy fails the attempt. The folder is then removed.
  * - The child environment is built from an empty map (agyChildEnv, design R2 "환경 경계"): `CLOUD_CODE_URL`, proxies, keys
  *   and every other parent variable stay out; nothing here opens agy's credential files.
  * - The task timeout is handed to `--print-timeout`; 30 s past it the process tree is killed (killRpcTree).
@@ -72,6 +72,8 @@ export const AGY_DENIED_HEADING = "Actions denied in read-only mode";
 export const AGY_NO_VERDICT = "no agy review verdict: first line of the last answer is not PASS/FAIL";
 /** Targets whose report must open with a PASS or FAIL line (team rules; the auto-review parser checks the same lines). */
 const REVIEW_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "agent:security-reviewer"]);
+/** Targets that read the repository they review (spec.cwd), with the same read-only deny settings. */
+const REPO_READ_TARGETS: ReadonlySet<string> = new Set(["agent:reviewer", "category:cross-review"]);
 /**
  * Appended to a read-only review run's prompt. Such a run cannot run commands (the read-only settings deny them), so a
  * check that needs running would otherwise read as a FAIL: every agy reviewer FAIL from 2026-12-05 to 12-08 (4 of 12
@@ -638,8 +640,8 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (!inv) return fail(AGY_NOT_FOUND, AGY_NOT_FOUND);
 		const depth = opts?.codegraphOpts?.baseEnv ? taskDepth(baseEnv) : taskDepth();
 		const spawnFn = opts?.spawnFn ?? spawn;
-		// Requirement 4: a reviewer reads the repository it reviews, with the same read-only deny settings.
-		const repoRead = spec.target === "agent:reviewer";
+		// Requirement 4: a reviewer reads the repository it reviews.
+		const repoRead = REPO_READ_TARGETS.has(spec.target);
 		// A resume names one valid conversation id, checked before the /usage probe so a bad id never spends one.
 		const conversation = opts?.conversation;
 		if (conversation !== undefined && !validAgyConversationId(conversation)) return fail("agy resume rejected: invalid conversation id");
@@ -818,7 +820,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		});
 		proc.stdin?.on("error", () => {});
 		try {
-			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads, review ? (write ? AGY_REVIEW_FIX_NOTE : AGY_REVIEW_NO_COMMANDS) : "")));
+			proc.stdin?.end(agyStdinLine(agyPromptText(spec, inputs, inlineReads, review && write ? AGY_REVIEW_FIX_NOTE : review || repoRead ? AGY_REVIEW_NO_COMMANDS : "")));
 		} catch { /* the close handler reports it */ }
 		if (signal?.aborted) onAbort();
 		const exitCode = await closed;

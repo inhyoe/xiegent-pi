@@ -177,6 +177,8 @@ export interface ChildSpec {
 	label: string;
 	target: string;
 	prompt: string;
+	/** Task-local queue shared across attempts until a child receives the prompt. */
+	pendingSteers?: string[];
 	ownPrompt?: string; // the prompt before withScopes appended its <scope> block; required reads come from this one
 	systemPrompt: string;
 	tools: string[];
@@ -786,7 +788,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	/** The one full-load restart allowed per task: set once a child died on an unknown built-in name. */
 	let restartedFullLoad = false;
 	let pendingFollowUps = 0;
-	const bufferedSteers: string[] = [];
+	const bufferedSteers = spec.pendingSteers ?? [];
 	const managed = isManagedChildModel(spec.model);
 	let activeRunId: string | undefined;
 	let readyReceived = false;
@@ -836,7 +838,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		// A follow-up still queued for a slot leaves the queue here (its acquire rejects).
 		closeController.abort();
 		notifyRunEnd();
-		bufferedSteers.length = 0;
+		if (!managedTerminal?.promptNotSent) bufferedSteers.length = 0;
 		clearReadyTimer();
 		pendingPromptText = undefined;
 		if (idleTimer !== undefined) clearT(idleTimer);
@@ -877,6 +879,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			retryable: false,
 			reason,
 			confirmed: false,
+			promptNotSent: !readyReceived,
 		};
 		managedErrorMessage ??= message;
 		if (proc && !exited) {
@@ -922,6 +925,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			retryable: false,
 			reason: msg.reason,
 			confirmed: true,
+			promptNotSent: !readyReceived,
 		};
 		// A confirmed terminal is final even if the child never writes another stdout event.
 		failManagedRun(msg.reason, `managed child stopped (${msg.reason})`);
@@ -975,6 +979,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 							retryable: false,
 							reason: "lost_terminal",
 							confirmed: false,
+							promptNotSent: !readyReceived,
 						};
 					}
 					// The provider error on an assistant message is classified as before. Stderr is only
@@ -995,6 +1000,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 							retryable: false,
 							reason: "lost_terminal",
 							confirmed: false,
+							promptNotSent: !readyReceived,
 						};
 					}
 					if (lastThinking) state.output = `(no text answer; last thinking follows)\n\n${thinkingExcerpt(lastThinking)}`;
@@ -1073,6 +1079,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		try { opts?.onRunStart?.(startedAt, spec.timeoutMs); } catch { /* ignore */ }
 		if (!managed) {
 			writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: text });
+			for (const message of bufferedSteers.splice(0)) writeCmd({ type: "steer", message });
 			if (signal?.aborted) killRun("abort");
 			return settled;
 		}
@@ -1168,10 +1175,6 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 				onChange();
 				const settled = startRun(text);
 				uncount();
-				if (!managed || readyReceived) {
-					const buffered = bufferedSteers.splice(0);
-					for (const message of buffered) writeCmd({ type: "steer", message });
-				}
 				await settled;
 				return state;
 			} catch (e) {

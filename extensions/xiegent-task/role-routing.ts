@@ -154,7 +154,7 @@ function fail(role: string, stage: string, reason: string, skipped: Skipped[]): 
 /**
  * The usable rotation slot or first usable model for `role`, walking its `hard` order when `hard === true` and its `other` order otherwise.
  * Skips, in this order for each candidate: an id the table does not define (own properties only), an agy model
- * (`pi.canEdit: false`: a headless agy child has no bash and no repository, agy-child.ts), then whatever `check(ref)`
+ * (`pi.canEdit: false` or not admitted by the host write policy), then whatever `check(ref)`
  * reports (a provider pi does not know, or one with no login or key). `check` returns undefined when the ref is
  * usable, else the reason; a `check` that throws counts as unusable.
  *
@@ -196,7 +196,7 @@ export function pickRoleModel(input: {
 	const order = withAgyTwins(models, listed);
 	let lastLimited: string | undefined;
 	for (const id of order) {
-		// The agy path of a Max Claude model is tried only right after that model is resting after a limit (429 handoff).
+		// An agy twin is tried only right after its model is resting after a limit (429 handoff).
 		const twinOf = AGY_TWIN.get(id as string);
 		if (twinOf !== undefined && !(listed as unknown[]).includes(id) && lastLimited !== twinOf) continue;
 		if (typeof id !== "string" || !own(models, id) || !isRecord(models[id])) {
@@ -225,14 +225,25 @@ export function pickRoleModel(input: {
 			skipped.push({ id, reason: why });
 			continue;
 		}
-		const candidates = usableCandidates(models, order, check, id);
-		const slots = expandRotation(rotationPairsOf(entry), listed, true).filter(slot => candidates.some(c => c.modelId === slot));
+		const resting = (native: string): boolean => {
+			try {
+				return check(refFor(models[native] as Record<string, unknown>, "write"), native) === "limit-rest";
+			} catch {
+				return false;
+			}
+		};
+		let candidates = usableCandidates(models, order, listed, check, resting, id);
+		const twinIn = (native: string): RouteCandidate | undefined => (native === NEON ? candidates.find(c => c.modelId === NEON_TWIN) : undefined);
+		// Neon's slot goes to its agy twin while Neon rests after a limit, so the turns keep their ratio.
+		const slots = expandRotation(rotationPairsOf(entry), listed, true)
+			.map(slot => (candidates.some(c => c.modelId === slot) || !resting(slot) ? slot : twinIn(slot)?.modelId ?? slot))
+			.filter(slot => candidates.some(c => c.modelId === slot));
 		let model = ref, modelId = id, turnText = "";
 		if (slots.length) {
 			const pos = roleTurn(role, input.advanceTurn !== false) % slots.length;
-			const index = candidates.findIndex(c => c.modelId === slots[pos]);
-			const [chosen] = candidates.splice(index, 1);
-			candidates.unshift(chosen);
+			const chosen = candidates.find(c => c.modelId === slots[pos])!;
+			const twin = twinIn(chosen.modelId);
+			candidates = [chosen, ...(twin ? [twin] : []), ...candidates.filter(c => c !== chosen && c !== twin)];
 			({ model, modelId } = chosen);
 			turnText = `; turn ${pos + 1}/${slots.length}`;
 		}
@@ -254,9 +265,10 @@ export function pickRoleModel(input: {
 /**
  * Every usable candidate of `order` in table order, from `firstId` (the chosen one) on: the models a usage limit (429)
  * may hand the child over to. Same filter as the pick (table models only, `pi.canEdit`, `check`); a candidate that
- * cannot be judged is left out.
+ * cannot be judged is left out. Neon's agy twin, when `listed` does not name it, follows Neon only when Neon can run or is
+ * `resting` after a limit, as at pick time; the agy Claude twins have no such condition.
  */
-function usableCandidates(models: Record<string, unknown>, order: unknown[], check: (ref: string, id: string) => string | undefined, firstId: string): RouteCandidate[] {
+function usableCandidates(models: Record<string, unknown>, order: unknown[], listed: unknown[], check: (ref: string, id: string) => string | undefined, resting: (id: string) => boolean, firstId: string): RouteCandidate[] {
 	const out: RouteCandidate[] = [];
 	const seen = new Set<string>();
 	let started = false;
@@ -264,6 +276,7 @@ function usableCandidates(models: Record<string, unknown>, order: unknown[], che
 		if (typeof id !== "string") continue;
 		if (id === firstId) started = true;
 		if (!started || !own(models, id) || !isRecord(models[id])) continue;
+		if (id === NEON_TWIN && id !== firstId && !listed.includes(id) && !out.some((c) => c.modelId === NEON) && !resting(NEON)) continue;
 		const m = models[id] as Record<string, unknown>;
 		const pi = isRecord(m.pi) ? m.pi : undefined;
 		const ref = typeof pi?.ref === "string" ? refFor(m, "write") : "";
@@ -280,16 +293,17 @@ function usableCandidates(models: Record<string, unknown>, order: unknown[], che
 }
 
 /**
- * The agy path of a Max Claude model (balanced spec 2026-12-06, Requirement 1): when every account of the Max model is at
- * its limit (429), the same Claude model through agy is the very next try, ahead of another model of the same company.
- * Keyed by the agy model id, valued by the Max model id it stands in for.
+ * The agy path of a Max Claude model (balanced spec 2026-12-06, Requirement 1) and of native Neon (owner request 2026-12-22):
+ * when every account of the model is at its limit (429), the same model through agy is the very next try, ahead of another
+ * model. Keyed by the agy model id, valued by the model id it stands in for.
  */
 const AGY_TWIN: ReadonlyMap<string, string> = new Map([
 	["agy-claude-opus-5-5", "claude-opus-5-5"],
 	["agy-claude-sonnet-5-5", "claude-sonnet-5-5"],
+	["agy-gemini-4-neon", "gemini-4-neon"],
 ]);
 
-/** `order` with the agy path of each Max Claude model right after it, unless the order already lists that path. */
+/** `order` with the agy path of each AGY_TWIN model right after it, unless the order already lists that path. */
 function withAgyTwins(models: Record<string, unknown>, order: unknown[]): unknown[] {
 	const out: unknown[] = [];
 	for (const id of order) {
@@ -636,8 +650,7 @@ const VERIFIER_OTHER_FIRST = "gpt-6.2-sol";
 // Requirement 4 (quality-first spec 2026-12-05): a reviewer is always an upper model (Opus, Fable, Astra, Neon).
 /** Step 1, independent candidates by implementation company; any other company uses REVIEWER_ANY. */
 // Balanced spec 2026-12-06, Requirement 1: the review pairs by implementation company; an Opus seat is Max Opus, then agy Opus.
-// Owner decision 2026-12-09: the shipped table lists Opus and Fable only, so for an OpenAI or Google implementation Fable follows Opus
-// (an id the role's list does not hold is skipped below); a table that still lists the others (an owner's own) keeps its order.
+// Only ids in the role's list participate; the shipped table rotates Opus, Astra and Neon, with Neon's agy path in the same slot.
 const REVIEWER_INDEPENDENT: Record<string, readonly string[]> = {
 	anthropic: ["gpt-6.3-astra", "gpt-6.2-astra", "gemini-4-neon"],
 	openai: ["gemini-4-neon", "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "agy-claude-opus-5-5"],
@@ -650,6 +663,28 @@ const REVIEWER_SAME_COMPANY = ["claude-opus-5-6", "claude-opus-5-5", "agy-claude
 export const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
 /** A reviewer whose implementation model is unknown (구현 모델 모름). */
 const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-6", "claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2"];
+
+const NEON = "gemini-4-neon";
+const NEON_TWIN = "agy-gemini-4-neon";
+/**
+ * Neon's agy twin as a review candidate (owner request 2026-12-22), for a list that holds `id` = Neon: undefined unless Neon can
+ * run (`why` undefined) or rests after a limit, and when the twin itself cannot run (noted in `skipped`). The agy Claude
+ * models get no such twin here: the review lists name them.
+ */
+function neonReviewTwin(models: Record<string, unknown>, id: string, why: string | undefined, check: (ref: string) => string | undefined, skipped: Skipped[]): { ref: string; id: string } | undefined {
+	const m = id === NEON && (why === undefined || why === "limit-rest") && own(models, NEON_TWIN) ? models[NEON_TWIN] : undefined;
+	const ref = isRecord(m) ? refFor(m, "review") : "";
+	if (!ref) return undefined;
+	let no: string | undefined;
+	try {
+		no = check(ref);
+	} catch {
+		no = "check-failed";
+	}
+	if (no === undefined) return { ref, id: NEON_TWIN };
+	skipped.push({ id: NEON_TWIN, reason: no });
+	return undefined;
+}
 
 /**
  * Requirement 4 reviewer: steps 1-3 in that order, each step in its own order; a model of the table's reviewer list only.
@@ -681,7 +716,8 @@ function pickReviewer(
 	// Rotation members already checked here are not checked again as outside candidates below.
 	const checkedByRotation = new Set<string>();
 	if (rotationSlots.length > 0) {
-		const usableById = new Map<string, RouteCandidate>();
+		/** What takes a rotation member's slot, in order: the model, then Neon's agy twin. */
+		const usableById = new Map<string, RouteCandidate[]>();
 		const checkedIds = new Set<string>();
 		const seenRefs = new Set<string>();
 		for (const id of rotationSlots) {
@@ -704,11 +740,15 @@ function pickReviewer(
 			} catch {
 				why = "check-failed";
 			}
+			const group: RouteCandidate[] = [];
 			if (why !== undefined) skipped.push({ id, reason: why });
 			else {
 				seenRefs.add(ref);
-				usableById.set(id, { model: ref, modelId: id, company });
+				group.push({ model: ref, modelId: id, company });
 			}
+			const twin = neonReviewTwin(models, id, why, check, skipped);
+			if (twin) group.push({ model: twin.ref, modelId: twin.id, company });
+			if (group.length > 0) usableById.set(id, group);
 		}
 		const filteredSlots = rotationSlots.filter((id) => usableById.has(id));
 		if (filteredSlots.length > 0) {
@@ -722,8 +762,9 @@ function pickReviewer(
 			const pos = turn % filteredSlots.length;
 			turnText = `; turn ${pos + 1}/${filteredSlots.length}`;
 			for (let i = 0; i < filteredSlots.length; i++) {
-				const c = usableById.get(filteredSlots[(pos + i) % filteredSlots.length])!;
-				if (!candidates.some((x) => x.model === c.model)) candidates.push(c);
+				for (const c of usableById.get(filteredSlots[(pos + i) % filteredSlots.length])!) {
+					if (!candidates.some((x) => x.model === c.model)) candidates.push(c);
+				}
 			}
 		}
 	}
@@ -755,6 +796,8 @@ function pickReviewer(
 			}
 			if (why !== undefined) skipped.push({ id, reason: why });
 			else candidates.push({ model: ref, modelId: id, company, ...(step.low ? { low: true } : {}) });
+			const twin = neonReviewTwin(models, id, why, check, skipped);
+			if (twin && !candidates.some((c) => c.model === twin.ref)) candidates.push({ model: twin.ref, modelId: twin.id, company, ...(step.low ? { low: true } : {}) });
 		}
 	}
 	// Auto review only (`lastResort`): DeepSeek closes the chain whatever its own check said (login, rest), so an agy candidate
@@ -874,6 +917,8 @@ export function pickReviewModel(input: {
 			}
 			if (why !== undefined) skipped.push({ id: c.id, reason: why });
 			else out.push(c);
+			const twin = ids.includes(NEON_TWIN) ? undefined : neonReviewTwin(models, c.id, why, check, skipped);
+			if (twin && !out.some((x) => x.ref === twin.ref)) out.push(twin);
 		}
 		return out;
 	};

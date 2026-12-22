@@ -1,5 +1,5 @@
 {
-  "_comment": "Xiegent task model mapping. model = provider/id, thinking = off|minimal|low|medium|high|xhigh|max. Empty model = inherit the parent session's model and thinking. panel = run the role once per listed model in parallel, no retries. fallback = models tried in order when an attempt fails; a usage limit (429, quota) or an access denial (403) rests a model for 30 min, a refused key (401) until the pi process exits (/reload keeps it), and any of them moves to the next model at once. route = Jev rates the prompt; simple with probability >= threshold runs route.simple instead of model + fallback. bashAllow overrides a role's bash command prefixes. A model agy/<name> runs the unmodified Antigravity CLI headless (read-only, prompt on stdin, see extensions/xiegent-task/agy-child.ts) and moves to the fallback once when it fails or is not installed. Run /reload after editing.",
+  "_comment": "Xiegent task model mapping. model = provider/id, thinking = off|minimal|low|medium|high|xhigh|max. Empty model = inherit the parent session's model and thinking. panel = run the role once per listed model in parallel, no retries. fallback = models tried in order when an attempt fails; a usage limit (429, quota) or an access denial (403) rests a model for 30 min, a refused key (401) until the pi process exits (/reload keeps it), and any of them moves to the next model at once. route = Jev rates the prompt; simple with probability >= threshold runs route.simple instead of model + fallback. bashAllow overrides a role's bash command prefixes. A model agy/<name> runs the unmodified Antigravity CLI headless (read-only, prompt on stdin, see extensions/xiegent-task/agy-child.ts; multimodal, and since 2026-12-22 the fallback of cross-review, which reads the repository it reviews) and moves to the fallback once when it fails or is not installed. Run /reload after editing.",
   "maxConcurrent": 16,
   "modelRules": [],
   "splitGuard": false,
@@ -78,7 +78,7 @@
       "description": "Read-only review of a risky change written by Claude, by a model from another company. The native pi child can inspect the diff and files in the repository.",
       "model": "google-ai-ultra/gemini-4-neon",
       "thinking": "xhigh",
-      "fallback": ["commandcode/deepseek/deepseek-v4.1-flash-fast"],
+      "fallback": ["agy/gemini-4-neon-xhigh", "commandcode/deepseek/deepseek-v4.1-flash-fast"],
       "tools": ["read", "grep", "find", "ls", "bash"]
     }
   },

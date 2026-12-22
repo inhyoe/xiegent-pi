@@ -219,7 +219,7 @@ export interface RetryState {
 	target?: string;
 	limit?: "quota" | "refused" | "denied" | undefined;
 	/** Set when an opt-in managed child stopped with a non-retryable terminal/control failure. */
-	managedTerminal?: { retryable: false; reason: string; runId?: string; confirmed?: boolean };
+	managedTerminal?: { retryable: false; reason: string; runId?: string; confirmed?: boolean; promptNotSent?: boolean };
 	status: string;
 	usage: { toolCalls: number };
 	failures: number;
@@ -273,7 +273,14 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 	const { runChild, rests, maskModel } = deps;
 	const nowFn = deps.now ?? (() => Date.now());
 	const isDone = deps.isDone ?? ((s: T) => s.status !== "queued" && s.status !== "running");
-	const available = (model: string | undefined) => !model || (rests.get(model) ?? 0) <= nowFn();
+	const groupOf = (m: string | undefined): string | undefined => {
+		if (!m || !deps.accountGroup) return undefined;
+		try {
+			return deps.accountGroup(m);
+		} catch {
+			return undefined;
+		}
+	};
 	/**
 	 * Runs a child with automatic retries. A failed attempt is retried when the child cannot have
 	 * changed anything (read-only tools, or no tool call made in that attempt); timeouts and aborts are
@@ -288,6 +295,10 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 		onChange: () => void,
 		opts?: O,
 	): Promise<T> {
+		// An account left before ready stays out of this task even if its shared cooldown expires.
+		const left = new Set<string>();
+		const available = (model: string | undefined) => !model || (!left.has(model) && (rests.get(model) ?? 0) <= nowFn());
+		const pendingSteers: string[] = [];
 		const rawChain = [spec.model, ...(spec.fallback ?? [])];
 		let chain = rawChain;
 		// Models pi does not know are skipped before spawning, like a missing model: note each
@@ -371,24 +382,40 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			return ` (${line})`;
 		};
 		let committed = false; // the child made a commit in this task (any attempt): its company stays from then on
+		// Edits of any attempt may be uncommitted, and an agy write child works in a clone of HEAD that lacks them: no handover
+		// goes to one from then on. An agy reviewer sees the worktree directly or via a review snapshot.
+		let touched = false;
+		const handoverClosed = (m: string): boolean => !available(m) || (touched && isAgyModel(m) && state.target !== "agent:reviewer");
+		// Only for the moves that used to read `chain`, which has no unknown model. A limit still reaches a configured fallback
+		// the registry does not list (no login filter there).
+		const unknownToPi = (m: string): boolean => isKnown?.(m) === false;
 		for (let attempt = 0; ; ) {
 			const toolsBefore = state.usage.toolCalls;
 			const headBefore = spec.limitRoute ? await headOf() : undefined;
 			const model = chain[idx];
 			state.model = maskModel(model);
-			await runChild({ ...spec, model, prompt }, state, maxConcurrent, signal, onChange, opts);
+			// Headless agy has no RPC steer command. Keep the queue for a handover if it skips or fails.
+			const text = pendingSteers.length && isAgyModel(model) ? [prompt, ...pendingSteers].join("\n\n") : prompt;
+			await runChild({ ...spec, model, prompt: text, pendingSteers }, state, maxConcurrent, signal, onChange, opts);
 			if (state.status !== "error" || signal?.aborted) return state;
-			// Managed child failures (confirmed terminal, missing/late ready, invalid channel, or lost terminal)
-			// stop at once before limit resting, limitRoute, fallback models, or ordinary retries.
-			if (state.managedTerminal?.retryable === false || isManagedChildModel(model)) return state;
-			const limit = state.limit;
+			// Only the parent's unopened ready gate proves that a handover cannot duplicate the request.
+			const terminal = state.managedTerminal;
+			const identity = terminal?.promptNotSent === true && terminal.reason === "identity_unknown" && terminal.confirmed === true;
+			const readyTimeout = terminal?.promptNotSent === true && terminal.reason === "ready_timeout";
+			if (!identity && !readyTimeout && (terminal?.retryable === false || isManagedChildModel(model))) return state;
+			if ((identity || readyTimeout) && model) left.add(model);
+			const loginError = identity ? `managed child stopped (identity_unknown) on ${state.model}; sign in again with /login ${state.model?.split("/")[0]}` : undefined;
+			const limit = identity ? "denied" : readyTimeout ? undefined : state.limit;
 			if (limit && model) rests.set(model, restUntil(state.error, limit, nowFn()));
-			// Headless agy/ children always run read-only in a fresh temp folder, so their tool calls never edit the repo.
+			// Failed agy turns are read-only or confined to a clone; only a native attempt may have edited the worktree.
 			const agyAttempt = isAgyModel(model);
 			const edited = !readOnly && !agyAttempt && state.usage.toolCalls > toolsBefore;
+			touched ||= edited;
 			let next: number;
 			let why: string | undefined;
-			if (limit && spec.limitRoute) {
+			const wording = limit === "quota" ? quotaWording(state.error) : limit ? "usage limit" : "non-limit failure";
+			if (!terminal && spec.limitRoute && (limit || (!edited && !state.error?.startsWith("timed out")))) {
+				// Check commits before a non-limit handover too, including a failed agy attempt.
 				// Mode A table child: the next role-table candidate (or configured fallback before commit),
 				// and the same company only once a commit exists. A failed HEAD read after a known HEAD retries once;
 				// if still unreadable, stop with "커밋 여부 확인 불가" rather than assuming a commit or switching company.
@@ -410,7 +437,6 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 						}
 					}
 				}
-				const wording = limit === "quota" ? quotaWording(state.error) : "usage limit";
 				if (commitCheckFailed) {
 					const unknownLine = `${wording} on ${model}: unable to verify commit status (git HEAD/rev-list check failed twice); stopping so a human can decide instead of switching company`;
 					deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${unknownLine}`);
@@ -418,9 +444,26 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 					state.items.push({ type: "text", text: unknownLine });
 					return state;
 				}
-				const h = nextOnLimit({ candidates: spec.limitRoute.candidates, fallback: spec.limitRoute.fallback, current: model, committed, resting: (m) => !available(m), wording });
-				deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${h.line}`);
+			}
+			if (readyTimeout) {
+				const group = groupOf(model);
+				if (!group) return state;
+				// A table handover may have put only the new account, not its siblings, in chain.
+				const route = spec.limitRoute;
+				const table = route ? [...route.candidates, ...(route.fallback ?? [])].map((c) => c.model) : [];
+				const sibling = [...table, ...chain].find((m) => m && !handoverClosed(m) && !unknownToPi(m) && groupOf(m) === group);
+				if (!sibling) return state;
+				chain = [sibling, ...chain.slice(idx + 1).filter((m) => m !== sibling)];
+				next = 0;
+			} else if (limit && spec.limitRoute) {
+				const h = nextOnLimit({ candidates: spec.limitRoute.candidates, fallback: spec.limitRoute.fallback, current: model, committed, resting: handoverClosed, wording });
+				// Managed diagnostics below use only masked model refs, not the raw refs in h.line.
+				if (!identity) deps.note?.(`role-model ${spec.limitRoute.role ?? "child"}: ${h.line}`);
 				if (!h.ok) {
+					if (loginError) {
+						state.error = loginError + (committed ? "; no same-company candidate after commit" : "");
+						return state;
+					}
 					state.error = `${state.error ?? "usage limit"}\n[xiegent] ${h.line}`;
 					state.items.push({ type: "text", text: h.line });
 					return state;
@@ -434,24 +477,30 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				// Usage limit or refused key: switch to the next available model at once, even after edits, without using a retry.
 				// No such model left: report the error (never retry a resting model).
 				next = nextAvailable(idx + 1);
-				if (next < 0) return state;
+				if (next < 0) {
+					if (loginError) state.error = loginError;
+					return state;
+				}
 				if (edited) prompt = `${spec.prompt}\n\n${RESUME_NOTE}`;
 			} else if (agyAttempt) {
 				if (state.error?.startsWith("timed out")) return state;
-				next = nextAvailable(idx + 1);
-				if (next < 0) return state;
+				const route = spec.limitRoute;
+				if (route) {
+					const h = nextOnLimit({ candidates: route.candidates, fallback: route.fallback, current: model, committed, resting: (m) => handoverClosed(m) || unknownToPi(m) });
+					if (!h.ok) {
+						state.items.push({ type: "text", text: `role-model ${route.role ?? "child"}: non-limit failure on ${model}; ${committed ? "no same-company candidate after commit" : "no available candidate"}; stopping` });
+						return state;
+					}
+					chain = [h.model, ...chain.slice(idx + 1).filter((m) => m !== h.model)];
+					next = 0;
+				} else {
+					next = nextAvailable(idx + 1);
+					if (next < 0) return state;
+				}
 				why = lowIndependenceWhy(model, chain[next]) ?? ` (agy; switching to ${maskModel(chain[next])})`;
 			} else {
 				if (state.error?.startsWith("timed out") || edited) return state;
 				// The same model on the next account of its company: no retry is used (account rotation).
-				const groupOf = (m: string | undefined): string | undefined => {
-					if (!m || !deps.accountGroup) return undefined;
-					try {
-						return deps.accountGroup(m);
-					} catch {
-						return undefined;
-					}
-				};
 				const group = groupOf(model);
 				const sibling = group === undefined ? -1 : nextAvailable(idx + 1);
 				if (sibling >= 0 && groupOf(chain[sibling]) === group) {
@@ -462,7 +511,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 					attempt++;
 					const route = spec.limitRoute;
 					if (route) {
-						const h = nextOnLimit({ candidates: route.candidates, fallback: route.fallback, current: model, committed, resting: (m) => !available(m) });
+						const h = nextOnLimit({ candidates: route.candidates, fallback: route.fallback, current: model, committed, resting: handoverClosed });
 						const prefix = `role-model ${route.role ?? "child"}: non-limit failure on ${model}`;
 						if (!h.ok) {
 							state.items.push({ type: "text", text: `${prefix}; ${committed ? "no same-company candidate after commit" : "no available candidate"}; stopping` });
@@ -481,6 +530,11 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 					}
 				}
 			}
+			if (readyTimeout || identity) {
+				const line = `${terminal.reason} on ${state.model}; switching to ${maskModel(chain[next])}`;
+				deps.note?.(`role-model ${spec.limitRoute?.role ?? "child"}: ${line}`);
+				why = ` (${line})`;
+			}
 			state.failures++;
 			why ??= limit ? ` (${limit === "quota" ? quotaWording(state.error) : limit === "refused" ? "key refused" : "access denied"}, switching model)` : "";
 			state.items.push({ type: "text", text: `attempt ${state.failures} failed${why}: ${state.error ?? "error"}` });
@@ -488,7 +542,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			idx = next;
 			state.model = maskModel(chain[idx]); // show the model the next attempt will use
 			onChange();
-			if (!limit && !agyAttempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+			if (!limit && !agyAttempt && !readyTimeout) await new Promise((r) => setTimeout(r, 1500 * attempt));
 			if (signal?.aborted || isDone(state)) return state;
 		}
 	}
