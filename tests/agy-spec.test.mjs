@@ -405,7 +405,7 @@ test("inactive outside Orca (mode A) or when orca is not installed, while keepin
 });
 
 test("the three-tier rule names the T3 limit and the file method", () => {
-	const rule = fs.readFileSync(new URL("../config/three-tier.md", import.meta.url), "utf8");
+	const rule = fs.readFileSync(new URL("../config/three-tier-workers.md", import.meta.url), "utf8");
 	assert.match(rule, /800 UTF-16 units/);
 	assert.match(rule, /4,096/);
 	assert.match(rule, /read that file first/);
@@ -669,7 +669,7 @@ test("[#110] the limit is worded one way: agy's 4,096 in the short spec, the blo
 	assert.ok(v.reason.includes(AGY_OVERWRITE_KO));
 	assert.match(v.reason, /800 = paste target with preamble 4000 - Orca preamble reserve 3200/);
 	assert.doesNotMatch(v.reason, /약 4,096|~4,096/);
-	const rule = fs.readFileSync(new URL("../config/three-tier.md", import.meta.url), "utf8");
+	const rule = fs.readFileSync(new URL("../config/three-tier-workers.md", import.meta.url), "utf8");
 	assert.match(rule, /agy 1\.5\.20 overwrites the front of a paste over 4,096 UTF-16 units/);
 	assert.doesNotMatch(rule, /~4,096|~3,200/);
 	assert.match(rule, /at most 300 units/);

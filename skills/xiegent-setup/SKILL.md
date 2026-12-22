@@ -48,4 +48,4 @@ Repeat step 1 and check for PASS. After `/reload`, have the user inspect `/memor
 - Update with `git -C ~/xiegent-pi pull`, then `/reload`. To uninstall with approval, remove only package registration and the step 3 links, and restore needed backups. Decide on `~/.xiegent` separately.
 
 ## 8. Troubleshoot
-For duplicate warnings compare extensions and skills and activate one copy. On 404 revisit step 5 or use a fallback. Remove a memory lock only if unowned, using the suggested command. `XIEGENT_CLARIFY=off` disables clarify injection. For models.json warnings verify mode 600.
+For duplicate warnings compare extensions and skills and activate one copy. On 404 revisit step 5 or use a fallback. Remove a memory lock only if unowned, using the suggested command. For models.json warnings verify mode 600.

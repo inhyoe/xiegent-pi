@@ -1,5 +1,4 @@
-// The clarify gate and retro gate bash block names the rejected part, like the
-// plan gate does: every gate that blocks bash through the read-only check
+// Every gate that blocks bash through the read-only check
 // appends readOnlyBlockSentence, and `git branch -vv` (a pure listing with
 // upstream info) is read-only. Tested through the real extension factories on a
 // fake pi (pattern: tests/bg-guard-parity-gates.test.mjs) plus readOnlyVerdict
@@ -15,10 +14,7 @@ const EXT = path.join(HERE, "..", "extensions");
 const load = (rel) => import(pathToFileURL(path.join(EXT, rel)).href);
 
 const gateModule = await load("xiegent-guard/gate/gate.ts");
-const gateIndex = await load("xiegent-guard/gate/index.ts");
-const clarifyIndex = await load("xiegent-ux/clarify/index.ts");
 const retroIndex = await load("xiegent-memory/retro/index.ts");
-const clarifyGate = await load("xiegent-ux/clarify/gate.ts");
 const retroGate = await load("xiegent-memory/retro/retro.ts");
 
 const { readOnlyVerdict, readOnlyBlockSentence, isReadOnlyBash } = gateModule;
@@ -28,14 +24,9 @@ const GIT_LIST_FORM_SENTENCE =
 	" Gate check: git branch, tag, remote, or worktree outside its list form. Instead: use -a, -r, -v, --list PATTERN, --show-current, --contains COMMIT, or worktree list (git branch also takes -vv); a change needs the gate step first.";
 const NON_STATIC_SENTENCE =
 	" Gate check: a $, backtick, glob, brace (such as {}), or ~ in an argument of a command whose options can write or run code. Instead: write the argument as a literal value; quotes help only for glob and brace characters.";
-const NO_PLAN_HEAD =
-	"Call parallel_plan first: list the parts of this work, the role and files of each, and which can run at the same time. Read-only analysis needs no plan: use read/grep/find, or ctx_execute (language javascript) when available; a heredoc piped into node or python, or a redirect into a file, counts as a change.";
 
 const ENV_KEYS = [
 	"PI_TASK_DEPTH",
-	"XIEGENT_PARALLEL_GATE",
-	"XIEGENT_CLARIFY",
-	"XIEGENT_CLARIFY_GATE",
 	"XIEGENT_RETRO",
 	"XIEGENT_READS",
 	"XIEGENT_BASH_WRITE_GUARD",
@@ -75,19 +66,9 @@ function fakePi() {
 	return { pi, handlers };
 }
 
-// The explicit (marker) request leaves the verdict pending; the plain auto-injection no longer does.
-async function wireClarify() {
-	const { pi, handlers } = fakePi();
-	clarifyIndex.default(pi);
-	const toolCall = handlers.tool_call?.[0];
-	assert.equal(typeof toolCall, "function", "the clarify gate must wire a tool_call handler");
-	for (const handler of handlers.before_agent_start) await handler({ prompt: `${clarifyIndex.CLARIFY_MARKER}\nsrc/settings.ts 렌더링 지연을 2초 줄여줘`, messageType: "user" }, { cwd: CWD });
-	let n = 0;
-	return { call: (toolName, input) => toolCall({ toolName, input, toolCallId: `c${++n}` }, { cwd: CWD }) };
-}
-
 async function wireRetro() {
 	const { pi, handlers } = fakePi();
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in; cleanEnv restores it
 	retroIndex.default(pi);
 	const toolCall = handlers.tool_call?.[0];
 	assert.equal(typeof toolCall, "function", "the retro gate must wire a tool_call handler");
@@ -190,28 +171,6 @@ test("R6: the sentence never echoes the command text", () => {
 	assert.ok(!sentence.includes("&y"), sentence);
 });
 
-// --- R5: the clarify gate names the rejected part while pending ---
-
-test("R5: clarify gate passes git branch -vv and names git-list-form on git branch -m x", async () => {
-	await cleanEnv(async () => {
-		const g = await wireClarify();
-		assert.equal(g.call("bash", { command: "git branch -vv" }), undefined, "git branch -vv must pass while pending");
-		const blocked = g.call("bash", { command: "git branch -m x" });
-		assert.equal(blocked?.reason, clarifyGate.BLOCK_REASON + GIT_LIST_FORM_SENTENCE);
-		const atu = g.call("bash", { command: "git rev-parse --abbrev-ref --symbolic-full-name @{u}" });
-		assert.equal(atu?.reason, clarifyGate.BLOCK_REASON + NON_STATIC_SENTENCE);
-	});
-});
-
-test("R5: clarify gate bash block keeps the bare reason for a sentence-less code and a non-string command", async () => {
-	await cleanEnv(async () => {
-		const g = await wireClarify();
-		assert.equal(g.call("bash", { command: "rm -rf /tmp/x" })?.reason, clarifyGate.BLOCK_REASON);
-		// Unchanged behavior: a bash call without a string command is not blocked here.
-		assert.equal(g.call("bash", {}), undefined);
-	});
-});
-
 // --- R5: the retro gate names the rejected part while pending ---
 
 test("R5: retro gate passes git branch -vv and names git-list-form on git branch -m x", async () => {
@@ -234,24 +193,10 @@ test("R5: retro gate bash block keeps the bare reason for a sentence-less code a
 	});
 });
 
-test("R5: neither gate sentence-appends for git config, which is not a list-only command", async () => {
+test("R5: the retro gate does not append a sentence for git config, which is not a list-only command", async () => {
 	await cleanEnv(async () => {
-		const c = await wireClarify();
-		assert.equal(c.call("bash", { command: "git config user.name Alice" })?.reason, clarifyGate.BLOCK_REASON);
 		const r = await wireRetro();
 		assert.equal(r.call("bash", { command: "git config user.name Alice" })?.reason, retroGate.BLOCK_REASON);
-	});
-});
-
-// --- the plan gate keeps its sentence and adds the git-list-form one ---
-
-test("plan gate: git branch -m x with no plan appends the git-list-form sentence", async () => {
-	await cleanEnv(async () => {
-		const { pi, handlers } = fakePi();
-		gateIndex.default(pi);
-		const toolCall = handlers.tool_call[0];
-		const v = toolCall({ toolName: "bash", input: { command: "git branch -m x" }, toolCallId: "c1" }, { cwd: CWD });
-		assert.equal(v?.reason, "[parallel-gate] " + NO_PLAN_HEAD + GIT_LIST_FORM_SENTENCE);
 	});
 });
 

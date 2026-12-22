@@ -1,5 +1,6 @@
 ---
 name: tdd
+disable-model-invocation: true
 description: "Test-first changes, red-green-refactor or integration tests."
 ---
 

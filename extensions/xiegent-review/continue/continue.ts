@@ -1,5 +1,5 @@
 /**
- * Xiegent continue/audit: pure logic (no pi imports). Reads the todo snapshot
+ * Xiegent continue: pure logic (no pi imports). Reads the todo snapshot
  * from the session branch and decides whether one follow-up message is due
  * at agent_settled. Wiring lives in index.ts.
  */
@@ -28,7 +28,6 @@ export interface TodoState {
 }
 
 export const CONTINUE_CAP = 3;
-export const AUDIT_MIN_ITEMS = 2;
 export const TODO_SHOWN_MAX = 5;
 export const TODO_SUBJECT_MAX = 40;
 export const TODO_SUBJECT_SOURCE_MAX = 2000;
@@ -42,24 +41,11 @@ export const CONTINUE_TAIL =
 export const CONTINUE_CLOSE = "</xiegent-continue>";
 export const ITEM_PLACEHOLDER = "(untitled)";
 
-export const AUDIT_MARKER = "<xiegent-audit>";
-export const AUDIT_BODY =
-	"All todos are done. Re-check your report against every requirement the user stated. Find evidence (file line numbers or command output) for each requirement; passing tests alone is not completion. If any requirement is missing, continue working; otherwise rewrite the report with evidence per requirement. If the report ends with future work (scheduled items or waiting on the user) while an item you can start now remains, start that first item in this turn and write '진행 중: X'.";
-export const AUDIT_CLOSE = "</xiegent-audit>";
-export const AUDIT_MESSAGE = AUDIT_MARKER + AUDIT_BODY + AUDIT_CLOSE;
-
-export const WORKLOG_MARKER = "<xiegent-worklog>";
-export const WORKLOG_BODY =
-	"After the check, record this work as one entry with the memory tool (action add, scope project, target worklog). text has four lines: '- 요청: one-line original user request', '- 한 일: what changed', '- 결과: PR number and merge status, or deliverables', '- 남은 일: remaining work or 없음'. Do not write secrets.";
-export const WORKLOG_CLOSE = "</xiegent-worklog>";
-export const WORKLOG_MESSAGE = WORKLOG_MARKER + WORKLOG_BODY + WORKLOG_CLOSE;
-
 /** Shared worklog ledger (R2.7): one object on globalThis, updated in place across module copies and /reload. */
 export const WORKLOG_LEDGER_KEY = Symbol.for("xiegent.worklog.v1");
 const WORKLOG_LEDGER_CAP = 500;
 
 export interface WorklogLedger {
-	instructed: Set<string>;
 	written: Set<string>;
 }
 
@@ -67,12 +53,11 @@ export function worklogLedger(): WorklogLedger {
 	const g = globalThis as unknown as Record<symbol, unknown>;
 	const current = g[WORKLOG_LEDGER_KEY];
 	if (current !== null && typeof current === "object" && !Array.isArray(current)) {
-		const ledger = current as { instructed?: unknown; written?: unknown };
-		if (!(ledger.instructed instanceof Set)) ledger.instructed = new Set<string>();
+		const ledger = current as { written?: unknown };
 		if (!(ledger.written instanceof Set)) ledger.written = new Set<string>();
 		return ledger as WorklogLedger;
 	}
-	const fresh: WorklogLedger = { instructed: new Set(), written: new Set() };
+	const fresh: WorklogLedger = { written: new Set() };
 	g[WORKLOG_LEDGER_KEY] = fresh;
 	return fresh;
 }
@@ -312,7 +297,8 @@ export function hasStopCue(text: unknown): boolean {
 	}
 }
 
-const MARKERS = [REPLYCHECK_MARKER, CONTINUE_MARKER, AUDIT_MARKER, WORKLOG_MARKER, "<xiegent-handoff>"];
+// Keep retired follow-up markers so old transcripts still resolve to the real user request.
+const MARKERS = [REPLYCHECK_MARKER, CONTINUE_MARKER, "<xiegent-audit>", "<xiegent-worklog>", "<xiegent-handoff>"];
 
 function roleOf(m: unknown): string | undefined {
 	if (!isRecord(m)) return undefined;
@@ -486,10 +472,9 @@ export function isWaitingAfterContinue(messages: unknown[], anchorIndex: number)
 
 export type ContinuationDecision =
 	| { kind: "none" }
-	| { kind: "continue"; text: string }
-	| { kind: "audit"; text: string };
+	| { kind: "continue"; text: string };
 
-export function decideContinuation(input: { messages: unknown[]; wakeups: number | undefined; worklog?: boolean }): ContinuationDecision {
+export function decideContinuation(input: { messages: unknown[]; wakeups: number | undefined }): ContinuationDecision {
 	try {
 		const messages = Array.isArray(input?.messages) ? input.messages : [];
 		const wakeups = input?.wakeups;
@@ -521,12 +506,7 @@ export function decideContinuation(input: { messages: unknown[]; wakeups: number
 			if (countMarkerAfter(messages, anchor.index, CONTINUE_MARKER) >= CONTINUE_CAP) return { kind: "none" };
 			return { kind: "continue", text: buildContinueMessage(state.open) };
 		}
-		// Audit A1-A3
-		if (state.completedCount < AUDIT_MIN_ITEMS) return { kind: "none" };
-		if (!state.completedAfter) return { kind: "none" };
-		if (countMarkerAfter(messages, anchor.index, AUDIT_MARKER) > 0) return { kind: "none" };
-		const withWorklog = input?.worklog === true && !hasWorklogWriteAfter(messages, anchor.index);
-		return { kind: "audit", text: withWorklog ? AUDIT_MESSAGE + WORKLOG_MESSAGE : AUDIT_MESSAGE };
+		return { kind: "none" };
 	} catch {
 		return { kind: "none" };
 	}

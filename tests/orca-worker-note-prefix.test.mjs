@@ -281,11 +281,11 @@ describe("core: the structured worker handle is the env signal; the text reading
 describe("pi extensions: a structured worker with Orca's note in front", () => {
 	// One test per env row (#147): a row that fails does not stop the rows after it, so a failure log names the rows that ran.
 	for (const [envName, env] of Object.entries(STRUCT_WORKER_ENVS)) {
-		test(`(worker: ${envName}) gate bypasses plan/3-file cap and blocks delegation; three-tier omits section`, async () => {
+		test(`(worker: ${envName}) gate allows writes and blocks delegation; three-tier omits section`, async () => {
 			for (const [textName, text] of Object.entries(WORKER_FIRST)) {
 				resetOrcaWorker({});
 				const gatePi = fakePi();
-				xiegentGate(gatePi.pi, { env, assignment: true });
+				xiegentGate(gatePi.pi, { env });
 				const ctx = { cwd: process.cwd() };
 				assert.equal(await gatePi.handlers.before_agent_start[0]({ prompt: text, systemPromptOptions: { promptGuidelines: [] } }, ctx), undefined, `${envName} / ${textName}`);
 				for (const file of ["f1.ts", "f2.ts", "f3.ts", "f4.ts"]) {
@@ -315,17 +315,15 @@ describe("pi extensions: a structured worker with Orca's note in front", () => {
 		);
 	});
 
-	test("(lead, bot, CLI) the same first messages without the worker handle keep lead plan gate; three-tier stays on in Orca terminal CLI only", async () => {
+	test("(lead, bot, CLI) the same first messages without the worker handle allow lead delegation; three-tier stays on in Orca terminal CLI only", async () => {
 		for (const [envName, env] of Object.entries(LEAD_ENVS)) {
 			for (const [textName, text] of Object.entries(LEAD_FIRST)) {
 				resetOrcaWorker({});
 				const gatePi = fakePi();
-				xiegentGate(gatePi.pi, { env, assignment: false });
+				xiegentGate(gatePi.pi, { env });
 				const ctx = { cwd: process.cwd() };
 				await gatePi.handlers.before_agent_start[0]({ prompt: text, systemPromptOptions: { promptGuidelines: [] } }, ctx);
-				const blocked = await gatePi.handlers.tool_call[0]({ toolName: "write", input: { path: "f1.ts" } }, ctx);
-				assert.equal(blocked?.block, true, `${envName} / ${textName}: plan gate must still block`);
-				assert.match(blocked?.reason, /\[parallel-gate\]/);
+				assert.equal(await gatePi.handlers.tool_call[0]({ toolName: "task", input: { prompt: "sub" } }, ctx), undefined, `${envName} / ${textName}: lead may delegate`);
 
 				const ttPi = fakePi();
 				registerThreeTier(ttPi.pi, { env, orcaInstalled: () => true });
@@ -345,12 +343,10 @@ describe("pi extensions: a structured worker with Orca's note in front", () => {
 		for (const handle of ["structworker", "structworker_", "xstructworker_abc", "structworkers_abc", "STRUCTWORKER_abc", "structworker_abc\nterm_1", `structworker_${"a".repeat(30_000)}`]) {
 			resetOrcaWorker({});
 			const gatePi = fakePi();
-			xiegentGate(gatePi.pi, { env: { ...BOT_ENV, ORCA_TERMINAL_HANDLE: handle }, assignment: false });
+			xiegentGate(gatePi.pi, { env: { ...BOT_ENV, ORCA_TERMINAL_HANDLE: handle } });
 			const ctx = { cwd: process.cwd() };
 			await gatePi.handlers.before_agent_start[0]({ prompt: text, systemPromptOptions: { promptGuidelines: [] } }, ctx);
-			const blocked = await gatePi.handlers.tool_call[0]({ toolName: "write", input: { path: "f1.ts" } }, ctx);
-			assert.equal(blocked?.block, true, JSON.stringify(handle.slice(0, 40)));
-			assert.match(blocked?.reason, /\[parallel-gate\]/);
+			assert.equal(await gatePi.handlers.tool_call[0]({ toolName: "task", input: { prompt: "sub" } }, ctx), undefined, JSON.stringify(handle.slice(0, 40)));
 		}
 	});
 });

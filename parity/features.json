@@ -1,11 +1,6 @@
 {
   "version": 1,
   "features": {
-    "plan-gate": {
-      "title": "계획 게이트(parallel_plan 전 편집 차단)",
-      "pi": { "status": "yes", "files": ["extensions/xiegent-guard/gate/gate.ts", "extensions/xiegent-guard/gate/index.ts"] },
-      "agy": { "status": "yes", "files": ["hooks/gate.mjs", "hooks/plan-record.mjs", "core/guard/gate/gate.ts", "mcp/server.mjs"] }
-    },
     "delegation-form-check": {
       "title": "위임 양식 검사",
       "pi": { "status": "yes", "files": ["extensions/xiegent-task/pre-guards.ts"] },
@@ -43,7 +38,7 @@
     },
     "three-tier-rule": {
       "title": "3계층 규칙",
-      "pi": { "status": "yes", "files": ["config/three-tier.md", "extensions/xiegent-ux/three-tier/index.ts"] },
+      "pi": { "status": "yes", "files": ["config/three-tier.md", "config/three-tier-workers.md", "extensions/xiegent-ux/three-tier/index.ts"] },
       "agy": { "status": "yes", "files": ["config/orca-worker-rule.md", "scripts/build.mjs"] }
     },
     "orca-worker-guard": {

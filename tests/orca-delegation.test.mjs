@@ -454,7 +454,7 @@ test("nesting deeper than the limit is refused (unresolved): what a 12-deep chai
 
 // ---- part 2: the pi gate ----
 
-const ENV_KEYS = ["ORCA_DISPATCH_ID", "ORCA_WORKER_DISPATCH_ID", "XIEGENT_ORCA_WORKER", "XIEGENT_ORCA_WORKER_ALLOW_DELEGATION", "XIEGENT_PARALLEL_GATE"];
+const ENV_KEYS = ["ORCA_DISPATCH_ID", "ORCA_WORKER_DISPATCH_ID", "XIEGENT_ORCA_WORKER", "XIEGENT_ORCA_WORKER_ALLOW_DELEGATION"];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 afterEach(() => {
@@ -484,7 +484,7 @@ const WORKER_PROMPT = `${ORCA_WORKER_MARKER}\nTask ID: t1\nDispatch ID: d1\nImpl
 
 async function startGate(prompt) {
 	const { pi, handlers } = fakePi();
-	xiegentGate(pi, { assignment: false });
+	xiegentGate(pi);
 	if (prompt !== undefined) await handlers.before_agent_start[0]({ prompt, systemPromptOptions: { promptGuidelines: [] } }, ctx);
 	return (toolName, input) => handlers.tool_call[0]({ toolName, input }, ctx);
 }

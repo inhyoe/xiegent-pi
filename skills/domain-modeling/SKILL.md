@@ -1,5 +1,6 @@
 ---
 name: domain-modeling
+disable-model-invocation: true
 description: "Use to refine a domain model, resolve glossary terms, or record architecture decisions. Skip when only looking up existing vocabulary."
 ---
 

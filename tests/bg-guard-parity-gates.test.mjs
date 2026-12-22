@@ -1,5 +1,5 @@
-// bg_run guard parity for the tool_call handlers of the parallel gate, clarify
-// gate, retro gate and reads bash write guard
+// bg_run guard parity for the tool_call handlers of the parallel gate, retro
+// gate and reads bash write guard
 // (docs/specs/2026-11-08-bg-run-guard-parity-design.md, R1·R2·R4·R5):
 // bg_run runs `bash -c -- <command>` in its own cwd, so each guard must judge a
 // bg_run call exactly like the bash call it amounts to, in bg_run's cwd.
@@ -18,7 +18,6 @@ const EXT = path.join(HERE, "..", "extensions");
 const load = (rel) => import(pathToFileURL(path.join(EXT, rel)).href);
 
 const gateModule = await load("xiegent-guard/gate/index.ts");
-const clarifyModule = await load("xiegent-ux/clarify/index.ts");
 const retroModule = await load("xiegent-memory/retro/index.ts");
 const readsModule = await load("xiegent-guard/reads/index.ts");
 const longcallModule = await load("xiegent-guard/longcall/index.ts");
@@ -45,9 +44,6 @@ const PARITY_COMMANDS = [
 
 const ENV_KEYS = [
 	"PI_TASK_DEPTH",
-	"XIEGENT_PARALLEL_GATE",
-	"XIEGENT_CLARIFY",
-	"XIEGENT_CLARIFY_GATE",
 	"XIEGENT_RETRO",
 	"XIEGENT_READS",
 	"XIEGENT_BASH_WRITE_GUARD",
@@ -127,22 +123,15 @@ function assertParity(guardName, call) {
 
 /** Wires the parallel gate on a fake pi; `call` sends a tool_call at `cwd`. */
 function wireParallelGate() {
-	const { pi, handlers, tools } = fakePi();
+	const { pi, handlers } = fakePi();
 	gateModule.default(pi);
 	assert.equal(handlers.tool_call?.length, 1, "the parallel gate must wire one tool_call handler");
-	assert.ok(tools.parallel_plan, "parallel_plan must be registered");
 	let n = 0;
 	return {
 		call: (toolName, input, cwd = CWD) =>
 			handlers.tool_call[0]({ toolName, input, toolCallId: `c${++n}` }, { cwd }),
-		plan: async (parts) => tools.parallel_plan.execute("p1", { parts }, undefined, undefined, { cwd: CWD }),
 	};
 }
-
-const LEAD_PLAN = [
-	{ id: "P1", role: "lead", summary: "lead work", files: ["src/a.ts"] },
-	{ id: "P2", role: "reviewer", summary: "review", dependsOn: ["P1"] },
-];
 
 test("parallel gate: bg_run is blocked exactly when the same bash command is", async () => {
 	await cleanEnv({}, () => {
@@ -151,18 +140,13 @@ test("parallel gate: bg_run is blocked exactly when the same bash command is", a
 	});
 });
 
-test("parallel gate: a bg_run force push is blocked with the parallel-gate reason, with and without a plan", async () => {
+test("parallel gate: a bg_run force push is blocked with the parallel-gate reason", async () => {
 	await cleanEnv({}, async () => {
 		const g = wireParallelGate();
-		const noPlan = g.call(BG_RUN, bgRun("git push --force origin main"));
-		assert.equal(isBlocked(noPlan), true, "a bg_run force push must be blocked");
-		assert.ok(String(noPlan.reason).includes("[parallel-gate]"), `reason tag: ${noPlan.reason}`);
-
-		await g.plan(LEAD_PLAN);
-		const withPlan = g.call(BG_RUN, bgRun("git push --force origin main"));
-		assert.equal(isBlocked(withPlan), true, "a plan must not allow a bg_run force push");
-		assert.ok(String(withPlan.reason).includes("[parallel-gate]"), `reason tag: ${withPlan.reason}`);
-		assert.equal(g.call(BG_RUN, bgRun("ls -la")), undefined, "read-only bg_run stays allowed with a plan");
+		const result = g.call(BG_RUN, bgRun("git push --force origin main"));
+		assert.equal(isBlocked(result), true, "a bg_run force push must be blocked");
+		assert.ok(String(result.reason).includes("[parallel-gate]"), `reason tag: ${result.reason}`);
+		assert.equal(g.call(BG_RUN, bgRun("ls -la")), undefined, "read-only bg_run stays allowed");
 	});
 });
 
@@ -184,73 +168,12 @@ test("parallel gate: bg_run is judged in bg_run's cwd", async () => {
 	});
 });
 
-// docs/specs/2026-11-09-readonly-bypass-design.md Requirement 10, scenario
-// "parallel gate and bg_run parity".
-// 잡는 것: with no plan, a read-only bypass (`x=1 ls`, `git -p log`) that the
-// tool_call handler lets through for bash or bg_run, or a gate that starts
-// blocking plain `ls`.
-// 놓치는 것: it checks two bypasses and one allowed line, not the whole
-// allowlist; the per-requirement lists in tests/parallel-gate.test.mjs do that.
-test("parallel gate: with no plan, bypass lines are blocked with the plan message and ls is not", async () => {
-	await cleanEnv({}, () => {
-		const g = wireParallelGate();
-		for (const command of ["x=1 ls", "git -p log"]) {
-			for (const [toolName, input] of [
-				["bash", { command }],
-				[BG_RUN, bgRun(command)],
-			]) {
-				const blocked = g.call(toolName, input);
-				assert.equal(isBlocked(blocked), true, `${toolName} must block ${JSON.stringify(command)} with no plan`);
-				assert.ok(String(blocked.reason).includes("[parallel-gate]"), `${toolName} reason tag: ${blocked.reason}`);
-				assert.match(String(blocked.reason), /parallel_plan/, `${toolName} plan message: ${blocked.reason}`);
-			}
-		}
-		assert.equal(g.call("bash", { command: "ls" }), undefined, "bash ls must stay allowed with no plan");
-		assert.equal(g.call(BG_RUN, bgRun("ls")), undefined, "bg_run ls must stay allowed with no plan");
-	});
-});
-
-// ---------- clarify gate ----------
-
-const WORK_REQUEST =
-	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. " +
-	"대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
-
-/** Wires the clarify gate; an explicit (marker) work request that leaves a verdict pending is sent before each test body. The plain auto-injection no longer does. */
-async function wireClarify() {
-	const { pi, handlers } = fakePi();
-	clarifyModule.default(pi);
-	const toolCall = handlers.tool_call?.[0];
-	assert.equal(typeof toolCall, "function", "the clarify gate must wire a tool_call handler");
-	for (const handler of handlers.before_agent_start) await handler({ prompt: `${clarifyModule.CLARIFY_MARKER}\n${WORK_REQUEST}`, messageType: "user" }, { cwd: CWD });
-	let n = 0;
-	return {
-		call: (toolName, input, cwd = CWD) => toolCall({ toolName, input, toolCallId: `c${++n}` }, { cwd }),
-	};
-}
-
-test("clarify gate: while the verdict is pending, a mutating bg_run is blocked and a read-only one passes", async () => {
-	await cleanEnv({}, async () => {
-		const g = await wireClarify();
-		const blocked = g.call(BG_RUN, bgRun("rm -rf build"));
-		assert.equal(isBlocked(blocked), true, "a mutating bg_run must be blocked while pending");
-		assert.ok(String(blocked.reason).includes("[clarify-gate]"), `reason tag: ${blocked.reason}`);
-		assert.equal(g.call(BG_RUN, bgRun("ls")), undefined, "a read-only bg_run must pass while pending");
-	});
-});
-
-test("clarify gate: bg_run is blocked exactly when the same bash command is", async () => {
-	await cleanEnv({}, async () => {
-		const g = await wireClarify();
-		assertParity("clarify-gate", g.call);
-	});
-});
-
 // ---------- retro gate ----------
 
 /** Wires the retro gate and leaves a retro pending through a 지적 prompt. */
 async function wireRetroPending() {
 	const { pi, handlers } = fakePi();
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in; cleanEnv restores it
 	retroModule.default(pi);
 	const toolCall = handlers.tool_call?.[0];
 	assert.equal(typeof toolCall, "function", "the retro gate must wire a tool_call handler");
@@ -293,7 +216,8 @@ function wireReads() {
 }
 
 test("reads: bg_run gets the same bash write guard verdict as bash", async () => {
-	await cleanEnv({}, () => {
+	// A child without a known role: the lead's own bash is not judged.
+	await cleanEnv({ PI_TASK_DEPTH: "1" }, () => {
 		const g = wireReads();
 		// tests/bash-guard-fp.test.mjs: the guard blocks a source-file redirect and allows a listing.
 		const BLOCKED = "echo x > a.ts";
@@ -323,7 +247,7 @@ test("longcall: a foreground wait is blocked as bash and stays allowed as bg_run
 		longcallModule.default(pi);
 		const toolCall = handlers.tool_call?.[0];
 		assert.equal(typeof toolCall, "function", "the longcall gate must wire a tool_call handler");
-		const command = "sleep 30; echo ok";
+		const command = "sleep 60; echo ok";
 
 		const viaBash = toolCall({ toolName: "bash", toolCallId: "c1", input: { command } }, {});
 		assert.equal(isBlocked(viaBash), true, "a lead foreground wait must be blocked as bash");

@@ -1,20 +1,12 @@
-// Read-only Orca commands (orchestration check/brief/worker-read/inbox,
-// terminal read/list/show) pass the plan gate; every other orca form,
-// unknown flag, missing value or run-time-built word stays plan-gated.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CWD = path.resolve("/repo");
-const { gateToolCall, emptyGateState, isReadOnlyBash } = await import(
+const { isReadOnlyBash } = await import(
 	pathToFileURL(path.join(HERE, "..", "extensions", "xiegent-guard", "gate", "gate.ts")).href
 );
-
-const NO_PLAN_REASON =
-	"Call parallel_plan first: list the parts of this work, the role and files of each, and which can run at the same time. " +
-	"Read-only analysis needs no plan: use read/grep/find, or ctx_execute (language javascript) when available; a heredoc piped into node or python, or a redirect into a file, counts as a change.";
 
 const ALLOWED = [
 	"orca orchestration check --peek",
@@ -126,14 +118,4 @@ test("read-only orca forms are read-only", () => {
 
 test("acting, unknown or non-static orca forms are not read-only", () => {
 	for (const c of DENIED) assert.equal(isReadOnlyBash(c), false, c);
-});
-
-test("gateToolCall without a plan lets orca check through and blocks orca send", () => {
-	const own = "orca orchestration check --terminal term_x";
-	assert.equal(gateToolCall("bash", { command: own }, emptyGateState(), CWD, OWN), undefined);
-	assert.equal(gateToolCall("bash", { command: own }, emptyGateState(), CWD)?.block, true);
-	assert.equal(gateToolCall("bash", { command: "orca orchestration check --peek --terminal term_y" }, emptyGateState(), CWD), undefined);
-	const v = gateToolCall("bash", { command: "orca orchestration send --to x --subject y --body-file f" }, emptyGateState(), CWD);
-	assert.equal(v?.block, true);
-	assert.equal(v.reason, NO_PLAN_REASON);
 });

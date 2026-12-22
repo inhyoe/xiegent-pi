@@ -1,5 +1,6 @@
 ---
 name: caveman-explore
+disable-model-invocation: true
 description: "Find repository locations on cold starts, broad searches or misses. Skip known files/symbols. Read-only path:line evidence."
 ---
 

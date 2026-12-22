@@ -98,22 +98,27 @@ test("an English tool result gets the notice appended after the original content
 });
 
 test("Replycheck notices preserve structured tool output verbatim, without adding absent fields", () => {
-	for (const [raw, longResponse] of [[ENGLISH, false], [KOREAN, true]]) {
-		for (const structuredContent of [{ count: 2 }, false, 0, null, undefined]) {
-			const handlers = wire({});
-			const prompt = ctxFor("요약해 줘");
-			if (longResponse) {
-				emit(handlers, "message_end", { message: { role: "assistant", content: [text(KOREAN)], durationMs: 120_001 } }, prompt);
-			}
-			const event = toolResult([text(raw)]);
-			if (structuredContent !== undefined) event.structuredContent = structuredContent;
-			const result = emit(handlers, "tool_result", event, prompt);
-			assert.ok(result?.content.length > event.content.length, "notice added");
-			// The Pi SDK drops structuredContent on content replacements unless it is returned too.
-			assert.equal(result.structuredContent, structuredContent);
-			assert.equal(Object.hasOwn(result, "structuredContent"), structuredContent !== undefined);
-		}
+	for (const structuredContent of [{ count: 2 }, false, 0, null, undefined]) {
+		const handlers = wire({});
+		const event = toolResult([text(ENGLISH)]);
+		if (structuredContent !== undefined) event.structuredContent = structuredContent;
+		const result = emit(handlers, "tool_result", event, ctxFor("요약해 줘"));
+		assert.deepEqual(result?.content, [text(ENGLISH), text(KOREAN_NOTICE)]);
+		// The Pi SDK drops structuredContent on content replacements unless it is returned too.
+		assert.equal(result.structuredContent, structuredContent);
+		assert.equal(Object.hasOwn(result, "structuredContent"), structuredContent !== undefined);
 	}
+});
+
+test("a long response does not add a notice, but English tool results still get the Korean notice", () => {
+	const handlers = wire({});
+	const ctx = ctxFor("요약해 줘");
+	emit(handlers, "message_end", {
+		message: { role: "assistant", content: [text(KOREAN)], durationMs: 120_001, usage: { output: 5_001 } },
+	}, ctx);
+	assert.equal(emit(handlers, "tool_result", toolResult([text(KOREAN)]), ctx), undefined);
+	const result = emit(handlers, "tool_result", toolResult([text(ENGLISH)]), ctx);
+	assert.deepEqual(result?.content, [text(ENGLISH), text(KOREAN_NOTICE)]);
 });
 
 test("a second English result in the same turn gets no second notice", () => {
@@ -508,7 +513,7 @@ test("long foreign result: short English and long Korean results get no head lin
 });
 
 // ---- composeToolResult: pure assembly rules ----
-const S0 = { noticed: false, drifted: false, driftCount: 0, lastDriftText: "", longTurn: undefined };
+const S0 = { noticed: false, drifted: false, driftCount: 0, lastDriftText: "" };
 const korAnchor = () => "요약해 줘";
 
 test("composeToolResult: second matching result in one run gets no second notice", () => {
@@ -517,23 +522,6 @@ test("composeToolResult: second matching result in one run gets no second notice
 	assert.equal(first.state.noticed, true);
 	const second = logic.composeToolResult(first.state, { content: [text(ENGLISH)], readAnchor: korAnchor });
 	assert.equal(second.content, undefined);
-});
-
-test("composeToolResult: long-turn warning goes first, before the drift notice; consumed once", () => {
-	const st = { ...S0, drifted: true, driftCount: 1, longTurn: "LONG" };
-	const out = logic.composeToolResult(st, { content: [text("x")], readAnchor: korAnchor });
-	assert.deepEqual(out.content, [text("LONG"), text("x"), text(KOREAN_DRIFT_NOTICE)]);
-	assert.equal(out.state.longTurn, undefined);
-	assert.equal(out.state.drifted, false);
-	const rep = logic.composeToolResult({ ...st, driftCount: 2, lastDriftText: "hi" }, { content: [text("x")], readAnchor: korAnchor });
-	assert.deepEqual(rep.content, [text("LONG"), text(logic.repeatedDriftNotice(2, "hi")), text("x")]);
-});
-
-test("composeToolResult: long-turn warning alone keeps content, state otherwise unchanged", () => {
-	const out = logic.composeToolResult({ ...S0, longTurn: "LONG" }, { content: [text("짧은 결과")], readAnchor: korAnchor });
-	assert.deepEqual(out.content, [text("LONG"), text("짧은 결과")]);
-	assert.deepEqual(out.state, S0);
-	assert.equal(logic.composeToolResult(S0, { content: [text("짧은 결과")], readAnchor: korAnchor }).content, undefined);
 });
 
 test("composeToolResult: other-language request skips notice; unreadable anchor still notices", () => {

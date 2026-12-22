@@ -17,7 +17,7 @@ Weight recently changed code, since deepening pays off in future changes.
 - If the user named a direction (module, subsystem, pain point), use it.
 - Otherwise read `git log --oneline` far back to find hot spots; widen the search if changes are scattered.
 
-Read `GLOSSARY.md` and relevant ADRs if present. From the lead session, use a read-only `explore` with the native `task` tool if available. Fill the [explore brief](../delegation-brief/SKILL.md#research-explore-librarian); for one indivisible scope explain why in `single_reason`. If delegation is unavailable, inspect the scoped files yourself and say so. Look for:
+Read `GLOSSARY.md` and relevant ADRs if present. From the lead session, use a read-only `explore` with the native `task` tool if available. Fill the [explore brief](../delegation-brief/SKILL.md#research-explore-librarian). If delegation is unavailable, inspect the scoped files yourself and say so. Look for:
 
 - Understanding one concept means bouncing between many small modules.
 - **Shallow** modules: interface nearly as complex as the implementation.

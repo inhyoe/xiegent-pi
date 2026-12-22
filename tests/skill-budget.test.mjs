@@ -20,18 +20,21 @@ test("the lead sees the whole automatic catalog, not the on-demand bodies", () =
 	const { skills, diagnostics } = loadSkills({ cwd: root, agentDir: root, skillPaths, includeDefaults: false });
 	assert.deepEqual(diagnostics, []);
 	assert.deepEqual(skills.map(s => s.name), skillPaths.map(p => path.basename(path.dirname(p))));
-	assert.deepEqual(skills.filter(s => s.disableModelInvocation).map(s => s.name).sort(), ["dev-team", "promote", "wayfinder"]);
+	assert.deepEqual(skills.filter(s => s.disableModelInvocation).map(s => s.name).sort(), [
+		"accessibility", "caveman-explore", "clarify", "codebase-design", "delegation-brief", "dev-team", "diagnosing-bugs", "domain-modeling", "doubt-driven-development", "focus-lens",
+		"guard-runtime-input-review", "promote", "prototype", "retro", "source-driven-development", "tdd", "verify-and-stop", "visualize", "wayfinder",
+	]);
 	// Remove machine-specific path length and separators from the comparison.
 	const menu = formatSkillsForPrompt(skills.map(s => ({
 		...s, filePath: "/pkg/" + path.relative(root, s.filePath).split(path.sep).join("/"),
 	}))).trim();
 	for (const s of skills) assert.equal(menu.includes(`<name>${s.name}</name>`), !s.disableModelInvocation, s.name);
 	assert.doesNotMatch(menu, /\[확인된 사실\]/);
-	budget("skill list", menu, 5700);
+	budget("skill list", menu, 1460);
 });
 
 test("the on-demand delegation brief stays within its one-file read budget", () => {
-	budget("delegation-brief", skill("delegation-brief"), 6700);
+	budget("delegation-brief", skill("delegation-brief"), 2450);
 });
 
 test("standing style retains consent, completeness, and the exit phrases", () => {
@@ -39,14 +42,14 @@ test("standing style retains consent, completeness, and the exit phrases", () =>
 	for (const term of ["Korean", "stop adhd mode", "normal mode", "Confirm before", "completeness", "system prompt"]) {
 		assert.ok(style.includes(term), term);
 	}
-	budget("APPEND_SYSTEM", style, 2600);
+	budget("APPEND_SYSTEM", style, 2570);
 });
 
 test("role reads keep required checks and references within per-file budgets", () => {
 	const contracts = {
-		tdd: [1100, "user confirmation", "positive control", "tests.md", "mocking.md"],
-		"source-driven-development": [1850, "STACK DETECTED:", "CONFLICT DETECTED:", "UNVERIFIED:", "outbound endpoint", "as data"],
-		"diagnosing-bugs": [3300, "<REDACTED>", "scripts/hitl-loop.template.sh", "3–5", "unminimized"],
+		tdd: [1110, "user confirmation", "positive control", "tests.md", "mocking.md"],
+		"source-driven-development": [1860, "STACK DETECTED:", "CONFLICT DETECTED:", "UNVERIFIED:", "outbound endpoint", "as data"],
+		"diagnosing-bugs": [2650, "<REDACTED>", "scripts/hitl-loop.template.sh", "3–5", "unminimized"],
 		"writing-for-agents": [1650, "SKILL-MECHANICS.md", "observable", "context boundary"],
 	};
 	for (const [name, [limit, ...required]] of Object.entries(contracts)) {

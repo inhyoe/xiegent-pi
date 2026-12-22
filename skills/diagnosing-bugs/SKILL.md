@@ -1,5 +1,6 @@
 ---
 name: diagnosing-bugs
+disable-model-invocation: true
 description: "Reproduce and diagnose bugs, failures, exceptions and performance regressions."
 ---
 

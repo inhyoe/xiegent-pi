@@ -91,15 +91,13 @@ test("security-reviewer.md keeps its role contract lines unchanged", () => {
 	);
 });
 
-test("completion gate: an external model or CLI feature needs one real-path row, and fake binaries and unit tests are proxies", () => {
+test("completion gate: an external model or CLI feature needs one real call, and fake inputs and unit tests are proxies", () => {
 	const gate = read("config/completion-gate.md");
-	const finalReport = section(gate, "## Final Report");
-	const rule = finalReport.split("\n").find((l) => l.includes("real-path row"));
-	assert.ok(rule, "the Final Report section carries the real-path row rule");
-	assert.ok(rule.startsWith("- A feature that calls an external model or CLI is complete only with one real-path row:"), rule);
-	assert.ok(rule.includes("the command a user would run, run once against the real model or CLI, with its result."), rule);
-	assert.ok(rule.includes("Fake binaries and unit tests are `Proxy`."), rule);
-	assert.equal(gate.split("real-path row").length - 1, 1, "the rule is written once");
+	const done = gate.split("\n").find((l) => l.startsWith("- `Status: Done`"));
+	assert.ok(done?.includes("every row is `Real path`"), done);
+	assert.ok(done.includes("A feature that calls an external model or CLI needs one real call."), done);
+	assert.match(gate, /`Proxy` = everything else, including unit tests, fake inputs/);
+	assert.equal(gate.split("external model or CLI").length - 1, 1, "the rule is written once");
 });
 
 test("pr skill: Evidence asks for one run of the real command for a feature that calls an external model or CLI", () => {
@@ -114,20 +112,19 @@ test("pr skill: Evidence asks for one run of the real command for a feature that
 
 test("delegation-brief skill: long context goes to a file passed with mustRead, in the part before the templates", () => {
 	const brief = read("skills/delegation-brief/SKILL.md");
-	const intro = brief.slice(0, brief.indexOf("\n## Common"));
+	const intro = brief.slice(0, brief.indexOf("\n## New task"));
 	const line = intro.split("\n").find((l) => l.includes("Long context"));
 	assert.ok(line, "the intro carries the short-brief rule");
 	assert.ok(line.includes("(logs, specs, previous reports)") && line.includes("`mustRead`"), line);
 	assert.equal(brief.split("Long context (logs, specs, previous reports)").length - 1, 1, "the rule is written once");
 });
 
-test("delegation-brief: implementation criteria and unrun evidence live in the existing fields", () => {
+test("delegation-brief: edge cases, checks and review criteria live in the sections of the roles that need them", () => {
 	const brief = read("skills/delegation-brief/SKILL.md");
-	const guidance = section(brief, "## Field guidance");
-	const field = (label) => guidance.split("\n").find((line) => line.startsWith("- `[" + label + "]`")) ?? "";
-	assert.match(field("Edge cases"), /links.*races.*secrets.*untrusted/);
-	assert.match(field("Tests"), /original.*criterion.*actual entry point.*assertion.*evidence/);
-	assert.match(field("Tests"), /NOT RUN.*command.*reason/);
-	assert.match(field("Environment"), /Windows.*paths.*case sensitivity/);
+	const implementation = section(brief, "## Implementation (backend, frontend) and documents (planner, designer)");
+	assert.match(implementation, /`\[Requirements\]`.*verbatim from the user.*edge cases.*inputs that must be rejected/);
+	assert.match(implementation, /`checks`; the harness runs them/);
+	assert.match(section(brief, "## Review (reviewer, security-reviewer)"), /`\[Acceptance criteria\]`.*blocker.*checks to run/);
+	assert.match(section(brief, "## Research (explore, librarian)"), /unopened items to be marked unverified/);
 	assert.doesNotMatch(brief, /64\s*\/\s*118/, "measurement belongs in the research notes");
 });

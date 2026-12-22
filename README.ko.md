@@ -185,11 +185,9 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | 끄고 싶은 것 | 환경변수 |
 |---|---|
 | 작업 완료·질문 OS 알림 | `XIEGENT_NOTIFY=off` |
-| 요청 명확화 판정과 질문 | `XIEGENT_CLARIFY=off` |
-| 지적 뒤 회고 저장 강제 | `XIEGENT_RETRO=off` 또는 `~/.pi/agent/xiegent-retro.json`의 `"enabled": false` (비어 있지 않은 `XIEGENT_RETRO` 우선) |
+| 지적 뒤 회고 저장 강제 켜기 (기본 꺼짐) | `XIEGENT_RETRO=on` 또는 `~/.pi/agent/xiegent-retro.json`의 `"enabled": true` (비어 있지 않은 `XIEGENT_RETRO` 우선) |
 | 작업별 자동 리뷰 켜기(기본 꺼짐) | `XIEGENT_AUTO_REVIEW=on` |
 | 리뷰 없이 commit·merge·cherry-pick·devops 위임 막는 끝 리뷰 게이트 끄기 | `XIEGENT_END_REVIEW=off` |
-| 파일 변경 전 계획 요구 | `XIEGENT_PARALLEL_GATE=off` |
 | 응답 언어·허락 질문 교정 | `XIEGENT_REPLYCHECK=off` |
 | Orca 창 리드(모드 B)만 받는 3계층 규칙(Orca `claude`·`antigravity` 워커 배치, `config/three-tier.md`). T2 `claude` 워커가 따르는 역할 파일(`~/.claude/agents/<역할>.md`)은 Xiegent-Agy 플러그인이 만들고 Xiegent-Pi는 읽기만 합니다. Xiegent-Pi만 설치했으면 이 파일이 없어 모든 역할이 T1(`task`)으로 돕니다 | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`) 워커 지시서 길이 검사(800 UTF-16 단위를 넘는 `--spec-file`은 짧은 지시서+전문 파일로 바꾸고, 긴 인라인 `--spec`은 막음) | `XIEGENT_AGY_SPEC=off` |
@@ -254,8 +252,8 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `xiegent-agy` | Antigravity CLI(agy)용 플러그인은 별도 비공개 저장소로 분리되었습니다 |
 | `skills/accessibility/` | WCAG 2.2 기준 접근성 점검·명세 (addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 읽기 전용 코드 위치 찾기: 첫 턴에 검색을 넓게 내고 읽은 줄만 인용 (JuliusBrussee/caveman) |
-| `skills/clarify/` | 질문·요청이 오면 명확도를 먼저 판정하고 구체화한 뒤 실행 |
-| `skills/delegation-brief/` | 하위 작업 지시문의 역할별 고정 양식(칸이 비면 `task` 호출이 거절됨) |
+| `skills/clarify/` | `/clarify`: 되돌리기 어려운 선택만 묻고 실행 |
+| `skills/delegation-brief/` | 하위 작업 지시문의 짧은 양식(빠진 칸은 알려만 주고 거절하지 않음) |
 | `skills/dev-team/` | 팀 모드 절차 |
 | `skills/diagnosing-bugs/` | 가설보다 재현 루프(시험·curl·CLI)를 먼저 만드는 버그·성능 회귀 진단 절차 (mattpocock/skills) |
 | `skills/device-qa/` | adb로 실기기·에뮬레이터 QA 체크리스트 실행, 실기기 iPhone·Android의 Maestro 흐름은 `flow.md` |
@@ -265,7 +263,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `skills/guard-runtime-input-review/` | 셸 가드의 원문과 실행 시 인자 차이로 생기는 우회 검토 (자체) |
 | `skills/pr/` | 그림·전후 증거·되돌릴 수 있는지를 담는 PR 본문 템플릿 (mattpocock/skills) |
 | `skills/prototype/` | 설계 질문 하나에 답하는 일회용 프로토타입(로직·UI) (mattpocock/skills) |
-| `skills/retro/` | 사용자 지적 뒤 고치기 전에 회고를 써서 기억에 저장(`xiegent-retro`가 강제) |
+| `skills/retro/` | 사용자 지적 뒤 고치기 전에 회고를 써서 기억에 저장(`XIEGENT_RETRO=on`이면 강제) |
 | `skills/source-driven-development/` | 공식 문서 우선 출처 순서·인용 규칙·가져온 내용을 데이터로 다루기 (addyosmani/agent-skills) |
 | `skills/tdd/` | 합의한 공개 경계에서만 시험하고 시험 하나→구현 하나를 반복하는 TDD (mattpocock/skills) |
 | `skills/visualize/` | 수치 비교·추이·구조도를 독립 HTML 페이지로 표시 |
@@ -275,7 +273,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |
 | `docs/`, `plans/` | 프롬프트 기준, 평가, 설계 기록 |
 
-스킬은 33개를 배포합니다. `package.json`의 `pi.skills`에 기본 등록된 24개 중 21개는 모델의 스킬 설명 목록에 나오고, `dev-team`·`promote`·`wayfinder` 3개는 직접 호출할 때 사용합니다. 나머지 9개는 `/xiegent-setup`에서 선택 등록합니다. 기본 목록 밖의 스킬도 역할 지침이 파일을 직접 가리키면 읽을 수 있습니다.
+스킬은 33개를 배포합니다. `package.json`의 `pi.skills`에 기본 등록된 24개 중 5개(`code-review`·`pr`·`worklog`·`writing-for-agents`·`xiegent-setup`)만 모델의 스킬 설명 목록에 나오고, 나머지 19개는 `/<이름>`으로 직접 부르거나 역할이 필요할 때 읽습니다. 나머지 9개는 `/xiegent-setup`에서 선택 등록합니다. 기본 목록 밖의 스킬도 역할 지침이 파일을 직접 가리키면 읽을 수 있습니다.
 
 자식 에이전트는 스킬 목록 없이 뜹니다. 대신 역할 프롬프트가 맞는 스킬을 절대 경로로 가리킵니다(debugger→diagnosing-bugs, backend·frontend→tdd, devops→pr, planner·reviewer→writing-for-agents, qa→device-qa, explore→caveman-explore, librarian→source-driven-development, designer→accessibility, security-reviewer→guard-runtime-input-review). 리드는 그 밖의 스킬을 지시문에 경로로 넣습니다.
 

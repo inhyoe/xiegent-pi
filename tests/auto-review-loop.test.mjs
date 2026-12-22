@@ -15,7 +15,7 @@ import { tmpDir } from "./tmp.mjs";
 
 import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, cutHead, cutTail, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
 import { RPC_GROUPS_KEY, emptyUsage, killRpcTree, taskkillArgs } from "../extensions/xiegent-task/child-run.ts";
-import { briefGuardViolations, parallelGuardViolation } from "../extensions/xiegent-task/pre-guards.ts";
+import { briefGuardViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { markVerify } from "../extensions/xiegent-task/verify.ts";
 import { expireQuestion, pendingQuestions, postQuestion, postReport } from "../extensions/shared/task-mailbox.ts";
@@ -434,7 +434,6 @@ test("native code-review example reaches a registered reviewer and returns its v
 	assert.equal(item?.subagent_type, "reviewer");
 	assert.equal(item.review_mode, "change", "the implementation example must request only the change rubric");
 	assert.deepEqual(briefGuardViolations([item]), []);
-	assert.equal(parallelGuardViolation([item]), undefined);
 	assert.doesNotMatch(example, /spawn_sub_agent|oh-my-codex|ToolSearch|mcp__/);
 	assert.match(example, /not independent approval/i);
 	const clock = createFakeClock();
@@ -5063,7 +5062,7 @@ test("PF Scenario 2-1: same-session resume without role or cwd uses in-memory re
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
-test("PF Scenario 2-2: disk-only key keeps requiring role and cwd, while same-session key in same instance starts without them", async () => {
+test("PF Scenario 2-2: disk-only key takes its recorded role but keeps requiring cwd, while same-session key in same instance starts without them", async () => {
 	resetSharedGlobals();
 	const clock = createFakeClock();
 	const dirL = path.join(tmpRoot, "pf-s22-lead");
@@ -5091,14 +5090,14 @@ test("PF Scenario 2-2: disk-only key keeps requiring role and cwd, while same-se
 		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },
 	});
 
-	// Disk-only key without role -> rejected, 0 spawns
+	// Disk-only key with a role other than the record -> rejected, 0 spawns
 	await assert.rejects(
-		() => inst.tools.task.execute("r1", { description: "cont", prompt: "go", resume: diskKey }, undefined, undefined, inst.ctx),
-		/needs the role it ran with/,
+		() => inst.tools.task.execute("r1", { description: "cont", prompt: "go", subagent_type: "backend", resume: diskKey }, undefined, undefined, inst.ctx),
+		/a resume cannot change its role/,
 	);
 	// Disk-only key without cwd (ctx.cwd = dirL != dirD) -> rejected, 0 spawns
 	await assert.rejects(
-		() => inst.tools.task.execute("r2", { description: "cont", prompt: "go", subagent_type: "explore", resume: diskKey }, undefined, undefined, inst.ctx),
+		() => inst.tools.task.execute("r2", { description: "cont", prompt: "go", resume: diskKey }, undefined, undefined, inst.ctx),
 		/would move it from/,
 	);
 	assert.equal(spawns.length, 0);

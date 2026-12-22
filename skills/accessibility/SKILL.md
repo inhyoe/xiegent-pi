@@ -1,5 +1,6 @@
 ---
 name: accessibility
+disable-model-invocation: true
 description: "Audit and improve web accessibility to WCAG 2.2, including keyboard navigation and screen reader support."
 license: MIT
 metadata:

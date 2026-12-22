@@ -139,7 +139,7 @@ export async function createScenario(options = {}) {
 			reload: () => session.reload(),
 			/** The text of every tool result, in order. */
 			toolResultTexts: () => toolResults().map(textOf),
-			/** Every message carrying this custom type (e.g. "xiegent-gate-hint"). */
+			/** Every message carrying this custom type. */
 			customMessages: (customType) => session.messages.filter((m) => m.customType === customType),
 			/** Model requests made so far. */
 			callCount: () => faux.state.callCount,

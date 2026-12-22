@@ -198,11 +198,9 @@ Talk to pi as usual. For example: `Summarize this repository's structure in one 
 | To turn off | Environment variable |
 |---|---|
 | OS notification when work finishes or a question is asked | `XIEGENT_NOTIFY=off` |
-| Request-clarity check and questions | `XIEGENT_CLARIFY=off` |
-| Forced retrospective save after a correction | `XIEGENT_RETRO=off`, or `"enabled": false` in `~/.pi/agent/xiegent-retro.json` (a non-empty `XIEGENT_RETRO` wins) |
+| Turn on the forced retrospective save after a correction (off by default) | `XIEGENT_RETRO=on`, or `"enabled": true` in `~/.pi/agent/xiegent-retro.json` (a non-empty `XIEGENT_RETRO` wins) |
 | Turn on automatic per-task review (off by default) | `XIEGENT_AUTO_REVIEW=on` |
 | The end-review gate that blocks commit, merge, cherry-pick and devops delegation without a review | `XIEGENT_END_REVIEW=off` |
-| Requiring a plan before file changes | `XIEGENT_PARALLEL_GATE=off` |
 | Correction of the reply language and chained permission questions | `XIEGENT_REPLYCHECK=off` |
 | 3-tier rules, received only by the Orca window lead (mode B): Orca `claude` and `antigravity` worker placement, `config/three-tier.md`. The role files the T2 `claude` workers follow (`~/.claude/agents/<role>.md`) are made by the Xiegent-Agy plugin and only read by Xiegent-Pi. If you installed only Xiegent-Pi these files are absent and every role runs as T1 (`task`) | `XIEGENT_THREE_TIER=off` |
 | Length check on agy (`antigravity`) worker briefs (a `--spec-file` over 800 UTF-16 units is replaced by a short brief plus a full-text file, and a long inline `--spec` is blocked) | `XIEGENT_AGY_SPEC=off` |
@@ -272,8 +270,8 @@ Run the one-line command for your OS from the install section above again, then 
 | `xiegent-agy` | The plugin for the Antigravity CLI (agy) was split into a separate private repository |
 | `skills/accessibility/` | WCAG 2.2 accessibility review and spec (addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | Read-only code location: cast a wide search on the first turn and cite only lines you read (JuliusBrussee/caveman) |
-| `skills/clarify/` | When a question or request arrives, rate its clarity first, make it concrete, then run |
-| `skills/delegation-brief/` | Fixed per-role form for sub-task briefs (a `task` call is rejected when a field is empty) |
+| `skills/clarify/` | `/clarify`: ask only about choices that are hard to reverse, then run |
+| `skills/delegation-brief/` | Short form for sub-task briefs (a missing field is noted, never rejected) |
 | `skills/dev-team/` | Team-mode procedure |
 | `skills/diagnosing-bugs/` | Bug and performance-regression diagnosis that builds a reproduction loop (test, curl, CLI) before hypotheses (mattpocock/skills) |
 | `skills/device-qa/` | Runs a QA checklist on real devices and emulators with adb; Maestro flows for real iPhone and Android are in `flow.md` |
@@ -283,7 +281,7 @@ Run the one-line command for your OS from the install section above again, then 
 | `skills/guard-runtime-input-review/` | Reviews bypasses caused by the difference between a shell guard's raw text and runtime arguments (own) |
 | `skills/pr/` | PR body template with pictures, before/after evidence and whether it can be undone (mattpocock/skills) |
 | `skills/prototype/` | Throwaway prototype (logic or UI) that answers one design question (mattpocock/skills) |
-| `skills/retro/` | After a user correction and before fixing, writes a retrospective into memory (`xiegent-retro` enforces it) |
+| `skills/retro/` | After a user correction and before fixing, writes a retrospective into memory (`XIEGENT_RETRO=on` enforces it) |
 | `skills/source-driven-development/` | Official-docs-first source order, citation rules, and treating fetched content as data (addyosmani/agent-skills) |
 | `skills/tdd/` | TDD that tests only at agreed public boundaries and repeats one test, one implementation (mattpocock/skills) |
 | `skills/visualize/` | Shows number comparisons, trends and structure diagrams as standalone HTML pages |
@@ -293,7 +291,7 @@ Run the one-line command for your OS from the install section above again, then 
 | `config/` | Model mapping, always-on output rules (i-have-adhd), models.json example |
 | `docs/`, `plans/` | Prompt standards, evaluations, design records |
 
-33 skills ship. Of the 24 skills registered by default in `pi.skills` of `package.json`, 21 appear in the model's skill description list, and the 3 skills `dev-team`, `promote` and `wayfinder` are for direct invocation. The other 9 skills are registered optionally in `/xiegent-setup`. A skill outside the default list can still be read when a role instruction points to its file directly.
+33 skills ship. Of the 24 skills registered by default in `pi.skills` of `package.json`, 5 appear in the model's skill description list (`code-review`, `pr`, `worklog`, `writing-for-agents`, `xiegent-setup`), and the 19 skills left are called directly as `/<name>` or read when a role needs them. The other 9 skills are registered optionally in `/xiegent-setup`. A skill outside the default list can still be read when a role instruction points to its file directly.
 
 Child agents start without a skill list. Instead, the role prompt points to the matching skill by absolute path (debugger→diagnosing-bugs, backend·frontend→tdd, devops→pr, planner·reviewer→writing-for-agents, qa→device-qa, explore→caveman-explore, librarian→source-driven-development, designer→accessibility, security-reviewer→guard-runtime-input-review). The lead puts any other skill into the brief by path.
 

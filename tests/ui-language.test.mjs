@@ -12,7 +12,6 @@ import language, { LANGUAGE_SECTION, languageMessages } from "../extensions/xieg
 import handoff from "../extensions/xiegent-ux/handoff/index.ts";
 import { handoffMessages, HANDOFF_LEAD, formatThresholdWarn } from "../extensions/xiegent-ux/handoff/handoff.ts";
 import replycheck from "../extensions/xiegent-review/replycheck/index.ts";
-import { LONG_TURN_NOTICE } from "../extensions/xiegent-review/replycheck/long-turn.ts";
 import { decideFollowup, KOREAN_NOTICE, PERM_FOLLOWUP } from "../extensions/xiegent-review/replycheck/replycheck.ts";
 
 let home, dir, file;
@@ -372,11 +371,7 @@ test("R3: English tool results, Korean logs and handoff cannot trigger Korean co
 	run.branch.push({ role: "user", content: "check these logs" }, { role: "assistant", content: english });
 	const tool = { content: [{ type: "text", text: korean.repeat(100) }], structuredContent: { raw: "원문" } };
 	run.emit("message_end", { message: { role: "assistant", content: english, durationMs: 120001 } });
-	const result = run.emit("tool_result", tool);
-	assert.equal(result.structuredContent, tool.structuredContent);
-	assert.deepEqual(result.content, [{ type: "text", text: LONG_TURN_NOTICE }, ...tool.content]);
 	assert.equal(run.emit("tool_result", tool), undefined);
-	run.emit("message_end", { message: { role: "assistant", content: english } });
 	assert.equal(run.emit("tool_result", { content: [{ type: "text", text: english.repeat(100) }] }), undefined);
 	run.emit("agent_settled");
 	assert.deepEqual(run.sent, []);

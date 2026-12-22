@@ -2,28 +2,21 @@
 // R1 ssh one fixed form, R2 git ls-remote / gh auth status / gh label list /
 // tasklist, R3 .com folding via the real factory force-push block.
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CWD = path.resolve("/repo");
-const REPO = path.resolve(HERE, "..");
 
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_PARALLEL_GATE;
 const { default: xiegentGate } = await import(
 	pathToFileURL(path.join(HERE, "..", "extensions", "xiegent-guard", "gate", "index.ts")).href
 );
-const { readOnlyVerdict } = await import(
+const { readOnlyVerdict, readOnlyBlockSentence } = await import(
 	pathToFileURL(path.join(HERE, "..", "extensions", "xiegent-guard", "gate", "gate.ts")).href
 );
 
-const GATE_ALTERNATIVE =
-	"Read-only analysis needs no plan: use read/grep/find, or ctx_execute (language javascript) when available; a heredoc piped into node or python, or a redirect into a file, counts as a change.";
-const NO_PLAN_REASON =
-	"Call parallel_plan first: list the parts of this work, the role and files of each, and which can run at the same time. " + GATE_ALTERNATIVE;
 const SSH_SENTENCE =
 	" Gate check: ssh outside the read-only form. Instead: use ssh [-o BatchMode=yes] [-o ConnectTimeout=N] [-p PORT] host 'command' with one single-quoted read-only remote command.";
 
@@ -36,17 +29,12 @@ function expectDenied(cmd, reason) {
 	if (reason !== undefined) assert.equal(v.reason, reason, cmd);
 }
 
-// --- factory wire (read-only-analysis-hint.test.mjs shape) ---
 function wire() {
 	const handlers = {};
-	const tools = {};
 	const pi = {
 		on: (name, handler) => {
 			(handlers[name] ??= []).push(handler);
 			return () => {};
-		},
-		registerTool: (tool) => {
-			tools[tool.name] = tool;
 		},
 	};
 	xiegentGate(pi);
@@ -56,76 +44,6 @@ function wire() {
 		call: (toolName, input) => handlers.tool_call[0]({ toolName, input, toolCallId: `c${++n}` }, { cwd: CWD }),
 	};
 }
-
-// --- light wire (parallel-gate-light.test.mjs shape, for Scenario 3-2) ---
-const scratchDirs = [];
-after(() => {
-	for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true });
-});
-function scratch() {
-	const d = fs.realpathSync(fs.mkdtempSync(path.join(REPO, "ssh-lists-test-")));
-	scratchDirs.push(d);
-	fs.mkdirSync(path.join(d, "src"));
-	return d;
-}
-const tick = async () => {
-	await new Promise((r) => setImmediate(r));
-	await new Promise((r) => setImmediate(r));
-};
-function light() {
-	return {
-		thinking: "medium",
-		tier: "ordinary",
-		confidence: 0.9,
-		risky: false,
-		tierProbs: { mechanical: 0.7, ordinary: 0.2, hard: 0.1 },
-		hardReported: true,
-		log: "jev fake",
-	};
-}
-function fixedClassify(answer) {
-	return async () => answer;
-}
-function wireLight(opts = {}) {
-	process.env.PI_TASK_DEPTH = "0";
-	delete process.env.XIEGENT_PARALLEL_GATE;
-	const cwd = scratch();
-	const handlers = {};
-	const tools = {};
-	const statuses = [];
-	const ctx = {
-		cwd,
-		hasUI: true,
-		ui: { setStatus: (key, text) => statuses.push([key, text]) },
-		modelRegistry: { fakeRegistry: true },
-	};
-	xiegentGate(
-		{
-			on: (name, handler) => {
-				(handlers[name] ??= []).push(handler);
-				return () => {};
-			},
-			registerTool: (tool) => {
-				tools[tool.name] = tool;
-			},
-		},
-		opts,
-	);
-	assert.equal(handlers.before_agent_start?.length, 1);
-	assert.equal(handlers.tool_call?.length, 1);
-	let n = 0;
-	const call = async (toolName, input) => await handlers.tool_call[0]({ toolName, input, toolCallId: `c${++n}` }, ctx);
-	return {
-		prompt: async (prompt) => {
-			const systemPromptOptions = { promptGuidelines: [] };
-			handlers.before_agent_start[0]({ prompt, systemPromptOptions }, ctx);
-			await tick();
-			return systemPromptOptions.promptGuidelines;
-		},
-		bash: (command) => call("bash", { command }),
-	};
-}
-const REQUEST = "src 안의 작은 버그를 고쳐줘, 대상은 몇 파일 되지 않아";
 
 // --- Scenario 1-1 ---
 test("Scenario 1-1: ssh fixed forms are read-only", () => {
@@ -228,14 +146,9 @@ test("Scenario 1-5: real examples A, B, D", () => {
 });
 
 // --- Scenario 1-6 ---
-test("Scenario 1-6: real factory blocks bad ssh with ssh-form sentence, allows good ssh", async () => {
-	const g = wire();
-	const blocked = await g.call("bash", { command: "ssh h 'ls; rm -rf ~/x'" });
-	assert.equal(blocked?.block, true);
-	assert.ok(blocked.reason.startsWith("[parallel-gate] " + NO_PLAN_REASON), blocked.reason);
-	assert.ok(blocked.reason.endsWith(SSH_SENTENCE), blocked.reason);
-	const allowed = await g.call("bash", { command: "ssh mac 'hostname'" });
-	assert.notEqual(allowed?.block, true, JSON.stringify(allowed));
+test("Scenario 1-6: the read-only check names bad ssh and accepts good ssh", () => {
+	assert.equal(readOnlyBlockSentence("ssh h 'ls; rm -rf ~/x'"), SSH_SENTENCE);
+	expectReadOnly("ssh mac 'hostname'");
 });
 
 // --- Scenario 2-1 ---
@@ -313,9 +226,7 @@ test("Scenario 2-4: empty quoted args are not read-only", () => {
 
 // --- Scenario 3-2 ---
 test("Scenario 3-2: git.com force push is blocked through the real factory", async () => {
-	const g = wireLight({ classify: fixedClassify(light()) });
-	await g.prompt(REQUEST);
-	const v = await g.bash("git.com push --force origin main");
+	const v = await wire().call("bash", { command: "git.com push --force origin main" });
 	assert.equal(v?.block, true);
 	assert.match(v.reason, /force push, amend, and branch deletion are blocked/);
 });

@@ -23,6 +23,7 @@ import { tmpDir } from "./tmp.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RULE_FILE = path.join(repoRoot, "config", "three-tier.md");
+const WORKERS_FILE = path.join(repoRoot, "config", "three-tier-workers.md");
 const ORCA_PANE = { ORCA_PANE_KEY: "p1" };
 
 afterEach(() => resetOrcaWorker());
@@ -74,9 +75,11 @@ test("a lead session gets the rule and the role-file line in <three_tier>", () =
 	const text = s.turn()[THREE_TIER_SECTION];
 	assert.equal(THREE_TIER_SECTION, "three_tier");
 	assert.ok(text.startsWith("# Three tiers (pi lead -> Orca workers)"), text.slice(0, 80));
-	for (const needle of ["T1", "T2", "T3", "`task`", "Orca `claude`", "Orca `antigravity`", "~/.claude/agents/<role>.md", "[xiegent-orca-worker]", "do not delegate further"]) {
+	for (const needle of ["T1", "T2", "T3", "`task`", "Orca `claude`", "Orca `antigravity`", "Only this lead delegates", "read " + WORKERS_FILE.split(path.sep).join("/"), "get design approval here first"]) {
 		assert.ok(text.includes(needle), `section mentions ${needle}`);
 	}
+	assert.ok(!text.includes("{{WORKERS_FILE}}"));
+	assert.ok(!text.includes("worker-start"));
 	assert.ok(!text.includes("<!--"), "HTML comments are stripped");
 	assert.ok(text.endsWith("T2 role files present in ~/.claude/agents/: frontend, reviewer. Any other role runs as T1 `task`."), text.slice(-160));
 });
@@ -85,7 +88,7 @@ test("the Orca lead prompt explains how to clear a pending end review before com
 	const text = lead({ env: ORCA_PANE }).turn()[THREE_TIER_SECTION];
 	const review = text.split("\n").find((line) => line.includes("`impl_model`"));
 	assert.ok(review, "the lead gets cross-family review instructions");
-	for (const term of ["`reviewer` task", "whole diff", "pending", "`final_review: true`", "before commit"]) {
+	for (const term of ["`reviewer` task", "whole diff", "pending", "`final_review: true`", "Before commit"]) {
 		assert.ok(review.includes(term), `review instructions mention ${term}`);
 	}
 });
@@ -97,8 +100,9 @@ test("the section is byte-identical across turns and follows an edit of the rule
 	const first = s.turn()[THREE_TIER_SECTION];
 	assert.equal(first, s.turn()[THREE_TIER_SECTION]);
 	assert.ok(first.startsWith("# Rule\n\nfirst\n\nT2 role files: none found"), JSON.stringify(first));
-	fs.writeFileSync(file, "# Rule\n\nsecond, longer\n");
-	assert.ok(s.turn()[THREE_TIER_SECTION].includes("second, longer"));
+	fs.writeFileSync(file, "# Rule\n\nsecond, longer: {{WORKERS_FILE}}\n");
+	const missing = path.join(path.dirname(file), "three-tier-workers.md");
+	assert.ok(s.turn()[THREE_TIER_SECTION].includes(`second, longer: ${missing.split(path.sep).join("/")}`));
 });
 
 test("role files: none, some, and look-alikes that never count", () => {
@@ -217,14 +221,19 @@ test("ruleText strips comments and caps a runaway file", () => {
 
 test("the shipped rule fits the cap, names the off switch in its source, and carries no account ids, emails or Opus workers", () => {
 	const src = fs.readFileSync(RULE_FILE, "utf8");
-	const text = ruleText(src);
-	assert.ok(text.length < MAX_RULE_CHARS, `${text.length} chars`);
+	const rule = ruleText(src);
+	assert.ok(rule.length < MAX_RULE_CHARS, `${rule.length} chars`);
 	assert.ok(src.includes("XIEGENT_THREE_TIER=off"), "the source comment documents the off switch");
-	assert.ok(!/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(src), "no account selector UUIDs");
-	assert.ok(!/[\w.+-]+@[\w-]+\.[\w.]+/.test(src), "no email addresses");
-	assert.ok(!/--model\s+opus/i.test(src), "no Opus worker launch");
+	const workers = fs.readFileSync(WORKERS_FILE, "utf8");
+	const text = rule + "\n" + workers;
+	for (const needle of ["~/.claude/agents/<role>.md", "[xiegent-orca-worker]", "do not delegate further"]) {
+		assert.ok(workers.includes(needle), `instructions mention ${needle}`);
+	}
+	assert.ok(!/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(src + workers), "no account selector UUIDs");
+	assert.ok(!/[\w.+-]+@[\w-]+\.[\w.]+/.test(src + workers), "no email addresses");
+	assert.ok(!/--model\s+opus/i.test(src + workers), "no Opus worker launch");
 	// Free text never rides argv: backticks and $ in a double-quoted --body would run in the lead's shell.
-	assert.ok(!/--body(?![-\w])/.test(src), "no --body flag in any form (only --body-file)");
+	assert.ok(!/--body(?![-\w])/.test(src + workers), "no --body flag in any form (only --body-file)");
 	assert.match(text, /write the spec with the `write` tool to a new `\.md` file in the OS temp dir/i);
 	assert.match(text, /follow up[^\n]*`write` tool to a new `\.md` file in the OS temp dir/i);
 	assert.match(text, /that includes a shell heredoc, so write the file with the `write` tool/);

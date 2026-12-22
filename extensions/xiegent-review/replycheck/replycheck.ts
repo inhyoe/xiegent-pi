@@ -233,30 +233,28 @@ export interface ToolResultState {
 	drifted: boolean;
 	driftCount: number;
 	lastDriftText: string;
-	longTurn: string | undefined;
 }
 
 type ToolResultPart = { type: "text"; text: string };
 
 /**
- * tool_result 한 건의 알림 조립 규칙. 긴 응답 경고(lead)는 맨 앞에 한 번, 일반 알림은 실행당 한 번,
- * drift 알림은 drift마다. readAnchor는 사용자 anchor 문구를 읽으며 던질 수 있다(던지면 한국어 기본).
+ * tool_result 한 건의 알림 조립 규칙. 일반 알림은 실행당 한 번, drift 알림은 drift마다.
+ * readAnchor는 사용자 anchor 문구를 읽으며 던질 수 있다(던지면 한국어 기본).
  * 반환 content가 undefined이면 붙일 것이 없다(원본 유지).
  */
 export function composeToolResult(
 	state: ToolResultState,
 	input: { language?: UiLanguage; content: unknown; readAnchor: () => string | undefined },
 ): { content: unknown[] | undefined; state: ToolResultState } {
-	const next: ToolResultState = { ...state, longTurn: undefined };
+	const next: ToolResultState = { ...state };
 	const original = Array.isArray(input.content) ? input.content : [];
-	const lead: ToolResultPart[] = state.longTurn ? [{ type: "text", text: state.longTurn }] : [];
-	const leadOnly = () => ({ content: lead.length ? [...lead, ...original] : undefined, state: next });
-	if (input.language === "en" || (!state.drifted && state.noticed)) return leadOnly();
+	const unchanged = { content: undefined, state: next };
+	if (input.language === "en" || (!state.drifted && state.noticed)) return unchanged;
 	const needsNotice = toolResultNeedsNotice(input.content);
 	const longForeign = isLongForeignResult(input.content);
-	if (!state.drifted && !needsNotice && !longForeign) return leadOnly();
+	if (!state.drifted && !needsNotice && !longForeign) return unchanged;
 	try {
-		if (userAskedOtherLanguage(input.readAnchor())) return leadOnly();
+		if (userAskedOtherLanguage(input.readAnchor())) return unchanged;
 	} catch {
 		// 사용자 언어를 못 읽으면 알림은 붙인다(한국어가 기본).
 	}
@@ -264,12 +262,12 @@ export function composeToolResult(
 	next.drifted = false;
 	const isDrift = state.drifted;
 	if (isDrift && state.driftCount >= 2) {
-		return { content: [...lead, { type: "text", text: repeatedDriftNotice(state.driftCount, state.lastDriftText) }, ...original], state: next };
+		return { content: [{ type: "text", text: repeatedDriftNotice(state.driftCount, state.lastDriftText) }, ...original], state: next };
 	}
 	const head: ToolResultPart[] = longForeign ? [{ type: "text", text: KOREAN_HEAD_NOTICE }] : [];
 	const tail: ToolResultPart[] =
 		isDrift || (needsNotice && !longForeign) ? [{ type: "text", text: isDrift ? KOREAN_DRIFT_NOTICE : KOREAN_NOTICE }] : [];
-	return { content: [...lead, ...head, ...original, ...tail], state: next };
+	return { content: [...head, ...original, ...tail], state: next };
 }
 
 export function toolResultNeedsNotice(content: unknown): boolean {

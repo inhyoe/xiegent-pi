@@ -1,6 +1,6 @@
 // Batch per-item cwd (extensions/xiegent-task/index.ts): each entry in `tasks`
 // may set its own `cwd`, which wins over the call-level `cwd`, which wins over
-// ctx.cwd. The skill guard and mustRead resolution must use the same per-item
+// ctx.cwd. mustRead resolution must use the same per-item
 // cwd. Driven through the real extension factory with stub pi packages and a
 // fake child (the harness from tests/reload.test.mjs / parallel-guard.test.mjs),
 // so resolution is checked by where the child actually spawned and what it saw.
@@ -97,27 +97,6 @@ test("with neither item nor call cwd, the child runs in ctx.cwd", async () => {
 	const res = await t.run(item({ single_reason: "one review of one change; nothing to split" }));
 	assert.equal(res.details.children[0].status, "completed");
 	assert.deepEqual(spawns().slice(before).map((s) => s.cwd), [wa]);
-});
-
-test("the files skill guard resolves each item's files against its own cwd", async () => {
-	// wc/skills/foo/SKILL.md misses research.md -> violation; wb's copy is complete.
-	for (const d of [wb, wc]) {
-		fs.mkdirSync(path.join(d, "skills", "foo"), { recursive: true });
-		fs.writeFileSync(path.join(d, "skills", "foo", "SKILL.md"), "# foo\n");
-	}
-	for (const f of ["research.md", "usage.md"]) fs.writeFileSync(path.join(wb, "skills", "foo", f), "notes\n");
-	const t = await instance(wa);
-	const before = spawns().length;
-	await assert.rejects(
-		t.run({ tasks: [item({ description: "bad dir", cwd: wc, files: ["skills/foo/SKILL.md"] }), item({ description: "good dir", cwd: wb, files: ["skills/foo/SKILL.md"] })] }),
-		(e) => {
-			assert.match(e.message, /Skill guard/);
-			assert.ok(e.message.includes(path.join(wc, "skills", "foo", "research.md").replace(/\\/g, "/")), `violation must name the wc copy: ${e.message}`);
-			assert.ok(!e.message.includes(path.join(wb, "skills", "foo").replace(/\\/g, "/")), `the wb copy is complete and must not be blamed: ${e.message}`);
-			return true;
-		},
-	);
-	assert.equal(spawns().length, before, "a refused batch spawns nothing");
 });
 
 test("mustRead entries resolve against each item's cwd", async () => {

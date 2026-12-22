@@ -1,7 +1,3 @@
-// XIEGENT_PARALLEL_GATE=off drops only the plan rules (README switch table: "Requiring a plan before file
-// changes"). The forced-git block, the end-review block and the lead-only rule stay exactly as with the switch on.
-// Each case runs the real gate on a fake pi with the switch off and, where a block is expected, compares it with
-// the same call made with the switch on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -36,7 +32,6 @@ beforeEach(() => store.resetEndReviewStore());
 function envWith(extra) {
 	const env = { ...process.env, PI_TASK_DEPTH: "0", XIEGENT_ORCA_WORKER: "off", XIEGENT_END_REVIEW: "off", ...extra };
 	delete env.ORCA_TERMINAL_HANDLE;
-	if (extra.XIEGENT_PARALLEL_GATE === undefined) delete env.XIEGENT_PARALLEL_GATE;
 	return env;
 }
 
@@ -61,7 +56,6 @@ function wire(extra = {}) {
 	};
 }
 
-const OFF = { XIEGENT_PARALLEL_GATE: "off" };
 const FORCED = `[parallel-gate] ${FORCED_GIT_REASON}`;
 const FORCED_FORMS = [
 	"git push --force origin main",
@@ -71,68 +65,57 @@ const FORCED_FORMS = [
 	// Branch deletion here is the remote one (`push --delete`): gitForcesOrAmends does not match local `git branch -D`.
 	"git push origin --delete feature",
 	"git commit --amend -m x",
+	"bash -c 'git push --force'",
 ];
 
-test("switch off: every forced-git form is blocked with the same reason as with the switch on", () => {
-	const off = wire(OFF);
-	const on = wire();
-	for (const command of FORCED_FORMS) {
-		const offResult = off.call("bash", { command });
-		assert.deepEqual(offResult, { block: true, reason: FORCED }, command);
-		assert.deepEqual(offResult, on.call("bash", { command }), `${command}: off and on agree`);
+test("forced git is blocked for leads and Orca workers", () => {
+	for (const gate of [wire(), wire({ XIEGENT_ORCA_WORKER: "on" })]) {
+		for (const command of FORCED_FORMS) {
+			assert.deepEqual(gate.call("bash", { command }), { block: true, reason: FORCED }, command);
+		}
+		assert.equal(gate.call("bash", { command: "git push origin main" }), undefined, "control: a plain push passes");
 	}
-	assert.equal(off.call("bash", { command: "git push origin main" }), undefined, "control: a plain push passes");
 });
 
-test("switch off: a forced push through bg_run is blocked as bash", () => {
-	const off = wire(OFF);
-	assert.deepEqual(off.call("bg_run", { command: "git push --force origin main" }), { block: true, reason: FORCED });
-	assert.equal(off.call("bg_run", { command: "git push origin main" }), undefined, "control");
+test("a forced push through bg_run is blocked as bash", () => {
+	const gate = wire();
+	assert.deepEqual(gate.call("bg_run", { command: "git push --force origin main" }), { block: true, reason: FORCED });
+	assert.equal(gate.call("bg_run", { command: "git push origin main" }), undefined, "control");
 });
 
-test("switch off: an edit with no plan passes, while the switch on blocks it", () => {
-	const input = { path: path.join(repo, "src.ts"), oldText: "a", newText: "b" };
-	assert.equal(wire(OFF).call("edit", input), undefined);
-	const onResult = wire().call("edit", input);
-	assert.equal(onResult?.block, true, "control: the plan rule blocks with the switch on");
-	assert.match(onResult.reason, /^\[parallel-gate\]/);
+test("edit, write and mutating bash pass without a plan", () => {
+	const gate = wire();
+	const file = path.join(repo, "src.ts");
+	assert.equal(gate.call("edit", { path: file, oldText: "a", newText: "b" }), undefined);
+	assert.equal(gate.call("write", { path: file, content: "b" }), undefined);
+	assert.equal(gate.call("bash", { command: "touch src.ts" }), undefined);
 });
 
-test("switch off: the end-review block still fires when its own switch is on, and not when it is off", () => {
+test("the end-review block still fires when its own switch is on, and not when it is off", () => {
 	store.markPending(store.resolveRepo(repo), { at: Date.now(), taskId: "t1" });
-	const off = wire({ ...OFF, XIEGENT_END_REVIEW: "on" });
-	const offResult = off.call("bash", { command: "git commit -m x" });
-	assert.equal(offResult?.block, true, JSON.stringify(offResult));
-	assert.match(offResult.reason, /^\[end-review\] /);
-	assert.deepEqual(offResult, wire({ XIEGENT_END_REVIEW: "on" }).call("bash", { command: "git commit -m x" }), "off and on agree");
-	const bothOff = wire(OFF);
-	assert.equal(bothOff.call("bash", { command: "git commit -m x" }), undefined, "end review off lets the commit through");
-	assert.deepEqual(bothOff.call("bash", { command: "git push -f origin main" }), { block: true, reason: FORCED }, "forced git still blocked");
+	const gate = wire({ XIEGENT_END_REVIEW: "on" });
+	const result = gate.call("bash", { command: "git commit -m x" });
+	assert.equal(result?.block, true, JSON.stringify(result));
+	assert.match(result.reason, /^\[end-review\] /);
+	const reviewOff = wire();
+	assert.equal(reviewOff.call("bash", { command: "git commit -m x" }), undefined, "end review off lets the commit through");
+	assert.deepEqual(reviewOff.call("bash", { command: "git push -f origin main" }), { block: true, reason: FORCED }, "forced git still blocked");
 });
 
-test("switch off: no parallel_plan tool, no gate-hint, and only the forced-git guideline", () => {
-	const off = wire(OFF);
-	assert.deepEqual(off.tools, []);
-	assert.equal(off.handlers.tool_result, undefined);
+test("no parallel_plan tool, no gate-hint, and only the forced-git guideline", () => {
+	const gate = wire();
+	assert.deepEqual(gate.tools, []);
+	assert.equal(gate.handlers.tool_result, undefined);
 	const lines = [];
-	const result = off.handlers.before_agent_start[0]({ prompt: "새 기능을 구현해줘", systemPromptOptions: { promptGuidelines: lines } }, {});
+	const result = gate.handlers.before_agent_start[0]({ prompt: "새 기능을 구현해줘", systemPromptOptions: { promptGuidelines: lines } }, {});
 	assert.equal(result, undefined, "no gate-hint message");
 	assert.equal(lines.length, 1);
 	assert.match(lines[0], /force push, commit --amend, or branch deletion is always blocked/);
 	assert.doesNotMatch(lines.join("\n"), /parallel_plan/);
-
-	const on = wire();
-	assert.deepEqual(on.tools, ["parallel_plan"], "control: the switch on registers the tool");
-	const onLines = [];
-	const hint = on.handlers.before_agent_start[0]({ prompt: "새 기능을 구현해줘", systemPromptOptions: { promptGuidelines: onLines } }, {});
-	assert.ok(hint?.message?.content.startsWith("[gate-hint]"), "control: the switch on sends the hint");
-	assert.ok(onLines.includes(lines[0]), "the kept line is the same line the switch on adds");
 });
 
-test("child depth registers nothing, with the switch off or on", () => {
-	for (const extra of [{ ...OFF, PI_TASK_DEPTH: "1" }, { PI_TASK_DEPTH: "1" }]) {
-		const child = wire(extra);
-		assert.deepEqual(child.handlers, {}, JSON.stringify(extra));
-		assert.deepEqual(child.tools, []);
-	}
+test("child depth registers nothing", () => {
+	const child = wire({ PI_TASK_DEPTH: "1" });
+	assert.deepEqual(child.handlers, {});
+	assert.deepEqual(child.tools, []);
 });

@@ -1,7 +1,6 @@
 /**
  * Xiegent continue: at agent_settled, if the lead ended the turn quietly with
- * open todos (and nothing will wake it), send one follow-up naming them; if
- * all todos finished this turn, send one audit follow-up. Lead only;
+ * open todos (and nothing will wake it), send one follow-up naming them. Lead only;
  * XIEGENT_CONTINUE=off disables. Pure logic is in continue.ts.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -11,16 +10,7 @@ import { isOrcaWorker } from "../../shared/orca-worker.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
 import { branchMessages } from "../replycheck/replycheck.ts";
-import {
-	AUDIT_MESSAGE,
-	WORKLOG_MESSAGE,
-	decideContinuation,
-	findUserAnchor,
-	rememberWorklogKey,
-	sessionFilePath,
-	worklogAnchorKey,
-	worklogLedger,
-} from "./continue.ts";
+import { decideContinuation } from "./continue.ts";
 
 /**
  * A due auto reload goes first (user decision 2026-12-05: continue yields): messages sent from agent_settled run in the
@@ -41,25 +31,16 @@ function reloadFirst(ctx: unknown): void {
 export default function xiegentContinue(pi: ExtensionAPI): void {
 	if (taskDepth() >= 1) return;
 	if (isOff("XIEGENT_CONTINUE")) return;
-	const worklogEnabled = !isOff("XIEGENT_WORKLOG");
 	pi.on("agent_settled", (event, ctx) => {
 		try {
 			if (event.aborted || isOrcaWorker()) return;
 			const messages = branchMessages(ctx.sessionManager.getBranch());
-			let worklog = false;
-			if (worklogEnabled) {
-				const anchor = findUserAnchor(messages);
-				worklog = anchor ? !worklogLedger().written.has(worklogAnchorKey(sessionFilePath(ctx), messages, anchor)) : true;
-			}
-			const decision = decideContinuation({ messages, wakeups: pendingWakeups(), worklog });
+			const decision = decideContinuation({ messages, wakeups: pendingWakeups() });
 			if (decision.kind === "none") return;
 			const key = settleKey(ctx);
 			if (!claimFollowup(key, "continue")) return;
 			reloadFirst(ctx);
 			pi.sendUserMessage(decision.text);
-			if (key !== undefined && decision.text === AUDIT_MESSAGE + WORKLOG_MESSAGE) {
-				rememberWorklogKey(worklogLedger().instructed, key);
-			}
 		} catch {
 			// Notification-only: ignore.
 		}

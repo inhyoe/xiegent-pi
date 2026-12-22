@@ -14,7 +14,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, "..", "extensions");
 
 delete process.env.PI_TASK_DEPTH;
-delete process.env.XIEGENT_PARALLEL_GATE;
 // hermetic-env.mjs defaults XIEGENT_END_REVIEW to off; the gate runs here, so turn it on and restore it after.
 const END_REVIEW_BEFORE = process.env.XIEGENT_END_REVIEW;
 process.env.XIEGENT_END_REVIEW = "on";

@@ -88,7 +88,7 @@ const DEFAULT_RULE_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 
 /** Built-in and xiegent tools that only read, by exact name: they are not work. */
 const READ_ONLY_TOOL =
-	/^(?:read|grep|find|ls|tool_search|ask_user|session_search|keenable_search|exa_search|brightdata_fetch|web_?fetch|web_?search|html_preview|show_html_page|codegraph_explore|clarify_verdict)$/i;
+	/^(?:read|grep|find|ls|tool_search|ask_user|session_search|keenable_search|exa_search|brightdata_fetch|web_?fetch|web_?search|html_preview|show_html_page|codegraph_explore)$/i;
 const NO_TOOLS: ReadonlySet<string> = new Set();
 
 export interface GateTurn {

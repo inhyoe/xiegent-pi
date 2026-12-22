@@ -1,5 +1,6 @@
 ---
 name: doubt-driven-development
+disable-model-invocation: true
 description: "Use for uncertain or high-stakes decisions that need fresh-context review before proceeding. Skip mechanical changes, obvious fixes, or speed-first requests."
 ---
 
@@ -19,7 +20,7 @@ Isolate the smallest artifact and its contract: a diff or function, a proposal a
 
 ## 3. Doubt
 
-Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. For one inseparable claim, set `single_reason: "The implementation and verification criteria define one inseparable decision."`; split independent claims instead. Example (replace paths, facts and criterion with your own):
+Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. Send independent claims as separate tasks. Example (replace paths, facts and criterion with your own):
 
 ```text
 [Purpose]

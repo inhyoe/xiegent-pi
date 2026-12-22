@@ -275,15 +275,14 @@ function gitRepo({ ci = true } = {}) {
 }
 const BE = (over = {}) => ({ description: "impl work", prompt: "implement the thing", subagent_type: "backend", single_reason: "one feature with its tests, one implementer", ...over });
 
-test("factory: backend checks with a full suite are rejected in a CI repo before any child starts; scoped checks, devops and flag-off pass", async () => {
+test("factory: backend checks with a full suite are dropped with a note in a CI repo; scoped checks, devops and flag-off pass", async () => {
 	const repo = gitRepo();
 	const t = await instance(repo);
 	const before = spawns();
-	await assert.rejects(
-		t.run(BE({ checks: ["npm test"] })),
-		/checks entry rejected \(full suite: CI runs every test before merge; list only the test files for this change, e\.g\. "node --test --import \.\/tests\/hermetic-env\.mjs <test files>"\): "npm test"/,
-	);
-	assert.equal(spawns(), before);
+	const full = await t.run(BE({ checks: ["npm test"] }));
+	assert.ok(full.content[0].text.includes('note: "impl work": checks entry dropped (full suite, CI runs it; list only the test files for this change, e.g. "node --test --import ./tests/hermetic-env.mjs <test files>"): "npm test"'), full.content[0].text);
+	assert.doesNotMatch(full.content[0].text, /checks: (?:PASS|FAIL)/);
+	assert.equal(spawns(), before + 1);
 	const scoped = await t.run(BE({ checks: ["node --test --import ./tests/hermetic-env.mjs tests/a.test.mjs"] }));
 	assert.equal(scoped.details.children[0].status, "completed");
 	const devops = await t.run(BE({ subagent_type: "devops", checks: ["npm test"] }));

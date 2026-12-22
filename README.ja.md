@@ -200,11 +200,9 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | オフにするもの | 環境変数 |
 |---|---|
 | 作業完了時や質問時の OS 通知 | `XIEGENT_NOTIFY=off` |
-| 依頼の明確さの確認と質問 | `XIEGENT_CLARIFY=off` |
-| 訂正後の振り返りの強制保存 | `XIEGENT_RETRO=off`、または `~/.pi/agent/xiegent-retro.json` の `"enabled": false`(空でない `XIEGENT_RETRO` が優先されます) |
+| 訂正後の振り返りの強制保存を有効にする(既定は無効) | `XIEGENT_RETRO=on`、または `~/.pi/agent/xiegent-retro.json` の `"enabled": true`(空でない `XIEGENT_RETRO` が優先されます) |
 | タスクごとの自動レビューをオンにする(既定はオフ) | `XIEGENT_AUTO_REVIEW=on` |
 | レビューなしのコミット、マージ、チェリーピック、devops への委任を止める終了時レビューのゲート | `XIEGENT_END_REVIEW=off` |
-| ファイル変更の前に計画を求めること | `XIEGENT_PARALLEL_GATE=off` |
 | 返信の言語と、連続した権限の質問の修正 | `XIEGENT_REPLYCHECK=off` |
 | 3 階層ルール(Orca ウィンドウのリード(モード B)だけが受け取ります): Orca の `claude` と `antigravity` ワーカーの配置、`config/three-tier.md`。T2 の `claude` ワーカーが従う役割ファイル(`~/.claude/agents/<role>.md`)は Xiegent-Agy プラグインが作り、Xiegent-Pi は読むだけです。Xiegent-Pi だけをインストールした場合これらのファイルはなく、すべての役割が T1(`task`)として動きます | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`)ワーカーの指示書の長さチェック(800 UTF-16 ユニットを超える `--spec-file` は短い指示書と全文ファイルに置き換えられ、長いインラインの `--spec` はブロックされます) | `XIEGENT_AGY_SPEC=off` |
@@ -274,8 +272,8 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `xiegent-agy` | Antigravity CLI(agy)用プラグインは、別のプライベートリポジトリに分けました |
 | `skills/accessibility/` | WCAG 2.2 のアクセシビリティレビューと仕様(addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 読み取り専用のコード探索: 最初のターンで広く検索し、読んだ行だけを引用します(JuliusBrussee/caveman) |
-| `skills/clarify/` | 質問や依頼が来たとき、まず明確さを評価し、具体化してから実行します |
-| `skills/delegation-brief/` | サブタスクの指示書を役割ごとの固定の形式にする(項目が空の `task` 呼び出しは拒否されます) |
+| `skills/clarify/` | `/clarify`: 元に戻しにくい選択だけを質問してから実行します |
+| `skills/delegation-brief/` | サブタスクの指示書の短い形式(足りない項目は知らせるだけで拒否しません) |
 | `skills/dev-team/` | チームモードの手順 |
 | `skills/diagnosing-bugs/` | 仮説の前に再現ループ(テスト、curl、CLI)を作るバグと性能退行の診断(mattpocock/skills) |
 | `skills/device-qa/` | adb で実機やエミュレーターに QA チェックリストを実行します。実機の iPhone と Android 向けの Maestro フローは `flow.md` にあります |
@@ -285,7 +283,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `skills/guard-runtime-input-review/` | シェルガードが見る生のテキストと実行時の引数の違いから生じる迂回をレビューします(自作) |
 | `skills/pr/` | 図、変更前後の根拠、元に戻せるかどうかを含む PR 本文のテンプレート(mattpocock/skills) |
 | `skills/prototype/` | 1つの設計上の問いに答える使い捨てのプロトタイプ(ロジックまたは UI)(mattpocock/skills) |
-| `skills/retro/` | ユーザーの訂正の後、直す前に、振り返りをメモリに書きます(`xiegent-retro` が強制します) |
+| `skills/retro/` | ユーザーの訂正の後、直す前に、振り返りをメモリに書きます(`XIEGENT_RETRO=on` のときは強制します) |
 | `skills/source-driven-development/` | 公式ドキュメントを優先する情報源の順、引用のルール、取得した内容をデータとして扱うこと(addyosmani/agent-skills) |
 | `skills/tdd/` | 合意した公開境界でだけテストし、テスト1つ・実装1つを繰り返す TDD(mattpocock/skills) |
 | `skills/visualize/` | 数値の比較、推移、構造図を単独の HTML ページとして示します |
@@ -295,7 +293,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `config/` | モデルの対応、常時オンの出力ルール(i-have-adhd)、models.json の例 |
 | `docs/`, `plans/` | プロンプトの基準、評価、設計の記録 |
 
-33 個のスキルを同梱しています。`package.json` の `pi.skills` に既定で登録する 24 個のスキルのうち、21 個がモデルのスキル説明一覧に載り、`dev-team`、`promote`、`wayfinder` の3つは直接呼び出し用です。残りの 9 個のスキルは `/xiegent-setup` で任意に登録します。既定の一覧にないスキルも、役割の指示がそのファイルを直接示していれば読めます。
+33 個のスキルを同梱しています。`package.json` の `pi.skills` に既定で登録する 24 個のスキルのうち、5 個(`code-review`、`pr`、`worklog`、`writing-for-agents`、`xiegent-setup`)だけがモデルのスキル説明一覧に載り、残りの 19 個は `/<名前>` で直接呼び出すか、役割が必要なときに読みます。残りの 9 個のスキルは `/xiegent-setup` で任意に登録します。既定の一覧にないスキルも、役割の指示がそのファイルを直接指していれば読めます。
 
 子エージェントはスキル一覧なしで始まります。代わりに、役割のプロンプトが対応するスキルを絶対パスで示します(debugger→diagnosing-bugs、backend·frontend→tdd、devops→pr、planner·reviewer→writing-for-agents、qa→device-qa、explore→caveman-explore、librarian→source-driven-development、designer→accessibility、security-reviewer→guard-runtime-input-review)。それ以外のスキルは、リードがパスで指示書に入れます。
 

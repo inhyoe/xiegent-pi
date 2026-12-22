@@ -21,6 +21,8 @@ const roleNames = fs
 
 const tmp = tmpDir("xg-prompt-snippet-");
 fs.cpSync(path.join(repoRoot, "extensions"), path.join(tmp, "extensions"), { recursive: true });
+fs.mkdirSync(path.join(tmp, "config"));
+fs.copyFileSync(path.join(repoRoot, "config", "xiegent-task.json"), path.join(tmp, "config", "xiegent-task.json"));
 const stub = (name, code) => {
 	const dir = path.join(tmp, "node_modules", ...name.split("/"));
 	fs.mkdirSync(dir, { recursive: true });
@@ -32,15 +34,16 @@ stub("@earendil-works/pi-tui", "export class Container { addChild() {} }\nexport
 // Keep Pi stubbed but use the installed TypeBox, including its non-enumerable optional markers.
 stub("typebox", `export { Type } from ${JSON.stringify(import.meta.resolve("typebox"))};\n`);
 
-// An empty user agents dir: the snippet must come from the built-in role files.
+// No role overrides; an empty config overlays the shipped config.
 const agentDir = path.join(tmp, "agent");
 fs.mkdirSync(agentDir);
 process.env.PI_CODING_AGENT_DIR = agentDir;
 delete process.env.PI_TASK_DEPTH;
 delete globalThis[Symbol.for("xiegent.task.handoff")];
 
-/** The registered task tool of one factory run. */
-async function registeredTools() {
+/** The registered tools of one factory run. */
+async function registeredTools(config = {}) {
+	fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify(config));
 	const { default: factory } = await import(pathToFileURL(path.join(tmp, "extensions", "xiegent-task", "index.ts")).href);
 	const tools = {};
 	factory({
@@ -69,26 +72,74 @@ test("the task tool promptSnippet names every agent role file", async () => {
 	}
 });
 
-test("batch and flat task fields keep the same validation and only repeat required guidance", async () => {
+test("the shipped task definition is at most 7,000 characters and names every role", async (t) => {
+	const { name, description, parameters } = (await registeredTools()).task;
+	const length = JSON.stringify({ name, description, parameters }).length;
+	t.diagnostic(`Serialized task definition: ${length} characters`);
+	assert.ok(length <= 7000, `Serialized task definition is ${length} characters (max 7000)`);
+	const shipped = JSON.parse(fs.readFileSync(path.join(tmp, "config", "xiegent-task.json"), "utf8"));
+	for (const key of [...roleNames, ...Object.keys(shipped.categories)]) {
+		const lines = description.split("\n").filter((line) => line.startsWith(`- ${key}: `));
+		assert.equal(lines.length, 1, key);
+		assert.ok(lines[0].length <= 110, lines[0]);
+	}
+	assert.match(description, /isolated context.*large search.*small or sequential/);
+	assert.match(description, /child sees only its prompt/);
+	assert.match(description, /background.*notification.*Do not poll/);
+	assert.match(description, /`tasks` for independent jobs/);
+	assert.match(description, /task_send.*resume/);
+	assert.match(description, /schedule.*one-shot.*ISO 8601.*interval.*5-field cron/);
+	assert.doesNotMatch(description, /\b(?:MUST|NEVER)\b/);
+});
+
+test("the description includes custom category purposes and names roles without descriptions", async (t) => {
+	const userAgents = path.join(agentDir, "agents");
+	fs.mkdirSync(userAgents);
+	t.after(() => fs.rmSync(userAgents, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(userAgents, "with-empty-description.md"), "---\nname: with-empty-description\ndescription:\n---\nWork.");
+	fs.writeFileSync(path.join(userAgents, "without-description.md"), "---\nname: without-description\n---\nWork.");
+	const { task } = await registeredTools({
+		categories: {
+			writing: { description: "Draft changelogs. Second sentence is omitted." },
+			translation: { description: "Translate public release notes for multiple locales ".repeat(4) + "\nPrivate second line." },
+		},
+	});
+	const lines = task.description.split("\n");
+	assert.ok(lines.includes("- writing: Draft changelogs."));
+	const translation = lines.find((line) => line.startsWith("- translation: Translate"));
+	assert.ok(translation && translation.length <= 110, translation);
+	assert.doesNotMatch(task.description, /Private second line/);
+	assert.ok(lines.includes("- with-empty-description"));
+	assert.ok(lines.includes("- without-description"));
+});
+
+test("batch and flat task fields keep validation and share concise guidance", async () => {
 	const { parameters } = (await registeredTools()).task;
 	const flat = parameters.properties;
 	const batch = flat.tasks.items;
 	assert.deepEqual([...batch.required].sort(), ["description", "prompt"]);
 	assert.match(batch.properties.cwd.description, /call's cwd/);
-	const repeatHelp = new Set(["thinking", "single_reason", "unsplittable"]);
-	for (const key of repeatHelp) assert.ok(Object.hasOwn(batch.properties, key), key);
+	const itemFields = [
+		"description", "prompt", "subagent_type", "category", "files", "scope", "hard", "impl_model",
+		"review_mode", "reviewer_model", "final_review", "thinking", "mustRead", "cwd", "worktree", "resume", "checks",
+	];
+	assert.deepEqual(Object.keys(batch.properties).sort(), itemFields.sort());
+	assert.deepEqual(Object.keys(flat).sort(), [...itemFields, "tasks", "schedule"].sort());
+	for (const [key, field] of Object.entries(flat)) assert.ok(field.description?.length <= 160, key);
 	for (const [key, schema] of Object.entries(batch.properties)) {
 		const { description: help, ...type } = schema;
 		const { description: sharedHelp, ...flatType } = flat[key];
 		assert.ok(sharedHelp, key);
 		assert.deepEqual(type, flatType, key);
-		if (repeatHelp.has(key)) assert.equal(help, sharedHelp, key);
-		else if (key !== "cwd") assert.equal(help, undefined, key);
+		if (key !== "cwd") assert.equal(help, undefined, key);
 	}
 	assert.match(flat.tasks.description, /matching call fields/);
 	const item = { description: "review", prompt: "inspect", checks: ["npm test"] };
 	assert.equal(Value.Check(parameters, item), true);
 	assert.equal(Value.Check(parameters, { tasks: [item] }), true);
+	const legacy = { ...item, unsplittable: { ignored: true }, single_reason: "ignored" };
+	assert.equal(Value.Check(parameters, legacy), true);
+	assert.equal(Value.Check(parameters, { tasks: [legacy] }), true);
 	assert.equal(Value.Check(parameters, { tasks: [{ prompt: "missing label" }] }), false);
 	assert.equal(Value.Check(parameters, { tasks: [{ ...item, checks: "wrong type" }] }), false);
 });

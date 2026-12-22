@@ -11,7 +11,7 @@ import { afterEach, describe, test } from "node:test";
 import * as core from "../extensions/shared/orca-worker.ts";
 import { findOrcaDelegation, isOrcaRedelegationAllowed } from "../extensions/shared/orca-delegation.ts";
 import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
-import { FORCED_GIT_REASON, LIGHT_LIMIT_REASON } from "../extensions/xiegent-guard/gate/gate.ts";
+import { FORCED_GIT_REASON } from "../extensions/xiegent-guard/gate/gate.ts";
 import { COMPLETION_GATE_SECTION, registerCompletionGate } from "../extensions/xiegent-review/completion-gate/index.ts";
 import xiegentTask from "../extensions/xiegent-task/index.ts";
 import { registerThreeTier, THREE_TIER_SECTION } from "../extensions/xiegent-ux/three-tier/index.ts";
@@ -334,9 +334,9 @@ describe("Requirement 6: no C/D/B signal is mode A, never throws, and honors EXE
 	});
 });
 
-// --- Requirement 8: pi extensions in mode C bypass lead plan gate & 3-file cap, block worker delegation ---
+// --- Requirement 8: pi extensions in mode C block worker delegation ---
 
-describe("Requirement 8: mode C pi worker bypasses lead plan gate / 3-file cap / lead delegation rules and blocks worker delegation", () => {
+describe("Requirement 8: mode C pi worker blocks worker delegation", () => {
 	const WORKER_ENVS = [
 		["structured worker (new workspace)", STRUCT_WORKER_NEW_WS],
 		["structured worker (bot folder, token + handle)", STRUCT_WORKER_BOT_FOLDER],
@@ -351,29 +351,27 @@ describe("Requirement 8: mode C pi worker bypasses lead plan gate / 3-file cap /
 	];
 
 	for (const [label, workerEnv] of WORKER_ENVS) {
-		test(`(${label}) plan gate allows 4+ non-.md edits without parallel_plan, blocks delegation tools and worker-start, keeps safety guard`, async () => {
+		test(`(${label}) gate allows edits, blocks delegation tools and worker-start, keeps safety guard`, async () => {
 			const gatePi = fakePi();
 			xiegentGate(gatePi.pi, { env: workerEnv });
 
 			const ctx = { cwd: process.cwd() };
 			const options = { promptGuidelines: [] };
-			// Even with Orca's idle-item note in front of the preamble or a plain prompt, mode C skips lead gate hints.
 			const before = await gatePi.handlers.before_agent_start[0](
 				{ prompt: NOTED_PREAMBLE, systemPromptOptions: options },
 				ctx,
 			);
-			assert.equal(before, undefined, `${label}: no GATE_HINT_MESSAGE`);
-			assert.equal(options.promptGuidelines.length, 0, `${label}: no lead plan/3-file guidelines`);
+			assert.equal(before, undefined, `${label}: no custom message`);
+			assert.equal(options.promptGuidelines.length, 0, `${label}: no lead guidelines`);
 
-			// 4+ distinct non-.md files without parallel_plan must pass (no lead 3-file cap or plan gate).
 			for (const file of ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"]) {
 				const res = await gatePi.handlers.tool_call[0]({ toolName: "write", input: { path: file } }, ctx);
-				assert.equal(res, undefined, `${label}: write ${file} must not be blocked by plan gate`);
+				assert.equal(res, undefined, `${label}: write ${file} must not be blocked`);
 			}
 			assert.equal(
 				await gatePi.handlers.tool_call[0]({ toolName: "bash", input: { command: "npm run typecheck" } }, ctx),
 				undefined,
-				`${label}: mutating/build bash must not be blocked by plan gate`,
+				`${label}: mutating/build bash must not be blocked`,
 			);
 
 			// Worker delegation tools and `orca orchestration worker-start` are blocked.
@@ -424,26 +422,23 @@ describe("Requirement 8: mode C pi worker bypasses lead plan gate / 3-file cap /
 
 // --- Requirement 9: mode A and mode B keep main lead gate & delegation behavior ---
 
-describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap, and delegation rules", () => {
+describe("Requirement 9: modes A and B preserve lead delegation rules", () => {
 	const LEAD_CASES = [
 		["mode A (outside Orca)", {}],
 		["mode B (Orca terminal pane)", PANE],
 	];
 
 	for (const [label, leadEnv] of LEAD_CASES) {
-		test(`(${label}) plan gate blocks un-planned edit, caps light mode at 3 non-.md files, does not block implementer tasks, and injects three-tier`, async () => {
-			// 1. Without light verdict: first write is blocked by parallel-gate.
+		test(`(${label}) the lead may write and delegate implementation, and gets the forced-git guideline`, async () => {
 			const gatePi = fakePi();
 			xiegentGate(gatePi.pi, { env: leadEnv });
 			const ctx = { cwd: process.cwd() };
 			const options = { promptGuidelines: [] };
 			const before = await gatePi.handlers.before_agent_start[0]({ prompt: PLAIN, systemPromptOptions: options }, ctx);
-			assert.ok(before, `${label}: lead gets GATE_HINT_MESSAGE`);
-			assert.ok(options.promptGuidelines.length > 0, `${label}: lead gets plan guidelines`);
-
-			const blockedWrite = await gatePi.handlers.tool_call[0]({ toolName: "write", input: { path: "a.ts" } }, ctx);
-			assert.equal(blockedWrite?.block, true, `${label}: un-planned write must be blocked`);
-			assert.match(blockedWrite?.reason, /\[parallel-gate\]/);
+			assert.equal(before, undefined);
+			assert.equal(options.promptGuidelines.length, 1);
+			assert.match(options.promptGuidelines[0], /force push/);
+			assert.equal(await gatePi.handlers.tool_call[0]({ toolName: "write", input: { path: "a.ts" } }, ctx), undefined);
 
 			// The lead decides who implements: an implementer task is not blocked for the assignment.
 			const blockedTask = await gatePi.handlers.tool_call[0](
@@ -451,30 +446,6 @@ describe("Requirement 9: modes A and B preserve main lead plan gate, 3-file cap,
 				ctx,
 			);
 			assert.equal(blockedTask?.block, undefined, `${label}: implementer task is not blocked for the assignment`);
-
-			// 2. With light verdict: 3 non-.md files allowed, 4th blocked by LEAD_FILE_LIMIT.
-			const lightPi = fakePi();
-			const lightVerdict = {
-				thinking: "low",
-				tier: "mechanical",
-				confidence: 0.99,
-				risky: false,
-				tierProbs: { mechanical: 0.99, ordinary: 0.01, hard: 0.0 },
-				hardReported: true,
-				log: "jev: light",
-			};
-			xiegentGate(lightPi.pi, {
-				env: leadEnv,
-				classify: async () => lightVerdict,
-				classifyContext: async () => ({ stopReason: "stop", answers: { work: { probability: 0.99 } } }),
-			});
-			await lightPi.handlers.before_agent_start[0]({ prompt: "오타 하나 고쳐줘", systemPromptOptions: { promptGuidelines: [] } }, ctx);
-			for (const f of ["one.ts", "two.ts", "three.ts"]) {
-				assert.equal(await lightPi.handlers.tool_call[0]({ toolName: "write", input: { path: f } }, ctx), undefined, `${label}: light ${f}`);
-			}
-			const fourth = await lightPi.handlers.tool_call[0]({ toolName: "write", input: { path: "four.ts" } }, ctx);
-			assert.equal(fourth?.block, true, `${label}: 4th file must hit 3-file cap`);
-			assert.ok(fourth?.reason.includes(LIGHT_LIMIT_REASON), `${label}: 4th file reason must contain LIGHT_LIMIT_REASON`);
 
 			// 3. completion-gate stays injected in modes A and B; three-tier stays injected in mode B only (omitted in mode A).
 			const ttPi = fakePi();

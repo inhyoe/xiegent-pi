@@ -1,5 +1,4 @@
-// The task tool's start message (renderResult background branch) must show why a task was not split:
-// both `unsplittable` and `single_reason` reasons appear in the rendered text, not only in details.
+// The task tool's start message does not render legacy guard reasons from stored results.
 // index.ts imports pi packages, so it is copied to a temp dir with stubs (as tests/reload.test.mjs does);
 // the Text stub keeps its text so the rendered output can be read.
 import assert from "node:assert/strict";
@@ -28,7 +27,7 @@ fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ agen
 process.env.PI_CODING_AGENT_DIR = agentDir;
 delete process.env.PI_TASK_DEPTH;
 
-test("the start message shows single_reason and unsplittable reasons", async () => {
+test("the start message keeps task labels but ignores legacy guard reasons", async () => {
 	const { default: factory } = await import(pathToFileURL(path.join(tmp, "extensions", "xiegent-task", "index.ts")).href);
 	const tools = {};
 	factory({ on: () => () => {}, registerTool: (t) => (tools[t.name] = t), registerCommand: () => {}, registerMessageRenderer: () => {}, sendMessage: async () => {} });
@@ -47,7 +46,7 @@ test("the start message shows single_reason and unsplittable reasons", async () 
 		},
 	};
 	const text = String(tools.task.renderResult(result, { expanded: false }, theme)?.text ?? "");
-	assert.match(text, /single_reason "review"/, `start message must show the single_reason line: ${JSON.stringify(text)}`);
-	assert.match(text, /one review of one change; nothing to split/);
-	assert.match(text, /unsplittable "migrate"/, `start message must still show unsplittable: ${JSON.stringify(text)}`);
+	assert.match(text, /t1.*review/);
+	assert.match(text, /t2.*migrate/);
+	assert.doesNotMatch(text, /single_reason|unsplittable|nothing to split|parts cannot run apart/);
 });
