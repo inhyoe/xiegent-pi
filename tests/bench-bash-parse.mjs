@@ -20,7 +20,7 @@ const probe = { active: false, calls: 0, ms: 0, seen: new Map() };
 globalThis[Symbol.for("xiegent.bench.parse-bash-probe")] = probe;
 
 // The fixed profile: a lead session (no task depth) with every guard on.
-for (const key of ["PI_TASK_DEPTH", "XIEGENT_PARALLEL_GATE", "XIEGENT_BASH_WRITE_GUARD", "XIEGENT_GUARDRAILS", "XIEGENT_LONGCALL", "XIEGENT_FULL_TEST_GUARD"]) {
+for (const key of ["PI_TASK_DEPTH", "XIEGENT_BASH_WRITE_GUARD", "XIEGENT_GUARDRAILS", "XIEGENT_LONGCALL", "XIEGENT_FULL_TEST_GUARD"]) {
 	delete process.env[key];
 }
 

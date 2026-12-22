@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { OPTIONAL_ITEMS, OPTIONAL_SKILL_IDS } from "../extensions/setup-flow/optional.ts";
-import { briefGuardViolations, parallelGuardViolation } from "../extensions/xiegent-task/pre-guards.ts";
+import { briefGuardViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { findNetworkRefs } from "../extensions/xiegent-ux/visual/page.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -83,14 +83,12 @@ test("architecture report scaffold satisfies the actual visual tool's no-network
 	}
 });
 
-test("doubt-driven example is a direct-review task brief accepted by the default guards", () => {
+test("doubt-driven example is a complete direct-review task brief", () => {
 	const body = read("skills/doubt-driven-development/SKILL.md");
 	const prompt = /\x60\x60\x60text\r?\n([\s\S]+?)\r?\n\x60\x60\x60/.exec(body)?.[1];
 	assert.ok(prompt);
-	const single_reason = /single_reason: "([^"]+)"/.exec(body)?.[1];
-	const item = { description: "Review one rounding decision", subagent_type: "reviewer", prompt, single_reason };
+	const item = { description: "Review one rounding decision", subagent_type: "reviewer", prompt };
 	assert.deepEqual(briefGuardViolations([item]), []);
-	assert.equal(parallelGuardViolation([item]), undefined);
 });
 
 test("optional skill descriptions do not advertise nonexistent tools or silent installation", () => {
@@ -122,7 +120,12 @@ test("installation docs count only manifest skills and distinguish the optional 
 	const manuallyInvoked = listed.filter((file) => /^disable-model-invocation:\s*true\s*$/m.test(read(file)));
 	assert.deepEqual([...new Set([...listed, ...optional])].sort(), tracked.sort());
 	assert.equal(listed.length + optional.length, tracked.length);
-	assert.deepEqual(manuallyInvoked.map((file) => path.basename(path.dirname(file))).sort(), ["dev-team", "promote", "wayfinder"]);
+	assert.deepEqual(manuallyInvoked.map((file) => path.basename(path.dirname(file))).sort(), [
+		"accessibility", "caveman-explore", "clarify", "codebase-design", "delegation-brief", "dev-team", "diagnosing-bugs",
+		"domain-modeling", "doubt-driven-development", "focus-lens", "guard-runtime-input-review", "promote", "prototype",
+		"retro", "source-driven-development", "tdd", "verify-and-stop", "visualize", "wayfinder",
+	]);
+	assert.equal(listed.length - manuallyInvoked.length, 5);
 	const readme = read("README.ko.md");
 	const english = read("README.md");
 	const [total, byDefault, listedInPrompt, direct, extra] = [tracked.length, listed.length, listed.length - manuallyInvoked.length, manuallyInvoked.length, optional.length];

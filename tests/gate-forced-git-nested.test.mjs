@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FORCED_GIT_REASON, gateToolCall, gitForcesOrAmends } from "../extensions/xiegent-guard/gate/gate.ts";
+import { FORCED_GIT_REASON, gitForcesOrAmends } from "../extensions/xiegent-guard/gate/gate.ts";
+import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
 
-test("a plan does not lift the force-push block inside bash -c", () => {
-	const state = { plan: { parts: [], createdAt: new Date().toISOString() }, dispatched: [] };
+test("the gate blocks a force push inside bash -c", () => {
+	const handlers = {};
+	xiegentGate({ on: (name, handler) => { handlers[name] = handler; } }, { env: {} });
 	const command = 'bash -c "git push --force origin main"';
-	assert.deepEqual(gateToolCall("bash", { command }, state, process.cwd()), { block: true, reason: FORCED_GIT_REASON });
+	assert.deepEqual(handlers.tool_call({ toolName: "bash", input: { command } }, { cwd: process.cwd() }), { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` });
 });
 
 for (const command of [

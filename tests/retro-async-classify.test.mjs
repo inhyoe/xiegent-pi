@@ -16,7 +16,7 @@ let saved = {};
 beforeEach(() => {
 	saved = {};
 	for (const k of ENV_KEYS) saved[k] = process.env[k];
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	delete process.env.PI_TASK_DEPTH;
 	process.env.XIEGENT_MEMORY_CONSENT = "off";
 });

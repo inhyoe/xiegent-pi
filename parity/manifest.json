@@ -99,14 +99,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/gate/gate.ts",
       "agy": "core/guard/gate/gate.ts",
-      "sha256": "56eb9f5b901aaa6f206b1fc7936a5a766bf0a89bce4b061ebc208a6d1949a295"
+      "sha256": "7041c72e0518f20f6562390da66b315bd177ff2dc2cce1676b502301fec67869"
     },
     {
       "id": "core-guard-guardrails-gate",
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/gate.ts",
       "agy": "core/guard/guardrails/gate.ts",
-      "sha256": "c53571ccd776f304dd13612aad191b1b9e7a6f308976911fd96c5003420818cd"
+      "sha256": "6f14db67553671074ee03a994d24e6ea84e122ed75b720b3d1086886f955cb37"
     },
     {
       "id": "core-guard-guardrails-network",
@@ -197,7 +197,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-memory/retro/retro.ts",
       "agy": "core/memory/retro/retro.ts",
-      "piSha256": "9b9f3f5d22e2ac67f6f8b1376de4bde832368e203f2ba90398f070b6f6ec0c38",
+      "piSha256": "7eda822a14338fcb918c364f4313f1d05ac877443cd718c9fdefcb7cf7dd4bd5",
       "agySha256": "2f0f66122444e58777afcf1a2d1542ced7edd90527481c2901a2c34d05485819"
     },
     {
@@ -275,7 +275,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "6ca0b045c306050dbdef9da3f0bfb1db110c1192d36dde38ca3686066dfc510e"
+      "sha256": "3c9567d59a78602d5d57e370fc4b89c93a2f9b09e9245ed289991fc22cd05f0f"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -289,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "7b394eb08b7bea53baec832be710cc7651a267075c20e50e99a57959a97cad96"
+      "sha256": "a00a3628af1849f251058f03806c675db5200f1f74e44e64dd1856c7f8acf7f5"
     },
     {
       "id": "core-review-warden-rules",
@@ -451,7 +451,7 @@
         "path": "core/task/check-validate.ts",
         "from": "export type ValidateResult"
       },
-      "sha256": "53f25ac2cc7e2afa3fef1de07298d8eea8255153cef1eda0833e692686516865",
+      "sha256": "b2272c89d1d0c521bb1892f3061282c1357838f6d0d7699538b061489c535fef",
       "note": "pure block of pi checks.ts copied for agy run_checks (D34)"
     },
     {
@@ -482,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "1b662d8c7acd7089f2885d7dffe6c5dd240fe16dd498b0ce6cf9a2da6ed51ce1"
+      "sha256": "41c5d48c1d504d324749789e72797a5d2d2d0f7df9a84225c48041ecd758dfac"
     },
     {
       "id": "core-task-web-search",
@@ -532,7 +532,7 @@
       "kind": "same",
       "pi": "config/completion-gate.md",
       "agy": "config/completion-gate.md",
-      "sha256": "17e032c14b635d66e904047cf18e686676f61acb235169c50c650540420b0798"
+      "sha256": "a5931b1c860076b6bb2f0b0b84e0f8c3948ff62cee9d52f4da4535ff17c3721e"
     },
     {
       "id": "config-model-prompts",
@@ -548,6 +548,13 @@
       "pi": "config/three-tier.md",
       "agy": "config/orca-worker-rule.md",
       "reason": "the 3-tier delegation rule is written per platform: the pi text names the pi lead and its task children; the agy text names the agy lead, invoke_subagent and its Orca worker rows (D4, feature three-tier-rule)"
+    },
+    {
+      "id": "config-three-tier-workers",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "config/three-tier-workers.md",
+      "reason": "pi keeps the worker commands and spec limits in a separate file read on demand by the Orca lead"
     },
     {
       "id": "config-role-models",
@@ -645,14 +652,14 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "238728bf4cc3f194e177dea3c4e6cf33f4ac307ff1c992fc7a359660200d21c0"
+      "sha256": "2f33cf2a930822ade464ad04d1c7cb28887e579cdb58c0276e7136d5eee5038e"
     },
     {
       "id": "skill-caveman-explore",
       "kind": "same",
       "pi": "skills/caveman-explore",
       "agy": "skills/caveman-explore",
-      "sha256": "0dac86b9f697f89db336ce737fad902da2d87b0207aa449018221f0128ee63ef"
+      "sha256": "73375cfe3d4373851d94c587ce81f94f49cbe0f7a290df1617978a19e168f727"
     },
     {
       "id": "skill-device-qa",
@@ -666,14 +673,14 @@
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "ef29327817c50a71330a3489575bf57c30afef87958d21c1af228dee50f28f70"
+      "sha256": "2bb9c56b2de28884534e7627751f2314724dd5e208bd3d6288f26166d1ee2610"
     },
     {
       "id": "skill-focus-lens",
       "kind": "same",
       "pi": "skills/focus-lens",
       "agy": "skills/focus-lens",
-      "sha256": "e80f329560af9ee79e761f215e9b69de6809f80f7db2c147d9133e395bd68fa8"
+      "sha256": "e284b3e2b4810b0eb23d6c013f777f5bd2b400f71ec711f495c28f631f08da58"
     },
     {
       "id": "skill-pr",
@@ -687,28 +694,28 @@
       "kind": "same",
       "pi": "skills/prototype",
       "agy": "skills/prototype",
-      "sha256": "354e428fed282b0e1fadd6c75857ec75ab692bf5228520d0f46ed7a7c17d2377"
+      "sha256": "3680a07e1732564ce746d656fd7f0abaf611bbf8f14435ea0f1e6ca2a1c14166"
     },
     {
       "id": "skill-source-driven-development",
       "kind": "same",
       "pi": "skills/source-driven-development",
       "agy": "skills/source-driven-development",
-      "sha256": "832a35bfad7a406c7c69d8921467a55bbe2662bcfdceaa5e83d212bc4457309e"
+      "sha256": "a9bd3435708d56c7b8192242e7bb9b627bbd9dcb3eff0979cbcdd17cdc2e30b9"
     },
     {
       "id": "skill-tdd",
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "8e32c88b799b95253aac37c9d47119957c3f6788e91fc8c298d8b900907b7764"
+      "sha256": "8aa9320a59daa7255f88834d86c8d029ae21c3aa1aefbe0431064235538df746"
     },
     {
       "id": "skill-visualize",
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "5a40a174e1c794553bdbdd1c64fc498f7810accad69a248435178198f59f3fa3"
+      "sha256": "7bdaa47e505363269293b8dc5c76e41fb0ee7b197b2f8312442fff8959bd9293"
     },
     {
       "id": "skill-worklog",
@@ -729,7 +736,7 @@
       "kind": "independent",
       "pi": "skills/clarify",
       "agy": "skills/clarify",
-      "reason": "the pi text tells the model to submit `clarify_verdict` and names clarify-gate, which only pi has; the agy text asks for the verdict line as visible text only (xiegent-agy issue 75); the headings both texts keep are in parity/skill-contracts.json, held by tests/skill-contracts.test.mjs"
+      "reason": "pi asks about boundaries on demand via /clarify; agy asks for a visible verdict line (xiegent-agy issue 75)"
     },
     {
       "id": "skill-delegation-brief",

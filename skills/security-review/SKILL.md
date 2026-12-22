@@ -11,7 +11,7 @@ Use when the user asks for a security review or audit, and after code that handl
 
 Start with a read-only static review of the named local files, diff, or spec. Compare the code and existing tests with the approved defensive scope. Report risks, affected invariants, evidence locations and fixes; never print credential values or label uninspected code safe.
 
-This optional skill does not install an external tool or model. If independent review is requested and the native `task` role is available, use `security-reviewer` with the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer): explicitly scope it to read-only inspection, no exploit development, no live probing, no external scans, and no edits. Use a `single_reason` for a genuinely indivisible review. Otherwise keep the assessment local and do not call a single review independent.
+This optional skill does not install an external tool or model. If independent review is requested and the native `task` role is available, use `security-reviewer` with the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer): explicitly scope it to read-only inspection, no exploit development, no live probing, no external scans, and no edits. Otherwise keep the assessment local and do not call a single review independent.
 
 ## Checklist
 

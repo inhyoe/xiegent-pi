@@ -200,11 +200,9 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | 要关闭的内容 | 环境变量 |
 |---|---|
 | 工作完成或提出问题时的系统通知 | `XIEGENT_NOTIFY=off` |
-| 请求清晰度检查与提问 | `XIEGENT_CLARIFY=off` |
-| 纠正之后强制保存复盘 | `XIEGENT_RETRO=off`，或在 `~/.pi/agent/xiegent-retro.json` 中设置 `"enabled": false`（非空的 `XIEGENT_RETRO` 优先） |
+| 开启纠正之后强制保存复盘（默认关闭） | `XIEGENT_RETRO=on`，或在 `~/.pi/agent/xiegent-retro.json` 中设置 `"enabled": true`（非空的 `XIEGENT_RETRO` 优先） |
 | 开启每个任务的自动审查（默认关闭） | `XIEGENT_AUTO_REVIEW=on` |
 | 没有审查就阻止 commit、merge、cherry-pick 和 devops 委派的收尾审查关卡 | `XIEGENT_END_REVIEW=off` |
-| 改动文件前必须先有计划的要求 | `XIEGENT_PARALLEL_GATE=off` |
 | 对回复语言和连续权限提问的纠正 | `XIEGENT_REPLYCHECK=off` |
 | 3 层规则，只有 Orca 窗口的 lead（模式 B）会收到：Orca `claude` 和 `antigravity` 工作者的分配，`config/three-tier.md`。T2 `claude` 工作者所遵循的角色文件（`~/.claude/agents/<role>.md`）由 Xiegent-Agy 插件生成，Xiegent-Pi 只读取它们。如果你只安装了 Xiegent-Pi，这些文件不存在，所有角色都按 T1（`task`）运行 | `XIEGENT_THREE_TIER=off` |
 | agy（`antigravity`）工作者任务简报的长度检查（超过 800 个 UTF-16 单位的 `--spec-file` 会被替换为简短简报加全文文件，过长的内联 `--spec` 会被阻止） | `XIEGENT_AGY_SPEC=off` |
@@ -274,8 +272,8 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | `xiegent-agy` | Antigravity CLI（agy）的插件已拆分到单独的私有仓库 |
 | `skills/accessibility/` | WCAG 2.2 无障碍审查与规范（addyosmani/web-quality-skills） |
 | `skills/caveman-explore/` | 只读的代码定位：第一轮广泛搜索，只引用你实际读过的行（JuliusBrussee/caveman） |
-| `skills/clarify/` | 收到问题或请求时，先评估清晰度，把它具体化，再执行 |
-| `skills/delegation-brief/` | 子任务简报的按角色固定格式（字段为空时 `task` 调用会被拒绝） |
+| `skills/clarify/` | `/clarify`：只询问难以撤回的选择，然后执行 |
+| `skills/delegation-brief/` | 子任务简报的简短格式（缺少的字段只会提示，不会被拒绝） |
 | `skills/dev-team/` | 团队模式的流程 |
 | `skills/diagnosing-bugs/` | 诊断缺陷和性能回退：先建立复现循环（测试、curl、CLI），再提出假设（mattpocock/skills） |
 | `skills/device-qa/` | 用 adb 在真机和模拟器上运行 QA 检查清单；真实 iPhone 和 Android 的 Maestro 流程在 `flow.md` 中 |
@@ -285,7 +283,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | `skills/guard-runtime-input-review/` | 审查因 shell 防护看到的原始文本与运行时参数不一致而造成的绕过（自研） |
 | `skills/pr/` | PR 正文模板，包含图片、改动前后的证据以及能否撤销（mattpocock/skills） |
 | `skills/prototype/` | 用完即弃的原型（逻辑或 UI），用来回答一个设计问题（mattpocock/skills） |
-| `skills/retro/` | 用户纠正之后、动手修复之前，把复盘写入记忆（由 `xiegent-retro` 强制执行） |
+| `skills/retro/` | 用户纠正之后、动手修复之前，把复盘写入记忆（设置 `XIEGENT_RETRO=on` 时强制执行） |
 | `skills/source-driven-development/` | 官方文档优先的来源顺序、引用规则，以及把获取到的内容当作数据对待（addyosmani/agent-skills） |
 | `skills/tdd/` | 只在约定好的公开边界上测试的 TDD，每次循环一个测试、一次实现（mattpocock/skills） |
 | `skills/visualize/` | 把数字对比、趋势和结构图呈现为独立的 HTML 页面 |
@@ -295,7 +293,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | `config/` | 模型映射、始终生效的输出规则（i-have-adhd）、models.json 示例 |
 | `docs/`, `plans/` | 提示词标准、评估、设计记录 |
 
-共附带 33 个技能。`package.json` 的 `pi.skills` 默认注册了 24 个技能，其中 21 个出现在模型的技能说明列表里，`dev-team`、`promote` 和 `wayfinder` 这 3 个技能用于直接调用。另外 9 个技能由 `/xiegent-setup` 选择性注册。默认列表之外的技能，当角色指令直接指向其文件时，仍然可以被读取。
+共附带 33 个技能。`package.json` 的 `pi.skills` 默认注册了 24 个技能，其中只有 5 个（`code-review`、`pr`、`worklog`、`writing-for-agents`、`xiegent-setup`）出现在模型的技能说明列表里，其余 19 个技能用 `/<名称>` 直接调用，或在角色需要时读取。另外 9 个技能由 `/xiegent-setup` 选择性注册。默认列表之外的技能，当角色指令直接指向其文件时，仍然可以被读取。
 
 子智能体启动时没有技能列表。取而代之的是，角色提示词用绝对路径指向对应的技能（debugger→diagnosing-bugs，backend·frontend→tdd，devops→pr，planner·reviewer→writing-for-agents，qa→device-qa，explore→caveman-explore，librarian→source-driven-development，designer→accessibility，security-reviewer→guard-runtime-input-review）。其他技能由主智能体按路径写进简报。
 

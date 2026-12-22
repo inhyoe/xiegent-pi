@@ -1,32 +1,20 @@
-// Tests for continuation + audit (docs/specs/2026-11-13-continuation-audit-design.md
-// Requirement 1-7). Test titles start with S<n>-<m> matching the design Scenarios.
-// Everything that can run through a real factory/handler does; pure logic is
-// exercised directly only where the Scenario says so (S1, S4-3, S5-3, S5-4, S6-2).
+// Tests for continuation; S<n>-<m> titles reference the original design scenarios.
+// Exercise the real handlers for hook behavior and pure logic for direct decisions.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-	AUDIT_BODY,
-	AUDIT_CLOSE,
-	AUDIT_MARKER,
-	AUDIT_MESSAGE,
 	CONTINUE_CLOSE,
 	CONTINUE_HEAD,
 	CONTINUE_MARKER,
 	CONTINUE_TAIL,
 	ITEM_PLACEHOLDER,
-	WORKLOG_BODY,
-	WORKLOG_CLOSE,
-	WORKLOG_MARKER,
-	WORKLOG_MESSAGE,
 	buildContinueMessage,
+	decideContinuation,
 	endsWithUserRequest,
 	findUserAnchor,
-	rememberWorklogKey,
-	worklogAnchorKey,
-	worklogLedger,
 	hasStopCue,
 	isLegitimateWait,
 	neutralizeTodoText,
@@ -39,8 +27,6 @@ import { pendingWakeCount } from "../extensions/xiegent-task/task-registry.ts";
 import { PERM_FOLLOWUP, LANG_FOLLOWUP, branchMessages } from "../extensions/xiegent-review/replycheck/replycheck.ts";
 import replycheckFactory from "../extensions/xiegent-review/replycheck/index.ts";
 import reviewGroup from "../extensions/xiegent-review/index.ts";
-import { CLARIFY_MARKER, clarifyExtension, wireClarifyGate } from "../extensions/xiegent-ux/clarify/index.ts";
-import { armForCommandRun, emptyGateState } from "../extensions/xiegent-ux/clarify/gate.ts";
 import registerRetro from "../extensions/xiegent-memory/retro/index.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
@@ -58,7 +44,6 @@ const claimB = await import(pathToFileURL(CLAIM_PATH).href + "?b");
 function resetGlobals() {
 	delete globalThis[WAKE_STATE_KEY];
 	delete globalThis[FOLLOWUP_CLAIM_KEY];
-	delete globalThis[Symbol.for("xiegent.worklog.v1")];
 }
 beforeEach(resetGlobals);
 afterEach(resetGlobals);
@@ -98,7 +83,7 @@ const EXPECTED_CONTINUE_2 =
 
 // ---------- continue factory wiring ----------
 function withEnv(env, fn) {
-	const keys = ["PI_TASK_DEPTH", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK", "XIEGENT_WORKLOG"];
+	const keys = ["PI_TASK_DEPTH", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK"];
 	const saved = {};
 	for (const k of keys) saved[k] = process.env[k];
 	for (const k of keys) delete process.env[k];
@@ -114,7 +99,7 @@ function withEnv(env, fn) {
 }
 
 async function withEnvAsync(env, fn) {
-	const keys = ["PI_TASK_DEPTH", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK", "XIEGENT_WORKLOG"];
+	const keys = ["PI_TASK_DEPTH", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK"];
 	const saved = {};
 	for (const k of keys) saved[k] = process.env[k];
 	for (const k of keys) delete process.env[k];
@@ -511,7 +496,7 @@ test("S2-6 제목이 다른 확장의 프롬프트 검사를 통과하지 못한
 	// retro: pending 상태에서 이어가기 메시지를 프롬프트로 넣어도 풀리지 않는다
 	const retroHandlers = {};
 	delete process.env.PI_TASK_DEPTH;
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	registerRetro({ on: (name, fn) => (retroHandlers[name] = fn) });
 	const userStart = (prompt) => retroHandlers.before_agent_start({ prompt, messageType: "user" }, { cwd: process.cwd() });
 	const retroEdit = () =>
@@ -522,26 +507,7 @@ test("S2-6 제목이 다른 확장의 프롬프트 검사를 통과하지 못한
 	await userStart(skipMessage);
 	assert.equal((await retroEdit())?.block, true, "the NBSP title must not release retro");
 
-	// clarify: 게이트가 걸리지 않고 주입도 돌아오지 않는다
-	const gate = emptyGateState();
-	const handlers = {};
-	const pi = {
-		on: (name, fn) => {
-			(handlers[name] ??= []).push(fn);
-			return () => {};
-		},
-		registerCommand: () => {},
-		registerTool: () => {},
-		sendUserMessage: () => {},
-	};
-	wireClarifyGate(pi, gate);
-	clarifyExtension({ gate })(pi);
-	const markerMessage = buildContinueMessage([{ id: 1, subject: "[xiegent-clarify]", status: "pending" }]);
-	const results = [];
-	for (const h of handlers.before_agent_start) results.push(await h({ prompt: markerMessage, messageType: "user" }, { cwd: process.cwd() }));
-	assert.equal(gate.verdictPending, false, "verdictPending stays false");
-	assert.deepEqual(results.filter(Boolean), [], "no clarify injection comes back");
-	assert.ok(!neutralizeTodoText("[xiegent-clarify] x").includes(CLARIFY_MARKER), "대괄호 이스케이프가 표식을 없앤다");
+	assert.ok(!neutralizeTodoText("[xiegent-clarify] x").includes("[xiegent-clarify]"), "대괄호 이스케이프가 표식을 없앤다");
 });
 
 test("S2-7 사용자가 멈추라고 한 턴: 정지 신호", () => {
@@ -559,78 +525,29 @@ test("S2-7 사용자가 멈추라고 한 턴: 정지 신호", () => {
 	for (const bad of [undefined, 42, null]) assert.equal(hasStopCue(bad), false);
 });
 
-// ---------- S3: audit ----------
+// ---------- S3: finished todos and legacy transcripts ----------
 
-const auditBranch = (reply = "모두 끝났습니다.") => [
-	user("기능을 만들어줘"),
-	snap([T(1, "하나", "pending"), T(2, "둘", "pending"), T(3, "셋", "pending")]),
-	snap([T(1, "하나", "completed"), T(2, "둘", "in_progress"), T(3, "셋", "pending")]),
-	snap([T(1, "하나", "completed"), T(2, "둘", "completed"), T(3, "셋", "completed")]),
-	asst(reply),
-];
-
-test("S3-1/R2-a 정상: AUDIT_MESSAGE+WORKLOG_MESSAGE가 한 번 간다", () => {
-	const sent = runOnce(auditBranch());
-	assert.deepEqual(sent, [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-	assert.equal(Buffer.byteLength(sent[0], "utf8"), 876);
-});
-
-test("S3-2 루프 없음: 사용자 턴당 한 번", () => {
-	resetGlobals();
-	setWakes(0, 0);
-	const w = wireContinue();
-	let branch = [...auditBranch(), user(AUDIT_MESSAGE), asst("모두 끝났습니다.")];
-	w.settle(branch);
-	assert.deepEqual(w.sent, [], "audit already sent this user turn");
-	branch = [...branch, user("[xiegent-replycheck] Your last reply to the user was not in Korean. Rewrite the same content in Korean."), asst("모두 끝났습니다.")];
-	w.settle(branch);
-	assert.deepEqual(w.sent, [], "a replycheck marker does not move the anchor");
-
-	const five = [
-		T(1, "하나", "completed"), T(2, "둘", "completed"), T(3, "셋", "completed"),
-		T(4, "넷", "completed"), T(5, "다섯", "completed"),
-	];
-	branch = [...branch, user("새 요청"), snap(five), asst("모두 끝났습니다.")];
-	w.settle(branch);
-	assert.deepEqual(w.sent, [AUDIT_MESSAGE + WORKLOG_MESSAGE], "a new user turn may audit again");
-});
-
-test("S3-3 예전 턴의 완료는 감사하지 않는다", () => {
-	const done2 = [T(1, "하나", "completed"), T(2, "둘", "completed")];
-	const branch = [
+test("three finished todos do not require a follow-up", () => {
+	const messages = [
 		user("기능을 만들어줘"),
-		snap([T(1, "하나", "pending"), T(2, "둘", "pending")]),
-		snap(done2),
-		asst("모두 끝났습니다."),
-		user("그건 왜 그렇게 했어?"),
-		asst("이유는 …입니다."),
-	];
-	assert.deepEqual(runOnce(branch), []);
-});
-
-test("S3-4 조건 미달은 0회, 열린 항목이 있으면 이어가기가 선다", () => {
-	assert.deepEqual(
-		runOnce([user("해줘"), snap([T(1, "하나", "pending")]), snap([T(1, "하나", "completed")]), asst("모두 끝났습니다.")]),
-		[],
-		"completed 1개뿐",
-	);
-	assert.deepEqual(
-		runOnce([user("해줘"), snap(null, { details: null }), asst("모두 끝났습니다.")]),
-		[],
-		"정상 snapshot 없음",
-	);
-	assert.deepEqual(runOnce(auditBranch(), { wakes: [0, 1] }), [], "bg wakes 1");
-	assert.deepEqual(runOnce(auditBranch(), { wakes: null }), [], "wakeups undefined (발행자 없음)");
-	assert.deepEqual(runOnce(auditBranch("어떤 방식이 좋으세요?")), [], "정당한 대기");
-
-	const withOpen = [
-		user("기능을 만들어줘"),
-		snap([T(1, "하나", "completed"), T(2, "둘", "completed"), T(3, "셋", "pending")]),
+		snap([T(1, "하나", "pending"), T(2, "둘", "pending"), T(3, "셋", "pending")]),
+		snap([T(1, "하나", "completed"), T(2, "둘", "completed"), T(3, "셋", "completed")]),
 		asst("모두 끝났습니다."),
 	];
-	const sent = runOnce(withOpen);
-	assert.equal(sent.length, 1);
-	assert.ok(sent[0].startsWith(CONTINUE_MARKER), "감사가 아니라 이어가기");
+	assert.deepEqual(decideContinuation({ messages, wakeups: 0 }), { kind: "none" });
+});
+
+test("legacy audit and worklog messages are not user requests", () => {
+	const request = "기능을 만들어줘";
+	for (const marker of ["xiegent-audit", "xiegent-worklog"]) {
+		const legacy = user(`  <${marker}>old follow-up</${marker}>`);
+		assert.equal(findUserAnchor([legacy]), undefined);
+		assert.deepEqual(findUserAnchor([user(request), legacy]), { index: 0, text: request });
+	}
+});
+
+test("S3-4 정상 snapshot이 없으면 이어가지 않는다", () => {
+	assert.deepEqual(runOnce([user("해줘"), snap(null, { details: null }), asst("모두 끝났습니다.")]), []);
 });
 
 // ---------- S4: wake state ----------
@@ -977,37 +894,23 @@ test("S6-2 문구 고정: 바이트 수와 금지 문자", () => {
 	assert.equal(bytes(CONTINUE_TAIL), 170);
 	assert.equal(bytes(CONTINUE_CLOSE), 19);
 	assert.equal(bytes(ITEM_PLACEHOLDER), 10);
-	assert.equal(bytes(AUDIT_MARKER), 15);
-	assert.equal(bytes(AUDIT_BODY), 485);
-	assert.ok(AUDIT_BODY.startsWith("All todos are done. Re-check your report against every requirement the user stated."));
-	assert.ok(AUDIT_BODY.includes("otherwise rewrite the report with evidence per requirement. If the report ends with future work ("));
-	assert.ok(AUDIT_BODY.endsWith("while an item you can start now remains, start that first item in this turn and write '진행 중: X'."));
-	assert.equal(bytes(AUDIT_CLOSE), 16);
-	assert.equal(bytes(AUDIT_MESSAGE), 516);
-	assert.equal(bytes(WORKLOG_MARKER), 17);
-	assert.equal(bytes(WORKLOG_CLOSE), 18);
-	assert.equal(bytes(WORKLOG_BODY), 325);
-	assert.equal(bytes(WORKLOG_MESSAGE), 360);
-	assert.equal(bytes(AUDIT_MESSAGE + WORKLOG_MESSAGE), 876);
 	assert.equal(bytes(EXPECTED_CONTINUE_2), 328);
 	assert.equal(buildContinueMessage(OPEN2), EXPECTED_CONTINUE_2);
-	for (const s of [CONTINUE_MARKER, CONTINUE_HEAD, CONTINUE_TAIL, CONTINUE_CLOSE, ITEM_PLACEHOLDER, AUDIT_MESSAGE, WORKLOG_MESSAGE, EXPECTED_CONTINUE_2]) {
+	for (const s of [CONTINUE_MARKER, CONTINUE_HEAD, CONTINUE_TAIL, CONTINUE_CLOSE, ITEM_PLACEHOLDER, EXPECTED_CONTINUE_2]) {
 		assert.ok(!s.includes("\n") && !s.includes("[") && !s.includes("]"), s);
 	}
-	for (const s of [CONTINUE_HEAD, CONTINUE_TAIL, ITEM_PLACEHOLDER, AUDIT_BODY, WORKLOG_BODY]) {
+	for (const s of [CONTINUE_HEAD, CONTINUE_TAIL, ITEM_PLACEHOLDER]) {
 		assert.ok(!s.includes("<") && !s.includes(">"), "표식 밖에는 꺾쇠가 없다");
 	}
 });
 
-test("S6-3 features.md 줄이 정확히 한 번, 438바이트", () => {
+test("S6-3 features.md에 이어가기 조건과 비활성화 방법을 안내한다", () => {
 	const text = fs.readFileSync(path.join(ROOT, "docs", "features.md"), "utf8");
 	const lines = text.split(/\r?\n/).filter((l) => l.startsWith("- **xiegent-continue**"));
 	assert.equal(lines.length, 1);
-	const expected =
-		"- **xiegent-continue** (리드 전용): 리드가 끝나지 않은 todo를 남기고 턴을 끝내면 남은 항목을 알려 이어서 하게 하고(사용자 입력 한 번에 최대 3번), todo가 모두 끝나면 방금 한 보고를 요구별로 다시 점검하게 합니다(한 번). 깨울 작업이 돌고 있거나 사용자 답을 기다리는 중이면 건드리지 않습니다. 끄려면 `XIEGENT_CONTINUE=off`를 씁니다.";
-	assert.equal(lines[0], expected);
-	assert.equal(Buffer.byteLength(lines[0], "utf8"), 438);
-	assert.ok(lines[0].includes("XIEGENT_CONTINUE=off"));
+	for (const unchanged of ["끝나지 않은 todo", "사용자 입력 한 번에 최대 3번", "깨울 작업이 돌고 있거나 사용자 답을 기다리는 중", "XIEGENT_CONTINUE=off"]) {
+		assert.ok(lines[0].includes(unchanged), unchanged);
+	}
 });
 
 test("S6-4 그룹 고정값과 등록 확장 10개", () => {
@@ -1015,95 +918,6 @@ test("S6-4 그룹 고정값과 등록 확장 10개", () => {
 	assert.ok(groups.includes('"warden/index.ts", "lead-429/index.ts", "replycheck/index.ts", "continue/index.ts"'), "review 그룹에서 lead-429, replycheck, continue는 warden 바로 뒤에 있다");
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 	assert.equal(pkg.pi.extensions.length, 10);
-});
-
-// ---------- S7: clarify verdict pending ----------
-
-function wireClarify() {
-	const gate = emptyGateState();
-	const handlers = {};
-	const pi = {
-		on: (name, fn) => {
-			(handlers[name] ??= []).push(fn);
-			return () => {};
-		},
-		registerCommand: () => {},
-		registerTool: () => {},
-		sendUserMessage: () => {},
-	};
-	wireClarifyGate(pi, gate);
-	clarifyExtension({ gate })(pi);
-	const start = async (event) => {
-		const out = [];
-		for (const h of handlers.before_agent_start) out.push(await h(event, { cwd: process.cwd() }));
-		return out;
-	};
-	const toolCall = (toolName) =>
-		handlers.tool_call[0](
-			{ toolName, input: {}, toolCallId: "tc" },
-			{ cwd: process.cwd(), sessionManager: { getBranch: () => [] } },
-		);
-	return { gate, handlers, start, toolCall };
-}
-
-test("S7-1 대기 중 이어가기 실행은 대기를 지우지 않는다", async () => {
-	const { gate, handlers, start, toolCall } = wireClarify();
-	gate.verdictPending = true;
-	const msg = buildContinueMessage([{ id: 1, subject: "a", status: "pending" }]);
-	await start({ prompt: msg, messageType: "user" });
-	assert.equal(gate.verdictPending, true, "pending survives a continuation run");
-	assert.equal((await toolCall("edit"))?.block, true);
-	assert.equal((await toolCall("write"))?.block, true);
-	await handlers.message_end[0]({ message: { role: "assistant", content: "명확한가: 예 - 10/10" } }, {});
-	assert.equal(gate.verdictPending, false, "the verdict line clears it");
-	assert.equal(await toolCall("edit"), undefined);
-});
-
-test("S7-2 대기 중 custom 메시지 실행은 대기를 지우지 않는다", async () => {
-	const { gate, start } = wireClarify();
-	gate.verdictPending = true;
-	await start({ messageType: "custom", message: "<bg-completion id=\"b1\">done</bg-completion>" });
-	assert.equal(gate.verdictPending, true, "custom-message run keeps pending");
-	await start({ prompt: "<bg-completion id=\"b1\">done</bg-completion>", messageType: "user" });
-	assert.equal(gate.verdictPending, true, "'<'-prompt user run keeps pending");
-
-	// 리드 결정 (A): /clarify로 armed된 경우만 custom 실행이 armed를 소비해 pending을 켠다
-	const armed = wireClarify();
-	armForCommandRun(armed.gate);
-	await armed.start({ messageType: "custom", message: "[xiegent-clarify] 위임" });
-	assert.equal(armed.gate.verdictPending, true, "armed custom run turns pending on");
-	assert.equal(armed.gate.commandArmed, false, "armed is consumed");
-});
-
-test("S7-3 대기 중 새 사용자 입력은 기존 동작대로 다시 판정한다", async () => {
-	const { gate, start } = wireClarify();
-	gate.verdictPending = true;
-	const out = await start({ prompt: "기능 하나 만들어줘", messageType: "user" });
-	const injected = out.some((r) => r?.message?.customType === "xiegent-clarify");
-	assert.equal(injected, true, "a plain work request still gets the clarify injection");
-	assert.equal(gate.verdictPending, false, "beginRun ran: the old pending is cleared and the auto-injection does not set it again");
-
-	// beginRun이 실제로 불려 대기가 풀리는 경우: 자격 없는 단답은 pending을 끈다
-	const second = wireClarify();
-	second.gate.verdictPending = true;
-	await second.start({ prompt: "네", messageType: "user" });
-	assert.equal(second.gate.verdictPending, false, "a fresh user prompt re-judges pending");
-});
-
-test("S7-4 대기가 아닌 상태에서는 잘못된 입력에도 false로 남는다", async () => {
-	const { gate, start } = wireClarify();
-	const msg = buildContinueMessage([{ id: 1, subject: "a", status: "pending" }]);
-	await assert.doesNotReject(() => start({ prompt: msg, messageType: "user" }));
-	assert.equal(gate.verdictPending, false);
-	for (const event of [
-		{ prompt: undefined, messageType: "user" },
-		{ prompt: 42, messageType: "user" },
-		{ prompt: "기능 하나 만들어줘" },
-		{},
-	]) {
-		await assert.doesNotReject(() => start(event));
-		assert.equal(gate.verdictPending, false, JSON.stringify(event));
-	}
 });
 
 // ---------- Stop on user-request ending & wait-after-nudge (user decision 2026-11-15) ----------
@@ -1254,66 +1068,4 @@ test("S9d endsWithUserRequest tolerates empty and non-string input", () => {
 	assert.equal(endsWithUserRequest(undefined), false);
 	assert.equal(endsWithUserRequest(42), false);
 	assert.equal(endsWithUserRequest("진행 중."), false);
-});
-
-test("S10 audit branch is unaffected when all todos complete this turn despite R1/R2", () => {
-	const doneThisTurn = [
-		user("기능을 만들어줘"),
-		snap([T(1, "하나", "pending"), T(2, "둘", "pending")]),
-		snap([T(1, "하나", "completed"), T(2, "둘", "completed")]),
-		asst("확인해 주세요."),
-	];
-	assert.deepEqual(runOnce(doneThisTurn), [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-
-	const doneAfterWaitNudge = [
-		user("기능을 만들어줘"),
-		snap([T(1, "하나", "pending"), T(2, "둘", "pending")]),
-		asst("시작합니다."),
-		user(EXPECTED_CONTINUE_2),
-		asst("대기 중입니다."),
-		{
-			role: "custom",
-			customType: "xiegent-task:completion",
-			content: '<task-completion id="t1">done</task-completion>',
-			display: true,
-		},
-		asst("마무리합니다.", [{ type: "toolCall", id: "tc_s10", name: "todo", arguments: {} }]),
-		snap([T(1, "하나", "completed"), T(2, "둘", "completed")]),
-		asst("모두 완료했습니다."),
-	];
-	assert.deepEqual(runOnce(doneAfterWaitNudge), [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-});
-
-// ---------- R2: worklog instruction on the audit follow-up ----------
-
-const auditWithMemWrite = (isError) => {
-	const b = auditBranch();
-	b.splice(b.length - 1, 0,
-		asst("기록합니다.", [{ type: "toolCall", id: "mem1", name: "memory", arguments: { action: "add", scope: "project", target: "worklog", text: "- 요청: x" } }]),
-		{ role: "toolResult", toolCallId: "mem1", toolName: "memory", content: [{ type: "text", text: "Saved" }], isError },
-	);
-	return b;
-};
-
-test("R2-b: a successful worklog write after the anchor leaves AUDIT_MESSAGE only", () => {
-	assert.deepEqual(runOnce(auditWithMemWrite(false)), [AUDIT_MESSAGE]);
-});
-
-test("R2-d: a failed worklog write still adds the worklog instruction", () => {
-	assert.deepEqual(runOnce(auditWithMemWrite(true)), [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-});
-
-test("R2-c/R6.1: XIEGENT_WORKLOG=off leaves AUDIT_MESSAGE only", () => {
-	assert.deepEqual(runOnce(auditBranch(), { env: { XIEGENT_WORKLOG: "off" } }), [AUDIT_MESSAGE]);
-});
-
-test("R2-e: when the fallback already wrote for this anchor, AUDIT_MESSAGE only", () => {
-	resetGlobals();
-	setWakes(0, 0);
-	const branch = auditBranch();
-	const anchor = findUserAnchor(branch);
-	rememberWorklogKey(worklogLedger().written, worklogAnchorKey(undefined, branch, anchor));
-	const w = wireContinue();
-	w.settle(branch);
-	assert.deepEqual(w.sent, [AUDIT_MESSAGE]);
 });

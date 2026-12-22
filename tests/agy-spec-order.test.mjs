@@ -1,8 +1,7 @@
 // agy-spec runs after the guard (issue #105, extensions/xiegent-ux/agy-spec): pi calls tool_call handlers extension
 // by extension in package.json order and stops at the first block, and xiegent-ux loads before xiegent-guard. So the
 // ux part may only judge (block or pass, no write); the long spec is rewritten by the handler xiegent-checkpoint
-// registers, which loads after the guard. A call the guard blocks (`/readonly on`, worker-start before
-// parallel_plan) must leave the lead's spec file exactly as the lead wrote it.
+// registers, which loads after the guard. A call blocked by /readonly must leave the spec unchanged.
 // Nothing here runs a command: the handlers are called the way pi's ExtensionRunner.emitToolCall calls them.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,7 +17,7 @@ import { resetOrcaWorker } from "../extensions/shared/orca-worker.ts";
 
 // Lead session: the subs read process.env themselves (PI_TASK_DEPTH, XIEGENT_*=off, ORCA_*, XIEGENT_ORCA_BIN).
 const SAVED = new Map();
-const ENV_KEYS = /^(PI_TASK_|XIEGENT_AGY_SPEC|XIEGENT_CHECKPOINT|XIEGENT_ORCA_WORKER|XIEGENT_PARALLEL_GATE|XIEGENT_ORCA_BIN|ORCA_)/;
+const ENV_KEYS = /^(PI_TASK_|XIEGENT_AGY_SPEC|XIEGENT_CHECKPOINT|XIEGENT_ORCA_WORKER|XIEGENT_ORCA_BIN|ORCA_)/;
 for (const key of Object.keys(process.env)) {
 	if (ENV_KEYS.test(key)) {
 		SAVED.set(key, process.env[key]);
@@ -42,7 +41,6 @@ afterEach(() => {
 	// that child exits, so retry instead of failing the test.
 	for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	resetOrcaWorker();
-	delete process.env.XIEGENT_PARALLEL_GATE;
 	delete process.env.ORCA_PANE_KEY;
 	delete process.env.XIEGENT_ORCA_BIN;
 });
@@ -129,9 +127,6 @@ function ctxFor() {
 test("[#105] /readonly on: the guard blocks the start and the long spec in temp is left byte for byte, with no .full copy", async () => {
 	setupOrcaEnv();
 	const { dir, p, bytes } = longSpec();
-	// The parallel gate registers before the read-only guard and would block this start first (PR #159 review,
-	// finding 6): turn it off so the block seen here is the read-only one.
-	process.env.XIEGENT_PARALLEL_GATE = "off";
 	const exts = await loadInOrder([xiegentUx, xiegentGuard, xiegentCheckpoint]);
 	const readonly = exts[1].commands.get("readonly");
 	assert.ok(readonly, "xiegent-guard registers /readonly");
@@ -142,18 +137,6 @@ test("[#105] /readonly on: the guard blocks the start and the long spec in temp 
 	assert.match(result.reason, /^\[guardrails\]/, "the block is the read-only guard's");
 	assert.ok(fs.readFileSync(p).equals(bytes), "the spec the lead wrote is unchanged");
 	assert.deepEqual(fs.readdirSync(dir), ["spec.md"], "no .full copy is left behind");
-});
-
-test("[#105] worker-start before parallel_plan: the gate blocks it and the long spec is unchanged", async () => {
-	setupOrcaEnv();
-	const { dir, p, bytes } = longSpec();
-	delete process.env.XIEGENT_PARALLEL_GATE;
-	const exts = await loadInOrder([xiegentUx, xiegentGuard, xiegentCheckpoint]);
-	const { result } = await emitToolCall(exts, { type: "tool_call", toolName: "bash", toolCallId: "c2", input: { command: startCmd(p) } }, ctxFor(dir));
-	assert.equal(result?.block, true, "the parallel gate blocks a start before parallel_plan");
-	assert.match(result.reason, /^\[parallel-gate\]/, "the block is the parallel gate's");
-	assert.ok(fs.readFileSync(p).equals(bytes), "a blocked start leaves the spec unchanged");
-	assert.deepEqual(fs.readdirSync(dir), ["spec.md"]);
 });
 
 test("[#105] the xiegent-ux part only judges: a long temp spec passes unchanged, a long inline --spec is still blocked", async () => {
@@ -173,13 +156,12 @@ test("[#105] the xiegent-ux part only judges: a long temp spec passes unchanged,
 test("[#105] with nothing blocking, the spec is rewritten once, by the handler after the guard", async () => {
 	setupOrcaEnv();
 	const { dir, p } = longSpec();
-	// Without the guard in between (its gate would block a start before parallel_plan): ux judges, checkpoint writes.
-	const exts = await loadInOrder([xiegentUx, xiegentCheckpoint]);
+	const exts = await loadInOrder([xiegentUx, xiegentGuard, xiegentCheckpoint]);
 	const { result, ran } = await emitToolCall(exts, { type: "tool_call", toolName: "bash", toolCallId: "c3", input: { command: startCmd(p) } }, ctxFor(dir));
 	assert.equal(result?.block, undefined);
 	assert.deepEqual(fs.readdirSync(dir).sort(), ["spec.full.md", "spec.md"]);
 	assert.ok(fs.readFileSync(p, "utf8").length <= 300, "the spec is now the short one");
-	assert.ok(ran.includes(1), "the checkpoint extension ran a tool_call handler");
+	assert.ok(ran.includes(2), "the checkpoint extension ran a tool_call handler");
 
 	// XIEGENT_AGY_SPEC=off turns both parts off.
 	const again = longSpec();

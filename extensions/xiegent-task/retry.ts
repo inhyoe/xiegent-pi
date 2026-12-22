@@ -9,6 +9,7 @@ import { nextOnLimit, type LimitCandidate } from "./role-routing.ts";
 
 /** The child-spawn inputs that end up as PI_TASK_* environment values. A subset of ChildSpec. */
 export interface ChildEnvSpec {
+	target?: string;
 	bashAllow?: string;
 	gitWrite?: boolean;
 	finalFormat?: string;
@@ -36,6 +37,7 @@ export function childEnv(opts: {
 	const base = opts.env ?? process.env;
 	return {
 		...base,
+		PI_TASK_ROLE: opts.spec.target?.startsWith("agent:") ? opts.spec.target.slice("agent:".length) : "",
 		...encodeTaskEnv({
 			depth: opts.depth + 1,
 			bashAllow: opts.spec.bashAllow ? opts.spec.bashAllow.split(",") : [],

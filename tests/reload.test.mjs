@@ -216,17 +216,10 @@ test("model rests survive /reload: a model that hit a usage limit is skipped by 
 	await b.fire("session_shutdown", { reason: "quit" });
 });
 
-test("parallel editing tasks must each give files and scope; each child gets its files and the others' scopes", async () => {
+test("parallel editing tasks with files and scope: each child gets its files and the others' scopes", async () => {
 	const a = await instance(async () => verdict);
 	await a.fire("session_start", { reason: "startup" });
 	const run = (tasks) => a.tools.task.execute("call", { tasks }, undefined, undefined, a.ctx);
-	await assert.rejects(
-		run([
-			{ description: "part one", prompt: "sleep:0 edit", subagent_type: "backend" },
-			{ description: "part two", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts"], scope: "b" },
-		]),
-		/need files and scope each[\s\S]*"part one"/,
-	);
 	await run([
 		{ description: "part one", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts"], scope: "src/a.ts: parseNote only" },
 		{ description: "part two", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts", "src/new/"], scope: "src/a.ts: renderNote only" },

@@ -242,7 +242,7 @@ test("2-4 자식 env는 빈 맵에서 허용 키만 받는다: CLOUD_CODE_URL·�
 	const keys = Object.keys(rec.env).map((k) => k.toUpperCase());
 	const allowed = new Set(["PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "PI_TASK_DEPTH", "AGY_CLI_DISABLE_AUTO_UPDATE"]);
 	const RUNTIME_ADDED_ENV = new Set(["NODE_V8_COVERAGE", ...(process.platform === "win32" ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"] : [])]);
-	const builtKeys = Object.keys(agyChildEnv({ ...process.env, ...leaked }, 1)).map((k) => k.toUpperCase());
+	const builtKeys = Object.keys(agyChildEnv({ ...process.env, ...leaked, PI_TASK_ROLE: "backend" }, 1)).map((k) => k.toUpperCase());
 	assert.deepEqual(builtKeys.filter((k) => !allowed.has(k)), [], "no runtime exceptions in xiegent's own env object");
 	assert.deepEqual(keys.filter((k) => !allowed.has(k) && !RUNTIME_ADDED_ENV.has(k)), [], "only the allow-list and runtime additions reach the actual process");
 	for (const k of [...Object.keys(leaked), "XIEGENT_AGY_BIN"]) assert.ok(!keys.includes(k.toUpperCase()), `${k} must not reach agy`);
@@ -758,8 +758,8 @@ test("multimodal은 agy가 없고 설정된 대체 모델에 미로그인 상태
 			},
 			noLoginModel: "anthropic/claude-sonnet-5-6",
 		});
-		const line = h.tools.task.description.split("\n").find((s) => s.startsWith("- multimodal "));
-		assert.match(line, /mustRead/);
+		const line = h.tools.task.description.split("\n").find((s) => s.startsWith("- multimodal: "));
+		assert.match(line, /Read and summarize PDFs, images and videos/);
 		assert.doesNotMatch(line, /agy/i);
 		const res = await h.run({ description: "pdf summary", prompt: FULL_BRIEF, category: "multimodal", single_reason: "one PDF to summarize; nothing to split" });
 		const child = res.details.children[0];

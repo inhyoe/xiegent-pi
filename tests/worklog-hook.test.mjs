@@ -9,8 +9,8 @@ import { afterEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import xiegentMemory from "../extensions/xiegent-memory/index.ts";
 import continueFactory from "../extensions/xiegent-review/continue/index.ts";
-import { AUDIT_MESSAGE, WORKLOG_MESSAGE } from "../extensions/xiegent-review/continue/continue.ts";
-import { FOLLOWUP_CLAIM_KEY, claimFollowup } from "../extensions/shared/followup-claim.ts";
+import { CONTINUE_MARKER } from "../extensions/xiegent-review/continue/continue.ts";
+import { FOLLOWUP_CLAIM_KEY } from "../extensions/shared/followup-claim.ts";
 import { WAKE_STATE_KEY, registerWakeSource } from "../extensions/shared/wake-state.ts";
 import { CONSENT_STATE_KEY } from "../extensions/xiegent-memory/consent.ts";
 import { ensureRepo, projectId, waitForMemoryWrites } from "../extensions/xiegent-memory/store.ts";
@@ -183,39 +183,69 @@ test("R3-a: one finished todo writes one auto entry on that settle, no user mess
 	assert.deepEqual(s.sent, []);
 });
 
-test("R3-b: three finished todos with audit due send audit+worklog and write no fallback", async () => {
-	const s = setup();
-	wireMemory(s); // memory first: its handler captures the settle key before continue sends
-	continueFactory(s.pi);
-	await s.settleAndWait(doneBranch(3));
-	assert.deepEqual(s.sent, [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-	assert.equal(s.autoCount(), 0);
-});
-
-test("R3-c: after the agent writes the worklog in the audit turn, no fallback follows", async () => {
+test("three finished todos write exactly one entry for the request without a follow-up", async () => {
 	const s = setup();
 	wireMemory(s);
 	continueFactory(s.pi);
-	const b1 = doneBranch(3);
-	await s.settleAndWait(b1);
-	assert.equal(s.sent.length, 1);
+	const branch = doneBranch(3);
+	await s.settleAndWait(branch);
+	assert.equal(s.autoCount(), 1);
+	assert.match(s.readLog(), /- 한 일: 작업1 · 작업2 · 작업3/);
+	assert.deepEqual(s.sent, []);
 	s.setLeaf("leaf-2");
-	const b2 = [...b1, user(AUDIT_MESSAGE + WORKLOG_MESSAGE), ...memWrite(false), asst("점검 끝, 기록했습니다.")];
-	await s.settleAndWait(b2);
-	assert.equal(s.autoCount(), 0);
+	await s.settleAndWait(branch);
+	assert.equal(s.autoCount(), 1);
+	assert.deepEqual(s.sent, []);
 });
 
-test("R3-d: after the agent does not write in the audit turn, one fallback follows", async () => {
+test("a successful model worklog write suppresses the automatic entry", async () => {
 	const s = setup();
 	wireMemory(s);
 	continueFactory(s.pi);
-	const b1 = doneBranch(3);
-	await s.settleAndWait(b1);
-	assert.equal(s.sent.length, 1);
-	s.setLeaf("leaf-2");
-	const b2 = [...b1, user(AUDIT_MESSAGE + WORKLOG_MESSAGE), asst("점검만 했습니다.")];
-	await s.settle(b2);
+	await s.settleAndWait(doneBranch(3, "기능을 만들어줘", memWrite()));
+	assert.equal(s.autoCount(), 0);
+	assert.deepEqual(s.sent, []);
+});
+
+test("a failed model worklog write does not suppress the automatic entry", async () => {
+	const s = setup();
+	wireMemory(s);
+	continueFactory(s.pi);
+	await s.settle(doneBranch(3, "기능을 만들어줘", memWrite(true)));
 	await s.waitFor(() => s.autoCount() === 1);
+	assert.deepEqual(s.sent, []);
+});
+
+test("one finished and one open todo trigger continuation but no worklog entry", async () => {
+	const s = setup();
+	wireMemory(s);
+	continueFactory(s.pi);
+	const branch = doneBranch(2);
+	branch[2].details.tasks[1].status = "pending";
+	await s.settleAndWait(branch);
+	assert.deepEqual(s.sent.map((text) => text.startsWith(CONTINUE_MARKER)), [true]);
+	assert.equal(s.autoCount(), 0);
+});
+
+test("aborted and errored runs do not trigger continuation or a worklog entry", async () => {
+	const s = setup();
+	wireMemory(s);
+	continueFactory(s.pi);
+	await s.settleAndWait(doneBranch(3), { event: { aborted: true } });
+	const branch = doneBranch(3);
+	for (const stopReason of ["aborted", "error"]) {
+		branch.at(-1).stopReason = stopReason;
+		await s.settleAndWait(branch);
+	}
+	assert.deepEqual(s.sent, []);
+	assert.equal(s.autoCount(), 0);
+});
+
+test("todos finished before the current request do not write a worklog entry", async () => {
+	const s = setup();
+	wireMemory(s);
+	await s.settleAndWait([...doneBranch(3), user("왜 그렇게 했어?"), asst("이유를 설명했습니다.")]);
+	assert.equal(s.autoCount(), 0);
 });
 
 test("R3-e: XIEGENT_CONTINUE=off writes the fallback on the first settle", async () => {
@@ -230,12 +260,13 @@ test("R3-e: XIEGENT_CONTINUE=off writes the fallback on the first settle", async
 test("R3-f: pending wakeups postpone the fallback until a later settle", async () => {
 	const s = setup();
 	wireMemory(s);
+	const branch = doneBranch(3);
 	s.setWakes(1);
-	await s.settleAndWait(doneBranch(1));
+	await s.settleAndWait(branch);
 	assert.equal(s.autoCount(), 0);
 	s.setWakes(0);
 	s.setLeaf("leaf-2");
-	await s.settle(doneBranch(1));
+	await s.settle(branch);
 	await s.waitFor(() => s.autoCount() === 1);
 });
 
@@ -285,16 +316,6 @@ test("R3-j: a child session registers nothing and writes nothing", async () => {
 	assert.equal(s.autoCount(), 0);
 });
 
-test("R3-k: when another owner claimed the settle, the fallback writes on that settle", async () => {
-	const s = setup();
-	wireMemory(s);
-	continueFactory(s.pi);
-	assert.equal(claimFollowup("leaf-1", "handoff"), true);
-	await s.settle(doneBranch(3));
-	await s.waitFor(() => s.autoCount() === 1);
-	assert.deepEqual(s.sent, [], "continue was claimed out");
-});
-
 test("R3-l: a whitespace-only anchor records (요청 없음)", async () => {
 	const s = setup();
 	wireMemory(s);
@@ -313,20 +334,7 @@ test("R3-m: a broken last snapshot falls back to the previous valid one", async 
 	assert.match(s.readLog(), /- 한 일: 작업1/);
 });
 
-test("R3-n: a sendUserMessage that changes the leaf still suppresses the fallback", async () => {
-	const s = setup();
-	wireMemory(s); // memory handler enters first and captures leaf-1
-	s.pi.sendUserMessage = (m) => {
-		s.sent.push(m);
-		s.setLeaf("leaf-changed");
-	};
-	continueFactory(s.pi);
-	await s.settleAndWait(doneBranch(3));
-	assert.deepEqual(s.sent, [AUDIT_MESSAGE + WORKLOG_MESSAGE]);
-	assert.equal(s.autoCount(), 0);
-});
-
-test("R3 extra: no getLeafId means continue cannot send, so the fallback writes", async () => {
+test("the fallback writes without a settle leaf ID", async () => {
 	const s = setup();
 	s.setLeafFn(undefined);
 	wireMemory(s);

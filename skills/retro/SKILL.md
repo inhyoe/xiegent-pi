@@ -1,11 +1,12 @@
 ---
 name: retro
+disable-model-invocation: true
 description: After a correction flagged by xiegent-retro or /skill:retro, save a five-part retrospective before fixing.
 ---
 
 # Retro
 
-The correction gate blocks edits and implementation delegation until the note is saved. The user can skip once with “skip retro”; `XIEGENT_RETRO=off` disables the gate.
+The correction gate is off by default. With `XIEGENT_RETRO=on` it blocks edits and implementation delegation until the note is saved; the user can skip once with “skip retro”.
 
 ## Five items
 

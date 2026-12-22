@@ -47,7 +47,7 @@ export interface GitLifecycleUxOptions {
 	state?: GitLifecycleSharedState;
 }
 
-const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", "task", "parallel_plan"]);
+const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", "task"]);
 
 function numericExitCode(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isFinite(value)) return value;

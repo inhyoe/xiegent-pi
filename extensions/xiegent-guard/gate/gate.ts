@@ -1,11 +1,3 @@
-/**
- * Pure logic of the parallel-first gate (specs/2026-10-13-parallel-gate-design.md, G1).
- * No pi imports: node tests import this file directly. The extension wrapper in
- * index.ts keeps the mutable GateState and calls gateToolCall for the lead only.
- */
-import { realpathSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
 import {
 	closeBacktick,
 	findHeredocBodySubstitutions,
@@ -20,31 +12,6 @@ import {
 import type { BashSegment, BashWord, WordToken } from "../../shared/bash-parse.ts";
 import { parseGitInvocation } from "../../shared/git-invocation.ts";
 import { baseName, commandIndex, isPipeBefore, reinterpCodes } from "../../shared/bash-analyze.ts";
-
-/** Role of one plan part. */
-export type PlanRole = "lead" | "backend" | "frontend" | "designer" | "devops" | "qa" | "reviewer" | "explore" | "librarian" | "security-reviewer" | "planner" | "debugger";
-
-/** One unit of work: who does it, which files it touches, and what it waits for. */
-export interface PlanPart {
-	id: string;
-	role: PlanRole;
-	summary: string;
-	files: string[];
-	dependsOn: string[];
-}
-
-/** Validated plan plus the optional reason the work cannot be split. */
-export interface ParallelPlan {
-	parts: PlanPart[];
-	serialReason?: string;
-	createdAt: string;
-}
-
-/** Mutable gate memory: the current plan and the parts already dispatched. */
-export interface GateState {
-	plan: ParallelPlan | null;
-	dispatched: string[];
-}
 
 /** Why a command is not read-only (docs/specs/2026-11-18-gate-block-reasons-design.md R1); wording only, never a second verdict. */
 export type ReasonCode =
@@ -89,141 +56,6 @@ function denyAs(reason: ReasonCode): false {
 /** Returns `ok`, recording `reason` (first one wins) when it is false. */
 function checked(ok: boolean, reason: ReasonCode): boolean {
 	return ok || deny(reason);
-}
-
-/** At most this many non-.md files may stay with lead parts; the rest must be delegated. */
-export const LEAD_FILE_LIMIT = 3;
-
-/** Reason a 4th distinct non-.md file is blocked in light mode (R3). */
-export const LIGHT_LIMIT_REASON = "Light-mode limit exceeded (3 non-.md files): call parallel_plan first";
-
-/** Roles that implement (write files) and therefore must be dispatched, not done by the lead. */
-export const IMPLEMENTER_ROLES: PlanRole[] = ["backend", "frontend", "designer", "planner", "devops", "qa"];
-
-/** Roles whose plan-free delegation is limited to one item; devops and qa items never need a plan. */
-const PLAN_REQUIRING_ROLES: PlanRole[] = ["backend", "frontend", "designer", "planner"];
-
-/** Roles that must name at least one file: devops and qa parts may only run commands or checks. */
-const FILE_REQUIRING_ROLES: PlanRole[] = ["backend", "frontend", "designer", "planner"];
-
-/** Part ids: 1-3 letters, digits, an optional trailing lowercase letter (P1, p1, R1, F2a). Compared case-insensitively. */
-const PART_ID_PATTERN = /^[A-Za-z]{1,3}\d+[a-z]?$/;
-
-/** Case-insensitive comparison key for part ids. */
-function partKey(id: string): string {
-	return id.toLowerCase();
-}
-
-const ALL_ROLES: PlanRole[] = ["lead", "backend", "frontend", "designer", "devops", "qa", "reviewer", "explore", "librarian", "security-reviewer", "planner", "debugger"];
-
-/** Fresh gate memory with no plan and nothing dispatched. */
-export function emptyGateState(): GateState {
-	return { plan: null, dispatched: [] };
-}
-
-type ValidateOk = { ok: true; plan: ParallelPlan };
-type ValidateErr = { ok: false; error: string };
-
-/**
- * Validates a parallel_plan call. Normalizes the input (trims strings, defaults
- * files and dependsOn to []) and stamps createdAt from now. Every failure is one
- * English sentence naming the problem.
- */
-export function validatePlan(input: unknown, now: Date): ValidateOk | ValidateErr {
-	const fail = (error: string): ValidateErr => ({ ok: false, error });
-	if (!input || typeof input !== "object" || Array.isArray(input)) {
-		return fail("Plan must be an object with 1 to 8 parts.");
-	}
-	const rec = input as Record<string, unknown>;
-	const partsInput = rec.parts;
-	if (!Array.isArray(partsInput) || partsInput.length < 1 || partsInput.length > 8) {
-		return fail("Plan must list 1 to 8 parts.");
-	}
-	const ids = new Set<string>();
-	const parts: PlanPart[] = [];
-	for (let i = 0; i < partsInput.length; i++) {
-		const raw = partsInput[i];
-		if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-			return fail(`Part ${i + 1} must be an object with id, role, and summary.`);
-		}
-		const r = raw as Record<string, unknown>;
-		const id = typeof r.id === "string" ? r.id.trim() : "";
-		if (!PART_ID_PATTERN.test(id)) {
-			return fail(`Part ${i + 1} has an invalid id ${JSON.stringify(r.id) ?? "missing"}: ids must look like P1, R2, or F3a.`);
-		}
-		if (ids.has(partKey(id))) return fail(`Duplicate part id "${id}": each part id must be unique.`);
-		ids.add(partKey(id));
-		const role = typeof r.role === "string" ? r.role.trim() : "";
-		if (!(ALL_ROLES as string[]).includes(role)) {
-			return fail(`Part "${id}" has an unknown role ${JSON.stringify(r.role) ?? "missing"}.`);
-		}
-		const summary = typeof r.summary === "string" ? r.summary.trim() : "";
-		if (summary === "") return fail(`Part "${id}" needs a non-empty summary.`);
-		let files: string[];
-		if (r.files === undefined) {
-			files = [];
-		} else if (!Array.isArray(r.files) || r.files.some((f) => typeof f !== "string")) {
-			return fail(`Part "${id}" has files that must be a list of path strings.`);
-		} else {
-			files = (r.files as string[]).map((f) => f.trim()).filter((f) => f !== "");
-		}
-		let dependsOn: string[];
-		if (r.dependsOn === undefined) {
-			dependsOn = [];
-		} else if (!Array.isArray(r.dependsOn) || r.dependsOn.some((d) => typeof d !== "string")) {
-			return fail(`Part "${id}" has dependsOn that must be a list of part ids.`);
-		} else {
-			dependsOn = (r.dependsOn as string[]).map((d) => d.trim()).filter((d) => d !== "");
-		}
-		parts.push({ id, role: role as PlanRole, summary, files, dependsOn });
-	}
-	for (const p of parts) {
-		if ((FILE_REQUIRING_ROLES as string[]).includes(p.role) && p.files.length === 0) {
-			return fail(`Part "${p.id}" is a ${p.role} part and needs at least one file.`);
-		}
-		for (const dep of p.dependsOn) {
-			if (partKey(dep) === partKey(p.id)) return fail(`Part "${p.id}" cannot depend on itself.`);
-			if (!ids.has(partKey(dep))) return fail(`Part "${p.id}" depends on unknown part "${dep}".`);
-		}
-	}
-	const displayId = new Map(parts.map((p) => [partKey(p.id), p.id]));
-	const edges = new Map(parts.map((p) => [partKey(p.id), p.dependsOn.map(partKey)]));
-	const color = new Map<string, number>();
-	let cycleId = "";
-	const visit = (id: string): boolean => {
-		color.set(id, 1);
-		for (const dep of edges.get(id) ?? []) {
-			const c = color.get(dep) ?? 0;
-			if (c === 1) {
-				cycleId = dep;
-				return true;
-			}
-			if (c === 0 && visit(dep)) return true;
-		}
-		color.set(id, 2);
-		return false;
-	};
-	for (const p of parts) {
-		if ((color.get(partKey(p.id)) ?? 0) === 0 && visit(partKey(p.id))) break;
-	}
-	if (cycleId !== "") return fail(`Plan has a dependency cycle involving "${displayId.get(cycleId) ?? cycleId}".`);
-	const leadFiles = parts
-		.filter((p) => p.role === "lead")
-		.reduce((n, p) => n + p.files.filter((f) => !f.endsWith(".md")).length, 0);
-	if (leadFiles > LEAD_FILE_LIMIT) {
-		return fail(`Lead parts use ${leadFiles} non-doc files, above the limit of ${LEAD_FILE_LIMIT}: delegate the rest to implementer roles.`);
-	}
-	const sr = rec.serialReason;
-	let serialReason = "";
-	if (sr !== undefined && sr !== null) {
-		if (typeof sr !== "string") return fail("Serial reason must be a string.");
-		serialReason = sr.trim();
-	}
-	const plan: ParallelPlan = { parts, createdAt: now.toISOString() };
-	if (serialReason !== "") {
-		plan.serialReason = serialReason;
-	}
-	return { ok: true, plan };
 }
 
 /** Command words (basename) that never change files, whatever their arguments. sleep stays here: it never changes files, and polling detection belongs to another hook. */
@@ -3120,70 +2952,7 @@ export function isMutatingBash(command: string): boolean {
 	return !isReadOnlyBash(command);
 }
 
-/** Parts that must be dispatched before the lead edits: non-lead, undispatched, no dependencies. */
-export function readyParts(state: GateState): PlanPart[] {
-	if (!state.plan) return [];
-	const done = new Set(state.dispatched);
-	return state.plan.parts.filter((p) => p.role !== "lead" && !done.has(p.id) && p.dependsOn.length === 0);
-}
-
-/**
- * Records the parts a task call dispatches: a part is dispatched when any task
- * description contains [<id>]. Returns a new state; unknown shapes return the state unchanged.
- */
-export function markDispatched(state: GateState, taskInput: unknown): GateState {
-	if (!taskInput || typeof taskInput !== "object") return state;
-	const rec = taskInput as Record<string, unknown>;
-	if (typeof rec.description !== "string" && !Array.isArray(rec.tasks)) return state;
-	const descs: string[] = [];
-	if (typeof rec.description === "string") descs.push(rec.description);
-	if (Array.isArray(rec.tasks)) {
-		for (const t of rec.tasks) {
-			if (t && typeof t === "object" && typeof (t as Record<string, unknown>).description === "string") {
-				descs.push((t as Record<string, unknown>).description as string);
-			}
-		}
-	}
-	const ids = new Map((state.plan?.parts ?? []).map((p) => [partKey(p.id), p.id]));
-	const found: string[] = [];
-	for (const d of descs) {
-		const re = /\[([A-Za-z]{1,3}\d+[a-z]?)\]/gi;
-		let m: RegExpExecArray | null;
-		while ((m = re.exec(d)) !== null) {
-			const canonical = ids.get(partKey(m[1]));
-			if (canonical !== undefined && !state.dispatched.includes(canonical) && !found.includes(canonical)) found.push(canonical);
-		}
-	}
-	return { plan: state.plan, dispatched: [...state.dispatched, ...found] };
-}
-
-/**
- * True when a plan-free task call needs parallel_plan: two or more items are a
- * backend/frontend/designer/planner role or use category. A single such item, and any
- * number of devops or qa items, never need a plan.
- */
-function taskNeedsPlan(input: Record<string, unknown>): boolean {
-	const items: unknown[] = Array.isArray(input.tasks) && (input.tasks as unknown[]).length > 0
-		? (input.tasks as unknown[])
-		: [input];
-	let implementers = 0;
-	for (const item of items) {
-		if (!item || typeof item !== "object") continue;
-		const rec = item as Record<string, unknown>;
-		const usesCategory = typeof rec.category === "string" && rec.category.trim() !== "";
-		const role = typeof rec.subagent_type === "string" ? rec.subagent_type.trim() : "";
-		if (!usesCategory && !(PLAN_REQUIRING_ROLES as string[]).includes(role)) continue;
-		implementers += 1;
-		if (implementers > 1) return true;
-	}
-	return false;
-}
-
-/**
- * Git push/commit forms that are never exempt from the plan rule, whatever the
- * plan: a force push (any spelling), a refspec that force-updates with `+`,
- * deleting a remote branch, mirroring, and amending a commit.
- */
+/** Flags that force a push, delete a remote branch, or mirror refs. */
 const GIT_FORCE_PUSH_LONG_FLAGS = ["--force", "--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune"];
 
 /** Short flag clusters that force a push (`-f`, `-fu`, `-vf`) or delete a branch (`-d`). */
@@ -3204,68 +2973,6 @@ function isAmendFlag(arg: string): boolean {
 	const eq = arg.indexOf("=");
 	const name = eq > 0 ? arg.slice(0, eq) : arg;
 	return name.length >= 4 && "--amend".startsWith(name);
-}
-
-/** `git add` arguments: paths, `--`, and only the staging flags `-A`/`--all`/`-u`/`--update` (`-p`/`-i`/`-e` would start an editor or interactive loop). A path that starts with `-` needs `--` first. */
-const GIT_ADD_FLAGS = new Set(["-A", "--all", "-u", "--update"]);
-
-function isPlainGitAdd(args: string[]): boolean {
-	if (args.length === 0) return false;
-	let afterDoubleDash = false;
-	let paths = 0;
-	let stagesAll = false;
-	for (const a of args) {
-		if (afterDoubleDash) {
-			paths += 1;
-			continue;
-		}
-		if (a === "--") {
-			afterDoubleDash = true;
-			continue;
-		}
-		if (a.startsWith("-")) {
-			if (!GIT_ADD_FLAGS.has(a)) return false;
-			stagesAll = true;
-			continue;
-		}
-		paths += 1;
-	}
-	return paths > 0 || stagesAll;
-}
-
-/** `git commit -m <msg>` / `-F <file>` without --amend. Any other argument (`-a`, `--no-edit`, a bare commit) is not the plain form and fails closed. */
-function isPlainGitCommit(args: string[]): boolean {
-	if (args.some(isAmendFlag)) return false;
-	let hasMessage = false;
-	for (let i = 0; i < args.length; i++) {
-		const a = args[i];
-		if (a === "-m" || a === "--message" || a === "-F" || a === "--file") {
-			if (i + 1 >= args.length) return false;
-			hasMessage = true;
-			i += 1;
-			continue;
-		}
-		if (a.startsWith("--message=") || a.startsWith("--file=")) {
-			hasMessage = true;
-			continue;
-		}
-		return false;
-	}
-	return hasMessage;
-}
-
-/**
- * `git push [remote] [branch]` with no option at all: the remote must be a
- * plain remote name (no URL, so no `ext::`/remote-helper transport) and the
- * branch a plain ref name (no `:` refspec, no `+`).
- */
-function isPlainGitPush(args: string[]): boolean {
-	if (gitPushIsForced(args)) return false;
-	if (args.length > 2) return false;
-	if (args.some((a) => a.startsWith("-"))) return false;
-	if (args.length >= 1 && !/^[A-Za-z0-9._-]+$/.test(args[0])) return false;
-	if (args.length === 2 && !/^[A-Za-z0-9._/-]+$/.test(args[1])) return false;
-	return true;
 }
 
 /**
@@ -3291,86 +2998,6 @@ function gitPushIsForced(args: string[]): boolean {
 	return false;
 }
 
-/**
- * Number of `&&` joins when the command, outside quotes, holds only the
- * characters of plain words (letters, digits, `._/@%+=:,-`), spaces/tabs,
- * quotes and `&&`; undefined otherwise. That rejects every other separator
- * (`;`, `|`, `&`, `||`, newline), redirection, subshell/grouping, comment,
- * glob (`*?[`), brace, tilde and history characters before any parsing.
- * Quoted text may hold anything except `$`, backtick and backslash, which the
- * caller rejects up front.
- */
-function andJoinCount(command: string): number | undefined {
-	let quote: string | undefined;
-	let joins = 0;
-	for (let i = 0; i < command.length; i++) {
-		const c = command[i];
-		if (quote !== undefined) {
-			if (c === quote) quote = undefined;
-			continue;
-		}
-		if (c === "'" || c === '"') {
-			quote = c;
-			continue;
-		}
-		if (c === " " || c === "\t") continue;
-		if (c === "&" && command[i + 1] === "&" && command[i + 2] !== "&") {
-			joins += 1;
-			i += 1;
-			continue;
-		}
-		if (!/[A-Za-z0-9._/@%+=:,-]/.test(c)) return undefined;
-	}
-	return quote === undefined ? joins : undefined;
-}
-
-/**
- * True when every `git ...` invocation of the command is a plain staging or
- * version-control step: `git [(-C <dir>)] add <paths>`, `git [(-C <dir>)] commit
- * -m/-F <msg>` without --amend, or `git [(-C <dir>)] push [remote] [branch]`
- * without a force/delete/mirror form. Every segment must be one of those and
- * segments may only be joined by `&&` (no `;`, `|`, `&`, newline, substitution,
- * redirection, leading env assignment, `git -c`, or alias: any of those fails
- * closed). Force push, amend and branch deletion are never exempt.
- */
-function isGitStagingOnly(command: string): boolean {
-	if (typeof command !== "string" || command.trim() === "") return false;
-	if (/\$|`|\\/.test(command)) return false;
-	const joins = andJoinCount(command);
-	if (joins === undefined) return false;
-	const parsed = parseBash(command);
-	if (parsed.length !== joins + 1) return false;
-	for (const seg of parsed) {
-		if (seg.assignments.length > 0 || seg.redirects.length > 0 || seg.substitutions.length > 0) return false;
-		if (seg.heredocs.length > 0) return false;
-		const words = seg.words;
-		if (words.length === 0) return false;
-		if (words[0].quoted || words[0].text !== "git") return false;
-		let i = 1;
-		// Only `-C <dir>` globals are allowed: -c would run config/alias hooks.
-		while (i + 1 < words.length && words[i].text === "-C") {
-			if (words[i].quoted || words[i + 1].quoted || words[i + 1].text.startsWith("-")) return false;
-			i += 2;
-		}
-		if (i >= words.length) return false;
-		const sub = words[i];
-		if (sub.quoted) return false;
-		const args = words.slice(i + 1);
-		if (args.some((a) => a.uncertain)) return false;
-		if (sub.text === "add") {
-			if (!isPlainGitAdd(args.map((a) => a.text))) return false;
-		} else if (sub.text === "commit") {
-			if (!isPlainGitCommit(args.map((a) => a.text))) return false;
-		} else if (sub.text === "push") {
-			if (!isPlainGitPush(args.map((a) => a.text))) return false;
-		} else {
-			return false;
-		}
-	}
-	return true;
-}
-
-/** Reason for a force push, amend, or branch deletion, which no plan lifts. */
 export const FORCED_GIT_REASON = "force push, amend, and branch deletion are blocked: fix with a new commit";
 
 const GIT_FORCE_MAX_DEPTH = 8;
@@ -3420,7 +3047,6 @@ function gitArgsForceOrAmend(args: string[], depth: number, seen: string[] = [])
 /**
  * True when the command runs a `git push` that forces/deletes/mirrors or a
  * `git commit --amend`, directly, via an inline alias or in re-parsed shell code.
- * Such a call is blocked even with a plan.
  */
 export function gitForcesOrAmends(command: string, depth = 0): boolean {
 	if (depth > GIT_FORCE_MAX_DEPTH) return /\bgit\b/i.test(command);
@@ -3496,168 +3122,7 @@ export function endReviewGitSteps(command: string, depth = 0): EndReviewGitStep[
 	return steps;
 }
 
-/** Strips a leading "@" used by some tools to mark paths. */
-function stripAt(p: string): string {
-	const s = p.trim();
-	return s.startsWith("@") ? s.slice(1) : s;
-}
-
-/** Resolves a gate path the way the tool layer does: strips "@", expands "~/", resolves against cwd. */
-export function resolveGatePath(p: string, cwd: string): string {
-	const s = stripAt(p);
-	if (s === "~") return homedir();
-	if (s.startsWith("~/")) return resolve(homedir(), s.slice(2));
-	return resolve(cwd, s);
-}
-
-/** True when a plan file entry covers the target; an entry ending in "/" covers everything below it. */
-function entryCovers(entry: string, target: string, cwd: string): boolean {
-	if (typeof entry !== "string") return false;
-	const resolved = resolveGatePath(entry, cwd);
-	if (stripAt(entry).endsWith("/")) {
-		const dir = resolved.endsWith(sep) ? resolved.slice(0, -sep.length) : resolved;
-		return target === dir || target.startsWith(dir + sep);
-	}
-	return target === resolved;
-}
-
-/** Candidates for OS temp dirs: os.tmpdir plus TMPDIR/TEMP/TMP and /tmp. */
-function tempDirCandidates(cwd: string): string[] {
-	const out: string[] = [];
-	for (const c of [tmpdir(), process.env.TMPDIR, process.env.TEMP, process.env.TMP, "/tmp"]) {
-		if (typeof c === "string" && c !== "") out.push(resolve(cwd, c));
-	}
-	return out;
-}
-
-/** Normalizes a path for temp-dir comparison: forward slashes, and lowercase on Windows (whose filesystem and MSYS spellings vary in case). */
-function normTempPath(p: string): string {
-	const n = p.replace(/\\/g, "/");
-	return process.platform === "win32" ? n.toLowerCase() : n;
-}
-
-/** True when the resolved target sits inside an OS temp dir. resolve() already collapses `..`, so a `..` that escapes temp is not exempt. */
-export function isInTempDir(target: string, cwd: string): boolean {
-	const t = normTempPath(target);
-	return tempDirCandidates(cwd).some((d) => {
-		const n = normTempPath(d);
-		return t === n || t.startsWith(n.endsWith("/") ? n : `${n}/`);
-	});
-}
-
-function isAbsentPathError(e: unknown): boolean {
-	if (e === null || (typeof e !== "object" && typeof e !== "function")) return false;
-	const code = (e as { code?: unknown }).code;
-	return code === "ENOENT" || code === "ENOTDIR";
-}
-
-/**
- * Counting key for light mode (R3): the `realpath` of the closest existing
- * ancestor of the already-resolved target (the file itself first), with the
- * remaining path fragments appended, lowercased on win32/darwin. A new file
- * whose parents do not exist yet is normal input (the write tool creates
- * them): only ENOENT/ENOTDIR walks up to the parent. Any other realpath
- * failure, or no existing ancestor at all, throws — the caller must then
- * fail closed and not allow the call in light mode.
- */
-export function lightFileKey(resolved: string, opts?: { platform?: string; realpath?: (p: string) => string }): string {
-	if (typeof resolved !== "string" || resolved === "" || resolved.includes("\0")) throw new Error("light file key: invalid path");
-	const platform = opts?.platform ?? process.platform;
-	const rpFn = opts?.realpath ?? ((p: string) => realpathSync.native(p));
-	let cur = resolved;
-	const rest: string[] = [];
-	for (;;) {
-		let rp: string;
-		try {
-			rp = rpFn(cur);
-		} catch (e) {
-			if (!isAbsentPathError(e)) throw e;
-			const parent = dirname(cur);
-			if (parent === cur) throw e;
-			rest.unshift(basename(cur));
-			cur = parent;
-			continue;
-		}
-		if (typeof rp !== "string" || rp === "") throw new Error("light file key: empty realpath");
-		const joined = rest.length > 0 ? join(rp, ...rest) : rp;
-		return platform === "win32" || platform === "darwin" ? joined.toLowerCase() : joined;
-	}
-}
-
-/**
- * True when a light counting key (already realpath-canonical by lightFileKey) sits
- * inside the canonical OS temp root: the realpath of os.tmpdir(), made into a key
- * with the same case folding. Comparing real paths on both sides is what stops an
- * alias inside temp (a symlink or junction pointing at the working tree) from
- * smuggling real files past the light limit — their keys resolve outside temp and
- * are counted — while a temp file spelled through an alias of the temp root (the
- * macOS /var vs /private/var spellings) still lands inside it. If the temp root's
- * key cannot be made, the file is not temp and is counted (the heavier side).
- */
-export function isTempLightKey(key: string, cwd: string, opts?: { platform?: string; realpath?: (p: string) => string }): boolean {
-	const norm = (p: string): string => p.replace(/\\/g, "/");
-	const k = norm(key);
-	let root: string;
-	try {
-		root = norm(lightFileKey(resolve(cwd, tmpdir()), opts));
-	} catch {
-		return false;
-	}
-	return k === root || k.startsWith(root.endsWith("/") ? root : `${root}/`);
-}
-
-/**
- * Names the parts of a bash command that keep it from counting as read-only,
- * for the no-plan block message only. This never changes a gate decision: it
- * is a plain scan over the unquoted text, a false name only affects wording,
- * and any failure yields "" (the plain reason). The command itself is never
- * echoed; only the fixed part names below appear.
- */
-export function bashChangeHint(command: unknown): string {
-	try {
-		if (typeof command !== "string" || command === "") return "";
-		// Blank quoted spans and backslash escapes so a quoted `*` (or an escaped
-		// one) is not seen as a glob; quotes become spaces, so a quoted separator
-		// cannot look like a segment boundary either.
-		let bare = "";
-		let quote = "";
-		for (let i = 0; i < command.length; i++) {
-			const ch = command[i] ?? "";
-			if (quote !== "") {
-				if (ch === quote) quote = "";
-				bare += " ";
-			} else if (ch === "'" || ch === '"') {
-				quote = ch;
-				bare += " ";
-			} else if (ch === "\\") {
-				bare += "  ";
-				i++;
-			} else {
-				bare += ch;
-			}
-		}
-		const found: string[] = [];
-		if (/(?:^|;|&&|\|\||\|)\s*[A-Za-z_][A-Za-z0-9_]*=/.test(bare)) found.push("variable assignment");
-		if (/\bxargs\b/.test(bare)) found.push("xargs");
-		if (/\bawk\b/.test(bare)) found.push("awk");
-		if (/[*?[]/.test(bare)) found.push("glob pattern");
-		if (/\bgit\s+(?:fetch|pull)\b/.test(bare)) found.push("git fetch/pull");
-		if (/\badb\b/.test(bare)) found.push("adb");
-		if (found.length === 0) return "";
-		return ` This command counts as a change because of: ${found.join(", ")}. If it only reads, run each read as its own command without those parts, or use ctx_execute.`;
-	} catch {
-		return "";
-	}
-}
-
-/**
- * The "Gate check:" sentence text per reason code (R2 table in the design;
- * these strings are the only definition). `oldName` is the bashChangeHint
- * name for the same part: when the hint already carries it, the sentence
- * would only repeat it and is not appended. Codes absent here
- * (tool-subcommand, not-listed) never get a sentence.
- */
-const GATE_CHECK_TEXT: Partial<Record<ReasonCode, { label: string; alternative: string; oldName?: string }>> = {
+const GATE_CHECK_TEXT: Partial<Record<ReasonCode, { label: string; alternative: string }>> = {
 	"line-continuation": { label: "a backslash-newline line continuation", alternative: "put the command on one line" },
 	"shell-form-unproven": { label: "a shell form the read-only check cannot prove", alternative: "split it into plain commands, or use ctx_execute" },
 	"output-redirection": { label: "an output redirection into a file", alternative: "drop the redirection and read the output directly" },
@@ -3668,18 +3133,18 @@ const GATE_CHECK_TEXT: Partial<Record<ReasonCode, { label: string; alternative: 
 	"env-command": { label: "env with a command", alternative: "run the command without env" },
 	"find-write": { label: "find with a primary that writes or runs commands (such as -exec, -delete, or -fprint)", alternative: "use find ... -print, or pipe it into xargs wc, cat, or echo" },
 	"sed-write": { label: "sed with an option or command that can write files or run commands (such as -i, w, or e)", alternative: "use sed -n with p only, or the read tool with offset and limit" },
-	"non-static-arg": { label: "a $, backtick, glob, brace (such as {}), or ~ in an argument of a command whose options can write or run code", alternative: "write the argument as a literal value; quotes help only for glob and brace characters", oldName: "glob pattern" },
-	assignment: { label: "a variable assignment or export", alternative: "drop the assignment, or call parallel_plan first if the command needs it", oldName: "variable assignment" },
-	xargs: { label: "xargs with a target other than cat, wc, or echo, or with extra arguments", alternative: "pipe into xargs cat, xargs echo, or xargs wc with only -l, -w, -c, -m, or -L", oldName: "xargs" },
-	awk: { label: "an awk program or option that can write or run commands (such as >, system, or -f)", alternative: "use an inline awk program without >, |, system, getline, close, or fflush", oldName: "awk" },
-	adb: { label: "adb other than adb devices", alternative: "call parallel_plan first", oldName: "adb" },
+	"non-static-arg": { label: "a $, backtick, glob, brace (such as {}), or ~ in an argument of a command whose options can write or run code", alternative: "write the argument as a literal value; quotes help only for glob and brace characters" },
+	assignment: { label: "a variable assignment or export", alternative: "drop the assignment" },
+	xargs: { label: "xargs with a target other than cat, wc, or echo, or with extra arguments", alternative: "pipe into xargs cat, xargs echo, or xargs wc with only -l, -w, -c, -m, or -L" },
+	awk: { label: "an awk program or option that can write or run commands (such as >, system, or -f)", alternative: "use an inline awk program without >, |, system, getline, close, or fflush" },
+	adb: { label: "adb other than adb devices", alternative: "use adb devices to list devices" },
 	"ssh-form": { label: "ssh outside the read-only form", alternative: "use ssh [-o BatchMode=yes] [-o ConnectTimeout=N] [-p PORT] host 'command' with one single-quoted read-only remote command" },
 	"git-list-form": { label: "git branch, tag, remote, or worktree outside its list form", alternative: "use -a, -r, -v, --list PATTERN, --show-current, --contains COMMIT, or worktree list (git branch also takes -vv); a change needs the gate step first" },
 };
 
 /**
  * One sentence naming the actual reason readOnlyVerdict rejected the
- * command, without the old-hint dedupe (R2). Empty when the command is not
+ * command. Empty when the command is not
  * a string, is read-only, or its code has no sentence. The command itself
  * is never echoed; only the fixed table strings appear.
  */
@@ -3690,112 +3155,4 @@ export function readOnlyBlockSentence(command: unknown): string {
 	const text = GATE_CHECK_TEXT[verdict.reason];
 	if (text === undefined) return "";
 	return ` Gate check: ${text.label}. Instead: ${text.alternative}.`;
-}
-
-/**
- * The no-plan bash block sentence: readOnlyBlockSentence, skipped when the
- * old hint already names the same part.
- */
-function gateCheckSentence(command: unknown, hint: string): string {
-	if (typeof command !== "string") return "";
-	const verdict = readOnlyVerdict(command);
-	if (verdict.readOnly) return "";
-	const text = GATE_CHECK_TEXT[verdict.reason];
-	if (text === undefined) return "";
-	if (text.oldName !== undefined && hint.includes(text.oldName)) return "";
-	return readOnlyBlockSentence(command);
-}
-
-/**
- * Decides whether a lead tool call is blocked. Only edit, write, bash, and task
- * can be blocked; a bash call is subject to the gate exactly when it is not
- * read-only (isReadOnlyBash), except plain git staging/commit/push, and .md edits
- * are always allowed. Force push, commit --amend and branch deletion are blocked
- * whatever the plan. Without a plan, edits and mutating bash are blocked, and a
- * task call is blocked only when two or more items are a backend/frontend/
- * designer/planner role or use category; with a plan, task calls are allowed, edits wait
- * for ready parts to be dispatched, and edit paths must belong to the plan.
- */
-export function gateToolCall(
-	toolName: string,
-	input: Record<string, unknown>,
-	state: GateState,
-	cwd: string,
-	opts?: ReadOnlyOptions,
-): { block: true; reason: string } | undefined {
-	if (toolName !== "edit" && toolName !== "write" && toolName !== "bash" && toolName !== "task") return undefined;
-	if (toolName === "bash") {
-		const command = input.command;
-		if (typeof command !== "string" || isReadOnlyBash(command, opts)) return undefined;
-		if (gitForcesOrAmends(command)) return { block: true, reason: FORCED_GIT_REASON };
-		// Plain git staging/commit/push needs no plan.
-		if (isGitStagingOnly(command)) return undefined;
-	} else if (toolName === "edit" || toolName === "write") {
-		if (typeof input.path === "string" && resolveGatePath(input.path, cwd).endsWith(".md")) return undefined;
-	}
-	if (!state.plan) {
-		if (toolName === "task" && !taskNeedsPlan(input)) return undefined;
-		let suffix = "";
-		if (toolName === "bash") {
-			const hint = bashChangeHint(input.command);
-			suffix = hint + gateCheckSentence(input.command, hint);
-		}
-		return {
-			block: true,
-			reason:
-				"Call parallel_plan first: list the parts of this work, the role and files of each, and which can run at the same time. Read-only analysis needs no plan: use read/grep/find, or ctx_execute (language javascript) when available; a heredoc piped into node or python, or a redirect into a file, counts as a change." +
-				suffix,
-		};
-	}
-	if (toolName === "task") return undefined;
-	// Only edit, write, and mutating bash wait for dispatch; read-only bash already returned above.
-	const ready = readyParts(state);
-	if (ready.length > 0) {
-		const names = ready.map((p) => `${p.id} (${p.role})`).join(", ");
-		const tags = ready.map((p) => `[${p.id}]`).join(" and ");
-		const descriptions = ready.length === 1 ? "description" : "descriptions";
-		return {
-			block: true,
-			reason: `Dispatch ${names} in one task call with ${tags} in the ${descriptions} before editing.`,
-		};
-	}
-	if (toolName === "bash") return undefined;
-	const rawPath = input.path;
-	const display = typeof rawPath === "string" ? rawPath : String(rawPath);
-	const target = typeof rawPath === "string" ? resolveGatePath(rawPath, cwd) : "";
-	const parts = state.plan.parts;
-	if (parts.some((p) => p.role === "lead" && p.files.some((f) => entryCovers(f, target, cwd)))) return undefined;
-	const owners = parts.filter((p) => p.role !== "lead" && p.files.some((f) => entryCovers(f, target, cwd)));
-	if (owners.length === 0) {
-		// Throwaway files under an OS temp dir never belong to a plan.
-		if (target !== "" && isInTempDir(target, cwd)) return undefined;
-		return { block: true, reason: `${display} is not in the plan: call parallel_plan again and include it.` };
-	}
-	const pending = owners.find((p) => !state.dispatched.includes(p.id));
-	if (pending) {
-		return { block: true, reason: `${display} belongs to ${pending.id} (${pending.role}): delegate it or call parallel_plan again.` };
-	}
-	return undefined;
-}
-
-/**
- * Renders the plan as a table: one line per part with status (lead, dispatched,
- * ready, or waits Pn), then a serial line when set, then a dispatch line when
- * any part is ready.
- */
-export function formatPlan(plan: ParallelPlan, dispatched: string[]): string {
-	const done = new Set(dispatched);
-	const lines = plan.parts.map((p) => {
-		let status: string;
-		if (done.has(p.id)) status = "dispatched";
-		else if (p.role === "lead") status = "lead";
-		else if (p.dependsOn.length > 0) status = `waits ${p.dependsOn.join(",")}`;
-		else status = "ready";
-		const files = p.files.length > 0 ? `  (${p.files.join(", ")})` : "";
-		return `${p.id.padEnd(4)}${p.role.padEnd(10)}${status.padEnd(13)}${p.summary}${files}`;
-	});
-	if (plan.serialReason) lines.push(`serial: ${plan.serialReason}`);
-	const ready = plan.parts.filter((p) => p.role !== "lead" && !done.has(p.id) && p.dependsOn.length === 0);
-	if (ready.length > 0) lines.push(`Dispatch now: ${ready.map((p) => p.id).join(", ")}`);
-	return lines.join("\n");
 }

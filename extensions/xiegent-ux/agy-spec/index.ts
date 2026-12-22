@@ -11,7 +11,7 @@
  * first block, and xiegent-ux loads before xiegent-guard. So the part here (registerAgySpecCheck, this file's
  * default export) only judges: it blocks what must be blocked and writes nothing. The rewrite is done by
  * registerAgySpec, which xiegent-checkpoint (the last package.json entry, after the guard) registers, so a call
- * the guard blocks (`/readonly on`, a worker-start before parallel_plan) leaves the lead's spec as written. pi
+ * the guard blocks (`/readonly on`) leaves the lead's spec as written. pi
  * has no awaited hook after all tool_call handlers and before the tool runs (`tool_execution_start` comes
  * before `beforeToolCall`), and moving agy-spec into the protected xiegent-guard group index or reordering
  * package.json (every ux handler and prompt section would move) were the other ways.

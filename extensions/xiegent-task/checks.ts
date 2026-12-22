@@ -36,10 +36,12 @@ export function formatCheckEntry(entry: unknown): string {
 	const s = typeof entry === "string" ? entry : String(entry ?? "");
 	return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 80);
 }
-export const CHECK_ENTRY_HINT = "Accepted: npm test, npm run typecheck, node --test, python -m pytest, python3 -m pytest, and pytest, with optional relative paths; pytest forms also take -q -x -v -vv.";
-export function checkEntryRejection(entry: unknown): string {
-	const v = validateCheck(entry);
-	return v.ok ? "" : `checks entry rejected (${v.reason}): "${formatCheckEntry(entry)}" ${CHECK_ENTRY_HINT}`;
+/** The commands PREFIXES accepts, named in the `checks` help and in the note about a command that is not one of them. */
+export const CHECK_COMMANDS = "npm test, npm run typecheck, node --test <files>, pytest <files>";
+/** The reason a checks entry was dropped, for the lead's note line. Masked before the entry is cut to its shown length. */
+export function checkDropNote(entry: unknown, reason: string): string {
+	const why = reason === "not allowed" ? `not allowed; accepted: ${CHECK_COMMANDS}` : reason;
+	return `checks entry dropped (${why}): "${formatCheckEntry(typeof entry === "string" ? redactText(entry) : entry)}"`;
 }
 
 export function validateCheck(entry: unknown): ValidateResult {
@@ -79,7 +81,7 @@ export function validateCheck(entry: unknown): ValidateResult {
 // Time-saving only, not a security boundary: anything unrecognised is allowed through.
 const CI_TEST_RE = /\b(?:npm\s+(?:test|t|run\s+test)|node\s+--test|python3?\s+-m\s+pytest|pytest|flutter\s+test|dart\s+test|bun\s+test|vitest|jest)\b/;
 
-function findRepoRoot(cwd: string): string | undefined {
+export function findRepoRoot(cwd: string): string | undefined {
 	try {
 		let dir = path.resolve(cwd);
 		for (;;) {

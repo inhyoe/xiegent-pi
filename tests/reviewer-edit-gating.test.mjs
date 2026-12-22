@@ -204,15 +204,12 @@ async function instance(dir, { hasUI = false } = {}) {
 	return { tools, sent, fire, ctx, run };
 }
 
-// The parallel guard wants a reason for a one-task call.
-const SINGLE_REASON = "one review of one change; nothing to split";
-
 /** One headless child run: the spawn arguments (from the fake child) and the ChildState it produced. */
 async function runOnce(dir, params) {
 	process.argv[1] = oneShot;
 	const t = await instance(dir);
 	const before = spawns().length;
-	const res = await t.run({ single_reason: SINGLE_REASON, ...params });
+	const res = await t.run(params);
 	await until(() => spawns().length > before, 15000, `a spawn of ${params.subagent_type}`);
 	return { spawn: spawns()[before], state: res.details.children[0] };
 }
@@ -398,7 +395,7 @@ test("R3: a scheduled firing reads the RO state when it starts, not when it was 
 	try {
 		const t = await instance(smallDir, { hasUI: true });
 		const before = spawns().length;
-		const job = await t.run({ description: "scheduled review", prompt: "review the change", subagent_type: "reviewer", single_reason: SINGLE_REASON, schedule: "+1m" });
+		const job = await t.run({ description: "scheduled review", prompt: "review the change", subagent_type: "reviewer", schedule: "+1m" });
 		assert.match(job.content[0].text, /Scheduled job j1/);
 		assert.equal(spawns().length, before, "nothing starts before the fire");
 
@@ -410,7 +407,7 @@ test("R3: a scheduled firing reads the RO state when it starts, not when it was 
 
 		// A second job scheduled and fired with RO mode off keeps edit.
 		roOff();
-		await t.run({ description: "scheduled review 2", prompt: "review again", subagent_type: "reviewer", single_reason: SINGLE_REASON, schedule: "+1m" });
+		await t.run({ description: "scheduled review 2", prompt: "review again", subagent_type: "reviewer", schedule: "+1m" });
 		const second = spawns().length;
 		await advance(60_000);
 		await untilReal(() => spawns().length > second, 15000, "the second scheduled child to start");
@@ -447,7 +444,7 @@ const blockSentence = (id) => `RO mode is on and ${id} can edit files: task_clos
 
 /** Starts one reviewer task through the task tool and returns its id. */
 async function start(t, prompt) {
-	const res = await t.run({ description: "review", prompt, subagent_type: "reviewer", single_reason: SINGLE_REASON });
+	const res = await t.run({ description: "review", prompt, subagent_type: "reviewer" });
 	return /\b(t\d+)\b/.exec(res.content[0].text)[1];
 }
 

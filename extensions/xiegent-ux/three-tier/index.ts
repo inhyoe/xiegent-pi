@@ -120,7 +120,11 @@ export function registerThreeTier(pi: PiLike, opts: ThreeTierOptions = {}): void
 		try {
 			const st = fs.statSync(file);
 			const key = `${st.mtimeMs}:${st.size}`;
-			if (cache?.key !== key) cache = { key, rule: ruleText(fs.readFileSync(file, "utf8")) };
+			if (cache?.key !== key) {
+				const workers = path.resolve(path.dirname(file), "three-tier-workers.md").split(path.sep).join("/");
+				const rule = ruleText(fs.readFileSync(file, "utf8").replaceAll("{{WORKERS_FILE}}", () => workers));
+				cache = { key, rule };
+			}
 			return cache.rule;
 		} catch {
 			cache = undefined;

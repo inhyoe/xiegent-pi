@@ -254,7 +254,7 @@ test("R1-9 lead gate: unconfirmed linked-worktree lease blocks mutating tools un
 	await startSession(handlers, ctx);
 	assert.equal(st.cwdLeaseConfirmed, false);
 	assert.equal(st.inFlight, undefined, "no supplemental reap before the cwd lease is confirmed");
-	for (const toolName of ["edit", "write", "bash", "bg_run", "task", "parallel_plan"]) {
+	for (const toolName of ["edit", "write", "bash", "bg_run", "task"]) {
 		const res = await handlers.tool_call[0]({ toolName, input: {} }, ctx);
 		assert.equal(res?.block, true, `${toolName} must be held while the lease is unconfirmed: ${JSON.stringify(res)}`);
 		for (const part of ["lifecycle-lock-busy", lockPath, "XIEGENT_GIT_LIFECYCLE=off"])

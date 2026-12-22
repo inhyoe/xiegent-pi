@@ -1,5 +1,6 @@
 ---
 name: prototype
+disable-model-invocation: true
 description: "Prototype a UI, state model or logic to answer a design question with throwaway code."
 ---
 

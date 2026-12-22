@@ -68,14 +68,15 @@ test("checks run from an item in a second Git repository", async (t) => {
 	assert.match(result.content[0].text, /checks: PASS/);
 });
 
-test("checks reject the whole batch and identify the non-repository item and cwd", async (t) => {
+test("an item outside a repository loses its checks with a note naming its cwd; the other item keeps them", async (t) => {
 	const session = task(t, repo());
+	const inside = repo();
 	const outside = tmpDir("xg-check-cwd-outside-");
-	await assert.rejects(
-		session.run({ tasks: [item(repo(), "cross repository"), item(outside, "not a repository")] }),
-		(error) => error.message.includes(`"not a repository" runs in ${outside}, which is not inside a git work tree; set cwd inside a repository or drop checks.`),
-	);
-	assert.deepEqual(session.started, []);
+	const result = await session.run({ tasks: [{ ...item(inside, "cross repository"), files: ["a"], scope: "a" }, { ...item(outside, "not a repository"), files: ["b"], scope: "b" }] });
+	assert.deepEqual(result.details.children.map((c) => c.status), ["completed", "completed"]);
+	assert.ok(result.content[0].text.includes(`note: "not a repository": checks dropped: ${outside} is not inside a git work tree`), result.content[0].text);
+	assert.deepEqual(session.started.map((dir) => path.resolve(dir)).sort(), [inside, outside].map((dir) => path.resolve(dir)).sort());
+	assert.equal(result.content[0].text.match(/^checks: PASS/gm)?.length, 1, result.content[0].text);
 });
 
 test("checks accept a submodule and a linked worktree reached through a directory link", async (t) => {
@@ -94,7 +95,7 @@ test("checks accept a submodule and a linked worktree reached through a director
 	}
 });
 
-test("a new cross-repository worktree is rejected before spawning if git worktree list fails there", async (t) => {
+test("a new cross-repository worktree starts without checks if git worktree list fails there", async (t) => {
 	const cwd = fs.realpathSync.native(repo());
 	const session = task(t, repo(), {
 		loadCheckRoots: (dir) => loadCheckRoots(dir, {
@@ -104,8 +105,9 @@ test("a new cross-repository worktree is rejected before spawning if git worktre
 		}),
 	});
 	const worktreeParent = path.join(path.dirname(cwd), ".xiegent-worktrees", path.basename(cwd));
-	await assert.rejects(session.run({ ...item(cwd, "new worktree"), worktree: true }), (error) =>
-		error.message.includes(`"new worktree" runs in ${worktreeParent}${path.sep}`) &&
-		error.message.includes("git worktree list failed"));
-	assert.deepEqual(session.started, []);
+	const result = await session.run({ ...item(cwd, "new worktree"), worktree: true });
+	assert.equal(result.details.children[0].status, "completed");
+	assert.ok(result.content[0].text.includes(`note: "new worktree": checks dropped: git worktree list failed in ${worktreeParent}${path.sep}`), result.content[0].text);
+	assert.equal(session.started.length, 1);
+	assert.doesNotMatch(result.content[0].text, /^checks: (?:PASS|FAIL)/m);
 });

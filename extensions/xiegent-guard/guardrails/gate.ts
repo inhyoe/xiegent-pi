@@ -576,10 +576,13 @@ export const GH_PR_MERGE_AUTO_GUIDE =
 	"node <절대 경로>/scripts/pr-merge-ready.mjs <n> --repo <owner/name> && gh pr merge <n> --repo <owner/name> --squash\n" +
 	`  ${GH_PR_MERGE_JQ_GUIDE}`;
 
-function helperMergeLine(helperPath: string, pr: string, repo: string): string {
+function helperRun(helperPath: string): string {
 	const norm = helperPath.replaceAll("\\", "/");
-	const word = /^[A-Za-z0-9_./:-]+$/.test(norm) ? norm : `'${norm.replaceAll("'", "'\\''")}'`;
-	return `node ${word} ${pr} --repo ${repo} && gh pr merge ${pr} --repo ${repo} --squash`;
+	return `node ${/^[A-Za-z0-9_./:-]+$/.test(norm) ? norm : `'${norm.replaceAll("'", "'\\''")}'`} `;
+}
+
+function helperMergeLine(helperPath: string, pr: string, repo: string): string {
+	return `${helperRun(helperPath)}${pr} --repo ${repo} && gh pr merge ${pr} --repo ${repo} --squash`;
 }
 
 function formatGhPrMergeGuide(helperPath?: string): string {
@@ -587,12 +590,13 @@ function formatGhPrMergeGuide(helperPath?: string): string {
 	return `${helperMergeLine(helperPath, "<n>", "<owner/name>")}\n  ${GH_PR_MERGE_JQ_GUIDE}`;
 }
 
-/** Only the exact documented line reads the installed helper without writing its checkout.
- * Keep inspecting the merge itself, and inspect every byte of any other command as before. */
+/** A line that starts with the documented helper run only reads the installed checkout there. The run is known by its literal text
+ * at the very start, so nothing before it can change what `node` means and every shell reads the same words.
+ * Every byte after it, and every byte of any other command, is inspected as before. */
 export function liveScanMergeCommand(command: string, helperPath: string): string {
-	const match = / && (gh pr merge ([1-9][0-9]*) --repo ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+) --squash)$/.exec(command);
-	if (!match || command !== helperMergeLine(helperPath, match[2], match[3])) return command;
-	return match[1];
+	const run = helperRun(helperPath);
+	const args = command.startsWith(run) ? /^[1-9][0-9]* --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?= && |$)/.exec(command.slice(run.length)) : null;
+	return args === null ? command : `true${command.slice(run.length + args[0].length)}`;
 }
 
 export function buildGhPrMergeAutoReason(): string {

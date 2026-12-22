@@ -264,6 +264,44 @@ async function finish(inst, clock, id) {
 const repoOf = (cwd) => resolveRepo(cwd);
 const pendingAt = (cwd) => pendingFor(repoOf(cwd));
 
+test("devops work is refused while an end review is pending: a resume without a role, a batch that holds one, and a scheduled firing", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const { spawnFn } = childBehaviour();
+	let spawned = 0;
+	const inst = await createInstance(clock, (command, args, opts) => {
+		spawned++;
+		const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+		if (flag("--session-id")) {
+			fs.mkdirSync(flag("--session-dir"), { recursive: true });
+			fs.writeFileSync(path.join(flag("--session-dir"), `2026-01-01T00-00-00-000Z_${flag("--session-id")}.jsonl`), "{}\n");
+		}
+		return spawnFn(command, args, opts);
+	});
+	const [repo, other] = [makeRepo(), makeRepo()];
+	const ids = {};
+	for (const [name, role, cwd] of [["devops", "devops", repo], ["elsewhere", "devops", other], ["reviewer", "reviewer", repo]]) {
+		ids[name] = await startTask(inst, role, "look VERDICT:PASS", cwd);
+		await finish(inst, clock, ids[name]);
+		await inst.tools.task_close.execute("c", { task_id: ids[name] });
+	}
+	const run = (params) => inst.tools.task.execute("call", params, undefined, undefined, inst.ctx);
+	await run({ description: "later", prompt: "commit", subagent_type: "devops", cwd: repo, schedule: "+1h" });
+	await finish(inst, clock, await startTask(inst, "backend", "WRITE part one", repo));
+	assert.ok(pendingAt(repo));
+	const before = spawned;
+	const resume = (id) => ({ description: "go on", prompt: "commit", resume: id });
+	await assert.rejects(run(resume(ids.devops)), /^Error: \[end-review\] .*has implementer changes with no final review/);
+	await assert.rejects(run({ tasks: [{ description: "fresh", prompt: "look", subagent_type: "explore", cwd: other }, resume(ids.devops)] }), /\[end-review\]/);
+	await clock.advance(3_600_000);
+	assert.equal(spawned, before, "nothing started, in the batch and at the scheduled time neither");
+	// A resumed reviewer in the same repository and a resumed devops task in a clean one still start.
+	await run(resume(ids.reviewer));
+	await run(resume(ids.elsewhere));
+	await until(async () => { await clock.advance(600); return spawned === before + 2; }, "the two allowed resumes");
+	await inst.shutdown();
+});
+
 test("a backend task that changed the repository marks it pending, two tasks record both ids, and the notification carries the end-review line", async () => {
 	resetGlobals();
 	const clock = createFakeClock();

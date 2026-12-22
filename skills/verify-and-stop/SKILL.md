@@ -1,5 +1,6 @@
 ---
 name: verify-and-stop
+disable-model-invocation: true
 description: "Verify existing work against acceptance criteria, including focused gates and completion checks. No scope expansion."
 ---
 

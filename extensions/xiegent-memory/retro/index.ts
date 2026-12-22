@@ -1,7 +1,7 @@
 /**
  * Xiegent retro: a user 지적 forces a retro before any fix.
  *
- * - Lead only (`PI_TASK_DEPTH` 0); `XIEGENT_RETRO=off` or `xiegent-retro.json` `enabled: false` disables it (non-empty `XIEGENT_RETRO` wins).
+ * - Lead only (`PI_TASK_DEPTH` 0); off unless `XIEGENT_RETRO=on` or `xiegent-retro.json` `enabled: true` (non-empty `XIEGENT_RETRO` wins; `off`, `false`, `0` and `no` disable).
  * - `before_agent_start` judges each user prompt (Jev, 3 s cap, keyword
  *   fallback) and injects an invisible retro instruction on a 지적 (R1, R2).
  *   With a classifier the judgment runs in the background so the first model call does not wait for it

@@ -1,5 +1,6 @@
 ---
 name: focus-lens
+disable-model-invocation: true
 description: "On clarify handoff or direct request, resolve aimless tool exploration into one goal. Skip clear fact lookups."
 ---
 

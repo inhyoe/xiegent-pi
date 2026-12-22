@@ -1,5 +1,6 @@
 ---
 name: "guard-runtime-input-review"
+disable-model-invocation: true
 description: Check shell guards against runtime arguments; plan entry-point regression tests.
 ---
 

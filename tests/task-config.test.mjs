@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parallelGuardConfig, parseTaskConfig, roleConfig, splitGuardConfig } from "../extensions/xiegent-task/spec.ts";
+import { parseTaskConfig, roleConfig } from "../extensions/xiegent-task/spec.ts";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const configPath = path.resolve(repoRoot, process.env.XIEGENT_TASK_CONFIG ?? "config/xiegent-task.json");
@@ -48,7 +48,6 @@ test("parseTaskConfig on the shipped config yields zero warnings", () => {
 	const { config: parsed, warnings } = parseTaskConfig(config);
 	assert.deepEqual(warnings, []);
 	assert.equal(parsed.maxConcurrent, config.maxConcurrent);
-	assert.equal(parsed.splitGuard, false);
 	// route is optional: the shipped config may route backend by difficulty or may not.
 	// When present it must parse to a probability threshold; route parsing itself is covered by route*.test.mjs.
 	const backendRoute = roleConfig(parsed, "backend")?.route;
@@ -104,13 +103,8 @@ test("wrong types warn and fall back to defaults instead of crashing", () => {
 	assert.deepEqual(parsed.agents, {});
 });
 
-test("splitGuard false turns the derived guard off; a partial object is merged with the defaults", () => {
-	assert.equal(parseTaskConfig({ splitGuard: false }).config.splitGuard, false);
-	assert.equal(splitGuardConfig(parseTaskConfig({ splitGuard: false }).config), undefined);
-	const merged = splitGuardConfig(parseTaskConfig({ splitGuard: { maxFiles: 2 } }).config);
-	assert.deepEqual(merged, { roles: ["backend", "frontend"], maxFiles: 2, maxPromptChars: 5000 });
-	assert.equal(parallelGuardConfig(parseTaskConfig({ parallelGuard: false }).config), undefined);
-	assert.deepEqual(parallelGuardConfig(parseTaskConfig({}).config), { exemptRoles: ["devops"] });
+test("legacy false guard keys are discarded without a warning", () => {
+	assert.deepEqual(parseTaskConfig({ splitGuard: false, parallelGuard: false }), parseTaskConfig({}));
 });
 
 test("panel and route are validated; route.threshold defaults to 0.7", () => {

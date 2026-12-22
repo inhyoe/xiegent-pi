@@ -871,6 +871,46 @@ test("prune: orphan sweep is unchanged (fresh orphan stays, old orphan goes)", (
 	assert.equal(fs.existsSync(old), false);
 });
 
+test("prune: ids with underscores, bare names and two files for one id keep their record's fate", () => {
+	const dir = tmpDir("xg-store-names-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const rec = (sessionId, createdAt) => ({ sessionId, target: "agent:backend", description: sessionId, cwd: dir, parentSessionId: "1a2b3c4d", createdAt });
+	const file = (name, ms) => { fs.writeFileSync(path.join(dir, name), "{}\n"); setMtime(path.join(dir, name), ms); };
+	fs.writeFileSync(indexFileOf(dir), JSON.stringify({ live: rec("a_b", at), twice: rec("two", at), dead: rec("c_d", old), saved: rec("half", old) }));
+	for (const name of ["2026_a_b.jsonl", "two.jsonl", "2026_two.jsonl", "c_d.jsonl", "2026_c_d.jsonl", "2026_half.jsonl", "2026_xtwo.jsonl"]) file(name, old);
+	file("half.jsonl", at); // one fresh file of two keeps the record, and the record keeps both files
+	file("2026_nobody.jsonl", at);
+	assert.deepEqual(createSessionStore({ dir }).prune(at), { entries: 1, files: 3 });
+	assert.deepEqual(Object.keys(indexOf(dir)), ["live", "twice", "saved"]);
+	assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort(), ["2026_a_b.jsonl", "2026_half.jsonl", "2026_nobody.jsonl", "2026_two.jsonl", "half.jsonl", "two.jsonl"]);
+});
+
+test("prune: 300 records and 300 files take a number of name comparisons that grows with the files, not with their product", (t) => {
+	const dir = tmpDir("xg-store-many-");
+	const at = Date.now(), old = at - 15 * DAY_MS;
+	const index = {};
+	for (let i = 0; i < 300; i++) {
+		// A third each: used lately with an old file, expired with an old file, expired with a fresh file.
+		index[`t${i}@1a2b3c4d`] = record(dir, `task-${i}`, i % 3 === 0 ? at : old);
+		setMtime(path.join(dir, `2026-01-01T00-00-00_task-${i}.jsonl`), i % 3 === 2 ? at : old);
+	}
+	fs.writeFileSync(indexFileOf(dir), JSON.stringify(index));
+	const store = createSessionStore({ dir });
+	const endsWith = String.prototype.endsWith;
+	let comparisons = 0;
+	let result;
+	String.prototype.endsWith = function (...a) { comparisons++; return endsWith.apply(this, a); };
+	try {
+		result = store.prune(at);
+	} finally {
+		String.prototype.endsWith = endsWith;
+	}
+	t.diagnostic(`${comparisons} name comparisons`);
+	assert.deepEqual(result, { entries: 100, files: 100 });
+	assert.equal(Object.keys(indexOf(dir)).length, 200);
+	assert.ok(comparisons > 0 && comparisons <= 3000, `${comparisons} name comparisons for 300 records and 300 files`);
+});
+
 // ---- (d) touch ---------------------------------------------------------------------------
 
 test("touch: an unknown key returns false and writes nothing", () => {

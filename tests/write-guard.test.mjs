@@ -1,7 +1,8 @@
 // Write guard through its factory (extensions/xiegent-guard/write-guard/index.ts, design
 // docs/specs/2026-11-13-write-guard-noninteractive-git-design.md Requirements 1, 3, 4 + §13):
 // an unread existing file blocks a `write`, a successful top-level read/edit/write result
-// licenses it, same-response sibling reads do not, and malformed input never throws.
+// or the complete current text in an earlier result tied to its basename licenses it, same-response sibling
+// results do not, and malformed input never throws.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -116,6 +117,135 @@ test("Scenario 1-1: after a read the write passes; without the read it blocks", 
 	assert.equal(blocked?.block, true, "unread write blocks");
 	await g.result(readResult(file), ctx);
 	assert.equal(await g.call(writeCall(file), ctx), undefined, "read-then-write passes");
+});
+
+const bashCall = (command, id = "bash") => ({
+	type: "message",
+	message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command } }] },
+});
+const bashOutput = (text) => ({
+	type: "message",
+	message: { role: "toolResult", toolCallId: "bash", toolName: "bash", content: [{ type: "text", text }] },
+});
+const assistantCalls = (...ids) => ({ type: "message", message: { role: "assistant", content: ids.map((id) => ({ type: "toolCall", id })) } });
+
+test("identical output requires the basename in the producing call or that same result", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const text = "export default true;";
+	const call = writeCall(makeFile(ctx.cwd, "a.mjs", text));
+	const current = assistantCalls(call.toolCallId);
+	const result = bashOutput(text);
+	for (const [name, entries] of Object.entries({
+		unrelated: [bashCall("cat other.mjs"), result],
+		missing: [result],
+		wrongId: [bashCall("cat a.mjs", "other"), result],
+		otherResult: [bashOutput("=== a.mjs"), bashCall("cat *.mjs"), result],
+		laterCall: [result, bashCall("cat a.mjs")],
+	})) {
+		ctx.sessionManager.getBranch = () => [...entries, current];
+		assert.deepEqual(await g.call(call, ctx), { block: true, reason: WRITE_GUARD_REASON }, name);
+	}
+	ctx.sessionManager.getBranch = () => [bashCall("cat a.mjs"), result, current];
+	assert.equal(await g.call(call, ctx), undefined);
+	ctx.sessionManager.getBranch = () => [bashCall('for f in *.mjs; do echo "=== $f"; cat "$f"; done'), bashOutput(`=== a.mjs\n${text}`), current];
+	assert.equal(await g.call(call, ctx), undefined);
+});
+
+test("the basename must be a literal whole path component, with platform case rules", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const text = "export default true;";
+	const call = writeCall(makeFile(ctx.cwd, "a.ts", text));
+	const current = assistantCalls(call.toolCallId);
+	for (const other of ["data.ts", "a.ts.bak", "x-a.ts", "a.ts_", "1a.ts", "한a.ts", "aXts"]) {
+		ctx.sessionManager.getBranch = () => [bashCall(`cat ${other}`), bashOutput(text), current];
+		assert.deepEqual(await g.call(call, ctx), { block: true, reason: WRITE_GUARD_REASON }, other);
+	}
+	ctx.sessionManager.getBranch = () => [bashCall("cat './a.ts'"), bashOutput(text), current];
+	assert.equal(await g.call(call, ctx), undefined);
+	ctx.sessionManager.getBranch = () => [bashCall("cat *.ts"), bashOutput(`=== A.TS\n${text}`), current];
+	const insensitive = process.platform === "win32" || process.platform === "darwin";
+	assert.deepEqual(await g.call(call, ctx), insensitive ? undefined : { block: true, reason: WRITE_GUARD_REASON });
+});
+
+test("one earlier cat result licenses both files, including CRLF and a nested codemode write", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const a = makeFile(ctx.cwd, "a", "first file line\r\nsecond line\r\n\r\n");
+	const b = makeFile(ctx.cwd, "b", "another file here!");
+	const result = bashOutput("first file line\nsecond line\n\nanother file here!");
+	ctx.sessionManager.getBranch = () => [{ type: "compaction" }, bashCall("cat a b"), result, assistantCalls("w", "code")];
+	await g.messageEnd(["w", "code"], ctx);
+	assert.equal(await g.call(writeCall(a, {}, "w"), ctx), undefined);
+	assert.equal(await g.call({ ...writeCall(b, {}, "code/1"), parentToolCallId: "code" }, ctx), undefined);
+	fs.writeFileSync(a, "first file line\nCHANGED line\n");
+	assert.deepEqual(await g.call(writeCall(a, {}, "w"), ctx), { block: true, reason: WRITE_GUARD_REASON });
+});
+
+test("only complete lines in one tool result before this response and after compaction count", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const text = "first line of file\nlast line of file";
+	const call = writeCall(makeFile(ctx.cwd, "file", text), {}, "w");
+	const current = assistantCalls("bash", "w");
+	const result = bashOutput(text);
+	await g.messageEnd(["bash", "w"], ctx);
+	for (const [name, branch] of Object.entries({
+		head: [bashOutput("first line of file\n"), current],
+		range: [bashOutput("last line of file"), current],
+		split: [bashOutput("first line of file\n"), bashOutput("last line of file"), current],
+		numbered: [bashOutput("1 first line of file\n2 last line of file"), current],
+		prefix: [bashOutput(`> ${text}`), current],
+		suffix: [bashOutput(`${text} extra`), current],
+		sibling: [current, result],
+		compacted: [result, { type: "compaction" }, current],
+		unrelated: [result, assistantCalls("other")],
+		user: [{ type: "message", message: { ...result.message, role: "user" } }, current],
+		malformed: { 0: result, 1: current, length: 2 },
+	})) {
+		ctx.sessionManager.getBranch = () => branch;
+		assert.deepEqual(await g.call(call, ctx), { block: true, reason: WRITE_GUARD_REASON }, name);
+	}
+	ctx.sessionManager.getBranch = () => {
+		throw new Error("branch unavailable");
+	};
+	assert.deepEqual(await g.call(call, ctx), { block: true, reason: WRITE_GUARD_REASON });
+	ctx.sessionManager.getBranch = () => [bashOutput("before\r\nfirst line of file\r\nlast line of file\r\nafter"), current];
+	assert.equal(await g.call(call, ctx), undefined);
+});
+
+test("result matching requires valid UTF-8, 16 non-space characters and at most 256 KiB", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const exact = "1234567890abcdef";
+	const limit = "é".repeat(128 * 1024);
+	for (const [bytes, allowed] of [
+		["1234567890 abcde\t\n", false],
+		[Buffer.concat([Buffer.from(exact), Buffer.of(255)]), false],
+		[`${limit}x`, false],
+		[exact, true],
+		[limit, true],
+	]) {
+		const call = writeCall(makeFile(ctx.cwd, "file", bytes));
+		ctx.sessionManager.getBranch = () => [bashCall("cat file"), bashOutput(bytes.toString()), assistantCalls(call.toolCallId)];
+		assert.deepEqual(await g.call(call, ctx), allowed ? undefined : { block: true, reason: WRITE_GUARD_REASON });
+	}
+});
+
+test("a new or known file does not need the branch", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const file = makeFile(ctx.cwd, "known", "already seen contents");
+	let consulted = false;
+	ctx.sessionManager.getBranch = () => {
+		consulted = true;
+		return [];
+	};
+	await g.result(readResult(file), ctx);
+	assert.equal(await g.call(writeCall(file), ctx), undefined);
+	assert.equal(await g.call(writeCall("new"), ctx), undefined);
+	assert.equal(consulted, false);
 });
 
 test("Scenario 1-2: the reason is the fixed 195-byte literal", async () => {
@@ -497,7 +627,7 @@ test("Scenario 3-7: a read that only succeeded via pi's variant lookup does not 
 test("Scenario 4-1: through the real guard group entry point", async () => {
 	const root = tmpDir("xg-wg-");
 	const file = makeFile(root, "f.txt");
-	const restore = scrubEnv({ XIEGENT_PARALLEL_GATE: "off" });
+	const restore = scrubEnv();
 	try {
 		const g = await loadGroup();
 		const ctx = ctxFor(root, newSession());
@@ -515,7 +645,7 @@ test("Scenario 4-2: reads and design-gate reasons come before the write-guard re
 	const root = tmpDir("xg-wg-");
 	const required = makeFile(root, "R.md", "one\ntwo\n");
 	const file = makeFile(root, "f.txt");
-	const restore = scrubEnv({ XIEGENT_PARALLEL_GATE: "off", PI_TASK_MUST_READ: JSON.stringify([required]) });
+	const restore = scrubEnv({ PI_TASK_MUST_READ: JSON.stringify([required]) });
 	try {
 		const g = await loadGroup();
 		const ctx = ctxFor(root, newSession());
@@ -533,7 +663,7 @@ test("Scenario 4-2: reads and design-gate reasons come before the write-guard re
 	fs.mkdirSync(path.join(root2, ".pi"), { recursive: true });
 	fs.writeFileSync(path.join(root2, ".pi", "design-gate.json"), JSON.stringify({ paths: ["design/**"] }));
 	const designFile = makeFile(root2, path.join("design", "x.txt"));
-	const restore2 = scrubEnv({ XIEGENT_PARALLEL_GATE: "off" });
+	const restore2 = scrubEnv();
 	try {
 		const g = await loadGroup();
 		const res = await g.call(writeCall(designFile), ctxFor(root2, newSession()));
@@ -613,7 +743,7 @@ test("Scenario 4-5: a blocked write makes no checkpoint backup; a restore keeps 
 	const store = path.join(root, "store");
 	fs.mkdirSync(store, { recursive: true });
 	const file = makeFile(root, "f.txt", "old\n");
-	const restore = scrubEnv({ XIEGENT_PARALLEL_GATE: "off", XIEGENT_CHECKPOINT_STORE: store, XIEGENT_CHECKPOINT_TURN: "1" });
+	const restore = scrubEnv({ XIEGENT_CHECKPOINT_STORE: store, XIEGENT_CHECKPOINT_TURN: "1" });
 	try {
 		const pi = fakePi();
 		await guardGroup(pi.api);
@@ -695,7 +825,7 @@ test("Scenario 4-7: docs/features.md carries the one-line guide right after xieg
 	assert.ok(i >= 0, "the xiegent-reads line exists");
 	assert.equal(
 		lines[i + 1],
-		"- **xiegent-write-guard**: 이미 있는 파일을 이번 세션에서 읽지 않고 `write`로 덮어쓰려 하면 막고, 먼저 `read`하거나 `edit`을 쓰라고 알려 줍니다(이번 세션에서 읽었거나 쓴 파일과 새 파일은 해당 없음). 끄려면 `XIEGENT_WRITE_GUARD=off`를 씁니다.",
+		"- **xiegent-write-guard**: 이미 있는 파일을 이번 세션에서 읽지 않고 `write`로 덮어쓰려 하면 막고, 먼저 `read`하거나 `edit`을 쓰라고 알려 줍니다. 이번 세션에서 읽었거나 쓴 파일, 새 파일, 앞선 도구 결과(`cat` 등)에 현재 내용 전체가 그대로 나오고 그 호출이나 결과에 파일 이름이 있는 파일은 해당 없습니다. 끄려면 `XIEGENT_WRITE_GUARD=off`를 씁니다.",
 	);
 	assert.equal(typeof globalThis[WRITE_GUARD_KEY], "object", "the shared slot was used through the factories");
 });

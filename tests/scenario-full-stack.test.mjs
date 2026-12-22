@@ -36,10 +36,8 @@ const FILES = ["workspace-index-notes", "handover-summary-report", "release-chec
 const SHORT_FILE = "handover-summary-report";
 const SHORT_FILE_TEXT =
 	"Handover summary: the release checklist still needs a final review of the migration notes before it ships.";
-// The strings the user sees, spelled out here on purpose: importing GATE_HINT_CUSTOM_TYPE/KOREAN_NOTICE from the
+// The strings the user sees, spelled out here on purpose: importing KOREAN_NOTICE from the
 // product modules would make a reverted fix fail this scene with an import error instead of a behavior assertion.
-const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
-const GATE_HINT_MARK = "Before a gate step (parallel_plan, verdict, saving a retro), bash runs only when every part is a known read";
 const KOREAN_NOTICE_MARK = "[xiegent-replycheck] Write your next visible text to the user in Korean";
 
 const FINAL_ANSWER = "폴더에는 메모와 인수인계 요약, 릴리스 체크리스트 세 파일이 있고, 인수인계 요약을 읽었습니다.";
@@ -120,16 +118,10 @@ test("R10 6개 확장을 함께 올린 실제 세션에서 한국어 요청 한 
 		assert.equal(s.callCount(), 3, `the run must cost exactly the 3 scripted model requests: ${context}`);
 		assert.equal(s.lastAssistantText(), FINAL_ANSWER, `the last assistant text must be the scripted final answer: ${context}`);
 
-		// R10-2: one Korean notice for the run, one gate hint for the one user request.
+		// R10-2: one Korean notice for the run.
 		const noticed = results.filter((text) => text.includes(KOREAN_NOTICE_MARK));
 		assert.equal(noticed.length, 1, `exactly one tool result carries the Korean notice: ${context}`);
 		assert.match(noticed[0], /\bKorean\b/);
-		const hints = s.customMessages(GATE_HINT_CUSTOM_TYPE);
-		assert.equal(hints.length, 1, `one gate hint for one user request: ${context}`);
-		assert.ok(
-			String(hints[0].content).includes(GATE_HINT_MARK),
-			`the gate hint must still carry its reminder text: ${JSON.stringify(hints[0].content)}`,
-		);
 	} finally {
 		s.dispose();
 	}

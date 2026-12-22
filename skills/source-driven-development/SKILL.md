@@ -1,5 +1,6 @@
 ---
 name: source-driven-development
+disable-model-invocation: true
 description: "Build with frameworks or libraries, or verify framework/library patterns against current official docs before implementation."
 ---
 

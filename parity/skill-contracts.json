@@ -4,12 +4,10 @@
     "clarify": {
       "headings": [
         "# Clarify",
-        "## Step 1: Score clarity (five axes)",
-        "## Step 2: Clarify boundaries",
-        "### What is a boundary?",
-        "## Step 3: Size the deliverable",
-        "## Step 4: builder-check",
-        "## Red flags"
+        "## 1. Look first",
+        "## 2. Ask only about boundaries",
+        "## 3. Say what you will do",
+        "## 4. Project-size work"
       ]
     },
     "colab-gpu": {
@@ -18,15 +16,11 @@
     "delegation-brief": {
       "headings": [
         "# Delegation briefs",
-        "## Common (debugger, devops, qa)",
-        "## Implementation (backend, frontend)",
+        "## New task (every role)",
+        "## Implementation (backend, frontend) and documents (planner, designer)",
         "## Research (explore, librarian)",
-        "## Documents (planner, designer)",
         "## Review (reviewer, security-reviewer)",
-        "## Field guidance",
-        "## Repair (fix)",
-        "## Continue (follow-up)",
-        "## Before sending (manual checks)",
+        "## Fix and follow-up (`task_send`, `resume`)",
         "## On receipt"
       ]
     },

@@ -379,18 +379,32 @@ test("resume: the recorded cwd must be the item's own cwd, and the spawned tools
 	assert.equal(spawn.cwd, elsewhere, "the resume runs in the cwd the item accepted");
 });
 
-test("resume: an item without a role is a tool error naming the recorded role", async () => {
+test("resume: an item without a role runs as the recorded role only when this session started the task", async () => {
+	const t = await instance("e6e6e6e6-0000-4000-8000-000000000000", work);
+	const idOf = (res) => /- (t\d+)/.exec(res.content[0].text)[1];
+	const first = idOf(await t.run(item({ subagent_type: "reviewer" })));
+	await until(() => notification(t.sent, first), 15000, "completion");
+	const key = `${first}@e6e6e6e6`;
+	const res = await t.run({ description: "continue", prompt: "go on", resume: key });
+	assert.ok(res.content[0].text.includes(`note: ${key} resumed as its recorded role agent:reviewer`), res.content[0].text);
+	await until(() => notification(t.sent, idOf(res)), 15000, "resume completion");
+	const spawn = spawns().filter((l) => l.spawn).at(-1);
+	const tools = spawn.args[spawn.args.indexOf("--tools") + 1].split(",");
+	assert.ok(!tools.includes("edit") && !tools.includes("write"), tools.join(","));
+
+	const before = spawnCount();
+	const indexFile = path.join(sessionRoot, "index.json");
+	const index = readsIndex();
+	index[key].target = "agent:devops";
+	fs.writeFileSync(indexFile, JSON.stringify(index, null, 2));
+	await assert.rejects(t.run({ description: "continue", prompt: "go on", resume: key }), /The record was changed; start a fresh task/);
+
+	// A record this session knows only from disk could have been rewritten: the call has to name the role.
 	const P = "e5e5e5e5-0000-4000-8000-000000000000";
-	const { key } = seedExplore(P, work);
-	const t = await instance(P, work);
-	await assert.rejects(
-		t.run({ description: "continue", prompt: "go on", resume: key }),
-		(e) => {
-			assert.match(e.message, /needs the role it ran with/);
-			assert.ok(e.message.includes('subagent_type: "explore"'), `the error names the recorded role: ${e.message}`);
-			return true;
-		},
-	);
+	const seeded = seedExplore(P, work);
+	const later = await instance(P, work);
+	await assert.rejects(later.run({ description: "continue", prompt: "go on", resume: seeded.key }), /needs the role it ran with: pass subagent_type: "explore"/);
+	assert.equal(spawnCount(), before, "a refused resume spawns nothing");
 });
 
 // ---- 4c. the kind is part of the recorded role ------------------------------------------------
@@ -870,10 +884,10 @@ test("lease-release: a resume that fails validation after the lease barrier does
 		const id = /^Started 1 background task\(s\):\n- (t\d+)/.exec(res.content[0].text)?.[1];
 		assert.ok(id, res.content[0].text);
 		await until(() => notification(t.sent, id), 15000, "completion notification");
-		// The barrier succeeds (W exists), then checks validation rejects the call (>5 checks):
+		// The barrier succeeds (W exists), then the empty prompt rejects the call:
 		// nothing starts, and the pending barrier entries must be released, not leaked.
 		const before = spawnCount();
-		await assert.rejects(t.run(item({ prompt: "continue in the worktree", cwd: wt, resume: id, checks: ["npm test", "npm test", "npm test", "npm test", "npm test", "npm test"] })), /checks takes at most 5/);
+		await assert.rejects(t.run(item({ prompt: "", cwd: wt, resume: id })), /prompt/i);
 		assert.equal(spawnCount(), before, "nothing was spawned for the rejected resume");
 		await until(() => !leasedWt(), 5000, "the failed resume's lease entries are released");
 		assert.equal(st.taskProvider.snapshot().paths.some((p) => fs.realpathSync.native(p) === wtReal), false, "the snapshot no longer protects W");

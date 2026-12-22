@@ -79,7 +79,7 @@ function makeLiveRoot(t, parentSubdir = "") {
 }
 
 /** Wires the real factory on a fake pi; `bash` and `bgRun` drive the tool_call handler. */
-function harness(liveRoot) {
+function harness(liveRoot, options = {}) {
 	const handlers = {};
 	const pi = {
 		on: (name, handler) => {
@@ -88,7 +88,7 @@ function harness(liveRoot) {
 		},
 		registerCommand: () => {},
 	};
-	indexModule.guardrailsExtension({ liveRoot })(pi);
+	indexModule.guardrailsExtension({ liveRoot, ...options })(pi);
 	const call = (toolName, input, cwd) => {
 		assert.ok(Array.isArray(handlers.tool_call), "tool_call must be wired");
 		return handlers.tool_call[0]({ toolName, input, toolCallId: "c1" }, { cwd });
@@ -290,5 +290,51 @@ test("G1-P6 (spec contract): node --check read-only command inside liveRoot is a
 	if (process.platform === "win32") {
 		assert.equal(gate.findLiveBashTarget(`node --check 'C:/Users/alice/xiegent/a.ts'`, "C:/Users/alice/xiegent-worktrees/wt-1", "C:/Users/alice/xiegent"), undefined, "G1-P6");
 		assert.equal(gate.findLiveBashTarget(`node -e "fs.readFileSync('C:/Users/alice/xiegent/a.ts')"`, "C:/Users/alice/xiegent-worktrees/wt-1", "C:/Users/alice/xiegent"), "C:/Users/alice/xiegent", "win32 node -e readFileSync is not isReadOnlyBash");
+	}
+});
+
+test("live allow list: a line that starts with the installed merge-ready helper passes, no other use of it does", (t) => {
+	const root = makeLiveRoot(t);
+	const live = slash(root);
+	const base = slash(path.dirname(root));
+	const script = `${live}/scripts/pr-merge-ready.mjs`;
+	const h = harness(root, { bucketHelper: { helperPath: script } });
+	const run = `node ${script} 1 --repo a/b`;
+	const merge = "gh pr merge 1 --repo a/b --squash";
+
+	assertAllowedBoth(h, run, base, "the wait alone");
+	assertAllowedBoth(h, `${run} && ${merge}`, base, "the documented line");
+	assertAllowedBoth(h, `${run} && ${merge} --delete-branch 2>&1 | tail -3`, base, "more flags and a pipe after it");
+	assertAllowedBoth(h, `${run} && ${merge} && git -C ${live} fetch`, base, "another allowed command after it");
+
+	for (const command of [
+		// What follows the helper is judged like any other command.
+		`${run} && touch ${live}/file`,
+		`${run} && echo x | tee ${live}/file`,
+		`${run} && hash -p /tmp/evil node && ${run}`,
+		`${run} && echo "\\"; cd ${base}/x || cd ${base}/y && node ../xiegent/scripts/pr-merge-ready.mjs 1 --repo a/b #"`,
+		`${run} > ${live}/file`,
+		`${run}\ntouch ${live}/file`,
+		// Other arguments, another file, another spelling of the path.
+		`${run} --extra`,
+		`node ${script} 0 --repo a/b`,
+		`node ${script} $PR --repo a/b`,
+		`node ${script} 1 --repo $(echo a/b)`,
+		`node --require ./x.js ${script} 1 --repo a/b`,
+		`node ${live}/scripts/other.mjs 1 --repo a/b`,
+		`node ${live}/other/pr-merge-ready.mjs 1 --repo a/b`,
+		`node '@${script}' 1 --repo a/b`,
+		`node ' ${script} ' 1 --repo a/b`,
+		// Anything before it can make `node` mean something else.
+		`NODE_OPTIONS=--require=./x.js ${run}`,
+		`export NODE_OPTIONS=--require=./x.js; ${run}`,
+		`node() ( /tmp/evil "$@" ); ${run}`,
+		`hash -p /tmp/evil node; ${run}`,
+		`cd "$((PATH=1))" && cd ${base} && ${run}`,
+		`cd "\${CDPATH:=/tmp/evil}" && ${run}`,
+		`cd '~' && ${run}`,
+		`bash -c '${run}'`,
+	]) {
+		assertLiveBlockedBoth(h, command, base, command);
 	}
 });

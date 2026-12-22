@@ -47,6 +47,14 @@ test("encode produces exactly today's PI_TASK_* strings", () => {
 	});
 });
 
+test("childEnv sets the role from the child target, never from the parent", () => {
+	const env = { PI_TASK_ROLE: "devops" };
+	for (const [target, role] of [["agent:backend", "backend"], ["agent:security-reviewer", "security-reviewer"], ["category:writing", ""], ["unknown", ""], [undefined, ""]]) {
+		const child = childEnv({ tmpDir: "/tmp/x", spec: { target }, depth: 1, env });
+		assert.equal(child.PI_TASK_ROLE, role, String(target));
+	}
+});
+
 test("encode matches childEnv byte-for-byte, including defaults", () => {
 	const spec = { bashAllow: "gh,curl", gitWrite: false, finalFormat: "f", finalHint: "h", files: ["a.ts"], mustRead: ["r.md"], mustReport: ["s"] };
 	const fromChild = childEnv({ tmpDir: "/tmp/x", spec, depth: 3, env: {} });

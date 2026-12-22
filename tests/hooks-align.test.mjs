@@ -1,36 +1,24 @@
-// Hooks-align R1~R4 (docs/specs/2026-11-14-hooks-align-design.md): driven through the real
+// Hooks-align R1~R3 (docs/specs/2026-11-14-hooks-align-design.md): driven through the real
 // entry points — the xiegent-task extension factory and its registered `task`/`task_send` tools
-// (fake child harness copied from tests/task-checks.test.mjs), the xiegent-gate factory with its
-// registered `parallel_plan` execute and `tool_call` handler, the clarify factory with its
-// registered session_start/session_compact/before_agent_start handlers, plus the pure
-// validatePlan/formatPlan/gateToolCall and parseTaskConfig functions.
+// (fake child harness copied from tests/task-checks.test.mjs).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { formatPlan, gateToolCall, validatePlan } from "../extensions/xiegent-guard/gate/gate.ts";
-import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
-import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
-import { BLOCK_REASON, emptyGateState as emptyClarifyGateState } from "../extensions/xiegent-ux/clarify/gate.ts";
-import { CLARIFY_MARKER, clarifyExtension, clarifyInstructions, clarifyShortInstructions, wireClarifyGate } from "../extensions/xiegent-ux/clarify/index.ts";
+
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 tmpHome("xg-hooks-align-home-");
 process.env.XIEGENT_DIFFICULTY = "off";
-delete process.env.XIEGENT_PARALLEL_GUARD;
 delete process.env.XIEGENT_TASK_SCHEDULE;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, "..");
-const NOW = new Date("2026-11-14T00:00:00.000Z");
-const GATE_CWD = path.resolve("/repo");
 // Assembled so this file itself does not carry the masking placeholder literally.
 const REDACTED_API_KEY = "[".concat("REDACTED", ":api-key]");
 
-const PARALLEL_OFF_LINE =
-	"Send only independent parts that share no decisions or files together in `tasks`. One feature with its tests stays with one implementer as a single task; continue a timed-out implementer with task_send or resume instead of starting a new task.";
 const noteFor = (label) =>
 	`  note "${label}": no \`checks\` given, so the harness cannot verify completion by code; quote the requirement in \`prompt\` and pass proof commands in \`checks\`.`;
 const occurrences = (text, needle) => text.split(needle).length - 1;
@@ -134,151 +122,23 @@ const until = async (cond, ms = 10000, what = "condition") => {
 	}
 };
 
-// ---- gate-extension harness (pattern from tests/parallel-gate-relax.test.mjs) ----
-
-function gateWire() {
-	const handlers = {};
-	const tools = {};
-	const savedDepth = process.env.PI_TASK_DEPTH;
-	const savedGate = process.env.XIEGENT_PARALLEL_GATE;
-	process.env.PI_TASK_DEPTH = "0";
-	delete process.env.XIEGENT_PARALLEL_GATE;
-	try {
-		xiegentGate({
-			on: (name, handler) => { (handlers[name] ??= []).push(handler); return () => {}; },
-			registerTool: (tool) => { tools[tool.name] = tool; },
-		});
-	} finally {
-		if (savedDepth === undefined) delete process.env.PI_TASK_DEPTH; else process.env.PI_TASK_DEPTH = savedDepth;
-		if (savedGate === undefined) delete process.env.XIEGENT_PARALLEL_GATE; else process.env.XIEGENT_PARALLEL_GATE = savedGate;
-	}
-	assert.ok(tools.parallel_plan, "parallel_plan must be registered");
-	let n = 0;
-	return {
-		tools,
-		guidelines: () => {
-			const lines = [];
-			handlers.before_agent_start[0]({ prompt: "새 기능을 구현하고 파일도 수정해줘", systemPromptOptions: { promptGuidelines: lines } });
-			return lines;
-		},
-		call: (toolName, input) => handlers.tool_call[0]({ toolName, input, toolCallId: `c${++n}` }, { cwd: GATE_CWD }),
-		plan: (params) => tools.parallel_plan.execute("p1", params, undefined, undefined, {}),
-	};
-}
-
 // ---- R1 ----
 
-test("R1-S1: the shipped config parses clean with parallelGuard false and a single backend task starts", async () => {
+test("R1: a single oversized task starts with or without obsolete guard arguments", async () => {
 	const shipped = JSON.parse(fs.readFileSync(path.join(REPO, "config", "xiegent-task.json"), "utf8"));
-	assert.equal(shipped.parallelGuard, false);
-	const { config: parsed, warnings } = parseTaskConfig(shipped);
-	assert.deepEqual(warnings, []);
-	assert.equal(parsed.parallelGuard, false);
+	const config = { agents: shipped.agents, retries: 0 };
 	const repo = gitRepo();
-	const t = await taskInstance(repo, shipped);
-	const before = spawns();
-	const res = await t.run({ description: "implement feature X", prompt: "implement feature X with its tests", subagent_type: "backend" });
-	assert.equal(spawns(), before + 1, "exactly one child must start");
-	assert.equal(res.details.children[0].status, "completed");
-});
-
-test("R1-S2: guard-off description carries PARALLEL_OFF_LINE without the refusal; guard-on keeps S3", async () => {
-	assert.equal(Buffer.byteLength(PARALLEL_OFF_LINE), 243);
-	const repo = gitRepo();
-	const off = await taskInstance(repo, { agents: { backend: { model: "p/m" } }, retries: 0, parallelGuard: false });
-	assert.ok(off.tools.task.description.includes(PARALLEL_OFF_LINE), off.tools.task.description);
-	assert.equal(off.tools.task.description.includes("A single delegated task is refused"), false);
-	const on = await taskInstance(repo, { agents: { backend: { model: "p/m" } }, retries: 0 });
-	assert.ok(on.tools.task.description.includes("A single delegated task is refused unless its role is exempt (devops) or `single_reason` says why it cannot be split"), on.tools.task.description);
-});
-
-test("R1-S3: an invalid parallelGuard warns and re-enables the guard; a 19-char single_reason is refused", async () => {
-	const { config: parsed, warnings } = parseTaskConfig({ parallelGuard: "invalid" });
-	assert.ok(warnings.some((w) => w.includes("config.parallelGuard")), warnings.join("; "));
-	assert.deepEqual(parsed.parallelGuard, { exemptRoles: ["devops"] });
-	const repo = gitRepo();
-	const t = await taskInstance(repo, { agents: { backend: { model: "p/m" } }, retries: 0, parallelGuard: "invalid" });
-	const before = spawns();
-	await assert.rejects(t.run({ description: "impl work", prompt: "implement it", subagent_type: "backend" }), /Parallel guard:/);
-	assert.equal(spawns(), before, "a refused call spawns nothing");
-	const t2 = await taskInstance(repo, { agents: { backend: { model: "p/m" } }, retries: 0, parallelGuard: { exemptRoles: ["reviewer"] } });
-	await assert.rejects(
-		t2.run({ description: "impl work", prompt: "implement it", subagent_type: "backend", single_reason: "x".repeat(19) }),
-		/Parallel guard:/,
-	);
-	assert.equal(spawns(), before, "a refused call spawns nothing");
-});
-
-// ---- R2 ----
-
-const mustPlan = (input) => {
-	const r = validatePlan(input, NOW);
-	assert.equal(r.ok, true, `expected ok, got: ${r.ok === false ? r.error : ""}`);
-	return r.plan;
-};
-const mustError = (input) => {
-	const r = validatePlan(input, NOW);
-	assert.equal(r.ok, false, "expected a validation error");
-	return r.error;
-};
-
-test("R2-S1: single-part plans pass without serialReason; an explicit one is trimmed and shown", () => {
-	for (const input of [
-		{ parts: [{ id: "P1", role: "lead", summary: "fix" }] },
-		{ parts: [{ id: "B1", role: "backend", summary: "one feature", files: ["src/a.ts"] }] },
-		{ parts: [{ id: "P1", role: "lead", summary: "fix" }], serialReason: null },
-		{ parts: [{ id: "P1", role: "lead", summary: "fix" }], serialReason: "   " },
-	]) {
-		const plan = mustPlan(input);
-		assert.equal(plan.serialReason, undefined);
-		assert.equal(formatPlan(plan, []).includes("serial:"), false, formatPlan(plan, []));
-	}
-	const explicit = mustPlan({ parts: [{ id: "P1", role: "lead", summary: "fix" }], serialReason: "  shared state  " });
-	assert.equal(explicit.serialReason, "shared state");
-	assert.ok(formatPlan(explicit, []).split("\n").includes("serial: shared state"), formatPlan(explicit, []));
-});
-
-test("R2-S2: the registered tool description and injected guidelines carry the new wording", () => {
-	const g = gateWire();
-	const toolLine = "A single-part plan is normal when the work is one feature; serialReason is optional.";
-	assert.equal(Buffer.byteLength(toolLine), 84);
-	assert.ok(g.tools.parallel_plan.description.includes(toolLine), g.tools.parallel_plan.description);
-	assert.equal(g.tools.parallel_plan.description.includes("needs serialReason"), false);
-	const guidelineLine = "Before the first file change (edit, write, mutating bash) or a task call with two or more backend/frontend/designer/planner items in this request, call parallel_plan: list the parts with the role, files, and dependencies of each (one part is normal when the work is one feature). Reading, research, a single implementer task, devops/qa tasks, and plain git add/commit/push are never blocked.";
-	assert.equal(Buffer.byteLength(guidelineLine), 391);
-	const guidelines = g.guidelines();
-	assert.equal(guidelines[0], guidelineLine);
-	assert.equal(guidelines.join("\n").includes("or give the reason the work cannot be split"), false);
-});
-
-test("R2-S3: bad serialReason types and the kept guards still refuse; ready parts still block edits", () => {
-	assert.equal(mustError({ parts: [{ id: "P1", role: "lead", summary: "fix" }], serialReason: 123 }), "Serial reason must be a string.");
-	assert.equal(mustError({ parts: [{ id: "P1", role: "lead", summary: "fix" }], serialReason: ["bad"] }), "Serial reason must be a string.");
-	assert.match(mustError({ parts: [] }), /1 to 8 parts/);
-	assert.match(mustError({ parts: [{ id: "B1", role: "backend", summary: "one feature" }] }), /needs at least one file/);
-	assert.match(
-		mustError({ parts: [{ id: "L1", role: "lead", summary: "lead", files: ["a.ts", "b.ts", "c.ts", "d.ts"] }] }),
-		/above the limit of 3/,
-	);
-	const plan = mustPlan({ parts: [{ id: "B1", role: "backend", summary: "one feature", files: ["src/a.ts"] }] });
-	const blocked = gateToolCall("edit", { path: path.join(GATE_CWD, "src", "lead.ts") }, { plan, dispatched: [] }, GATE_CWD);
-	assert.deepEqual(blocked, { block: true, reason: "Dispatch B1 (backend) in one task call with [B1] in the description before editing." });
-});
-
-test("R2-S5: through parallel_plan.execute and the tool_call handler, single parts pass and dispatch still gates edits", async () => {
-	{
-		const g = gateWire();
-		const res = await g.plan({ parts: [{ id: "L1", role: "lead", summary: "fix", files: ["src/lead.ts"] }] });
-		assert.equal(res.content[0].text.includes("serial:"), false, res.content[0].text);
-		assert.equal(g.call("edit", { path: path.join(GATE_CWD, "src", "lead.ts") }), undefined);
-	}
-	{
-		const g = gateWire();
-		const res = await g.plan({ parts: [{ id: "B1", role: "backend", summary: "one feature", files: ["src/a.ts"] }] });
-		assert.equal(res.content[0].text.includes("serial:"), false, res.content[0].text);
-		const blocked = g.call("edit", { path: path.join(GATE_CWD, "src", "lead.ts") });
-		assert.ok(blocked?.block, JSON.stringify(blocked));
-		assert.ok(blocked.reason.includes("Dispatch B1 (backend) in one task call with [B1] in the description before editing."), blocked.reason);
+	const t = await taskInstance(repo, config);
+	for (const legacy of [{}, { unsplittable: { ignored: true }, single_reason: "ignored" }]) {
+		const before = spawns();
+		const res = await t.run({
+			description: "implement feature X",
+			prompt: "Implement feature X with its tests. ".repeat(150),
+			subagent_type: "backend",
+			...legacy,
+		});
+		assert.equal(spawns(), before + 1, "exactly one child must start");
+		assert.equal(res.details.children[0].status, "completed");
 	}
 });
 
@@ -372,16 +232,15 @@ test("R3-S2: schedule registration and non-UI runs carry no missing-checks note"
 	assert.equal(res.details.children[0].status, "completed");
 });
 
-test("R3-S3: a rejected checks entry refuses the whole batch and starts nothing", async () => {
+test("R3-S3: a checks entry with shell operators is dropped with a note and the child starts", async () => {
 	const repo = gitRepo();
 	const t = await taskInstance(repo, DEFAULT_CONFIG, { hasUI: true });
 	try {
 		const before = spawns();
-		await assert.rejects(
-			t.run({ description: "bad checks", prompt: "implement it", subagent_type: "backend", checks: ["npm test; rm -rf ."] }),
-			/checks entry rejected \(characters\)/,
-		);
-		assert.equal(spawns(), before);
+		const res = await t.run({ description: "bad checks", prompt: "implement it", subagent_type: "backend", checks: ["npm test; rm -rf ."] });
+		assert.ok(res.content[0].text.includes('note: "bad checks": checks entry dropped (characters): "npm test; rm -rf ."'), res.content[0].text);
+		for (let i = 0; i < 200 && spawns() === before; i++) await new Promise((r) => setTimeout(r, 25));
+		assert.equal(spawns(), before + 1);
 	} finally {
 		await t.shutdown();
 	}
@@ -410,130 +269,4 @@ test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds ne
 	} finally {
 		await t.shutdown();
 	}
-});
-
-// ---- R4 ----
-
-const CLARIFY_WORK_REQUEST =
-	"설정 화면이 처음 열릴 때 2초 넘게 걸리는 렌더링 지연을 없애줘. 대상 파일은 src/settings.ts이고, 공개 API는 바꾸지 말고, npm test로 확인해줘.";
-const SHORT_WITH_TOOL = "Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict or clarify_verdict. Never assume approval.";
-const SHORT_NO_TOOL = "Auto as before. Unclear: verdict + ask_user. Clear: proceed without verdict. Never assume approval.";
-
-/** Wires clarifyExtension (optionally behind wireClarifyGate, as the default export does) on a fake pi. */
-function clarifyWire(opts = {}, { gateWiring = false } = {}) {
-	const handlers = {};
-	const commands = {};
-	const sent = [];
-	const pi = {
-		on: (name, handler) => { (handlers[name] ??= []).push(handler); return () => {}; },
-		registerCommand: (name, spec) => { commands[name] = spec; },
-		sendUserMessage: (text) => { sent.push(String(text)); },
-	};
-	if (gateWiring) wireClarifyGate(pi, opts.gate);
-	clarifyExtension(opts)(pi);
-	return {
-		handlers,
-		commands,
-		sent,
-		turn: (prompt, messageType) => {
-			let out;
-			const event = { prompt };
-			if (messageType !== undefined) event.messageType = messageType;
-			for (const h of handlers.before_agent_start ?? []) {
-				const r = h(event, {});
-				if (r !== undefined) out = r;
-			}
-			return out;
-		},
-		fire: (name, event = {}) => { for (const h of handlers[name] ?? []) h(event, {}); },
-	};
-}
-
-test("R4-S1: first eligible turn gets the full text, the next the short block; compaction and session start reset to full", () => {
-	assert.equal(clarifyShortInstructions({ verdictTool: true }), SHORT_WITH_TOOL);
-	assert.ok(Buffer.byteLength(SHORT_WITH_TOOL) <= 218 * 0.55);
-	assert.equal(clarifyShortInstructions(), SHORT_NO_TOOL);
-	assert.equal(clarifyShortInstructions({ verdictTool: false }), SHORT_NO_TOOL);
-	assert.ok(Buffer.byteLength(SHORT_NO_TOOL) <= 190 * 0.55);
-	const w = clarifyWire({ gate: emptyClarifyGateState() });
-	assert.equal(w.handlers.session_start?.length, 1);
-	assert.equal(w.handlers.session_compact?.length, 1);
-	assert.equal(w.handlers.before_agent_start?.length, 1);
-	const full = `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`;
-	const short = `${CLARIFY_MARKER}\n${clarifyShortInstructions({ verdictTool: true })}`;
-	const first = w.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.equal(first?.message?.content, full);
-	const second = w.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.deepEqual(second?.message, { customType: "xiegent-clarify", content: short, display: false });
-	w.fire("session_compact");
-	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
-	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, short);
-	w.fire("session_start");
-	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
-});
-
-test("[#181] 20 eligible turns keep one full block per context, including after resume, without arming the gate", () => {
-	const gate = emptyClarifyGateState();
-	const w = clarifyWire({ gate }, { gateWiring: true });
-	const full = `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`;
-	assert.ok(full.includes("Clear: no - N/10"));
-	assert.ok(full.includes("Await explicit approval"));
-	for (let i = 0; i < 20; i++) {
-		assert.equal(w.turn("스킵", "user"), undefined);
-		assert.equal(w.turn("네", "user"), undefined);
-		const result = w.turn(CLARIFY_WORK_REQUEST, "user");
-		assert.equal(result?.message?.content, i === 0 ? full : `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
-		assert.equal(gate.verdictPending, false);
-	}
-	for (const reason of ["resume", "fork", "new", "reload"]) {
-		w.fire("session_start", { reason });
-		assert.equal(w.turn("스킵", "user"), undefined);
-		assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, full);
-		assert.equal(w.turn(CLARIFY_WORK_REQUEST, "user")?.message?.content, `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
-	}
-});
-
-test("R4-S2: the short-block turn leaves the verdict gate open, and /clarify arms it and always sends the full text", async () => {
-	const gate = emptyClarifyGateState();
-	const w = clarifyWire({ gate }, { gateWiring: true });
-	const toolCall = w.handlers.tool_call[0];
-	const call = (toolName, input) => toolCall({ toolName, input }, { cwd: process.cwd() });
-	w.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.equal(call("edit", { path: "src/settings.ts" }), undefined, "the full-block turn must not block edits");
-	const second = w.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.equal(second?.message?.content, `${CLARIFY_MARKER}\n${SHORT_WITH_TOOL}`);
-	assert.equal(call("edit", { path: "src/settings.ts" }), undefined, "the short-block turn must not block edits");
-	assert.equal(call("task", { subagent_type: "backend" }), undefined, "the short-block turn must not block implementer tasks");
-	// fullSent is true here, yet /clarify still carries the full command-mode text.
-	await w.commands.clarify.handler("아이콘 색상 변경", { cwd: process.cwd(), ui: { notify: () => {} } });
-	assert.equal(w.sent.length, 1);
-	assert.ok(w.sent[0].includes(clarifyInstructions("docs/specs", { mode: "command", verdictTool: true })), w.sent[0]);
-	// The delegated /clarify run is the explicit path: it blocks until clarify_verdict.
-	w.turn(w.sent[0], "user");
-	assert.deepEqual(call("edit", { path: "src/settings.ts" }), { block: true, reason: BLOCK_REASON });
-	assert.equal(call("task", { subagent_type: "backend" })?.block, true, "implementer tasks stay blocked until the verdict");
-	assert.equal(call("clarify_verdict", { verdict: "명확한가: 예 - 10/10" }), undefined);
-	assert.equal(call("edit", { path: "src/settings.ts" }), undefined);
-	// The other way round: /clarify first does not consume the first injected full text.
-	const fresh = clarifyWire({ gate: emptyClarifyGateState() });
-	await fresh.commands.clarify.handler("아이콘 색상 변경", { cwd: process.cwd(), ui: { notify: () => {} } });
-	assert.equal(fresh.sent.length, 1);
-	const first = fresh.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.equal(first?.message?.content, `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`);
-});
-
-test("R4-S3: ineligible first prompts return nothing and keep the full text for the first eligible turn; gate-off short block names no tool", () => {
-	const w = clarifyWire({ gate: emptyClarifyGateState() });
-	assert.equal(w.turn(CLARIFY_WORK_REQUEST, "custom"), undefined);
-	assert.equal(w.turn(CLARIFY_WORK_REQUEST, undefined), undefined);
-	assert.equal(w.turn("<task-notification>done</task-notification>", "user"), undefined);
-	assert.equal(w.turn("네", "user"), undefined);
-	assert.equal(w.turn("/memory", "user"), undefined);
-	const first = w.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.equal(first?.message?.content, `${CLARIFY_MARKER}\n${clarifyInstructions("docs/specs", { mode: "injected", verdictTool: true })}`);
-	const off = clarifyWire();
-	off.turn(CLARIFY_WORK_REQUEST, "user");
-	const second = off.turn(CLARIFY_WORK_REQUEST, "user");
-	assert.deepEqual(second?.message, { customType: "xiegent-clarify", content: `${CLARIFY_MARKER}\n${SHORT_NO_TOOL}`, display: false });
-	assert.equal(second.message.content.includes("clarify_verdict"), false);
 });

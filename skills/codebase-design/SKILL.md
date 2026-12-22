@@ -1,5 +1,6 @@
 ---
 name: codebase-design
+disable-model-invocation: true
 description: "Design or deepen module interfaces, place seams and improve testability or AI navigation. Shared deep-module vocabulary."
 ---
 

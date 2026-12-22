@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
 import {
-	abortAllChecks, abortChecksFor, abortChecksForTask, acquireCheckPermit, buildCheckEnv, checkEntryRejection, filteredPathDirs, formatCheckEntry,
+	abortAllChecks, abortChecksFor, abortChecksForTask, acquireCheckPermit, buildCheckEnv, checkDropNote, filteredPathDirs, formatCheckEntry,
 	formatChecksFailureBlock, getCheckSemaphore, isInsidePath, registerCheckAbort, resolveCheckCommand, runTaskChecks,
 	sanitizeCheckOutput, validateCheck,
 } from "../extensions/xiegent-task/checks.ts";
@@ -65,8 +65,6 @@ test("R3-S2: allowlisted commands validate and split on single spaces", () => {
 	}
 });
 
-const ACCEPTED_CHECKS = "Accepted: npm test, npm run typecheck, node --test, python -m pytest, python3 -m pytest, and pytest, with optional relative paths; pytest forms also take -q -x -v -vv.";
-
 test("R3-S3: overlong entries are rejected and the shown entry is at most 80 chars", () => {
 	const long201 = `npm test ${"a".repeat(192)}`;
 	assert.equal(long201.length, 201);
@@ -78,7 +76,7 @@ test("R3-S3: overlong entries are rejected and the shown entry is at most 80 cha
 	assert.equal(validateCheck(huge).ok, false);
 	for (const bad of [long201, huge]) {
 		assert.ok(formatCheckEntry(bad).length <= 80);
-		assert.equal(checkEntryRejection(bad), `checks entry rejected (characters): "${bad.slice(0, 80)}" ${ACCEPTED_CHECKS}`);
+		assert.equal(checkDropNote(bad, "characters"), `checks entry dropped (characters): "${bad.slice(0, 80)}"`);
 	}
 });
 
@@ -891,14 +889,9 @@ const fakeClock = () => {
 	};
 };
 
-test("R1-3: the task description carries S3 only with the parallel guard on, plus the checks sentence", async () => {
-	const repo = gitRepo();
-	const on = await instance(repo);
-	assert.ok(on.tools.task.description.includes("One feature with its tests stays with one implementer"));
-	assert.ok(on.tools.task.description.includes("quote the requirement text verbatim in `prompt`"));
-	const off = await instance(repo, { agents: { backend: { model: "p/m" } }, retries: 0, parallelGuard: false });
-	assert.equal(off.tools.task.description.includes("A single delegated task is refused"), false);
-	assert.ok(off.tools.task.description.includes("Send only independent parts that share no decisions or files together in `tasks`. One feature with its tests stays with one implementer as a single task; continue a timed-out implementer with task_send or resume instead of starting a new task."));
+test("the task description presents tasks as a batch of independent jobs", async () => {
+	const t = await instance(gitRepo());
+	assert.match(t.tools.task.description, /`tasks` for independent jobs/);
 });
 
 test("R2-1: the child prompt ends with the exact <checks> block", async () => {
@@ -910,62 +903,73 @@ test("R2-1: the child prompt ends with the exact <checks> block", async () => {
 	assert.ok(prompt.includes("<checks>\nWhen you finish, the harness runs these commands in your working directory and reports the result to the lead:\n- npm test\n"));
 });
 
-test("R2-2/R2-3/R2-4/R3-S1(non-array): whole-batch rejections start nothing", async () => {
-	const repo = gitRepo();
-	const t = await instance(repo);
-	const before = spawns();
-	await assert.rejects(t.run(BE({ subagent_type: "explore", checks: ["npm test"] })), /checks is only for backend\/frontend\/devops items: "impl work"/);
-	await assert.rejects(t.run(BE({ checks: Array(6).fill("npm test") })), /checks takes at most 5 commands/);
-	await assert.rejects(t.run(BE({ checks: "npm test" })), { message: `checks entry rejected (characters): "npm test" ${ACCEPTED_CHECKS}` });
-	await assert.rejects(
-		t.run({ tasks: [BE({ description: "good one", checks: ["npm test"] }), BE({ description: "bad one", checks: ["npm test; rm x"] })] }),
-		{ message: `checks entry rejected (characters): "npm test; rm x" ${ACCEPTED_CHECKS}` },
+const noteLines = (res) => res.content[0].text.split("\n").filter((l) => l.startsWith("note: "));
+/** An instance whose check runner records the commands it was given instead of running them. */
+async function recorder(cwd, over = {}) {
+	const ran = [];
+	const t = await instance(cwd, undefined, { testDeps: { runTaskChecks: async (a) => { ran.push(...a.checks); return passResult(); }, ...over } });
+	return { ...t, ran };
+}
+
+const BATCH_CHECKS_NOTE = "note: call-level checks dropped: with `tasks`, set checks on each item";
+
+test("R2-2/R2-3/R2-4/R3-S1: bad checks are dropped with a note each, the valid ones run, and every child starts", async () => {
+	const t = await recorder(gitRepo());
+	const once = async (params) => {
+		const before = spawns();
+		t.ran.length = 0;
+		const res = await t.run(params);
+		assert.equal(spawns() - before, params.tasks?.length ?? 1, res.content[0].text);
+		return { notes: noteLines(res), ran: [...t.ran] };
+	};
+	assert.deepEqual(await once(BE({ checks: ["rm -rf x", "npm run typecheck"] })), { notes: ['note: "impl work": checks entry dropped (not allowed; accepted: npm test, npm run typecheck, node --test <files>, pytest <files>): "rm -rf x"'], ran: ["npm run typecheck"] });
+	assert.deepEqual(await once(BE({ subagent_type: "explore", checks: ["npm test"] })), { notes: ['note: "impl work": checks dropped: only backend/frontend/devops items take checks'], ran: [] });
+	assert.deepEqual(await once(BE({ checks: Array(6).fill("npm test") })), { notes: ['note: "impl work": checks cut to the first 5 of 6'], ran: Array(5).fill("npm test") });
+	assert.deepEqual(await once(BE({ checks: "npm test" })), { notes: ['note: "impl work": checks dropped: not a list of commands'], ran: [] });
+	assert.deepEqual(
+		await once({ tasks: [BE({ description: "good one", files: ["a"], scope: "a", checks: ["npm test"] }), BE({ description: "bad one", files: ["b"], scope: "b", checks: ["npm test; rm x", "npm test\nrm y"] })] }),
+		{ notes: ['note: "bad one": checks entry dropped (characters): "npm test; rm x"', 'note: "bad one": checks entry dropped (characters): "npm test?rm y"'], ran: ["npm test"] },
 	);
-	// N2: a call-level checks next to a tasks batch is refused, not silently dropped.
-	await assert.rejects(t.run({ tasks: [BE({ description: "only one" })], checks: ["npm test"] }), /checks must be set on each item when tasks is used/);
-	assert.equal(spawns(), before);
+	// N2: a call-level checks next to a tasks batch is dropped with a note; the item's own checks run.
+	assert.deepEqual(await once({ tasks: [BE({ description: "only one", checks: ["npm run typecheck"] })], checks: ["npm test"] }), { notes: [BATCH_CHECKS_NOTE], ran: ["npm run typecheck"] });
 });
 
-test("R3-S24/R3-S30: cwd outside the repo and a non-repo lead cwd are refused; a git worktree cwd and worktree:true are accepted", async () => {
+test("R3-S24/R3-S30: a cwd outside a git work tree drops the item's checks with a note; a git worktree cwd and worktree:true keep them", async () => {
 	const repo = gitRepo();
 	const outside = tmpDir("xg-checks-outside-");
-	{
-		const t = await instance(repo, undefined, { testDeps: { runTaskChecks: async () => passResult() } });
-		const before = spawns();
-		await assert.rejects(t.run(BE({ cwd: outside, checks: ["npm test"] })), /checks cwd outside the repository: "impl work"/);
-		assert.equal(spawns(), before);
-		const wt = path.join(path.dirname(repo), `wt-${path.basename(repo)}`);
-		execFileSync("git", ["worktree", "add", wt, "-b", "wt-branch"], { cwd: repo, windowsHide: true });
-		const res = await t.run(BE({ cwd: wt, checks: ["npm test"] }));
-		assert.equal(res.details.children[0].status, "completed");
-		const res2 = await t.run(BE({ worktree: true, checks: ["npm test"] }));
-		assert.equal(res2.details.children[0].status, "completed");
-		const plain = tmpDir("xg-checks-plain-");
-		const t2 = await instance(plain);
-		await assert.rejects(t2.run(BE({ checks: ["npm test"] })), /checks cwd outside the repository/);
-	}
+	const t = await recorder(repo);
+	const res = await t.run(BE({ cwd: outside, checks: ["npm test"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), [`note: "impl work": checks dropped: ${path.resolve(outside)} is not inside a git work tree`]);
+	assert.deepEqual(t.ran, []);
+	const wt = path.join(path.dirname(repo), `wt-${path.basename(repo)}`);
+	execFileSync("git", ["worktree", "add", wt, "-b", "wt-branch"], { cwd: repo, windowsHide: true });
+	await t.run(BE({ cwd: wt, checks: ["npm test"] }));
+	await t.run(BE({ worktree: true, checks: ["npm test"] }));
+	assert.deepEqual(t.ran, ["npm test", "npm test"]);
 });
 
-test("R3-S25(factory): a command whose executable cannot be resolved is refused as not runnable here", async () => {
-	const repo = gitRepo();
-	const t = await instance(repo, undefined, { testDeps: { resolveDeps: { pathEnv: "" } } });
-	await assert.rejects(t.run(BE({ checks: ["pytest"] })), { message: `checks entry rejected (not runnable here): "pytest" ${ACCEPTED_CHECKS}` });
+test("R3-S25(factory): a command whose executable cannot be resolved is dropped as not runnable here", async () => {
+	const t = await recorder(gitRepo(), { resolveDeps: { pathEnv: "" } });
+	const res = await t.run(BE({ checks: ["pytest"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), ['note: "impl work": checks entry dropped (not runnable here): "pytest"']);
+	assert.deepEqual(t.ran, []);
 });
 
-test("factory: the CI full-suite guard treats python3 like python and lists accepted forms", async () => {
+test("factory: the CI full-suite guard treats python3 like python", async () => {
 	const repo = gitRepo();
 	const workflows = path.join(repo, ".github", "workflows");
 	fs.mkdirSync(workflows, { recursive: true });
 	fs.writeFileSync(path.join(workflows, "test.yml"), "steps:\n  - run: python3 -m pytest -q\n");
-	const t = await instance(repo, undefined, { testDeps: { resolveDeps: { pathEnv: "" } } });
-	const before = spawns();
-	await assert.rejects(t.run(BE({ checks: ["python3 -m pytest -q"] })), {
-		message: `checks entry rejected (full suite: CI runs every test before merge; list only the test files for this change, e.g. "node --test <test files>"): "python3 -m pytest -q" ${ACCEPTED_CHECKS}`,
-	});
-	await assert.rejects(t.run(BE({ checks: ["python3 -m pytest -q tests/test_a.py"] })), {
-		message: `checks entry rejected (not runnable here): "python3 -m pytest -q tests/test_a.py" ${ACCEPTED_CHECKS}`,
-	});
-	assert.equal(spawns(), before);
+	const t = await recorder(repo, { resolveDeps: { pathEnv: "" } });
+	const res = await t.run(BE({ checks: ["python3 -m pytest -q", "python3 -m pytest -q tests/test_a.py"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), [
+		'note: "impl work": checks entry dropped (full suite, CI runs it; list only the test files for this change, e.g. "node --test <test files>"): "python3 -m pytest -q"',
+		'note: "impl work": checks entry dropped (not runnable here): "python3 -m pytest -q tests/test_a.py"',
+	]);
+	assert.deepEqual(t.ran, []);
 });
 
 test("R3-S17/R3-S28: non-UI result carries the summary after usage and the failure block; forged headers are neutralized", async () => {
@@ -1034,21 +1038,20 @@ test("fix3: a task cancelled before checks ran shows checks: FAIL (cancelled) in
 	assert.equal(calls, 0);
 });
 
-test("fix4: a scheduled call with an invalid check is refused at registration, before any job exists", async () => {
+test("fix4: a scheduled call with an invalid check is accepted at registration with the note", async () => {
 	const repo = gitRepo();
 	const t = await instance(repo, undefined, { hasUI: true });
 	const before = spawns();
-	await assert.rejects(
-		t.run({ ...BE({ checks: ["npm install"] }), schedule: "+10m" }),
-		/checks entry rejected \(not allowed\): "npm install"/,
-	);
-	await assert.rejects(
-		t.run({ ...BE({ checks: ["npm test"], cwd: tmpDir("xg-checks-sched-out-") }), schedule: "+10m" }),
-		/checks cwd outside the repository/,
-	);
+	const bad = await t.run({ ...BE({ checks: ["npm install"] }), schedule: "+10m" });
+	assert.match(bad.content[0].text, /Scheduled job j1/);
+	assert.deepEqual(noteLines(bad), ['note: "impl work": checks entry dropped (not allowed; accepted: npm test, npm run typecheck, node --test <files>, pytest <files>): "npm install"']);
+	const out = await t.run({ ...BE({ checks: ["npm test"], cwd: tmpDir("xg-checks-sched-out-") }), schedule: "+10m" });
+	assert.match(noteLines(out).join("\n"), /checks dropped: .* is not inside a git work tree/);
+	const batch = await t.run({ tasks: [BE()], checks: ["npm test"], schedule: "+10m" });
+	assert.match(batch.content[0].text, /Scheduled job j3/);
+	assert.deepEqual(noteLines(batch), [BATCH_CHECKS_NOTE]);
 	assert.equal(spawns(), before);
-	// No job was registered: j1 is unknown to task_output's schedule view.
-	await assert.rejects(t.tools.task_output.execute("q", { task_id: "j1" }, undefined, undefined, t.ctx), /No schedule job j1/);
+	await t.tools.task_cancel.execute("c", { task_id: "all" });
 });
 
 // ---------------------------------------------------------- review round 1 additions

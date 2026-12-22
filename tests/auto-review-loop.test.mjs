@@ -15,7 +15,7 @@ import { tmpDir } from "./tmp.mjs";
 
 import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, cutHead, cutTail, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
 import { RPC_GROUPS_KEY, emptyUsage, killRpcTree, taskkillArgs } from "../extensions/xiegent-task/child-run.ts";
-import { briefGuardViolations, parallelGuardViolation } from "../extensions/xiegent-task/pre-guards.ts";
+import { briefGuardViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { markVerify } from "../extensions/xiegent-task/verify.ts";
 import { expireQuestion, pendingQuestions, postQuestion, postReport } from "../extensions/shared/task-mailbox.ts";
@@ -434,7 +434,6 @@ test("native code-review example reaches a registered reviewer and returns its v
 	assert.equal(item?.subagent_type, "reviewer");
 	assert.equal(item.review_mode, "change", "the implementation example must request only the change rubric");
 	assert.deepEqual(briefGuardViolations([item]), []);
-	assert.equal(parallelGuardViolation([item]), undefined);
 	assert.doesNotMatch(example, /spawn_sub_agent|oh-my-codex|ToolSearch|mcp__/);
 	assert.match(example, /not independent approval/i);
 	const clock = createFakeClock();
