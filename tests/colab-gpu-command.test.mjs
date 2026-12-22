@@ -256,7 +256,7 @@ test("off + yes: the button's confirm dialog, one `uv run --script csearch.py up
 	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 	assert.equal(sp.calls.length, 1);
 	assert.equal(sp.calls[0][0], "uv");
-	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
+	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]);
 	assert.equal(sp.calls[0][2].shell, false);
 	assert.deepEqual(u.notes.at(-1), [`${starting} · 로그: ${LOG}`, "info"]);
 	assert.equal(store.upState, "running");
@@ -395,7 +395,7 @@ test("blocked (csearch recorded the 429): the same dialog as off, since `csearch
 		assert.deepEqual(u.statuses[0], ["colab-gpu", BLOCKED_LINE]);
 		assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 		assert.equal(sp.calls.length, 1);
-		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
+		assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]);
 	}
 	// No: nothing spawns and the report keeps the blocked line.
 	{

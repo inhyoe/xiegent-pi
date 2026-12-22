@@ -446,7 +446,7 @@ test("R2/R3 click+confirm runs uv csearch up once, widget shows running, double 
 	assert.deepEqual(u.confirms, [["GPU 켜기", "Colab GPU를 켤까요? (Colab CU 사용)"]]);
 	assert.equal(sp.calls.length, 1);
 	assert.equal(sp.calls[0][0], "uv");
-	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up"]);
+	assert.deepEqual(sp.calls[0][1], ["run", "--script", "C:/tools/csearch/csearch.py", "up", "--gpu-first", "L4"]);
 	assert.equal(sp.calls[0][2].shell, false);
 	assert.equal(sp.calls[0][2].windowsHide, true);
 	assert.deepEqual(u.component().render(200), [`GPU 켜는 중… (로그: ${LOG})`]);

@@ -68,6 +68,8 @@ import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
 export const COLAB_STATUS_INTERVAL_MS = 30_000;
 export const COLAB_UP_WIDGET_KEY = "colab-gpu-up";
 export const COLAB_UP_TIMEOUT_MS = 600_000;
+/** A start from this UI asks for L4 first (the user's decision, 2026-12-22); csearch then tries its other GPU types. */
+const COLAB_UP_FIRST_GPU = "L4";
 const COLAB_UI = {
 	ko: {
 		start: "▶ GPU 켜기 (클릭)", log: "로그",
@@ -268,7 +270,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				fs.mkdirSync(path.dirname(logPath), { recursive: true });
 				const fd = fs.openSync(logPath, "a");
 				const script = resolveCsearchScriptPath({ csearchScript: opts.csearchScript, csearchHome: opts.csearchHome, env });
-				child = spawnUp("uv", ["run", "--script", script, "up"], { shell: false, windowsHide: true, stdio: ["ignore", fd, fd] });
+				child = spawnUp("uv", ["run", "--script", script, "up", "--gpu-first", COLAB_UP_FIRST_GPU], { shell: false, windowsHide: true, stdio: ["ignore", fd, fd] });
 				try {
 					fs.closeSync(fd);
 				} catch {}
