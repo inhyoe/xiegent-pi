@@ -8,11 +8,16 @@
  *    `ghp_`, …) sits before the window is still matched and masked with its body.
  * 3. Keep only the last 64 KB of the redacted text. When that cut is not at byte 0 of the file the
  *    kept text opens with a partial line, whose beginning was never seen: drop it (up to and
- *    including its first newline). Dropping it can only remove text that step 2 already masked.
+ *    including its first line break). Dropping it can only remove text that step 2 already masked.
+ *    A window with no line break at all (one long line) drops its first `lookback` characters
+ *    instead and keeps the rest: a secret cut by the read start cannot reach past them.
  * 4. Orphan PEM: a `-----END <…>PRIVATE KEY-----` line with no BEGIN before it in the kept text
  *    means the marker fell outside the lookback (a key body longer than 8 KB of lookback). The key
  *    body is still in the kept text, so everything from the start of the kept text through that END
  *    line is replaced with a marker.
+ * 5. Split lines on \r\n, \r or \n (a progress bar redraws with \r), keep the last N, show at most
+ *    LINE_MAX characters of each (its end) and at most TAIL_MAX of the whole (the newest lines).
+ *    Every cut is marked with CUT_MARK.
  *
  * No pi imports: tests import this module directly.
  */
@@ -24,6 +29,11 @@ export const TAIL_BYTES = 64 * 1024;
 export const LOOKBACK_BYTES = 8 * 1024;
 export const TAIL_LINES = 30;
 export const ORPHAN_PEM_MARK = "[REDACTED private key]";
+export const LINE_MAX = 500;
+export const TAIL_MAX = 4000;
+export const CUT_MARK = "…";
+
+const LINE_BREAK = /\r\n|\r|\n/;
 
 const PEM_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
@@ -34,6 +44,13 @@ function lastPemEnd(text: string): number {
 	let last = -1;
 	for (let m = re.exec(text); m; m = re.exec(text)) last = m.index;
 	return last;
+}
+
+/** At most LINE_MAX code points of a line: the cut mark, then its end. */
+function lineEnd(line: string): string {
+	if (line.length <= LINE_MAX) return line;
+	const cps = Array.from(line);
+	return cps.length > LINE_MAX ? CUT_MARK + cps.slice(1 - LINE_MAX).join("") : line;
 }
 
 /** The last `maxLines` lines of the log, masked. Missing or empty log -> "". */
@@ -57,8 +74,8 @@ export function tailLog(logPath: string, maxLines = TAIL_LINES, maxBytes = TAIL_
 		}
 		let text = kept.toString("utf8");
 		if (cutInsideFile) {
-			const nl = text.indexOf("\n");
-			text = nl === -1 ? "" : text.slice(nl + 1);
+			const br = LINE_BREAK.exec(text);
+			text = br ? text.slice(br.index + br[0].length) : text.slice(lookback);
 		}
 		// 4. A PEM whose BEGIN fell outside the lookback: its body is still here, so drop it all.
 		const end = lastPemEnd(text);
@@ -69,10 +86,17 @@ export function tailLog(logPath: string, maxLines = TAIL_LINES, maxBytes = TAIL_
 				text = endLineStop === -1 ? ORPHAN_PEM_MARK : `${ORPHAN_PEM_MARK}${text.slice(endLineStop)}`;
 			}
 		}
-		const lines = text.split(/\r?\n/);
+		const lines = text.split(LINE_BREAK);
 		// A trailing newline leaves one empty element; drop only that.
 		if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-		return lines.slice(-maxLines).join("\n");
+		const shown = lines.slice(-maxLines).map(lineEnd);
+		let tail = shown.join("\n");
+		// The newest lines win: a line is at most LINE_MAX code points, so some always fit.
+		while (tail.length > TAIL_MAX) {
+			shown.shift();
+			tail = `${CUT_MARK}\n${shown.join("\n")}`;
+		}
+		return tail;
 	} catch {
 		return "";
 	} finally {

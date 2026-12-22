@@ -98,7 +98,7 @@ test("readLocalVersions reads pi-bolt.txt, pinned/unpinned npm and git packages,
 		[path.join(agentDir, "git", "github.com", "code-yeongyu", "pi-webfetch"), "abc1234\n"],
 	]);
 
-	const res = readLocalVersions({
+	const res = await readLocalVersions({
 		agentDir,
 		piBoltTxtPaths: [
 			path.join("/missing", "pi-bolt.txt"),
@@ -156,7 +156,7 @@ test("readLocalVersions returns piBolt: null when no pi-bolt.txt exists and unpi
 	const { readLocalVersions } = await import(LOCK_MOD_URL);
 	const agentDir = tmpDir("lock-plain-");
 
-	const missingRes = readLocalVersions({
+	const missingRes = await readLocalVersions({
 		agentDir,
 		piBoltTxtPaths: [path.join(agentDir, "nope", "pi-bolt.txt")],
 		settings: {},
@@ -165,7 +165,7 @@ test("readLocalVersions returns piBolt: null when no pi-bolt.txt exists and unpi
 
 	const badTxt = path.join(agentDir, "pi-bolt.txt");
 	fs.writeFileSync(badTxt, "corrupt header\n", "utf8");
-	const badRes = readLocalVersions({
+	const badRes = await readLocalVersions({
 		agentDir,
 		piBoltTxtPaths: [badTxt],
 		settings: {},
@@ -466,6 +466,49 @@ test("Scenario 3-3 & 3-4 & clock skew: S6 new PC, S4 downgrade, S5 semver vs git
 	assert.ok(s5Plan.notices[0].includes("git:github.com/o/git-pkg"));
 });
 
+test("planLockSync: an id the effective manifest excludes is never published, applied, kept in the base or noticed; other ids sync as before", async () => {
+	const { planLockSync } = await import(LOCK_MOD_URL);
+	const TG = "npm:@llblab/pi-telegram";
+	const KEEP = "npm:keep-pkg";
+	const excludedIds = new Set([TG]);
+	const lock = (packages) => makeLock({ piBolt: null, packages, piBoltPackages: {} });
+	const base = (packages) => ({ schemaVersion: 1, lastSeenVersions: { packages, piBoltPackages: {} } });
+	const local = (packages) => ({ piBolt: null, packages, piBoltPackages: {} });
+	const plan = (o) => planLockSync({ runtime: "pi", excludedIds, ...o });
+
+	// PC B still lists the removed package locally: it is not published, a kept package is.
+	const publish = plan({ remoteLockText: lock({}), baseState: base({}), local: local({ [TG]: "0.9.0", [KEEP]: "1.0.0" }) });
+	assert.deepEqual(publish.publish.updatedItems.packages, { [KEEP]: "1.0.0" });
+	assert.deepEqual(publish.nextLastSeenVersions.packages, { [KEEP]: "1.0.0" });
+
+	// First lock on this PC (no remote lock yet): same.
+	const boot = plan({ remoteLockText: undefined, baseState: { schemaVersion: 1 }, local: local({ [TG]: "0.9.0", [KEEP]: "1.0.0" }) });
+	assert.deepEqual(boot.publish.updatedItems.packages, { [KEEP]: "1.0.0" });
+	assert.deepEqual(boot.nextLastSeenVersions.packages, { [KEEP]: "1.0.0" });
+
+	// PC A: the lock has both, this PC has neither: only the kept package is applied, and the remote entry stays.
+	const apply = plan({ remoteLockText: lock({ [TG]: { version: "0.9.0" }, [KEEP]: { version: "1.0.0" } }), baseState: base({}), local: local({}) });
+	assert.deepEqual(apply.apply.packages, { [KEEP]: "1.0.0" });
+	assert.deepEqual(apply.nextLastSeenVersions.packages, { [KEEP]: "1.0.0" });
+
+	// A base written before the exclusion (local missing, base = remote): the excluded id leaves the base without
+	// the S4 notice, while a kept package in the same state still gets it.
+	const held = plan({
+		remoteLockText: lock({ [TG]: { version: "0.9.0" }, [KEEP]: { version: "1.0.0" } }),
+		baseState: base({ [TG]: "0.9.0", [KEEP]: "1.0.0" }),
+		local: local({}),
+	});
+	assert.equal(held.decisions.packages[TG], undefined);
+	assert.equal(held.decisions.packages[KEEP].state, "S4");
+	assert.deepEqual(held.nextLastSeenVersions.packages, { [KEEP]: "1.0.0" });
+	assert.equal(held.notices.length, 1);
+	assert.ok(held.notices[0].includes(KEEP) && !held.notices[0].includes(TG), held.notices[0]);
+
+	// Publishing another id keeps the excluded id's remote entry for the PCs that still use it.
+	const other = plan({ remoteLockText: lock({ [TG]: { version: "0.9.0" } }), baseState: base({}), local: local({ [KEEP]: "1.0.0" }) });
+	assert.deepEqual(JSON.parse(other.publish.nextLockText).packages, { [KEEP]: { version: "1.0.0" }, [TG]: { version: "0.9.0" } });
+});
+
 test("readLocalVersions records the full 40-character SHA of an unpinned git package (an abbreviated SHA cannot be fetched by pi install)", async () => {
 	const { readLocalVersions } = await import(LOCK_MOD_URL);
 	const agentDir = tmpDir("lock-fullsha-");
@@ -477,7 +520,7 @@ test("readLocalVersions records the full 40-character SHA of an unpinned git pac
 	git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init");
 	const head = git("rev-parse", "HEAD");
 
-	const local = readLocalVersions({
+	const local = await readLocalVersions({
 		agentDir,
 		settings: { packages: ["git:github.com/o/git-pkg"] },
 		piBoltTxtPaths: [],

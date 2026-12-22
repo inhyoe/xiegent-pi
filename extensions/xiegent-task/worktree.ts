@@ -201,9 +201,12 @@ export async function createWorktree(opts: {
 	now?: () => number;
 }): Promise<CreateWorktreeResult> {
 	const cwd = path.resolve(opts.cwd);
-	const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+	// git's own prefix of cwd, not path.relative(repoRoot, cwd): a cwd reached through a symlink (macOS /tmp, /var) is not
+	// under the real toplevel git reports, and the task would then be leased outside its worktree.
+	const top = await git(cwd, ["rev-parse", "--show-toplevel", "--show-prefix"]);
 	if (top.code !== 0) return { ok: false, error: `${cwd} is not inside a git repository (git rev-parse --show-toplevel failed)` };
-	const repoRoot = path.resolve(top.stdout.trim());
+	const [topLine = "", prefix = ""] = top.stdout.split(/\r?\n/);
+	const repoRoot = path.resolve(topLine.trim());
 	let base: string;
 	if (opts.startOid !== undefined) {
 		const start = await git(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${opts.startOid}^{commit}`]);
@@ -254,7 +257,7 @@ export async function createWorktree(opts: {
 		if (!(await candidateExists())) return { ok: false, error: `git worktree add failed: ${oneLine(add.stderr || add.stdout) || `exit code ${add.code}`}` };
 		lastStderr = oneLine(add.stderr);
 	}
-	const relEarly = path.relative(repoRoot, cwd);
+	const relEarly = prefix.trim().replace(/\/+$/, "");
 	const leaseCwd = relEarly && relEarly !== "." ? path.join(wtPath, relEarly) : wtPath;
 	try {
 		fs.mkdirSync(leaseCwd, { recursive: true }); // the subdirectory may hold only untracked files

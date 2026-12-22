@@ -37,6 +37,7 @@ import {
 	wrapDocsResult,
 } from "../extensions/xiegent-task/docs-mcp.ts";
 import { createChildState, runChild } from "../extensions/xiegent-task/child-run.ts";
+import { registerTaskChild } from "../extensions/xiegent-task/child-entry.ts";
 import { childEnv } from "../extensions/xiegent-task/retry.ts";
 import xiegentRedact from "../extensions/xiegent-review/redact/index.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
@@ -435,11 +436,11 @@ fs.writeFileSync(
 	].join("\n"),
 );
 let rpcSeq = 0;
-async function runFakeChild(tools) {
+async function runFakeChild(tools, target = "agent:explore") {
 	const startup = path.join(rpcHarness, `startup-${++rpcSeq}.json`);
 	process.env.XG_DOCS_STARTUP = startup;
 	process.env.PI_CODING_AGENT_DIR = path.join(rpcHarness, "agent-no-mcp");
-	const spec = { label: "t", target: "agent:explore", prompt: "hi", systemPrompt: "sys", tools, cwd: rpcHarness, timeoutMs: 10_000 };
+	const spec = { label: "t", target, prompt: "hi", systemPrompt: "sys", tools, cwd: rpcHarness, timeoutMs: 10_000 };
 	const state = createChildState(spec);
 	const prev = process.argv[1];
 	process.argv[1] = fakeChild;
@@ -470,6 +471,27 @@ test("Scenario 2-1/2-2/2-3: runChild --tools gains the docs entries, loses them 
 	assert.equal(new Set(dup).size, dup.length, dup.join(","));
 	assert.equal(dup.filter((t) => t === "tool_search").length, 1);
 	assert.equal(dup.filter((t) => t === "ask_lead").length, 1);
+});
+
+test("backend, frontend, qa and devops children get no docs entries in --tools; other roles keep them", async () => {
+	delete process.env.XIEGENT_DOCS_MCP;
+	for (const role of ["backend", "frontend", "qa", "devops"]) {
+		assert.equal(toolsArg(await runFakeChild(["read", "grep"], `agent:${role}`)), "read,grep,ask_lead,report_lead,codemode", role);
+	}
+	for (const target of ["agent:librarian", "agent:security-reviewer", "category:writing"]) {
+		assert.equal(toolsArg(await runFakeChild(["read", "grep"], target)), "read,grep,ask_lead,report_lead,codemode,tool_search,mcp__context7__*,mcp__grep_app__*", target);
+	}
+});
+
+test("a child of an implementation role registers no docs servers; other children register both", () => {
+	const registered = (role) => {
+		const calls = [];
+		const pi = { on: () => {}, registerTool: () => {}, registerCommand: () => {}, registerMcpServer: (n) => calls.push(n) };
+		registerTaskChild(pi, { baseEnv: { ...process.env, XIEGENT_DOCS_MCP: "", PI_TASK_ROLE: role }, codegraphOpts: { pathDirs: [] } });
+		return calls;
+	};
+	for (const role of ["backend", "frontend", "qa", "devops"]) assert.deepEqual(registered(role), [], role);
+	for (const role of ["explore", "reviewer", ""]) assert.deepEqual(registered(role), ["context7", "grep_app"], role || "category");
 });
 
 test("codemode already in spec.tools appears exactly once in the child --tools", async () => {

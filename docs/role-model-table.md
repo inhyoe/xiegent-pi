@@ -110,7 +110,7 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
   - 합치기: 객체는 키별로 재귀로 합치고, 스칼라·`null`은 사용자 값이 이기며, 배열은 이어 붙이지 않고 사용자 배열로 바꿉니다. 사용자 파일이 정한 키는 그대로 이기고 적지 않은 키는 배포 값을 따라갑니다(예: 표의 reviewer `effort`는 `range high..xhigh`). `__proto__`·`constructor` 같은 키는 값으로만 읽고 프로토타입을 건드리지 않습니다.
   - 표(`loadMergedRoleModelTable`, `role-routing.ts`): 사용자 표가 없거나 읽을 수 없거나 JSON이 깨졌으면 배포 표만 씁니다(경고 없음, 예전과 같음). 합친 결과가 모양 규칙(`version` 1, `models`·`roles` 객체)을 어겨도(배열, 버전 불일치 등) 배포 표만 씁니다. 배포 표를 읽을 수 없을 때는 온전한 사용자 표는 그대로 쓰고, 부분 표는 배포 표의 경고를 돌려줍니다.
   - 설정(`index.ts`의 `loadConfig`): 사용자 파일이 있을 때만 배포 `config/xiegent-task.json` 위에 합칩니다. 없으면 예전처럼 기본값만이고, 깨졌으면 예전처럼 오류와 기본값입니다. `agents.<역할>` 항목만 합치지 않고 사용자 항목이 그 역할을 통째로 바꿉니다. 그래서 `overlayDecidesRole`(고치지 않음)은 합친 `agents`를 받아도 답이 같고, 호출부도 그대로입니다. 사용자 파일에 `providerPackages`만 있으면 모든 역할이 배포 매핑을 쓰고 표 라우팅이 됩니다. 배포 파일이 없으면(`extensions/`만 복사한 경우) 사용자 파일만 읽고, 있는데 읽을 수 없으면 경고 한 줄과 함께 사용자 파일만 읽습니다.
-  - 경고: 사용자 파일이 배포 값을 덮은 경로(배포에 있던 값과 다른 값, 12개까지)를 `xiegent-task.json overrides shipped values: agents.backend, maxConcurrent` 같은 한 줄로 세션 시작 때 알립니다. 더한 키와 같은 값, `_comment`는 넣지 않습니다.
+  - 경고: 사용자 파일이 배포 값을 덮은 경로(배포에 있던 값과 다른 값, 12개까지)를 `xiegent-task.json overrides shipped values: agents.backend, maxConcurrent` 같은 한 줄로 세션 시작 때 알립니다. 같은 줄은 PC마다 한 번만 알리고, 덮은 경로가 바뀌면 다시 알립니다(`~/.pi/agent/xiegent-task-overrides.seen`). 더한 키와 같은 값, `_comment`는 넣지 않습니다.
   - 로그인 누락 알림(`login-notice.ts`)도 같은 합친 `agents`에서 공급자를 읽습니다.
 - **표 파일이 없거나 깨진 경우**(JSON 오류, 버전 불일치) 매핑으로 띄우고 경고를 세션당 한 번 남깁니다. 역할이 표에 없거나 항목 모양이 틀린 역할만 매핑으로 돌아가고 나머지는 라우팅합니다.
 - **로그 한 줄** (`XIEGENT_ROUTE_LOG=0`이면 끔): `role-model backend (other): google-ai-ultra/gemini-4-neon thinking high..xhigh; turn 2/2`.

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { markPending, pendingFor, resolveRepo } from "../extensions/shared/end-review-state.ts";
+import { blockingPending, markPending, pendingFor, resolveRepo } from "../extensions/shared/end-review-state.ts";
 import taskExtension from "../extensions/xiegent-task/index.ts";
 import { tmpDir } from "./tmp.mjs";
 
@@ -86,6 +86,7 @@ test("final_review without a pending mark runs as an ordinary change reviewer an
 	assert.equal(pendingFor(id), undefined);
 	const task = reviewer(t, cwd);
 	const result = await task.run();
+	assert.ok(result.content[0].text.includes(`end-review: nothing is pending for ${id.top}; this final_review runs as an ordinary change review and clears nothing.`), result.content[0].text);
 	const notice = await task.completion(result.details.background[0]);
 	assert.match(task.prompts[0], /<change_review>/);
 	assert.doesNotMatch(task.prompts[0], /<(spec_review|plan_review|end_review_scope)>/);
@@ -111,7 +112,7 @@ test("final_review gives the snapshot failure reason and retains the pending mar
 	const task = reviewer(t, cwd);
 	await assert.rejects(task.run(), /snapshot could not be read.*worktree root no longer resolves/i);
 	assert.deepEqual(task.prompts, []);
-	assert.equal(pendingFor(resolveRepo(cwd)), mark);
+	assert.equal(blockingPending(resolveRepo(cwd)), mark, "the linked worktree's mark is still open");
 });
 
 test("final_review still binds a real pending mark to an attested snapshot and clears it on PASS", async (t) => {
@@ -122,6 +123,7 @@ test("final_review still binds a real pending mark to an attested snapshot and c
 	const result = await task.run();
 	const notice = await task.completion(result.details.background[0]);
 	assert.match(task.prompts[0], /<end_review_scope>/);
+	assert.doesNotMatch(result.content[0].text, /nothing is pending/, "a pending mark gets no such note");
 	assert.match(notice, /Reviewed change snapshot: [0-9a-f]{64}/);
 	assert.doesNotMatch(notice, /nothing to clear|still pending/);
 	assert.equal(pendingFor(id), undefined);

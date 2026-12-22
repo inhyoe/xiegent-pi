@@ -1,6 +1,6 @@
 # Deepening
 
-Deepen a cluster of shallow modules by its dependencies. Vocabulary: [SKILL.md](SKILL.md).
+Deepen a cluster of shallow modules by its dependencies.
 
 ## Dependency categories
 

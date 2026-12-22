@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const ROLE_TABLE_FILE = "role-model-table.json";
+const ROLE_TABLE_FILE = "role-model-table.json";
 const STALE_LOCK_MS = 30_000;
 
 interface LockOwner {

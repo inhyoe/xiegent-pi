@@ -1559,7 +1559,7 @@ function stripTerminatorLine(full: string, delim: string): string {
 	return idx === -1 ? "" : full.slice(0, idx);
 }
 
-/** Leading keywords that open a fresh command position, so a `NAME=value` right after them is an assignment, not the command word. `(` never survives tokenizing (parens are dropped), but is listed for completeness. */
+/** Leading keywords that open a fresh command position, so a `NAME=value` right after them is an assignment, not the command word. A bare `(` is dropped by tokenizing, but an escaped `\(` stays an unquoted `(` token. */
 const COMMAND_POSITION_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "{", "(", "!", "time"]);
 
 /** Lexical view of one trimmed segment. `raw` keeps heredoc bodies attached. */

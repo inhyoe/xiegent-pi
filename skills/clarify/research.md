@@ -4,9 +4,9 @@
 
 ## 기존 구현
 
-- `extensions/xiegent-ux/clarify/index.ts`의 `clarifyInstructions`: 에이전트가 다섯 축을 Clear/Partial/Missing으로 판정하도록 지시한다.
-- `extensions/xiegent-ux/clarify/index.ts`: `/clarify` 명령으로만 동작(자동 주입 훅은 제거함).
-- `tests/clarify-command.test.mjs`, `tests/clarify-instructions.test.mjs`: 명령 동작과 지시문을 검증한다.
+- `extensions/xiegent-ux/clarify/index.ts`: `/clarify` 명령이 SKILL.md 1·2·4단계의 짧은 판을 사용자 메시지로 보낸다(자동 주입 훅은 제거함). 전체 절차는 `/skill:clarify`.
+- `tests/clarify-command.test.mjs`: 명령 동작을 검증한다.
+- 지금은 다섯 축 Clear/Partial/Missing 판정과 아래 판정 블록(`명확한가: … N/10`)은 없다. 이 문서의 판정 블록·축 설명은 당시 기록이다.
 
 ## 유사 사례
 

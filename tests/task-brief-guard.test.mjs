@@ -155,6 +155,16 @@ test("R3-6: a resume item with only the R7 follow-up form passes; a field-less r
 	assert.equal(briefGuardViolations(one("계속해줘", { resume: "t1@12345678" })).length, 1);
 });
 
+test("a new task accepts `Purpose:` labels at the start of a line as well as `[Purpose]`", () => {
+	const colon = "Purpose: speed up notices.\nScope: task-registry.ts\n- Stop conditions: 30 minutes.\nOutput contract: Done/Verified/Open.";
+	assert.deepEqual(briefGuardViolations(one(colon)), []);
+	assert.deepEqual(briefGuardViolations(one(colon.replace("Scope:", "[Scope]"))), [], "both styles mix");
+	// Still a note: an empty `Purpose:`, a label inside a sentence, or a name that is no field.
+	assert.deepEqual(briefGuardViolations(one(colon.replace("Purpose: speed up notices.", "Purpose:")))[0]?.missing, ["Purpose"]);
+	assert.deepEqual(briefGuardViolations(one(colon.replace("Purpose: speed up notices.", "We want this. Purpose: speed up notices.")))[0]?.missing, ["Purpose"]);
+	assert.deepEqual(briefGuardViolations(one(colon.replace("Purpose: speed up notices.", "Goal: speed up notices.")))[0]?.missing, ["Purpose"]);
+});
+
 test("R3-8: an unknown [...] line right after a field label is that field's content, not a boundary", () => {
 	const prompt = commonPrompt().replace("[출력 계약] 내용", "[출력 계약]\n[1] 첫 줄은 PASS/FAIL\n[stdout exceeded the limit]");
 	assert.deepEqual(briefGuardViolations(one(prompt)), []);
@@ -426,6 +436,40 @@ test("R7-1: a resume item whose prompt is only 이어서 해 starts with a note"
 	assert.equal(spawns().length, before + 1);
 });
 
+test("a batch item without a role inherits the call's subagent_type; a batch with no role anywhere is still refused", async () => {
+	const t = await bgInstance();
+	const before = spawns().length;
+	const res = await t.run({ subagent_type: "devops", tasks: [{ description: "첫째", prompt: filledPrompt("devops") }, { description: "둘째", prompt: filledPrompt("devops"), subagent_type: "devops" }] });
+	assert.deepEqual(res.details.children.map((s) => s.target), ["agent:devops", "agent:devops"]);
+	await untilSpawns(before + 2);
+	await assert.rejects(t.run({ tasks: [{ description: "첫째", prompt: filledPrompt("devops") }] }), /Give exactly one of subagent_type or category/);
+	await assert.rejects(t.run({ subagent_type: "devops", category: "quick", tasks: [{ description: "첫째", prompt: filledPrompt("devops") }] }), /Give exactly one of subagent_type or category/);
+	assert.equal(spawns().length, before + 2);
+});
+
+test("timeout_minutes sets the run limit, items inherit the call's value, and out of range is clamped with one note", async () => {
+	const t = await bgInstance();
+	const before = spawns().length;
+	process.env.XG_FAKE_HANG = "1";
+	const started = [];
+	try {
+		const res = await t.run({ subagent_type: "devops", timeout_minutes: 45, tasks: [{ description: "더 길게", prompt: filledPrompt("devops") }, { description: "너무 길게", prompt: filledPrompt("devops"), timeout_minutes: 90 }, { description: "기본", prompt: filledPrompt("devops"), timeout_minutes: 0.4 }] });
+		started.push(...res.details.children);
+		await untilSpawns(before + 3);
+		const limits = res.details.children.map((s) => (s.runDeadlineAt - s.runStartedAt) / 60_000);
+		assert.deepEqual(limits, [45, 60, 1]);
+		assert.deepEqual(noteLines(res).filter((l) => l.includes("timeout_minutes")), ['note: "너무 길게": timeout_minutes 90 set to 60 (whole minutes, 1 to 60)', 'note: "기본": timeout_minutes 0.4 set to 1 (whole minutes, 1 to 60)']);
+		const plain = await t.run({ description: "설정값", prompt: filledPrompt("devops"), subagent_type: "devops" });
+		await untilSpawns(before + 4);
+		const s = plain.details.children[0];
+		started.push(s);
+		assert.equal((s.runDeadlineAt - s.runStartedAt) / 60_000, 20, "without it the configured limit stays");
+	} finally {
+		delete process.env.XG_FAKE_HANG;
+		for (const c of started) await t.cancel(c.id);
+	}
+});
+
 async function runningDevops(t) {
 	const pre = spawns().length;
 	process.env.XG_FAKE_HANG = "1";
@@ -439,15 +483,15 @@ async function runningDevops(t) {
 }
 const bgInstance = () => instance(BASE_CONFIG, { hasUI: true, mode: "tui" });
 
-test("R7-4: a field-less task_send to a question-less task is delivered with one note", async () => {
+test("R7-4: a task_send gets no brief note: the child already has the context", async () => {
 	const t = await bgInstance();
 	const state = await runningDevops(t);
 	try {
-		const res = await t.send({ task_id: state.id, message: "그냥 계속해" });
-		assert.match(res.content[0].text, /Sent to running|Follow-up started|Queued for/);
-		const notes = noteLines(res);
-		assert.equal(notes.length, 1, res.content[0].text);
-		for (const f of [...BRIEF_FIX_FIELDS, ...BRIEF_FOLLOWUP_FIELDS]) assert.ok(notes[0].includes(`[${f}]`), notes[0]);
+		for (const message of ["그냥 계속해", "Purpose: finish the fix.\nScope: extensions/a.ts\nStop conditions: 10 minutes."]) {
+			const res = await t.send({ task_id: state.id, message });
+			assert.match(res.content[0].text, /Sent to running|Follow-up started|Queued for/);
+			assert.deepEqual(noteLines(res), [], res.content[0].text);
+		}
 	} finally {
 		await t.cancel(state.id);
 	}
@@ -462,7 +506,7 @@ test("R7 regression: a field-less task_send to a closed task returns the closed 
 	await t.close(state.id);
 	const before = spawns().length;
 	const out = await t.send({ task_id: state.id, message: "계속해" });
-	assert.match(out.content[0].text, /is closed; it cannot be continued/);
+	assert.match(out.content[0].text, /is closed; (?:continue it with task resume: "[^"]+"|it cannot be continued)/);
 	assert.match(out.content[0].text, /Previous answer:/);
 	assert.match(out.content[0].text, /fake child ran/);
 	assert.doesNotMatch(out.content[0].text, /Brief guard/);
@@ -545,13 +589,13 @@ test("R7-6: in a loop, a field-less answer to the reviewer's question sent to th
 	}
 });
 
-test("R7-7: a field-less loop intervention enters the loop with a note", async () => {
+test("R7-7: a field-less loop intervention enters the loop without a brief note", async () => {
 	const t = await bgInstance();
 	const { impl, loop, cleanup } = await plantedLoop(t);
 	try {
 		const res = await t.send({ task_id: impl.id, message: "방향을 바꿔" });
 		assert.match(res.content[0].text, /Applied lead instruction/);
-		assert.equal(noteLines(res).length, 1, res.content[0].text);
+		assert.equal(noteLines(res).length, 0, res.content[0].text);
 		assert.ok(loop.leadAdditions.length > 0);
 	} finally {
 		await cleanup();

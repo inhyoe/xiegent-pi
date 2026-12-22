@@ -62,11 +62,8 @@ const CRITICAL_ORDERED_EVENTS = new Set(['agent_end', 'tool_approval_requested',
 type HookPost = { hookEventName: string; extra: Record<string, unknown>; metadata: Record<string, unknown>; ompRuntime: boolean; revision: number; attempts: number; delivered: boolean; final?: boolean; fromOrdered?: boolean; bytes?: number }
 type HookPostQueue = { activePost: HookPost | null; pendingPost: HookPost | null; latestPost: HookPost | null; finalPosts: HookPost[]; orderedPosts?: HookPost[]; orderedBytes?: number; pluginToolHooksWanted?: boolean; drain?: () => void; finalRetryTimer: ReturnType<typeof setTimeout> | null; postRevision: number; retryTimer: ReturnType<typeof setTimeout> | null }
 declare global { var __orcaPiStatusPostQueue: HookPostQueue | undefined }
-const postQueue: HookPostQueue = globalThis.__orcaPiStatusPostQueue ??= { activePost: null, pendingPost: null, latestPost: null, finalPosts: [], orderedPosts: [], orderedBytes: 0, pluginToolHooksWanted: false, finalRetryTimer: null, postRevision: 0, retryTimer: null }
-const adoptedLegacyActivePost = postQueue.activePost !== null && typeof postQueue.drain !== 'function'
-postQueue.orderedPosts ??= []
-postQueue.orderedBytes ??= 0
-postQueue.pluginToolHooksWanted ??= false
+let postQueue: HookPostQueue = { activePost: null, pendingPost: null, latestPost: null, finalPosts: [], orderedPosts: [], orderedBytes: 0, pluginToolHooksWanted: false, finalRetryTimer: null, postRevision: 0, retryTimer: null }
+let postQueueInitialized = false
 
 function cancelPostRetry(): void {
   if (postQueue.retryTimer !== null) clearTimeout(postQueue.retryTimer)
@@ -244,20 +241,34 @@ function drainPosts(): void {
       ;(postQueue.drain ?? drainPosts)()
     })
 }
-postQueue.drain = drainPosts
-if (adoptedLegacyActivePost) {
-  let legacyTicks = 0
-  const handoffLegacyDrain = (): void => {
-    if (postQueue.activePost === null) {
-      ;(postQueue.drain ?? drainPosts)()
-      return
+
+// Joins the shared queue only once this copy is the one that reports: a copy that steps back for Orca's own must not take
+// over the queue Orca's copy is draining.
+function initPostQueue(): void {
+  if (!postQueueInitialized) {
+    postQueueInitialized = true
+    postQueue = globalThis.__orcaPiStatusPostQueue ??= postQueue
+    const adoptedLegacyActivePost = postQueue.activePost !== null && typeof postQueue.drain !== 'function'
+    postQueue.orderedPosts ??= []
+    postQueue.orderedBytes ??= 0
+    postQueue.pluginToolHooksWanted ??= false
+    postQueue.drain = drainPosts
+    if (adoptedLegacyActivePost) {
+      let legacyTicks = 0
+      const handoffLegacyDrain = (): void => {
+        if (postQueue.activePost === null) {
+          ;(postQueue.drain ?? drainPosts)()
+          return
+        }
+        if (++legacyTicks >= 40) return
+        const t = setTimeout(handoffLegacyDrain, 25)
+        if (typeof t.unref === 'function') t.unref()
+      }
+      const t = setTimeout(handoffLegacyDrain, 25)
+      if (typeof t.unref === 'function') t.unref()
     }
-    if (++legacyTicks >= 40) return
-    const t = setTimeout(handoffLegacyDrain, 25)
-    if (typeof t.unref === 'function') t.unref()
   }
-  const t = setTimeout(handoffLegacyDrain, 25)
-  if (typeof t.unref === 'function') t.unref()
+  resetPostQueue()
 }
 
 let piUiPromptDepth = 0
@@ -845,7 +856,7 @@ export default function (extensionPi: ExtensionAPI): void {
   const selfPid = String(process.pid)
   if (ownerPid && ownerPid !== selfPid && isStatusOwnerAlive(ownerPid)) return
   process.env.ORCA_PI_STATUS_OWNED = selfPid
-  resetPostQueue()
+  initPostQueue()
   const piEventBus = (pi as { events?: { __orcaPiSubagents?: SubagentRoster; __orcaPiSubagentsHeard?: boolean; __orcaPiRunnerExitsHeard?: boolean; on?: (name: string, handler: (event: unknown) => void) => void } }).events
   const runStateHome: { __orcaPiSubagents?: SubagentRoster } | undefined = isOmpRuntime() ? piEventBus : (globalThis as { __orcaPiSubagents?: SubagentRoster })
   const busRoster = piEventBus?.__orcaPiSubagents

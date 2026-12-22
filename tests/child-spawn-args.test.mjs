@@ -66,5 +66,8 @@ test("R2 model and thinking arguments still follow the prompt argument", () => {
 	const args = childSpawnArgs(spec, "/tmp/system.md", ["read"]);
 	assert.equal(valueOf(args, "--model"), "example-sdk/model-a");
 	assert.equal(valueOf(args, "--thinking"), "high");
+	// The scope is the child's own model, so enabledModels entries without a login print no startup warning.
+	assert.equal(valueOf(args, "--models"), "example-sdk/model-a");
+	assert.ok(!childSpawnArgs(base(), "/tmp/system.md", ["read"]).includes("--models"), "a child without a model keeps the settings scope it picks its model from");
 	assert.equal(args.indexOf("--no-skills"), args.indexOf("--tools") - 1, `--no-skills sits right after the session arguments and before --tools: ${args.join(" ")}`);
 });

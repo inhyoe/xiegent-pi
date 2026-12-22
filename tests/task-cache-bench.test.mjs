@@ -7,12 +7,12 @@ test("the issue #173 fixture separates static savings and old-snapshot cache inv
 	const skill = replay("skill", 2048);
 	const runtime = replay("runtime", 2048);
 	assert.equal(base.requests, 40);
-	assert.equal(base.dynamicRaw, 908240);
-	assert.equal(base.dynamicUncached, 45200);
+	assert.equal(base.dynamicRaw, 893120);
+	assert.equal(base.dynamicUncached, 44480);
 	assert.equal(base.raw - skill.raw, 40 * (3108 - 1798));
 	assert.equal(base.uncached - skill.uncached, 3108 - 1798);
-	assert.equal(runtime.dynamicRaw, 827680);
-	assert.equal(runtime.dynamicUncached, 84112);
+	assert.equal(runtime.dynamicRaw, 826240);
+	assert.equal(runtime.dynamicUncached, 83392);
 	assert.equal(runtime.uncached - skill.uncached, 19 * 2048);
 	assert.ok(runtime.weighted10 > skill.weighted10);
 	assert.ok(runtime.weighted50 < skill.weighted50);

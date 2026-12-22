@@ -99,14 +99,14 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/gate/gate.ts",
       "agy": "core/guard/gate/gate.ts",
-      "sha256": "7041c72e0518f20f6562390da66b315bd177ff2dc2cce1676b502301fec67869"
+      "sha256": "aeb6ce7bd3113fcadeaf7b06c3a84883e96dc49e1f84feac634270a27192312d"
     },
     {
       "id": "core-guard-guardrails-gate",
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/gate.ts",
       "agy": "core/guard/guardrails/gate.ts",
-      "sha256": "b189e8dcef813e1767379e17631deadce4937a60a7f4a019f95f6b801129a4eb"
+      "sha256": "2d2b155c16d512f612489e8f48090b385770d7dedd96f623edf3ff75a0952ff3"
     },
     {
       "id": "core-guard-guardrails-network",
@@ -120,28 +120,28 @@
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/powershell.ts",
       "agy": "core/guard/guardrails/powershell.ts",
-      "sha256": "79ed6933dae605ba28663c0f2f745adfe221b4fd4bcec059383c5ca409775b10"
+      "sha256": "3488d62ba3ecfdd505c02035a42400158e8e92ea04c3a3bb83b07424242cec4d"
     },
     {
       "id": "core-guard-guardrails-repo",
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/repo.ts",
       "agy": "core/guard/guardrails/repo.ts",
-      "sha256": "51e51ee4e4a5a9351d3c425f71048944474cbe83ba3c57d04f3effc241a73150"
+      "sha256": "645150b336f709efc6111af2b10d201bd70ee7014f09ab4747cd73e8fb34b10b"
     },
     {
       "id": "core-guard-guardrails-verify",
       "kind": "same",
       "pi": "extensions/xiegent-guard/guardrails/verify.ts",
       "agy": "core/guard/guardrails/verify.ts",
-      "sha256": "56ec8cda2c2786a30b882f9f26caf1fcb9ec8f56d6ac276a0ecc73cb5c0551c1"
+      "sha256": "a0c87ef992cc03b6cac7a56e8df48e10ad44f71e92a96259f2a750ed11b22cc0"
     },
     {
       "id": "core-guard-reads-bash-guard",
       "kind": "same",
       "pi": "extensions/xiegent-guard/reads/bash-guard.ts",
       "agy": "core/guard/reads/bash-guard.ts",
-      "sha256": "d115ea09ddebf8ac85ab8acedb36489c75e2d496ca8fc0e40e8c2735f388f138"
+      "sha256": "9928afc88a162124a04a19308135d2e6b08590042d0096f9243d99758a437965"
     },
     {
       "id": "core-guard-write-guard-identity",
@@ -155,7 +155,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/bm25.ts",
       "agy": "core/memory/bm25.ts",
-      "sha256": "238085d1ce154f544d623c18672efacb7201059be44bed995e7bc4cfede19a10"
+      "sha256": "a64e204c7cc3320877ef6ec240573764c0bf7d59c45349f3bcd9d51a601ca362"
     },
     {
       "id": "core-memory-child-text",
@@ -219,7 +219,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/session-search.ts",
       "agy": "core/memory/session-search.ts",
-      "sha256": "54edfc109ede0711fc251225e06da01b871a4653c061f0f7c8d0d1760861d517"
+      "sha256": "50de5626a17264d344d30ed564a4b3889b61a3dceb8c21af6d373120b3f1a47a"
     },
     {
       "id": "core-memory-skilldraft-draft",
@@ -233,35 +233,35 @@
       "kind": "same",
       "pi": "extensions/xiegent-memory/store.ts",
       "agy": "core/memory/store.ts",
-      "sha256": "453959d6ad94b43482948ca03385fde9a8b5e1877a819a60c21ecc2acb5063e3"
+      "sha256": "caa455ee6c81c874e14f22d8317b1ce4dda12464ffa3e0138ef739386a451505"
     },
     {
       "id": "core-memory-sync-pull",
       "kind": "same",
       "pi": "extensions/xiegent-memory/sync-pull.ts",
       "agy": "core/memory/sync-pull.ts",
-      "sha256": "da2277f0d76eda3dc3097544f53eeb8b6e80791ebbbf1cefb85c975642540332"
+      "sha256": "a25922e7d88e987bdf10650e5bbbbd065121f8e43950b820e76d3219a1e9b104"
     },
     {
       "id": "core-memory-sync-push",
       "kind": "same",
       "pi": "extensions/xiegent-memory/sync-push.ts",
       "agy": "core/memory/sync-push.ts",
-      "sha256": "389477a68f5d2174f7c67cd053e60b235102d9ad321f062cbe9404e9fab7c042"
+      "sha256": "e22993be2a0876533defb229ea094148d0a450a8fa177d7043f8398702907c11"
     },
     {
       "id": "core-memory-tidy-run",
       "kind": "same",
       "pi": "extensions/xiegent-memory/tidy-run.ts",
       "agy": "core/memory/tidy-run.ts",
-      "sha256": "b4e4dc8bf5cfcc095d99538f54c756b745822e7dbba77b1cd630c7eb15e4e8cf"
+      "sha256": "fd78c33c6d775b94af18dcb37b5798297a05fad038ee13769c23ac728a78cc03"
     },
     {
       "id": "core-memory-tidy",
       "kind": "same",
       "pi": "extensions/xiegent-memory/tidy.ts",
       "agy": "core/memory/tidy.ts",
-      "sha256": "b793734c508ade7765c6ec403090728ce5303d4c71e06ebfe22f09f48d76df5f"
+      "sha256": "7e8beb180de437d1551692448d234cec7fe98f75e24687ee3781ef71044dad58"
     },
     {
       "id": "core-review-completion-gate-completion-gate",
@@ -303,14 +303,14 @@
       "kind": "same",
       "pi": "extensions/shared/bash-analyze.ts",
       "agy": "core/shared/bash-analyze.ts",
-      "sha256": "deea53e9a112188cd23ddad0b8d361711c356fa7ddf68020ccb4070c877dfe64"
+      "sha256": "085cd27591837702c0af382dcec06e12ccff5ab47e12b8773938841eb246c326"
     },
     {
       "id": "core-shared-bash-parse",
       "kind": "same",
       "pi": "extensions/shared/bash-parse.ts",
       "agy": "core/shared/bash-parse.ts",
-      "sha256": "be25b798b6452310c35be9463a5362db75d1d24718a028a1c1f2cf3585f9b48f"
+      "sha256": "dd3f3d9e8421f0011f8bb68fb39d38046624eb12b773434ce54115fdef893ed8"
     },
     {
       "id": "core-shared-colab-client",
@@ -359,7 +359,7 @@
       "kind": "same",
       "pi": "extensions/shared/jev-fallback.ts",
       "agy": "core/shared/jev-fallback.ts",
-      "sha256": "6a45323c4c3ca2acb023f0ab82bec44460bb7c3e59b5ba6c12ffc5b295509283"
+      "sha256": "1df3203c101878356d8145af16fe3a55019fb31179daad10dda97c1ee06b4682"
     },
     {
       "id": "core-shared-jev-wire",
@@ -380,7 +380,7 @@
       "kind": "same",
       "pi": "extensions/shared/orca-delegation.ts",
       "agy": "core/shared/orca-delegation.ts",
-      "sha256": "98a8b8def027302dbd06246b3676b74131bfb2167336df71a9a7c0609148606f"
+      "sha256": "d33c84608443729f3234ef02fe096135242b88b3100435cf6a37645802de5ca2"
     },
     {
       "id": "core-shared-orca-worker",
@@ -416,14 +416,14 @@
       "kind": "same",
       "pi": "extensions/shared/redact.ts",
       "agy": "core/shared/redact.ts",
-      "sha256": "5c415398d62a9c24aef1d6c5b74ec26d3d78583a9dbd511704983868526224a3"
+      "sha256": "a7446aee25c55e47f973eaffc7a1d93952d3d20e7601c7a00442ae64a18c1b44"
     },
     {
       "id": "core-shared-secret-scan",
       "kind": "same",
       "pi": "extensions/shared/secret-scan.ts",
       "agy": "core/shared/secret-scan.ts",
-      "sha256": "a4e7f655ef63a8c2a55da8255c1dd2967925ec0f5d5fd799702c0410fb6337b3"
+      "sha256": "e65363781805e7087e99d776ee7328b59d5a78a5fd42a2d760c4a960539114fd"
     },
     {
       "id": "core-shared-short-answer",
@@ -451,7 +451,7 @@
         "path": "core/task/check-validate.ts",
         "from": "export type ValidateResult"
       },
-      "sha256": "b2272c89d1d0c521bb1892f3061282c1357838f6d0d7699538b061489c535fef",
+      "sha256": "75baa1ec345d5dbc19be6fe1a170cf27183b63c3a7b142b9cb87ceca4bf17baa",
       "note": "pure block of pi checks.ts copied for agy run_checks (D34)"
     },
     {
@@ -459,7 +459,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-task/codegraph-mcp.ts",
       "agy": "core/task/codegraph-mcp.ts",
-      "piSha256": "9c5f5d860ea5b4d44822de51f6c52c93874603f31e2baba593daf828f697174c",
+      "piSha256": "a9960cec331423c5fd8fe447b0412067bf90bee43d987cee77ee2a757cab1318",
       "agySha256": "e62fe4238277585fa526a653f20e17e6164122a485a261035f26ed36e647687f"
     },
     {
@@ -482,7 +482,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "41c5d48c1d504d324749789e72797a5d2d2d0f7df9a84225c48041ecd758dfac"
+      "sha256": "66e16060899323fdc716db4c6ce1e511ab5f3fbd77806473bf51a77c64791b3b"
     },
     {
       "id": "core-task-web-search",
@@ -496,7 +496,7 @@
       "kind": "adapted",
       "pi": "extensions/xiegent-ux/env-sync/sync.ts",
       "agy": "core/ux/env-sync/sync.ts",
-      "piSha256": "bfdf2cae85f7b1b90a47e067d8329272ed83720ceccb27efdc905bbc7b46e810",
+      "piSha256": "dd1aaa4be1ef106b49d3a5976ee684ef92fac37c098f6ece9a8eab9c00bd0487",
       "agySha256": "946a15b13fd4d4ef1703d9ab401183e2487587218fc3eb233ae3f9f66e1dc3a5"
     },
     {
@@ -518,7 +518,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-ux/portable-env/lock.ts",
       "agy": "core/ux/portable-env/lock.ts",
-      "sha256": "69fee94da14b67818a5fae7d0701f21bc1788023b8db6f8a69e706b7d3a616d2"
+      "sha256": "d4c10646a26fa7aa8161d52485d60e5fa1276d2892d3ae829d07f4c7ae6f2d2f"
     },
     {
       "id": "config-append-system",
@@ -652,7 +652,7 @@
       "kind": "same",
       "pi": "skills/accessibility",
       "agy": "skills/accessibility",
-      "sha256": "2f33cf2a930822ade464ad04d1c7cb28887e579cdb58c0276e7136d5eee5038e"
+      "sha256": "b24a07a42576e9240caa0d72b96b15e17a0116be97e529a79f48c320c9af10e2"
     },
     {
       "id": "skill-caveman-explore",
@@ -673,7 +673,7 @@
       "kind": "same",
       "pi": "skills/diagnosing-bugs",
       "agy": "skills/diagnosing-bugs",
-      "sha256": "2bb9c56b2de28884534e7627751f2314724dd5e208bd3d6288f26166d1ee2610"
+      "sha256": "646349f0fab49fdfd1baf5f63ee67d1c67d3c8163523f96337c53efa757c1c31"
     },
     {
       "id": "skill-focus-lens",
@@ -694,7 +694,7 @@
       "kind": "same",
       "pi": "skills/prototype",
       "agy": "skills/prototype",
-      "sha256": "3680a07e1732564ce746d656fd7f0abaf611bbf8f14435ea0f1e6ca2a1c14166"
+      "sha256": "b531b4db354bba725783e12c719050fe562e3ff738809d789b33e0db6d10a0bf"
     },
     {
       "id": "skill-source-driven-development",
@@ -708,14 +708,14 @@
       "kind": "same",
       "pi": "skills/tdd",
       "agy": "skills/tdd",
-      "sha256": "8aa9320a59daa7255f88834d86c8d029ae21c3aa1aefbe0431064235538df746"
+      "sha256": "fbcb3554083c72b7dc0a14e78201a41fa4de4ba26ee11a07dbb24cf0076fb0f7"
     },
     {
       "id": "skill-visualize",
       "kind": "same",
       "pi": "skills/visualize",
       "agy": "skills/visualize",
-      "sha256": "7bdaa47e505363269293b8dc5c76e41fb0ee7b197b2f8312442fff8959bd9293"
+      "sha256": "5d693a6d6a51cec84b82c696d5ffd978df60dae299c1959364d008693cdad4ca"
     },
     {
       "id": "skill-worklog",
@@ -729,7 +729,7 @@
       "kind": "same",
       "pi": "skills/writing-for-agents",
       "agy": "skills/writing-for-agents",
-      "sha256": "ebd4eed3a8df4480e866d10eb533eff40ff6622cdd2ffb15d9f067d854ea9edc"
+      "sha256": "cd224137c485f57f0eb7fac3eabe4bcad695a850949d7fa4623f350d297b6c9e"
     },
     {
       "id": "skill-clarify",
@@ -960,7 +960,7 @@
       "kind": "same",
       "pi": "tests/live-cutover.test.mjs",
       "agy": "tests/live-cutover.test.mjs",
-      "sha256": "d6a9d2dacfc65a96c2b412337e9b5712169fcd44ba0c7a57a97f2156d8ef2ed7"
+      "sha256": "944c5705d1867c41e900e266f624960bd853d60f781a0bd4af3f51ea41c1e78f"
     },
     {
       "id": "parity-readme",
@@ -1031,6 +1031,13 @@
       "platform": "pi",
       "path": "extensions/shared/wake-state.ts",
       "reason": "how many background jobs will wake the pi lead when they finish, shared on globalThis; agy has no module of this name and nothing in agy imports one"
+    },
+    {
+      "id": "shared-headless-hold",
+      "kind": "platform-only",
+      "platform": "pi",
+      "path": "extensions/shared/headless-hold.ts",
+      "reason": "keeps a pi run without a UI open at agent_end until background tasks and jobs have reported; agy has no such event and nothing in agy imports one"
     },
     {
       "id": "shared-public-defaults",

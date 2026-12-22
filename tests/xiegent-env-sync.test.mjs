@@ -397,6 +397,35 @@ test("extensions/xiegent-ux/index.ts 그룹이 env-sync를 포함해 로드한�
 	}
 });
 
+test("session_start: a lock pin counts only where this machine takes it, not for an id the overlay skips on this OS or removes", async () => {
+	const { envSyncExtension } = await import(new URL("../extensions/xiegent-ux/env-sync/index.ts", import.meta.url).href);
+	const { repoDir, agentDir } = setupEnv({
+		manifest: { minPiVersion: "1.4.0", packages: ["npm:pi-example-a", "npm:pi-example-b", "npm:pi-ask-user"] },
+		packagesInSettings: ["npm:pi-example-a", "npm:pi-example-b@1.0.0"],
+	});
+	const privateDir = tmpDir("envsync-overlay-");
+	const otherOs = process.platform === "win32" ? "linux" : "win32";
+	fs.mkdirSync(path.join(privateDir, "overlay"), { recursive: true });
+	fs.writeFileSync(
+		path.join(privateDir, "overlay", "settings.overlay.json"),
+		JSON.stringify({ packages: [{ source: "npm:pi-example-a", when: { os: [otherOs] } }, "-npm:pi-ask-user"] }),
+	);
+	fs.writeFileSync(
+		path.join(privateDir, "overlay", "env-lock.json"),
+		JSON.stringify({
+			schemaVersion: 1,
+			packages: { "npm:pi-example-a": { version: "9.0.0" }, "npm:pi-example-b": { version: "2.0.0" }, "npm:pi-ask-user": { version: "3.0.0" } },
+		}),
+	);
+	const pi = fakePi();
+	envSyncExtension({ agentDir, repoDir, piVersion: "1.6.0", env: { XIEGENT_PRIVATE_DIR: privateDir }, state: { notifiedKeys: new Set() } })(pi.api);
+	const { ctx, notifications } = fakeCtx();
+	await pi.handlers.get("session_start")[0]({ type: "session_start", reason: "startup" }, ctx);
+	assert.equal(notifications.length, 1);
+	assert.match(notifications[0].msg, /핀 불일치 1개\(pi-example-b\)/, "the lock pin of a package this machine takes still counts");
+	assert.doesNotMatch(notifications[0].msg, /pi-example-a|pi-ask-user|누락/);
+});
+
 test("session_start: execFile 오류 메시지에 개행이 있어도 한 줄 알림으로 정규화한다", async () => {
 	const { envSyncExtension } = await import(new URL("../extensions/xiegent-ux/env-sync/index.ts", import.meta.url).href);
 	const { repoDir, agentDir } = setupEnv();
@@ -439,12 +468,13 @@ test("/xiegent-sync: 사용자가 직접 고정한 context-mode 버전 핀은 �
 	assert.equal(cm.source, "npm:context-mode@1.2.3");
 });
 
-test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미주입 경로에서 --version과 install이 동작한다", async () => {
+test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미주입 경로에서 --version과 install이 동작하고, session_start는 기다리게 하지 않으며 --version은 프로세스당 한 번이다", async () => {
 	const { envSyncExtension } = await import(new URL("../extensions/xiegent-ux/env-sync/index.ts", import.meta.url).href);
 	const nmDir = tmpDir("envsync-shim-");
 	const binDir = path.join(nmDir, "node_modules", ".bin");
 	const cliDir = path.join(nmDir, "node_modules", "@fake", "pi");
 	const logFile = path.join(nmDir, "calls.log");
+	const versionLog = path.join(nmDir, "version.log");
 	fs.mkdirSync(binDir, { recursive: true });
 	fs.mkdirSync(cliDir, { recursive: true });
 
@@ -454,7 +484,7 @@ test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미�
 		[
 			'const fs = require("node:fs");',
 			'const args = process.argv.slice(2);',
-			'if (args[0] === "--version") { console.log("1.5.0"); process.exit(0); }',
+			`if (args[0] === "--version") { fs.appendFileSync(${JSON.stringify(versionLog)}, "v\\n"); console.log("1.5.0"); process.exit(0); }`,
 			`fs.appendFileSync(${JSON.stringify(logFile)}, args.join(" ") + "\\n");`,
 			"",
 		].join("\n"),
@@ -476,6 +506,7 @@ test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미�
 		packagesInSettings: STANDARD_PACKAGES.filter((p) => p !== "npm:pi-ide"),
 	});
 	const pi = fakePi();
+	const state = { notifiedKeys: new Set() };
 	envSyncExtension({
 		agentDir,
 		repoDir,
@@ -485,13 +516,24 @@ test("실제 PATH 기반 pi 실행(Windows cmd-shim .cmd 포함): execFile 미�
 			PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
 			PATHEXT: ".CMD;.EXE;.BAT",
 		},
+		state,
 	})(pi.api);
 
-	const { ctx: startCtx, notifications: startNotifs } = fakeCtx();
-	await pi.handlers.get("session_start")[0]({ type: "session_start" }, startCtx);
+	const start = pi.handlers.get("session_start")[0];
+	const { ctx: startCtx, notifications: startNotifs } = fakeCtx({ sessionManager: { getSessionId: () => "ses-path-1" } });
+	assert.equal(start({ type: "session_start", reason: "startup" }, startCtx), undefined, "the session start does not wait for pi --version");
+	await state.pending;
 	assert.equal(startNotifs.length, 1);
 	assert.doesNotMatch(startNotifs[0].msg, /pi 버전 확인 불가|pi 구버전/);
 	assert.match(startNotifs[0].msg, /누락 패키지 1개/);
+
+	// /new: the new session id gets its own notice, from the first pi --version of this process.
+	const { ctx: newCtx, notifications: newNotifs } = fakeCtx({ sessionManager: { getSessionId: () => "ses-path-2" } });
+	assert.equal(start({ type: "session_start", reason: "new" }, newCtx), undefined, "/new does not wait for pi --version");
+	await state.pending;
+	assert.equal(newNotifs.length, 1);
+	assert.match(newNotifs[0].msg, /누락 패키지 1개/);
+	assert.equal(fs.readFileSync(versionLog, "utf8"), "v\n", "pi --version runs once per process");
 
 	const { ctx: syncCtx, notifications: syncNotifs } = fakeCtx();
 	await pi.commands.get("xiegent-sync").handler("", syncCtx);

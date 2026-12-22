@@ -405,14 +405,42 @@ test("stores older than 7 days are deleted at startup, newer ones kept", async (
 	assert.equal(fs.existsSync(stale), false, "the 8-day-old store is gone");
 	assert.equal(fs.existsSync(fresh), true, "the fresh store stays");
 
-	// The extension runs the same cleanup on session start.
+	// The extension runs the same cleanup right after session start, not inside it.
 	const again = path.join(root, "also-stale");
 	fs.mkdirSync(again, { recursive: true });
 	fs.utimesSync(again, old, old);
 	const s = session(xiegentCheckpoint, { cwd: path.join(root, "project") });
 	await s.fire("session_start");
+	assert.equal(fs.existsSync(again), true, "session start does not wait for the cleanup");
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(fs.existsSync(again), false, "session start cleans up old stores too");
 	assert.equal(fs.existsSync(fresh), true);
+});
+
+test("a resumed session whose store is old enough to go keeps a usable store", async () => {
+	const { cwd, root } = sandbox();
+	const own = path.join(root, "sess-1");
+	fs.mkdirSync(own, { recursive: true });
+	const old = new Date(Date.now() - 8 * 86_400_000);
+	fs.utimesSync(own, old, old);
+	const s = session(xiegentCheckpoint, { cwd });
+	await s.fire("session_start");
+	assert.equal(process.env[STORE_ENV], own);
+	await new Promise((resolve) => setImmediate(resolve));
+	await prompt(s, "after cleanup");
+	assert.equal(process.env[TURN_ENV], "1");
+	assert.equal(s.notices.length, 0, s.last());
+});
+
+test("harness follow-ups starting with [xiegent- are not /rewind user turns", async () => {
+	const s = session(xiegentCheckpoint, sandbox());
+	await s.fire("session_start");
+	await prompt(s, "fix the parser");
+	await prompt(s, "[xiegent-replycheck] Your last reply to the user was not in Korean.");
+	await prompt(s, "<xiegent-continue>Unfinished todo items remain</xiegent-continue>");
+	await prompt(s, "[telegram] next step");
+	const rows = read(path.join(process.env[STORE_ENV], "turns.jsonl")).trim().split("\n").map((l) => JSON.parse(l));
+	assert.deepEqual(rows.map((r) => [r.turn, r.prompt]), [[1, "fix the parser"], [2, "[telegram] next step"]]);
 });
 
 test("XIEGENT_CHECKPOINT=off registers nothing and records nothing", async () => {

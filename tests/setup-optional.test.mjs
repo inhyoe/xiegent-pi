@@ -65,7 +65,7 @@ test("applyOptionalSelection: 스킬 1개와 Telegram 선택 시 정확한 setti
 	assert.equal(applied.changed, true);
 	assert.deepEqual(applied.nextSettings, {
 		defaultThinkingLevel: "high",
-		skills: [`+${installRoot}/skills/security-review/SKILL.md`],
+		skills: [`${installRoot}/skills/security-review/SKILL.md`],
 		packages: [
 			{
 				source: `${installRoot}/extensions/telegram-skill-menu`,
@@ -94,8 +94,8 @@ test("applyOptionalSelection: colab-gpu·device-qa를 선택·해제해도 사�
 	assert.equal(on.ok, true);
 	assert.deepEqual(on.nextSettings.skills, [
 		userSkill,
-		`+${installRoot}/skills/colab-gpu/SKILL.md`,
-		`+${installRoot}/skills/device-qa/SKILL.md`,
+		`${installRoot}/skills/colab-gpu/SKILL.md`,
+		`${installRoot}/skills/device-qa/SKILL.md`,
 	]);
 	assert.deepEqual(readManagedOptionalSelection(on.nextSettings, { installRoot }), ["colab-gpu", "device-qa"]);
 
@@ -111,7 +111,7 @@ test("applyOptionalSelection: Windows 백슬래시 설치 루트를 / 경로로 
 	const applied = applyOptionalSelection({}, ["ui-design/impeccable", "telegram"], { installRoot: winRoot });
 	assert.equal(applied.ok, true);
 	assert.equal(applied.changed, true);
-	assert.deepEqual(applied.nextSettings.skills, [`+${expectedRoot}/skills/ui-design/impeccable/SKILL.md`]);
+	assert.deepEqual(applied.nextSettings.skills, [`${expectedRoot}/skills/ui-design/impeccable/SKILL.md`]);
 	assert.deepEqual(applied.nextSettings.packages, [
 		{
 			source: `${expectedRoot}/extensions/telegram-skill-menu`,
@@ -178,7 +178,7 @@ test("applyOptionalSelection: 기존 동등 Telegram source(문자열·버전핀
 
 test("applyOptionalSelection: 사용자가 같은 스킬을 다른 문자열로 넣어 둔 경우와 기타 설정은 선택→해제→재선택 왕복 후에도 그대로다", () => {
 	const installRoot = ["", "opt", "xiegent-pi"].join("/");
-	const userSkillAlt = `${installRoot}/skills/security-review/SKILL.md`;
+	const userSkillAlt = `${installRoot}/skills/security-review`;
 	const userLocalSkill = ["", "custom", "my-skill", "SKILL.md"].join("/");
 	const userPkg = { source: "npm:@example/keep", extensions: ["+a.ts"] };
 	const initial = {
@@ -197,8 +197,8 @@ test("applyOptionalSelection: 사용자가 같은 스킬을 다른 문자열로 
 	assert.deepEqual(step1.nextSettings.skills, [
 		userSkillAlt,
 		userLocalSkill,
-		`+${installRoot}/skills/security-review/SKILL.md`,
-		`+${installRoot}/skills/investigate-first/SKILL.md`,
+		`${installRoot}/skills/security-review/SKILL.md`,
+		`${installRoot}/skills/investigate-first/SKILL.md`,
 	]);
 
 	// 2. 해제
@@ -214,7 +214,7 @@ test("applyOptionalSelection: 사용자가 같은 스킬을 다른 문자열로 
 	assert.deepEqual(step3.nextSettings.skills, [
 		userSkillAlt,
 		userLocalSkill,
-		`+${installRoot}/skills/security-review/SKILL.md`,
+		`${installRoot}/skills/security-review/SKILL.md`,
 	]);
 	assert.deepEqual(step3.nextSettings.packages, [
 		userPkg,
@@ -230,6 +230,34 @@ test("applyOptionalSelection: 사용자가 같은 스킬을 다른 문자열로 
 		},
 	]);
 	assert.deepEqual(step3.nextSettings.compaction, initial.compaction);
+});
+
+test("applyOptionalSelection: an older + entry counts as selected and becomes the plain path in place, even with nothing else changed; other entries stay byte-identical", () => {
+	const installRoot = "/opt/xiegent-pi";
+	const userBefore = "!**/.agents/skills/**";
+	const userAfter = "+/work/other/skills/foo/SKILL.md";
+	const otherRoot = "+/elsewhere/xiegent-pi/skills/colab-gpu/SKILL.md";
+	const settings = {
+		skills: [userBefore, `+${installRoot}/skills/colab-gpu/SKILL.md`, otherRoot, `+${installRoot}/skills/device-qa/SKILL.md`, userAfter],
+	};
+	const selected = readManagedOptionalSelection(settings, { installRoot });
+	assert.deepEqual(selected, ["colab-gpu", "device-qa"]);
+
+	const same = applyOptionalSelection(settings, selected, { installRoot });
+	assert.equal(same.changed, true);
+	assert.deepEqual(same.nextSettings.skills, [
+		userBefore,
+		`${installRoot}/skills/colab-gpu/SKILL.md`,
+		otherRoot,
+		`${installRoot}/skills/device-qa/SKILL.md`,
+		userAfter,
+	]);
+	assert.equal(applyOptionalSelection(same.nextSettings, selected, { installRoot }).changed, false, "the plain form is stable");
+
+	// Deselecting drops the old + entry like a plain one; a + entry of another root is the user's and stays.
+	const off = applyOptionalSelection(settings, ["device-qa"], { installRoot });
+	assert.deepEqual(off.nextSettings.skills, [userBefore, otherRoot, `${installRoot}/skills/device-qa/SKILL.md`, userAfter]);
+	assert.deepEqual(readManagedOptionalSelection({ skills: [otherRoot] }, { installRoot }), []);
 });
 
 test("applyOptionalSelection: packages나 skills가 배열이 아니면 오류를 반환한다", () => {
@@ -399,7 +427,7 @@ test("Scenario R2.3: runOptionalChecklist 최초 선택→동일 재확정 무�
 	const installRoot = path.join(tmp, "install-root");
 	const normRoot = installRoot.replace(/\\/g, "/");
 
-	const userOtherSkill = `${normRoot}/skills/investigate-first/SKILL.md`;
+	const userOtherSkill = `${normRoot}/skills/investigate-first`;
 	const userExtraPkg = { source: "npm:@example/user-pkg", extensions: ["+main.ts"] };
 	const initialSettings = {
 		defaultThinkingLevel: "high",
@@ -425,7 +453,7 @@ test("Scenario R2.3: runOptionalChecklist 최초 선택→동일 재확정 무�
 
 	// settings.json 검증 + 새 상태 파일 없음
 	const after1 = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-	assert.deepEqual(after1.skills, [userOtherSkill, `+${normRoot}/skills/security-review/SKILL.md`]);
+	assert.deepEqual(after1.skills, [userOtherSkill, `${normRoot}/skills/security-review/SKILL.md`]);
 	assert.deepEqual(after1.packages, [
 		userExtraPkg,
 		{ source: `${normRoot}/extensions/telegram-skill-menu`, extensions: ["+telegram-skill-menu.ts"] },
@@ -468,7 +496,7 @@ test("Scenario R2.3: runOptionalChecklist 최초 선택→동일 재확정 무�
 	assert.equal(res3.status, "saved");
 	assert.deepEqual(res3.selectedIds, ["security-review"]);
 	const after3 = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-	assert.deepEqual(after3.skills, [userOtherSkill, `+${normRoot}/skills/security-review/SKILL.md`]);
+	assert.deepEqual(after3.skills, [userOtherSkill, `${normRoot}/skills/security-review/SKILL.md`]);
 	assert.deepEqual(after3.packages, [userExtraPkg]);
 
 	// 4. Esc 취소 및 닫기(undefined) → 파일·mtime 불변

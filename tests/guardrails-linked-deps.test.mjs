@@ -1122,3 +1122,64 @@ test("R2 review 5: host NPM_CONFIG_WORKSPACES=true does not leak into clean fixt
 		else process.env.NPM_CONFIG_WORKSPACES = prev;
 	}
 });
+
+test("after `cd D` and `;`, a line break or a pipe, npm may run in D or where the shell was: both are judged, and the reason names the rule", (t) => {
+	const { linkedWt, ordinaryWt, emptyDir } = makeFixtures(t);
+	const h = wireLeadHarness(t);
+	const ord = slash(ordinaryWt);
+	for (const command of [`cd ${ord}; npm ci`, `cd ${ord}\nnpm ci | tail -3`, `cd ${ord}; (npm ci | tail -3)`, `cd ${ord} | npm ci`]) {
+		assertAllowed(h.bash(command, emptyDir), command);
+	}
+	// The folder before the cd has linked node_modules: a failed cd installs there.
+	const linked = h.bash(`cd ${ord}; npm ci`, linkedWt);
+	assertBlocked(linked, "linked folder before the cd");
+	assert.match(linked.reason, /Linked node_modules were found/);
+	const into = h.bash(`cd ${slash(linkedWt)}; npm ci`, emptyDir);
+	assertBlocked(into, "linked folder after the cd");
+	assert.match(into.reason, /Linked node_modules were found/);
+	// A program before npm in the same call keeps its own rule; a folder the guard cannot read keeps its own.
+	const earlier = h.bash(`cd ${ord}; cp a b; npm ci`, emptyDir);
+	assertBlocked(earlier, "a program before npm");
+	assert.match(earlier.reason, /A program that ran earlier in this call/);
+	const unknown = h.bash(`cd "$X" && npm ci`, emptyDir);
+	assertBlocked(unknown, "a folder the guard cannot read");
+	assert.match(unknown.reason, /cannot be determined/);
+	assertBlocked(h.bash(`cd ${ord}; cd packages/app; npm ci`, emptyDir), "a cd from one of two candidate folders");
+	for (const res of [linked, into, earlier, unknown]) assert.ok(!res.reason.includes(ord) && !res.reason.includes("npm ci"), "no paths and no argv");
+});
+
+test("after a chain of cd commands, npm may run in every folder the chain passed through, the one it started in too", (t) => {
+	const { linkedWt, ordinaryWt, emptyDir } = makeFixtures(t);
+	const h = wireLeadHarness(t);
+	const ord = slash(ordinaryWt);
+	const missing = `${slash(path.dirname(emptyDir))}/missing-dir`;
+	// From the linked worktree: a failed first cd skips the rest of its && chain, and the npm after `;` installs where the shell started.
+	const blocked = [
+		`cd ${missing} && cd sub; npm ci`,
+		`cd ${ord} && cd packages/app; npm ci`,
+		`cd ${ord}; cd packages/app; npm ci`,
+		`cd ${ord} || cd packages/app; npm ci`,
+		`cd ${ord} && npm ci; npm ci`,
+		`(cd ${ord} && cd packages/app); npm ci`,
+		`cd ${ord} && (cd packages/app); npm ci`,
+		`(cd ${missing} && cd sub; npm ci)`,
+		`pushd ${missing} && pushd sub; npm ci`,
+		`pushd ${ord} && popd; npm ci`,
+		`sh -c 'cd ${missing} && cd sub; npm ci'`,
+		// A cd after '||' may be skipped, and one in a pipeline runs in its own subshell.
+		`true || cd ${ord} && npm ci`,
+		`echo x | cd ${ord} && npm ci`,
+		`cd ${ord} | cat && npm ci`,
+	];
+	for (const command of blocked) {
+		assertBlocked(linkedDeps.findLinkedDepsBlock(command, linkedWt), command);
+		assertBlocked(h.bash(command, linkedWt), command);
+	}
+	// npm that runs only after every cd of its && chain succeeded, and chains whose every folder is plain, stay allowed.
+	for (const [command, cwd] of [
+		[`cd ${ord} && cd packages/app && npm ci`, linkedWt],
+		[`pushd ${ord} && npm ci`, linkedWt],
+		[`(cd ${ord} && npm ci)`, linkedWt],
+		[`cd ${ord} && cd packages/app; npm ci`, emptyDir],
+	]) assertAllowed(h.bash(command, cwd), command);
+});

@@ -10,9 +10,11 @@
  * Cross-process safety rests on three pieces: per-session lease files under
  * `<commonGitDir>/xiegent-leases/<pid>-<sessionToken>.json`, one lifecycle lock
  * (`xiegent-lifecycle.lock`, published by `linkSync`, released by its token owner but never
- * while a mutating child git is in flight, and reclaimed by a non-owner only once its owner
- * pid is dead, or alive but started after the lock was created (a reused pid, #87), and it is
- * older than STALE_LOCK_MIN_AGE_MS), and branch deletion through
+ * while a mutating child git is in flight, and reclaimed by a non-owner at once when its owner
+ * pid is dead, the record names this platform and host, and it says no mutating child git was
+ * running, otherwise only once the
+ * owner pid is dead, or alive but started after the lock was created (a reused pid, #87), and
+ * it is older than STALE_LOCK_MIN_AGE_MS), and branch deletion through
  * `git update-ref --no-deref -d refs/heads/<branch> <expectedSha>` so a ref moved after our
  * last check is rejected atomically instead of deleted.
  *
@@ -37,9 +39,10 @@ export const MAX_DRIFT_ITEMS = 5;
 export const MAX_DRIFT_BLOCK_BYTES = 600;
 export const MAX_SCANNED_WORKTREES = 20;
 /**
- * A non-owner may reclaim a lifecycle lock only when its owner pid is dead and the lock is
- * older than this. It stands in for "every child git the dead owner started has finished":
- * the longest mutating child git runs under a 10 s timeout, so 5 minutes is a wide margin.
+ * A non-owner may reclaim a lifecycle lock whose dead owner may have left a mutating child git
+ * running (the record is marked, or predates the mark) only when it is older than this. It
+ * stands in for "every child git the dead owner started has finished": the longest mutating
+ * child git runs under a 10 s timeout, so 5 minutes is a wide margin.
  */
 export const STALE_LOCK_MIN_AGE_MS = 5 * 60_000;
 /** A reclaim gate older than this is stale even if its pid still answers (see reclaimGateIsStale). */
@@ -154,6 +157,11 @@ export interface LockRecord {
 	token: string;
 	role: "reaper" | "activate";
 	createdAt: number;
+	/** True while the owner runs a mutating child git; absent in records of older versions. */
+	mutating?: boolean;
+	/** The owner's process.platform and os.hostname(): its pid means something only where both match. */
+	platform?: string;
+	hostname?: string;
 }
 
 /** Sub-reason for `stale-lifecycle-lock`: why a dead owner's lock could not be reclaimed. */
@@ -182,7 +190,6 @@ export interface GitLifecycleSharedState {
 	cwdLeaseReclaimErrorCode?: string;
 	cwdLeaseLockPath?: string;
 	scanGen: number;
-	reaping: boolean;
 	inFlight?: Promise<void>;
 	drift?: DriftSnapshot;
 	driftInjected: boolean;
@@ -200,7 +207,6 @@ export function getGitLifecycleState(): GitLifecycleSharedState {
 	holder[GIT_LIFECYCLE_KEY] ??= {
 		cwdLeaseConfirmed: false,
 		scanGen: 0,
-		reaping: false,
 		driftInjected: false,
 		sessionReaped: false,
 		inFlightMutatingGit: 0,
@@ -216,6 +222,9 @@ export interface SessionLeaseRecord {
 	paths: string[];
 	branches: string[];
 	updatedAt: number;
+	/** The writer's process.platform and os.hostname(); absent in records of older versions. */
+	platform?: string;
+	hostname?: string;
 }
 
 export interface ReleaseSessionLeaseEntriesOptions {
@@ -501,18 +510,26 @@ async function runExec(
 	}
 }
 
-export async function runMutatingGit(
+/**
+ * Runs a mutating git child under the held lock. The lock is marked before the spawn and the mark
+ * cleared after the child ends: a dead owner's lock is reclaimed at once only when unmarked, so a
+ * child it left running is never raced. When the mark cannot be written, git is not run.
+ */
+async function runMutatingGit(
 	state: GitLifecycleSharedState,
+	lock: LifecycleLockHandle,
 	exec: ExecRunner,
 	args: readonly string[],
 	cwd: string,
 	timeoutMs: number,
 ): Promise<ExecRunnerResult> {
+	if (!lock.markMutating(true)) return { code: 1, stdout: "", stderr: "lifecycle lock mark failed" };
 	state.inFlightMutatingGit = (state.inFlightMutatingGit ?? 0) + 1;
 	try {
 		return await runExec(exec, "git", args, cwd, timeoutMs);
 	} finally {
 		state.inFlightMutatingGit -= 1;
+		lock.markMutating(false);
 	}
 }
 
@@ -580,6 +597,8 @@ export interface LifecycleLockHandle {
 	lockPath: string;
 	token: string;
 	release: () => void;
+	/** Rewrites our record with `mutating`; false when the file is not ours or cannot be written. */
+	markMutating: (on: boolean) => boolean;
 }
 
 /**
@@ -630,7 +649,16 @@ function tryAcquireLifecycleLock(
 ): LifecycleLockHandle | undefined {
 	const lockPath = path.join(commonGitDir, "xiegent-lifecycle.lock");
 	const token = randomHex(16);
-	const record: LockRecord = { v: 1, pid: process.pid, token, role, createdAt: nowFn() };
+	const record: LockRecord = {
+		v: 1,
+		pid: process.pid,
+		token,
+		role,
+		createdAt: nowFn(),
+		mutating: false,
+		platform: process.platform,
+		hostname: os.hostname(),
+	};
 	if (!publishExclusive(F, lockPath, JSON.stringify(record))) return undefined;
 	const onExit = () => {
 		tryReleaseLifecycleLockOnExit(lockPath, token, getGitLifecycleState().inFlightMutatingGit ?? 0);
@@ -642,6 +670,23 @@ function tryAcquireLifecycleLock(
 		release: () => {
 			process.removeListener("exit", onExit);
 			releaseOwnedLock(F, lockPath, token);
+		},
+		markMutating: (on) => {
+			const cur = readLockRecord(F, lockPath);
+			if (cur.kind !== "ok" || cur.record.token !== token) return false;
+			const stage = `${lockPath}.${process.pid}.${randomHex(4)}.tmp`;
+			try {
+				F.writeFileSync(stage, JSON.stringify({ ...record, mutating: on }), "utf8");
+				F.renameSync(stage, lockPath);
+				return true;
+			} catch {
+				try {
+					F.unlinkSync(stage);
+				} catch {
+					/* staging cleanup is best-effort */
+				}
+				return false;
+			}
 		},
 	};
 }
@@ -683,9 +728,13 @@ function validCreatedAt(record: LockRecord): number | undefined {
 }
 
 /**
- * A held lock may be reclaimed by a non-owner only when it is older than STALE_LOCK_MIN_AGE_MS
- * (by a positive, finite `createdAt`) and its owner is gone: the record's pid is confirmed dead
- * ("reclaimable"), or the pid answers but the process holding it started more than
+ * A held lock may be reclaimed by a non-owner only when its owner is gone. A confirmed-dead pid
+ * whose record names this platform and host and says no mutating child git was running is
+ * reclaimed at once, whatever its age ("reclaimable"). Any other dead pid (a marked record, one
+ * from another platform or host, or one that predates these fields) is reclaimed only
+ * past STALE_LOCK_MIN_AGE_MS by a positive, finite `createdAt`, or by the file's mtime
+ * (`mtimeAt`) when `createdAt` is ahead of the clock. A pid that answers is reclaimed only when
+ * the lock is past that age and the process holding it started more than
  * REUSED_PID_START_SLACK_MS after `createdAt`, so it is not the process that wrote the lock
  * ("reused-pid", #87). Everything else holds: a young lock, an odd `createdAt`, a pid that is
  * not a positive integer, and a live pid whose start time is earlier, within the margin, not
@@ -697,13 +746,19 @@ function staleLockVerdict(
 	nowMs: number,
 	pidAlive?: (pid: number) => boolean,
 	probe?: OwnerStartProbe,
+	mtimeAt?: () => number | undefined,
 ): StaleLockVerdict {
 	const st = pidStatus(record.pid, pidAlive);
 	if (st === "unknown") return "owner-unknown";
 	const createdAt = validCreatedAt(record);
 	if (st === "dead") {
-		if (createdAt === undefined || (Number.isFinite(nowMs) && createdAt > nowMs)) return "bad-created-at";
-		if (!Number.isFinite(nowMs) || nowMs - createdAt <= STALE_LOCK_MIN_AGE_MS) return "too-young";
+		// At once only for an unmarked record of this platform and host: elsewhere (WSL and Windows on one repo, a
+		// shared disk) the pid names another process, so the age rule below holds.
+		const local = record.platform === process.platform && record.hostname === os.hostname();
+		if (local && (record as { mutating?: unknown }).mutating === false) return "reclaimable";
+		if (createdAt === undefined) return "bad-created-at";
+		const since = Number.isFinite(nowMs) && createdAt > nowMs ? mtimeAt?.() : createdAt;
+		if (since === undefined || !Number.isFinite(nowMs) || nowMs - since <= STALE_LOCK_MIN_AGE_MS) return "too-young";
 		return "reclaimable";
 	}
 	// The pid answers. Only an old, well-formed lock is worth asking the OS about.
@@ -783,6 +838,8 @@ function removeStaleUnderGate(
 		const cur = readLockRecord(F, filePath);
 		if (cur.kind === "missing") return "gone";
 		if (cur.kind !== "ok" || cur.record.token !== observed.token) return "held";
+		// The owner may have marked a git child after the verdict and died: the marked record has its own rule.
+		if (cur.record.mutating !== observed.mutating) return "held";
 		try {
 			F.unlinkSync(filePath);
 		} catch (e) {
@@ -811,7 +868,20 @@ function reclaimStaleLifecycleLock(
 	pidAlive?: (pid: number) => boolean,
 	probe?: OwnerStartProbe,
 ): ReclaimOutcome {
-	const verdict = staleLockVerdict(observed, nowFn(), pidAlive, probe);
+	const nowMs = nowFn();
+	// A lock written before the clock stepped back has its mtime ahead too: that mtime is moved to
+	// now once, so the hold ends STALE_LOCK_MIN_AGE_MS after the lock is first seen.
+	const mtimeAt = (): number | undefined => {
+		try {
+			const m = F.statSync(lockPath).mtimeMs;
+			if (m <= nowMs) return m;
+			F.utimesSync(lockPath, new Date(nowMs), new Date(nowMs));
+		} catch {
+			/* unknown: hold */
+		}
+		return undefined;
+	};
+	const verdict = staleLockVerdict(observed, nowMs, pidAlive, probe, mtimeAt);
 	if (probe) {
 		probe.verdict = verdict;
 		probe.reclaimFailed = false;
@@ -972,7 +1042,7 @@ async function resolveRepo(exec: ExecRunner, cwd: string): Promise<{ commonGitDi
 
 const SHA40 = /^[0-9a-f]{40}$/;
 
-/** Merged PR head oids (40-hex only), 15s per-repo cache, silent empty-set fallback. */
+/** Merged PR head oids (40-hex only), 15s per-repo cache (a failure too), silent empty-set fallback. */
 async function fetchMergedHeadOids(
 	state: GitLifecycleSharedState,
 	exec: ExecRunner,
@@ -984,20 +1054,20 @@ async function fetchMergedHeadOids(
 	const cache = state.mergedPrCache;
 	if (cache && cache.repoKey === repoKey && Math.abs(now - cache.at) < 15_000) return cache.headOids;
 	const r = await runExec(exec, "gh", ["pr", "list", "--state", "merged", "--limit", "300", "--json", "number,headRefOid"], cwd, 5000);
-	if (r.code !== 0) return new Set<string>();
+	const oids = new Set<string>();
+	state.mergedPrCache = { at: now, repoKey, headOids: oids };
+	if (r.code !== 0) return oids;
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(r.stdout);
 	} catch {
-		return new Set<string>();
+		return oids;
 	}
-	if (!Array.isArray(parsed)) return new Set<string>();
-	const oids = new Set<string>();
+	if (!Array.isArray(parsed)) return oids;
 	for (const item of parsed) {
 		const oid = (item as { headRefOid?: unknown } | null)?.headRefOid;
 		if (typeof oid === "string" && SHA40.test(oid.toLowerCase())) oids.add(oid.toLowerCase());
 	}
-	state.mergedPrCache = { at: now, repoKey, headOids: oids };
 	return oids;
 }
 
@@ -1105,6 +1175,8 @@ async function writeSessionLeaseInner(opts: WriteSessionLeaseOptions): Promise<L
 		paths: [...unionPaths.values()],
 		branches: [...new Set([...(prevRecord?.branches ?? []), ...snap.branches, ...opts.branches])],
 		updatedAt: nowFn(),
+		platform: process.platform,
+		hostname: os.hostname(),
 	};
 	try {
 		F.mkdirSync(leasesDir, { recursive: true });
@@ -2045,7 +2117,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 				}
 			}
 
-			const removeRes = await runMutatingGit(state, exec, ["worktree", "remove", "--", cand.wtPath], repoRoot, 10_000);
+			const removeRes = await runMutatingGit(state, handle, exec, ["worktree", "remove", "--", cand.wtPath], repoRoot, 10_000);
 			if (removeRes.code !== 0) {
 				if (linkRemoved && linkTarget !== undefined) {
 					try {
@@ -2096,6 +2168,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 			}
 			const cas = await runMutatingGit(
 				state,
+				handle,
 				exec,
 				["update-ref", "--no-deref", "-d", `refs/heads/${cand.branch}`, cand.localTipSha],
 				repoRoot,
@@ -2128,6 +2201,28 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 						if (!SHA40.test(oid)) continue;
 						if (activeB0.active.branches.has(branch)) continue;
 						if (!(await checkMerged(oid))) continue;
+						// #95 without a worktree: a branch that never moved is "not started" and waits
+						// REAP_UNSTARTED_MIN_IDLE_MS from its reflog's mtime. No readable reflog keeps it.
+						const segs = branch.split("/");
+						let reflogMs: number | undefined;
+						if (!segs.some((s) => s === "" || s === "." || s === "..") && !/[\x00-\x1f\x7f\\:]/.test(branch)) {
+							try {
+								reflogMs = F.statSync(path.join(commonGitDir, "logs", "refs", "heads", ...segs)).mtimeMs;
+							} catch {
+								reflogMs = undefined;
+							}
+						}
+						if (!isActivityTime(reflogMs)) {
+							report.skipped.push({ target: branch, reason: "activity-unreadable" });
+							continue;
+						}
+						if (await branchNeverMoved(exec, repoRoot, branch, oid)) {
+							const idle = reapIdleVerdict(nowFn(), reflogMs, true);
+							if (idle !== "ok") {
+								report.skipped.push({ target: branch, reason: idle });
+								continue;
+							}
+						}
 						const freshB = collectActive(state, F, commonGitDir, opts.pidAlive, platform);
 						if (!freshB.ok) {
 							report.skipped.push({ target: commonGitDir, reason: freshB.reason });
@@ -2137,7 +2232,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 							report.skipped.push({ target: branch, reason: "active-changed" });
 							continue;
 						}
-						const cas = await runMutatingGit(state, exec, ["update-ref", "--no-deref", "-d", `refs/heads/${branch}`, oid], repoRoot, 5000);
+						const cas = await runMutatingGit(state, handle, exec, ["update-ref", "--no-deref", "-d", `refs/heads/${branch}`, oid], repoRoot, 5000);
 						if (cas.code === 0) report.reapedBranches.push(branch);
 						else report.skipped.push({ target: branch, reason: "tip-changed" });
 					}
@@ -2152,14 +2247,7 @@ async function runSafeReaperInner(opts: GitLifecycleOptions, state: GitLifecycle
 
 export async function runSafeReaper(opts: GitLifecycleOptions): Promise<ReapReport> {
 	const state = getGitLifecycleState();
-	return withLifecycleMutex(state, async () => {
-		state.reaping = true;
-		try {
-			return await runSafeReaperInner(opts, state);
-		} finally {
-			state.reaping = false;
-		}
-	});
+	return withLifecycleMutex(state, () => runSafeReaperInner(opts, state));
 }
 
 // ---------------------------------------------------------------------------

@@ -64,18 +64,13 @@ const DENIED = [
 	"orca orchestration check --terminal term_x",
 ];
 
-const OWN = { orcaOwnTerminal: "term_x" };
-
-// Consuming checks (no --peek/--all) are read-only only for the caller's own mailbox.
-const OWN_ALLOWED = [
+// Consuming checks (no --peek/--all) mark the returned batch handled, so none is read-only.
+const CONSUMING = [
 	"orca orchestration check",
 	"orca orchestration check --terminal term_x < /dev/null",
 	"orca orchestration check --terminal term_x 2>&1 | tail -8",
 	"orca orchestration check --terminal=term_x --json",
 	"orca orchestration check --terminal term_x --wait --timeout-ms 5000",
-];
-
-const OWN_DENIED = [
 	"orca orchestration check --terminal term_y",
 	"orca orchestration check --terminal=term_xx",
 	"orca orchestration check --terminal term_x --run r1",
@@ -101,15 +96,13 @@ for (const c of [
 	"orca orchestration check --terminal # --peek",
 ]) {
 	test(`ambiguous or redirected orca invocation stays gated: ${JSON.stringify(c)}`, () => {
-		assert.equal(isReadOnlyBash(c, OWN), false);
+		assert.equal(isReadOnlyBash(c), false);
 	});
 }
 
-test("a consuming check is read-only only for the own terminal", () => {
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c, OWN), true, c);
-	for (const c of OWN_DENIED) assert.equal(isReadOnlyBash(c, OWN), false, c);
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c), false, c);
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c, { orcaOwnTerminal: "" }), false, c);
+test("a consuming check is not read-only; --peek, --all and --help are", () => {
+	for (const c of CONSUMING) assert.equal(isReadOnlyBash(c), false, c);
+	for (const c of ["orca orchestration check --peek", "orca orchestration check --all", "orca orchestration check --help"]) assert.equal(isReadOnlyBash(c), true, c);
 });
 
 test("read-only orca forms are read-only", () => {

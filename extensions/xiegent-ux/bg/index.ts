@@ -5,8 +5,9 @@
  * - `bg_run({command, label, timeout_sec?, cwd?})` starts `bash -c <command>` in its own log file
  *   under os.tmpdir()/xiegent-bg/ and returns {id, log} at once. stdout and stderr both go to the log.
  * - When the job ends (exit, timeout, stop) ONE notification is sent as
- *   {customType:"xiegent-bg:completion"}: steered in while the lead is busy, otherwise it wakes it.
- *   The text carries id, label, status, elapsed time, the log path and the last 30 lines.
+ *   {customType:"xiegent-bg:completion"} with triggerTurn: pi steers it into a running turn, holds it while
+ *   agent_settled handlers run, and otherwise starts a turn. The text carries id, label, status, elapsed time,
+ *   the log path, the command (cut at 300 characters) and the log tail (tail.ts).
  * - `bg_stop({id})` kills the job's process tree; the job then reports "stopped" and no exit notice.
  * - At most 8 jobs run at once; `session_shutdown` kills whatever is left, except on /reload: then the
  *   running jobs, the id sequence and the completion route pass to the reloaded copy of this extension
@@ -27,7 +28,7 @@ import { bgRunShellCall } from "../../shared/shell-call.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { registerBgSnapshot } from "../../shared/handoff-state.ts";
 import { getGitLifecycleState } from "../../shared/git-lifecycle.ts";
-import { registerWakeSource } from "../../shared/wake-state.ts";
+import { noteWakeQueued, registerWakeSource } from "../../shared/wake-state.ts";
 import { MAX_RUNNING, type BgJob, type TerminalStatus, createJobRegistry } from "./registry.ts";
 import { killTree, spawnLoggedJob } from "./process.ts";
 import { tailLog } from "./tail.ts";
@@ -48,6 +49,7 @@ type BgWidgetUi = {
 const DEFAULT_TIMEOUT_SEC = 1800;
 const MAX_TIMEOUT_SEC = 7200;
 const NO_POLLING = "You will get an xiegent-bg:completion notice when it ends. Do not poll with sleep or tail; do other work.";
+const COMMAND_MAX = 300;
 
 function logDir(): string {
 	return path.join(os.tmpdir(), "xiegent-bg");
@@ -615,7 +617,6 @@ export default function xiegentBg(pi: ExtensionAPI): void {
 	let handedOff = false;
 	registerWakeSource("bg", () => jobs.running().length);
 	registerBgSnapshot(() => jobs.running().map((j) => ({ id: j.id, label: j.label, status: j.status as "starting" | "running" })));
-	let busy = false;
 	// A session_shutdown may arrive while bg_run is still awaiting the spawn: the job must not
 	// survive it, and must not notify either. Both the flag and the finished check on resolution
 	// cover it (a shutdown marks every starting job).
@@ -691,21 +692,28 @@ export default function xiegentBg(pi: ExtensionAPI): void {
 			`<bg-completion id="${job.id}" status="${statusText(job)}">`,
 			`${job.label} — ${statusText(job)}, ${elapsedText(job)}`,
 			`log: ${job.logPath}`,
-			`command: ${redactText(job.command)}`,
+			// Mask the whole command before the cut, so no part of a secret is left to show.
+			`command: ${cutCodePoints(redactText(job.command), COMMAND_MAX)}`,
 			tail ? `\nlast 30 lines:\n${tail}` : "\n(no output)",
 			"</bg-completion>",
 		];
 		try {
 			void pi.sendMessage(
 				{ customType: "xiegent-bg:completion", content: lines.join("\n"), display: true },
-				busy ? { deliverAs: "steer" } : { triggerTurn: true },
+				{ triggerTurn: true },
 			);
+			// The headless hold compares this count only between a run's last turn_end and its agent_end, while pi steers
+			// into that run. A note taken while idle or settling starts or defers a run whose first turn_end reads it again.
+			noteWakeQueued();
 		} catch {
 			// A failed notification must not break the session.
 		}
 	};
 
-	/** running -> terminal, once; the winner kills the tree and notifies. */
+	/**
+	 * running -> terminal, once; the winner notifies. A timeout or bg_stop kills the tree before it calls this; an exit
+	 * leaves alone what the job started in the background on purpose.
+	 */
 	const finish = (id: string, status: TerminalStatus, exitCode?: number): BgJob | undefined => {
 		if (handedOff) {
 			const handed = jobs.get(id);
@@ -784,13 +792,6 @@ export default function xiegentBg(pi: ExtensionAPI): void {
 				pi.sendMessage({ customType: STOPPED_CUSTOM_TYPE, content: notice.agent, display: false }, { triggerTurn: false }),
 			).catch(() => {});
 		} catch {}
-	});
-
-	pi.on("agent_start", () => {
-		busy = true;
-	});
-	pi.on("agent_settled", () => {
-		busy = false;
 	});
 
 	pi.registerTool({

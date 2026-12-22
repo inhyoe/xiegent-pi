@@ -239,7 +239,7 @@ export interface RetryState {
 
 export function createRetrier<S extends RetrySpec, T extends RetryState, O = unknown>(deps: {
 	runChild: (
-		spec: S & { model?: string; prompt: string },
+		spec: S & { model?: string; prompt: string; handoverOnLimit?: () => boolean },
 		state: T,
 		maxConcurrent: number,
 		signal: AbortSignal | undefined,
@@ -408,6 +408,8 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 		// Only for the moves that used to read `chain`, which has no unknown model. A limit still reaches a configured fallback
 		// the registry does not list (no login filter there).
 		const unknownToPi = (m: string): boolean => isKnown?.(m) === false;
+		/** Entries this task already ran on: moving back to one uses a retry, so account rotation cannot loop. */
+		const tried = new Set<string | undefined>();
 		for (let attempt = 0; ; ) {
 			const toolsBefore = state.usage.toolCalls;
 			const headBefore = spec.limitRoute ? await headOf() : undefined;
@@ -415,7 +417,24 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			state.model = maskModel(model);
 			// Headless agy has no RPC steer command. Keep the queue for a handover if it skips or fails.
 			const text = pendingSteers.length && isAgyModel(model) ? [prompt, ...pendingSteers].join("\n\n") : prompt;
-			await runChild({ ...spec, model, prompt: text, pendingSteers }, state, maxConcurrent, signal, onChange, opts);
+			tried.add(model);
+			// Asked while this attempt runs: a usage limit ends pi's own retry on the same account only when the limit handover
+			// below has another entry to go to. A follow-up after this function returned has no handover and keeps pi's retry.
+			// A tool call in this attempt may have made a commit, so the table route then counts only same-company candidates.
+			let live = true;
+			const from = idx;
+			const account = model?.split("/")[0];
+			const handoverOnLimit = (): boolean =>
+				live &&
+				!isManagedChildModel(model) &&
+				(spec.limitRoute
+					? nextOnLimit({ candidates: spec.limitRoute.candidates, fallback: spec.limitRoute.fallback, current: model, committed: committed || state.usage.toolCalls > toolsBefore, resting: handoverClosed }).ok
+					: nextAvailable(from + 1) >= 0);
+			try {
+				await runChild({ ...spec, model, prompt: text, pendingSteers, handoverOnLimit }, state, maxConcurrent, signal, onChange, opts);
+			} finally {
+				live = false;
+			}
 			if (signal?.aborted) return state;
 			if (state.status !== "error") {
 				if (deps.onProviderLogin && state.status === "completed") reportProviderLogin(model, "completed");
@@ -529,7 +548,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				// The same model on the next account of its company: no retry is used (account rotation).
 				const group = groupOf(model);
 				const sibling = group === undefined ? -1 : nextAvailable(idx + 1);
-				if (sibling >= 0 && groupOf(chain[sibling]) === group) {
+				if (sibling >= 0 && groupOf(chain[sibling]) === group && !tried.has(chain[sibling])) {
 					next = sibling;
 					why = ` (same model on another account: ${maskModel(chain[sibling])})`;
 				} else {
@@ -550,8 +569,10 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 						chain = [h.model, ...chain.slice(idx + 1).filter((m) => m !== h.model)];
 						next = 0;
 					} else {
-						next = nextAvailable(Math.min(idx + 1, chain.length - 1));
-						if (next < 0) next = available(chain[idx]) ? idx : -1;
+						// A retry goes to another entry: the next available one after this one, wrapping around, and the same model on
+						// another account first. The failed entry runs again only when no other entry is available.
+						const order = [...chain.keys()].slice(idx + 1).concat([...chain.keys()].slice(0, idx)).filter((i) => available(chain[i]));
+						next = order.find((i) => group !== undefined && groupOf(chain[i]) === group) ?? order[0] ?? (available(chain[idx]) ? idx : -1);
 						if (next < 0) return state;
 					}
 				}
@@ -568,7 +589,8 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			idx = next;
 			state.model = maskModel(chain[idx]); // show the model the next attempt will use
 			onChange();
-			if (!limit && !agyAttempt && !readyTimeout) await new Promise((r) => setTimeout(r, 1500 * attempt));
+			// The backoff gives the same account (provider id) time to recover; a move to another account starts at once.
+			if (!limit && !agyAttempt && !readyTimeout && chain[idx]?.split("/")[0] === account) await new Promise((r) => setTimeout(r, 1500 * attempt));
 			if (signal?.aborted || isDone(state)) return state;
 		}
 	}

@@ -612,6 +612,20 @@ test("truncationRefusal rejects <html> without </html>", () => {
 	assert.match(out.content[0].text, /Regenerate the page shorter/);
 });
 
+test("truncationRefusal judges the markup, not text inside a closed script or comment", () => {
+	assert.equal(truncationRefusal('<div id="o"></div><script>o.textContent = "<html> tag missing";</script>'), undefined);
+	assert.equal(truncationRefusal("<!-- an <html> page --><p>hi</p>"), undefined);
+	assert.match(truncationRefusal("<!-- x --!><html><body><!-- y -->").content[0].text, /<\/html> is missing/);
+	assert.match(truncationRefusal('<html><body><script>var s = "</html>";</script><p>hi</p>').content[0].text, /<\/html> is missing/);
+	assert.match(truncationRefusal("<html><body><script>draw(1, 2").content[0].text, /<\/html> is missing/);
+});
+
+test("truncationRefusal stays fast on many blocks that never close", () => {
+	const started = performance.now();
+	truncationRefusal("<!-- <script <style ".repeat(25_000));
+	assert.ok(performance.now() - started < 2_000);
+});
+
 function filesUnder(dir) {
 	if (!fs.existsSync(dir)) return [];
 	return fs.readdirSync(dir, { recursive: true }).map(String);

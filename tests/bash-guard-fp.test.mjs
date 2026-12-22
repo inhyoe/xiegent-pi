@@ -292,3 +292,27 @@ test("the macOS /var/folders catch-all never rescues a climb out of a temp dir",
 		else process.env.TEMP = previous;
 	}
 });
+
+// `command -v NAME` and `command -V NAME` print how NAME would resolve and run nothing, so a NAME known
+// only at run time is safe there. `command NAME` and `command -p NAME` run NAME and stay blocked.
+test("command -v/-V with a run-time name is a lookup, not a run", () => {
+	allowed('command -v "$t"');
+	allowed('command -V "$t"');
+	allowed('command -pv "$t"');
+	allowed('command -v -- "$t"');
+	allowed('sudo command -v "$t"');
+	allowed('for t in jq rg; do printf "%s: " "$t"; command -v "$t" || echo missing; done');
+	blocked('command "$t" x', "command name decided at run time");
+	blocked('command -p "$t" x', "command name decided at run time");
+	blocked('command -v env "$t"', "command name decided at run time");
+	blocked('C=command; $C -v "$t"', "command name decided at run time");
+	blocked('command -v "$t"; $t > a.ts');
+	blocked('command -v "$t" > a.ts', "redirect: a.ts");
+});
+
+test("a block reason never shows the guard's internal markers", () => {
+	for (const cmd of ["F=~/flutter/bin/flutter; $F analyze", 'UI="python3 ui.py"; $UI tap pixel ok', '"$1" x', "*.sh x"]) {
+		blocked(cmd, "command name decided at run time cannot be checked: <run-time value>");
+		assert.doesNotMatch(bashWriteViolation(cmd), /__xiegent_/, cmd);
+	}
+});

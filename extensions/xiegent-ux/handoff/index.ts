@@ -12,6 +12,9 @@
  *   Pi does not read, between its turns with the same summary.
  * - `session_start`: warns once when the model's pi auto-compaction
  *   threshold is at or below HANDOFF_AT. Settings are read-only.
+ * - `input`: stores in the session where a typed or telegram prompt came
+ *   from, so the summary tells it from text an extension sent, after a
+ *   restart too.
  *
  * Lead only (PI_TASK_DEPTH 0); `XIEGENT_HANDOFF=off` disables everything.
  * Pure logic is in handoff.ts.
@@ -20,7 +23,7 @@ import * as path from "node:path";
 import { estimateTokens, type ExtensionAPI, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
-import { readSharedSnapshots, readUserPrompts, recordUserInput } from "../../shared/handoff-state.ts";
+import { readSharedSnapshots } from "../../shared/handoff-state.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
@@ -33,6 +36,8 @@ import {
 	MIN_HANDOFF_AT,
 	parseHandoffAt,
 	percentCompaction,
+	PROMPT_SOURCE_TYPE,
+	promptSourceData,
 	shouldHandoffAtSettle,
 	type BuildInput,
 	type BuildResult,
@@ -46,23 +51,11 @@ export interface HandoffDeps {
 
 type SettingsContext = { cwd: string; isProjectTrusted(): boolean; model?: Parameters<typeof computeCompactionThreshold>[1] };
 type ProjectedEntry = { sourceEntry: { type: string; id: string }; messages: Array<{ role: string }> };
+/** pi's appendEntry (docs/extensions.md), which the typecheck stub does not declare. */
+type EntryHost = { appendEntry?: (customType: string, data?: unknown) => void };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-function sessionKeyOf(ctx: unknown): string {
-	try {
-		if (!isRecord(ctx)) return "default";
-		const sm = ctx.sessionManager;
-		if (!isRecord(sm)) return "default";
-		const fn = sm.getSessionId;
-		if (typeof fn !== "function") return "default";
-		const value: unknown = (fn as () => unknown).call(sm);
-		return typeof value === "string" && value.length > 0 ? value : "default";
-	} catch {
-		return "default";
-	}
 }
 
 function branchOf(ctx: unknown): unknown {
@@ -121,7 +114,8 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	const piThresholdOf = (ctx: SettingsContext): number | undefined => computeCompactionThreshold(readSettings(ctx), ctx.model);
 	const appliedAt = (ctx: SettingsContext): number => {
 		try {
-			return effectiveHandoffAt(handoffAt, piThresholdOf(ctx));
+			const settings = readSettings(ctx);
+			return effectiveHandoffAt(handoffAt, computeCompactionThreshold(settings, ctx.model), percentCompaction(settings, ctx.model)?.above);
 		} catch {
 			return handoffAt;
 		}
@@ -132,7 +126,6 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		return {
 			branchEntries,
 			cwd: isRecord(ctx) && typeof ctx.cwd === "string" ? ctx.cwd : undefined,
-			prompts: readUserPrompts(sessionKeyOf(ctx)),
 			tasks: snapshots.tasks,
 			bg: snapshots.bg,
 		};
@@ -143,9 +136,8 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			if (warnedAtStart) return;
 			warnedAtStart = true;
 			const threshold = piThresholdOf(ctx);
-			if (threshold !== undefined && effectiveHandoffAt(handoffAt, threshold) < MIN_HANDOFF_AT) {
-				notifyWarn(ctx, formatThresholdWarn(effectiveHandoffAt(handoffAt, threshold), threshold, getUiLanguage()));
-			}
+			const at = appliedAt(ctx);
+			if (threshold !== undefined && at < MIN_HANDOFF_AT) notifyWarn(ctx, formatThresholdWarn(at, threshold, getUiLanguage()));
 		} catch {
 			// Warning-only: ignore.
 		}
@@ -160,7 +152,9 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			const interactiveTui = mode === "tui" && source === "interactive";
 			const telegram = source === "extension" && text.startsWith("[telegram] ");
 			if (!interactiveTui && !telegram) return;
-			recordUserInput(sessionKeyOf(ctx), text, source);
+			// A command is expanded or handled before it becomes a message, so its text would never match.
+			if (interactiveTui && (text.trim() === "" || text.trim().startsWith("/"))) return;
+			(pi as ExtensionAPI & EntryHost).appendEntry?.(PROMPT_SOURCE_TYPE, promptSourceData(text, interactiveTui ? "interactive" : "telegram"));
 		} catch {
 			// Recording must never break input handling.
 		}

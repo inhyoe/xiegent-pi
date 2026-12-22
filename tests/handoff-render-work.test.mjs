@@ -12,9 +12,12 @@ function input(count, text) {
 	return { prompts, reads: () => reads };
 }
 
+/** The prompts as the latest compaction carries them. */
+const carried = (prompts) => [{ type: "compaction", id: "c1", details: { v: 1, prompts, decisions: [] } }];
+
 test("handoff sizing uses at most three accesses per prompt, including final overflow", () => {
 	const { prompts, reads } = input(256, "ordinary notes for a long project. ".repeat(43));
-	const result = buildStructuredSummary({ branchEntries: [], prompts });
+	const result = buildStructuredSummary({ branchEntries: carried(prompts) });
 	assert.equal(result.overflow, true);
 	assert.equal(result.incomplete, true);
 	assert.equal(result.summary, undefined);
@@ -24,7 +27,7 @@ test("handoff sizing uses at most three accesses per prompt, including final ove
 
 test("handoff preserves complete prompt details and shrinks oldest display lines first", () => {
 	const { prompts, reads } = input(120, "한국어🙂 동작 묘사 ".repeat(56));
-	const result = buildStructuredSummary({ branchEntries: [], prompts });
+	const result = buildStructuredSummary({ branchEntries: carried(prompts) });
 	assert.equal(result.overflow, false);
 	assert.equal(result.incomplete, true);
 	assert.equal(result.details.prompts.length, 120);

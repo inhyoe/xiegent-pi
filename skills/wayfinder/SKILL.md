@@ -32,15 +32,15 @@ Each ticket states one precise question sized to a session, its type, status, as
 ### Ticket types
 
 - **Research** (agent): uncover a fact a decision waits on. For isolated research, use a fresh `librarian` or `explore` task and save the evidence locally.
-- **Prototype** (human): use `prototype` when a design decision depends on seeing how something looks or behaves. Link the prototype from the answer.
-- **Clarification** (human): the default. Use `clarify` to resolve the open question and `domain-modeling` when it changes vocabulary or domain decisions.
+- **Prototype** (human): use [prototype](../prototype/SKILL.md) when a design decision depends on seeing how something looks or behaves. Link the prototype from the answer.
+- **Clarification** (human): the default. Use [clarify](../clarify/SKILL.md) to resolve the open question and [domain-modeling](../domain-modeling/SKILL.md) when it changes vocabulary or domain decisions.
 - **Task** (human or agent): do the manual work that blocks a decision but isn't itself research, clarification, or a prototype. Hand the human a checklist if needed. Record what was done and facts the next ticket needs.
 
 Human tickets require a live exchange; don't answer on the user's behalf.
 
 ## Chart the map
 
-1. **Name the destination.** Use `clarify` to pin down the destination before drawing the scope. Use `domain-modeling` when the destination changes the domain model.
+1. **Name the destination.** Use [clarify](../clarify/SKILL.md) to pin down the destination before drawing the scope. Use [domain-modeling](../domain-modeling/SKILL.md) when the destination changes the domain model.
 2. **Map the frontier breadth-first.** Surface open decisions across the whole effort. If there is no fog and the route fits one session, stop and ask how to proceed.
 3. **Write the map.** Fill Destination and Notes; start with no decisions. Put in-scope uncertainty in **Not yet specified**. Make a ticket only if its question can be stated precisely now, even if blocked. Don't pre-slice the fog.
 4. **Create tickets, then wire blockers.** Write all tickets before linking them, so every link names a real target.

@@ -44,10 +44,16 @@ export function checkDropNote(entry: unknown, reason: string): string {
 	return `checks entry dropped (${why}): "${formatCheckEntry(typeof entry === "string" ? redactText(entry) : entry)}"`;
 }
 
+/** Room for a `node --test` call that names many test files. */
+const CHECK_MAX_CHARS = 1000;
+const CHECK_MAX_WORDS = 40;
+
 export function validateCheck(entry: unknown): ValidateResult {
-	if (typeof entry !== "string" || entry.length < 1 || entry.length > 200 || !ENTRY_RE.test(entry)) return { ok: false, reason: "characters" };
+	if (typeof entry === "string" && entry.length > CHECK_MAX_CHARS) return { ok: false, reason: `over ${CHECK_MAX_CHARS} characters` };
+	if (typeof entry !== "string" || entry.length < 1 || !ENTRY_RE.test(entry)) return { ok: false, reason: "characters" };
 	const tokens = entry.split(" ");
-	if (tokens.some((t) => t.length === 0) || tokens.length > 12) return { ok: false, reason: "spacing" };
+	if (tokens.some((t) => t.length === 0)) return { ok: false, reason: "spacing" };
+	if (tokens.length > CHECK_MAX_WORDS) return { ok: false, reason: `over ${CHECK_MAX_WORDS} words` };
 	const prefix = PREFIXES.find((p) => p.length <= tokens.length && p.every((t, i) => tokens[i] === t));
 	if (!prefix) return { ok: false, reason: "not allowed" };
 	const rest = tokens.slice(prefix.length);
@@ -414,10 +420,6 @@ export function resolveCheckCommand(argv: string[], cwd: string, deps: ResolveDe
 		}
 	}
 	return { ok: true, exe: found.exe, args, filteredPathDirs: dirs };
-}
-
-export function checkRunnable(argv: string[], cwd: string, deps: ResolveDeps = {}): boolean {
-	return resolveCheckCommand(argv, cwd, deps).ok;
 }
 
 const ENV_ALLOW = ["PATHEXT", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL"];

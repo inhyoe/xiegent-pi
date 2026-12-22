@@ -3,6 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import xiegentReads from "../extensions/xiegent-guard/reads/index.ts";
+import { createScenario } from "./helpers/scenario-session.mjs";
+import { tmpDir } from "./tmp.mjs";
 import {
 	ReadCoverage,
 	expandBraces,
@@ -445,4 +449,45 @@ test("missingReports: case-insensitive, input order", () => {
 	assert.deepEqual(missingReports("Did FOO and bar stuff", ["foo", "bar", "baz"]), [
 		"baz",
 	]);
+});
+
+// ---------- must-read coverage through pi's real read tool ----------
+
+/** A child edits after the given reads of a must-read file of 1,500 lines (about 155 KB, so pi cuts an unranged read at 50 KB). */
+async function editAfterReads(reads) {
+	const cwd = tmpDir("xg-reads-cover-");
+	const big = path.join(cwd, "big.md");
+	fs.writeFileSync(big, Array.from({ length: 1500 }, (_, i) => `line ${i} ${"z".repeat(95)}`).join("\n") + "\n");
+	const target = path.join(cwd, "x.ts");
+	fs.writeFileSync(target, "a\n");
+	const s = await createScenario({
+		cwd,
+		env: { PI_TASK_DEPTH: "1", PI_TASK_MUST_READ: JSON.stringify([big]) },
+		factories: [xiegentReads],
+		tools: ["read", "edit"],
+		responses: [
+			...reads.map((r) => fauxAssistantMessage([fauxToolCall("read", { path: big, ...r })])),
+			fauxAssistantMessage([fauxToolCall("edit", { path: target, edits: [{ oldText: "a", newText: "b" }] })]),
+			fauxAssistantMessage("done"),
+		],
+	});
+	try {
+		await s.prompt("read then edit");
+		assert.equal(s.lastAssistantText(), "done");
+		return { result: s.toolResultTexts().at(-1), content: fs.readFileSync(target, "utf8") };
+	} finally {
+		s.dispose();
+	}
+}
+
+test("must-read coverage counts only the lines pi showed when it cut the read at 50 KB", async () => {
+	const { result, content } = await editAfterReads([{}]);
+	assert.match(result, /Read these files in full[\s\S]*big\.md \(lines read: \d+ of 1500; read the rest with offset\)/);
+	assert.equal(content, "a\n");
+});
+
+test("must-read file read in ranges under the cap allows the edit", async () => {
+	const { result, content } = await editAfterReads([1, 401, 801, 1201].map((offset) => ({ offset, limit: 400 })));
+	assert.doesNotMatch(result, /Read these files in full/);
+	assert.equal(content, "b\n");
 });

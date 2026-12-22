@@ -11,9 +11,9 @@
  */
 import { isOff } from "../../shared/flags.ts";
 
-export const CODEX_FAST_ENV = "XIEGENT_CODEX_FAST";
-export const CODEX_API = "openai-codex-responses";
-export const CODEX_FAST_TIER = "priority";
+const CODEX_FAST_ENV = "XIEGENT_CODEX_FAST";
+const CODEX_API = "openai-codex-responses";
+const CODEX_FAST_TIER = "priority";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

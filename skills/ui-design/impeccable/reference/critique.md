@@ -98,7 +98,7 @@ Synthesize, don't concatenate: where LLM and detector agree, where the detector 
 **Priority Issues**: 3-5, by importance, each tagged P0-P3 ([severity](#issue-severity-p0p3)):
 - **[P?] What** · **Why it matters** · **Fix** (concrete) · **Suggested command**, one of: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset
 
-**Persona Red Flags** ([Personas](#persona-based-design-testing)): pick 2-3 personas via the selection table; if `CLAUDE.md` has a `## Design Context` section from `impeccable init`, add 1-2 project-specific personas. Walk the primary action per persona and name what broke, with exact elements. Example style:
+**Persona Red Flags** ([Personas](#persona-based-design-testing)): pick 2-3 personas via the selection table; if PRODUCT.md (from `init`) describes the audience, add 1-2 project-specific personas. Walk the primary action per persona and name what broke, with exact elements. Example style:
 **Alex (Power User)**: No keyboard shortcuts detected. Form requires 8 clicks for primary action. Forced modal onboarding. High abandonment risk.
 **Jordan (First-Timer)**: Icon-only nav in sidebar. Technical jargon in error messages ("404 Not Found"). No visible help. Will abandon at step 2.
 
@@ -138,7 +138,7 @@ Don't show the helper's JSON. Failures here never block the flow: print the erro
 
 ### Ask the User
 
-In the same message as the report, report first and questions last (never split across turns), STOP and call AskUserQuestion with questions tied to actual findings (never generic "who is your audience?"). Pick from:
+In the same message as the report, report first and questions last (never split across turns), STOP and call `ask_user` with questions tied to actual findings (never generic "who is your audience?"). Pick from:
 1. **Priority direction**: which category first, offering the top 2-3 found.
 2. **Design intent**: if tone mismatched, was it intentional? Offer 2-3 tonal directions.
 3. **Scope**: "Top 3 only", "All issues", "Critical issues only".
@@ -246,7 +246,7 @@ Select 2–3 personas relevant to the interface, walk the primary action as each
 | Data-heavy / analytics | Alex, Sam | Efficiency, keyboard nav |
 | Form-heavy / wizard | Jordan, Sam, Casey | Clarity, accessibility, mobile |
 
-**Project-specific personas**: only when `CLAUDE.md` contains a `## Design Context` section (from `impeccable init`); never invent audience details. Derive 1–2 from the audience and brand info for an archetype the five miss, using this template:
+**Project-specific personas**: only when PRODUCT.md (from `init`) describes the audience; never invent audience details. Derive 1–2 from the audience and brand info for an archetype the five miss, using this template:
 
 ```
 ##### [Role]: "[Name]"

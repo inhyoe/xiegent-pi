@@ -5,7 +5,7 @@ description: Short form for task briefs, reviews and follow-ups.
 ---
 
 # Delegation briefs
-A child sees only its prompt. Give it the goal, the facts it cannot find cheaply, the boundary and the finish line, and leave the method to the child. Long context (logs, specs, previous reports): send a file via `mustRead`. Start each label on its own line. A missing field is noted in the result; the task starts anyway.
+A child sees only its prompt. Give it the goal, the facts it cannot find cheaply, the boundary and the finish line, and leave the method to the child. Long context (logs, specs, previous reports): send a file via `mustRead`. Start each label on its own line. A missing field is noted.
 
 ## New task (every role)
 
@@ -17,7 +17,7 @@ A child sees only its prompt. Give it the goal, the facts it cannot find cheaply
 ```
 - `[Purpose]`: one sentence, plus the user's own words.
 - `[Scope]`: cwd and worktree state, absolute paths the child may change (the same as `files`), what is off limits, and facts you verified this turn with path:line.
-- `[Stop conditions]`: what proves the work is done, and what to leave out (commit, push, waiting for CI).
+- `[Stop conditions]`: what proves the work is done, and what to leave out (commit, push, CI). Runs end after 20 min unless `timeout_minutes` is set.
 - `[Output contract]`: first line, length, evidence (output tail, path:line, screenshots). Children report to the lead in English.
 
 ## Implementation (backend, frontend) and documents (planner, designer)

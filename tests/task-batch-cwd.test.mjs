@@ -100,7 +100,8 @@ test("with neither item nor call cwd, the child runs in ctx.cwd", async () => {
 });
 
 test("mustRead entries resolve against each item's cwd", async () => {
-	fs.writeFileSync(path.join(wc, "need.txt"), "read me\n");
+	// Text the redactor changes is never inlined, so the file stays in PI_TASK_MUST_READ, which shows where the entry resolved.
+	fs.writeFileSync(path.join(wc, "need.txt"), `read me ${["ghp", "_", "R1t2Y3u4I5o6P7a8S9d0F1g2H3j4K5l6Z7x8"].join("")}\n`);
 	const t = await instance(wa);
 	const before = spawns().length;
 	const res = await t.run({

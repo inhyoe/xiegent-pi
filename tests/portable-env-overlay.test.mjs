@@ -942,6 +942,31 @@ test("an extension retired with when.os [] is unlinked on every PC without a ski
 	assert.match((await apply("linux")).notice ?? "", /old-menu\.ts/, "an extension for another OS is still named");
 });
 
+test("settings.json that differs only in line endings or trailing whitespace is not rewritten; a changed value still is", async () => {
+	const { homedir, repoDir, privateDir, agentDir } = setupBaseDirs();
+	fs.mkdirSync(path.join(privateDir, "overlay"), { recursive: true });
+	fs.writeFileSync(path.join(privateDir, "overlay", "settings.overlay.json"), JSON.stringify({ defaultProvider: "anthropic" }));
+	const settingsPath = path.join(agentDir, "settings.json");
+	const apply = () => overlay.applyOverlay({ repoDir, privateDir, agentDir, homedir, ctx: mkCtx({ homedir }) });
+	await apply();
+	const steady = fs.readFileSync(settingsPath, "utf8");
+
+	// What pi's own save writes (no final newline), and a CRLF copy with trailing spaces.
+	for (const text of [steady.trimEnd(), steady.replace(/\n/g, "  \r\n")]) {
+		fs.writeFileSync(settingsPath, text);
+		const res = await apply();
+		assert.deepEqual(res.written, [], JSON.stringify(text));
+		assert.equal(res.changed, undefined);
+		assert.equal(fs.readFileSync(settingsPath, "utf8"), text, "file left byte-identical");
+	}
+
+	fs.writeFileSync(settingsPath, steady.trimEnd().replace('"anthropic"', '"openai"'));
+	const res = await apply();
+	assert.deepEqual(res.written, [settingsPath]);
+	assert.equal(res.changed, true);
+	assert.equal(fs.readFileSync(settingsPath, "utf8"), steady);
+});
+
 test("Scenario 4-4: realpath comparison through symlinked temp dir & case-collision refusal in extensions manifest", async (t) => {
 	const { root, homedir, repoDir, privateDir, agentDir } = setupBaseDirs();
 	if (!canSymlink(root)) {

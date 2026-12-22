@@ -338,3 +338,44 @@ test("pin: without a usable session id nothing is pinned", async () => {
 		assert.equal(globalThis[PIN_KEY], undefined);
 	}
 });
+
+// --------------------------------------------------------------- memory version without git
+
+test("start: the children's memory version is HEAD read from .git without `git rev-parse HEAD`: loose, packed, detached, worktree", async (t) => {
+	const home = freshStore();
+	const cwd = tmpDir("xmem-ver-work-");
+	await applyWrite(home, { scope: "global", target: "rules:coding", action: "add", text: "VERSION_LINE", cwd });
+	const trace = path.join(tmpDir("xmem-ver-trace-"), "git-trace.log");
+	t.after(() => delete process.env.GIT_TRACE);
+	/** A new session's first turn, as the lead and an Orca worker both run it; then the version a child gets. */
+	const versionAtStart = async () => {
+		fs.writeFileSync(trace, "");
+		process.env.GIT_TRACE = trace;
+		const h = harness(cwd, [xiegentMemory]);
+		await h.sessionStart();
+		const { event } = await h.turn("첫 요청");
+		const version = globalThis[BRIDGE_KEY].versionForRole("backend");
+		delete process.env.GIT_TRACE;
+		assert.match(sectionOf(event), /VERSION_LINE/);
+		const headSpawns = fs.readFileSync(trace, "utf8").split("\n").filter((l) => /\brev-parse\b.*\bHEAD\b/.test(l));
+		assert.deepEqual(headSpawns, [], "no git rev-parse HEAD at start");
+		return version;
+	};
+	const head = () => git(process.env.XIEGENT_MEMORY_HOME, "rev-parse", "HEAD").slice(0, 7);
+
+	assert.equal(await versionAtStart(), head(), "loose ref");
+	git(home, "pack-refs", "--all");
+	assert.equal(fs.existsSync(path.join(home, ".git", git(home, "symbolic-ref", "HEAD"))), false, "the branch ref is only in packed-refs");
+	assert.equal(await versionAtStart(), head(), "packed ref");
+	git(home, "checkout", "-q", "--detach");
+	git(home, "commit", "-q", "--allow-empty", "-m", "detached");
+	assert.equal(await versionAtStart(), head(), "detached HEAD");
+
+	const worktree = path.join(tmpDir("xmem-ver-wt-"), "memory");
+	git(home, "worktree", "add", "-q", "-b", "wt", worktree);
+	git(worktree, "commit", "-q", "--allow-empty", "-m", "in the worktree");
+	process.env.XIEGENT_MEMORY_HOME = worktree;
+	assert.equal(fs.statSync(path.join(worktree, ".git")).isFile(), true);
+	assert.notEqual(head(), git(home, "rev-parse", "HEAD").slice(0, 7));
+	assert.equal(await versionAtStart(), head(), "worktree");
+});

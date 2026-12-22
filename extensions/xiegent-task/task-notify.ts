@@ -15,6 +15,12 @@ export const GRACE_MIN_TIMEOUT_MS = 180_000;
 export const GRACE_MESSAGE =
 	"Time is almost up: stop starting new work and report what you have now — what you changed (files), test results, and what is left — in the required final format.";
 
+/** What a child that ran into its limit gets for its last turn: its step is stopped and it writes its report (child-run.ts onRunLimit). */
+export const WRAP_UP_MS = 180_000;
+/** The prompt of that last turn; the child's guard blocks every tool call in it (child-guards.ts registerWrapUpGuard). */
+export const WRAP_UP_MESSAGE =
+	"[xiegent-task] Time is up: the harness stopped your current step, and tools are off now. Write your final report in the required format from what you already know: what you changed (files), which checks passed, failed or did not run, and what is left.";
+
 /**
  * How long before a run's hard time limit the child is steered to stop and report (item H1 grace turn):
  * 10% of the limit clamped to GRACE_LEAD_MIN_MS..GRACE_LEAD_MAX_MS, and never more than half the run
@@ -119,6 +125,18 @@ export function createGraceScheduler(deps: {
 	};
 }
 
+/**
+ * The line at the end of a run's first message: a child cannot see the clock, so it is told when the run started and when
+ * the harness stops it. In the message, not the system prompt, which must stay the same between children (prompt cache).
+ * A child without bash is not sent to a command it cannot run. undefined when no limit applies.
+ */
+export function runClockLine(timeoutMs: number | undefined, startMs: number, bash = true, platform: string = process.platform): string | undefined {
+	if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
+	const hm = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+	const clock = platform === "win32" ? "`date` (Git Bash) or `Get-Date` (PowerShell)" : "`date`";
+	return `Run started ${hm(startMs)} local; the harness stops it at ${hm(startMs + timeoutMs)} (${Math.round(timeoutMs / 60_000)} min limit).${bash ? ` Run ${clock} before you stop for time.` : ""}`;
+}
+
 export const GIT_STATUS_LABEL = "Working tree at completion (may include other workers' changes):";
 export const GIT_STATUS_MAX_LINES = 30;
 
@@ -134,11 +152,11 @@ export function formatGitStatusBlock(raw: string | undefined): string | undefine
 }
 
 /** Head/tail bytes kept in a completion notification whose body exceeds NOTIFY_BODY_MAX_BYTES. */
-export const NOTIFY_HEAD_BYTES = 1024;
-export const NOTIFY_TAIL_BYTES = 3072;
+export const NOTIFY_HEAD_BYTES = 4096;
+export const NOTIFY_TAIL_BYTES = 12288;
 
-/** Body size above which the notification keeps only its head and tail. */
-export const NOTIFY_BODY_MAX_BYTES = 4096;
+/** Body size above which the notification keeps only its head and tail. Large enough that a normal report arrives whole: a cut report costs the lead a task_output request. */
+export const NOTIFY_BODY_MAX_BYTES = 16384;
 
 /** How far a cut may move to reach a line boundary; keeps both ends within their byte budget. */
 const NOTIFY_SNAP_BYTES = 200;

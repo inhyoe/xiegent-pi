@@ -47,19 +47,24 @@ function fixture() {
 }
 
 /**
- * A `git` that never answers: the node binary under the name git, with a preload (NODE_OPTIONS --require, which the
- * judge child sets for its git children only) that sleeps far past the guard's git timeout. spawnSync kills it.
+ * A `git` that never answers: it sleeps far past the guard's git timeout, and spawnSync kills it. A script, except on Windows,
+ * which needs an .exe: the node binary under that name, with a preload (NODE_OPTIONS --require, which the judge child sets for
+ * its git children only). Never a link to node elsewhere: while a hard link exists, macOS may start any node under the link's
+ * path, where its libraries are not found.
  */
 function slowGitBin(base) {
 	const bin = path.join(base, "slow-bin");
 	fs.mkdirSync(bin, { recursive: true });
-	const exe = path.join(bin, process.platform === "win32" ? "git.exe" : "git");
-	try {
-		fs.linkSync(process.execPath, exe);
-	} catch {
-		fs.copyFileSync(process.execPath, exe);
+	if (process.platform !== "win32") {
+		fs.writeFileSync(path.join(bin, "git"), "#!/bin/sh\nexec /bin/sleep 20\n", { mode: 0o755 });
+	} else {
+		const exe = path.join(bin, "git.exe");
+		try {
+			fs.linkSync(process.execPath, exe);
+		} catch {
+			fs.copyFileSync(process.execPath, exe);
+		}
 	}
-	fs.chmodSync(exe, 0o755);
 	const preload = path.join(bin, "sleep.cjs");
 	fs.writeFileSync(preload, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000);\nprocess.exit(3);\n");
 	// NODE_OPTIONS reads a backslash inside double quotes as an escape: hand it the forward-slash spelling.

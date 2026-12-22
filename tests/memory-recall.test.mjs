@@ -764,7 +764,7 @@ test("overlapping worker queries recheck the last window slot when they finish",
 	const r = createRecaller(fake.deps, { threshold: 0.5, perWindow: 1, toolThrottleMs: 0 });
 	const a = r.onToolCall("edit", { path: "a.ts" });
 	const b = r.onToolCall("edit", { path: "b.ts" });
-	assert.equal(fake.calls.judge.length, 2);
+	await waitFor(() => fake.calls.judge.length === 2);
 	gate.resolve(1);
 	await Promise.all([a, b]);
 	assert.equal(fake.calls.notify.flat().length, 1);
@@ -778,7 +778,7 @@ for (const order of [[0, 1], [1, 0]]) {
 		hit("B", notes[1]);
 		const r = createRecaller(fake.deps, { threshold: 0.5 });
 		const queries = [r.onPrompt("A"), r.onPrompt("B")];
-		assert.equal(fake.calls.judge.length, 2);
+		await waitFor(() => fake.calls.judge.length === 2);
 		for (const i of order) {
 			gates[i].resolve(1);
 			await queries[i];
@@ -804,4 +804,114 @@ test("an old request's losing tool lookup cannot consume the next empty prompt's
 	await late;
 	await r.onToolCall("edit", { path: "next.ts" });
 	assert.deepEqual(fake.calls.notify.flat(), [0, 2].map((i) => `recalled memory: D${i + 1} (${idOf(notes[i])})`));
+});
+
+// ---- The hooks call onPrompt and onToolCall without awaiting: listing, tokenizing and ranking a large store must
+// start after the hook returned, while the request, the context and the throttle are still taken at call time.
+
+test("the scan starts after the call returns: no listing or ranking inside onPrompt or onToolCall, all of it afterwards", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("req1", notes[0]);
+	hit("a.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5, toolThrottleMs: 0 });
+	const p = r.onPrompt("req1");
+	assert.equal(fake.calls.listNotes, 0, "onPrompt returned before listing");
+	assert.equal(fake.calls.rank.length, 0);
+	await p;
+	assert.equal(fake.calls.listNotes, 1);
+	assert.deepEqual(fake.calls.notify, [[`recalled memory: D1 (${idOf(notes[0])})`]]);
+
+	await r.onPrompt("req2 no hit");
+	const t = r.onToolCall("edit", { path: "a.ts" });
+	assert.equal(fake.calls.listNotes, 2, "onToolCall returned before listing");
+	await t;
+	assert.equal(fake.calls.listNotes, 3);
+	assert.equal(fake.calls.judge.at(-1).context, "user prompt: req2 no hit\nrecent calls:\nedit a.ts");
+	assert.deepEqual(fake.calls.notify[1], [`recalled memory: D2 (${idOf(notes[1])})`]);
+});
+
+test("a prompt that arrives before the older prompt's scan ran leaves the older result its own request's slot", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("A", notes[0]);
+	hit("b.ts", notes[1]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const a = r.onPrompt("A");
+	const b = r.onPrompt("B no hit"); // request B starts while A has not listed yet
+	await Promise.all([a, b]);
+	assert.deepEqual(fake.calls.judge.map((j) => j.context), ["user prompt: A\nrecent calls:\n(none)"], "A keeps the context of its call");
+	assert.equal(fake.calls.notify.length, 1, "A injects into request A");
+	await r.onToolCall("edit", { path: "b.ts" });
+	assert.equal(fake.calls.notify.length, 2, "request B still has its injection");
+	assert.deepEqual(fake.calls.notify[1], [`recalled memory: D2 (${idOf(notes[1])})`]);
+});
+
+test("a note written during an older scan is found by the next scan even when the older listing resolves after it", async () => {
+	const a = note("a.md", "DA", "ba");
+	const z = note("z.md", "DZ", "bz"); // written after scan A listed, before scan B listed
+	const listA = deferred();
+	const rankB = deferred();
+	let lists = 0;
+	const fake = makeFake({
+		listNotes: () => (++lists === 1 ? listA.promise : [a, z]),
+		rank: (_docs, query) => (query === "B" ? rankB.promise : []),
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const pa = r.onPrompt("A");
+	const pb = r.onPrompt("B");
+	await waitFor(() => fake.calls.rank.length === 1); // B listed z and is ranking
+	listA.resolve([a]); // A's older listing lands while B ranks
+	await waitFor(() => fake.calls.rank.length === 2);
+	rankB.resolve([{ id: idOf(z), score: 1 }]);
+	await Promise.all([pa, pb]);
+	assert.deepEqual(fake.calls.judge.map((j) => j.note.name), ["z.md"]);
+	assert.deepEqual(fake.calls.notify, [[`recalled memory: DZ (${idOf(z)})`]]);
+});
+
+test("shutdown before the scan ran lists, ranks and judges nothing", async () => {
+	const { notes, fake, hit } = makeRequestFake();
+	hit("A", notes[0]);
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	const a = r.onPrompt("A");
+	r.shutdown();
+	await a;
+	assert.deepEqual([fake.calls.listNotes, fake.calls.rank.length, fake.calls.judge.length, fake.calls.notify.length], [0, 0, 0, 0]);
+});
+
+test("the docs passed to rank are the same objects while no note changed; a changed note gets a new object, the others keep theirs", async () => {
+	const a = note("a.md", "DA", "ba");
+	const b = note("b.md", "DB", "bb");
+	let listed = [a, b];
+	const fake = makeFake({ listNotes: () => listed.map((n) => ({ ...n })), rank: () => [] });
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await r.onPrompt("q1");
+	await r.onPrompt("q2");
+	const [first, second] = fake.calls.rank.map((c) => c.docs);
+	assert.equal(second, first, "unchanged notes: the same array");
+	listed = [a, { ...b, body: "bb changed" }];
+	await r.onPrompt("q3");
+	const third = fake.calls.rank[2].docs;
+	assert.notEqual(third, first);
+	assert.equal(third[0], first[0], "the unchanged note keeps its object (and so its tokens)");
+	assert.notEqual(third[1], first[1]);
+	assert.deepEqual(third[1], { id: idOf(b), text: "DB\nbb changed" });
+});
+
+test("an async listNotes and an async rank are awaited like sync ones, and a rejection is swallowed like a throw", async () => {
+	const n = note("a.md", "DA", "ba");
+	let rejectRank = true;
+	const fake = makeFake({
+		listNotes: async () => [n],
+		rank: async () => {
+			if (rejectRank) throw new Error("rank gone");
+			return [{ id: idOf(n), score: 1 }];
+		},
+		judge: () => 0.9,
+	});
+	const r = createRecaller(fake.deps, { threshold: 0.5 });
+	await assert.doesNotReject(r.onPrompt("q1"));
+	assert.equal(fake.calls.notify.length, 0);
+	rejectRank = false;
+	await r.onPrompt("q2");
+	assert.deepEqual(fake.calls.notify, [[`recalled memory: DA (${idOf(n)})`]]);
 });

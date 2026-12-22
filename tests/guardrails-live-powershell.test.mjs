@@ -801,3 +801,13 @@ test("wildcard helpers: PowerShell segment patterns and may-be-inside", () => {
 	assert.ok(!wildcardPathMayBeInside("/u/*", "/u/alice/x"), "an ancestor pattern is not inside");
 	assert.ok(!wildcardPathMayBeInside("/v/*/x", "/u/alice/x"));
 });
+
+test("a read-only git command in live with a variable word that cannot become an option is read by the bash rules; one that may stays opaque", (t) => {
+	const { SL, expectDenied, expectAllowed } = fixture(t);
+	// After `--`, or starting with a literal other than `-`, the filled-in word is an operand.
+	expectAllowed([`git -C ${SL} log -1 --format='%ad %s' -- skills/$s`, `git -C ${SL} log -1 -- "skills/$(basename $d)"`]);
+	// `$x` may be `--output=<file>`; a variable in front of the subcommand may be the folder, a config or the subcommand.
+	expectDenied([`git -C ${SL} status $x`, `git -C ${SL} log $x`, `git -C ${SL} log -1 $rev -- skills/$s`, `git -C ${SL} -c $x log -- skills/a`, `git -C ${SL} $sub -- skills/$s`]);
+	// Before `--`, bash splits an unquoted `skills/$s` (s='a --output=f') into more words, and one may be an option.
+	expectDenied([`git -C ${SL} log -1 skills/$s`, `git -C ${SL} log a$x`, `git -C ${SL} diff HEAD a$x`]);
+});

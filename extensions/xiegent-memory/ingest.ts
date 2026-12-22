@@ -10,7 +10,7 @@
  * All store/child/UI access goes through IngestDeps so createIngester has no
  * runtime imports and can be tested with fakes and fake clocks.
  */
-import { rank, type RankDoc } from "./bm25.ts";
+import { rankInSlices, tokenize, type RankDoc } from "./bm25.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 import type { IngestInput, IngestPageInput } from "./ingest-run.ts";
 import { conversationCursor, conversationStart, firstConversationKey, type ConvMessage, type ConversationCursor, type SettledMessages } from "./reflect.ts";
@@ -24,6 +24,7 @@ import {
 	type WikiIndexLineItem,
 	type WikiProposal,
 } from "./store.ts";
+import { createPause } from "./tidy.ts";
 import {
 	countRawFailuresFromLog,
 	escapeXmlTags,
@@ -39,6 +40,8 @@ export const DEFAULT_MAX_RAW_BATCH_BYTES = 48 * 1024;
 export const DEFAULT_MAX_RAW_BATCH_COUNT = 3;
 export const DEFAULT_MAX_INDEX_LINES = 150;
 export const DEFAULT_MAX_LINT_FINDINGS = 20;
+/** Index lines stop at this many prompt bytes (escaped, with newlines) as well as at maxIndexLines. */
+const MAX_INDEX_BYTES = 16 * 1024;
 const FAILURE_ESCAPE_THRESHOLD = 3;
 
 export interface IngestDeps {
@@ -114,13 +117,23 @@ function tailUtf8(text: string, maxBytes: number): string {
 	return buf.subarray(start).toString("utf8");
 }
 
-function selectRelatedPages(
+/**
+ * The text's distinct tokens joined by spaces. rank scores each distinct query
+ * token once, so this ranks exactly like the full text and is tokenized fast
+ * by both rank calls of an attempt.
+ */
+function uniqueQuery(text: string): string {
+	return [...new Set(tokenize(text))].join(" ");
+}
+
+async function selectRelatedPages(
 	allPages: readonly StoredWikiPage[],
 	query: string,
 	forcedPaths: ReadonlySet<string>,
 	mask: (text: string) => string,
 	maxBytes: number,
-): { pages: IngestPageInput[]; expect: Hashes } {
+	pause: () => Promise<void> | undefined,
+): Promise<{ pages: IngestPageInput[]; expect: Hashes }> {
 	const ordered: StoredWikiPage[] = [];
 	const seen = new Set<string>();
 	// 1. Existing pages whose missing input caused the previous failure come first (R2, T6).
@@ -138,7 +151,8 @@ function selectRelatedPages(
 			text: `${p.title}\n${p.summary}\n${p.body}`,
 		}));
 		const byRel = new Map(remaining.map((p) => [p.relPath, p]));
-		const hits = rank(docs, query, remaining.length);
+		const hits = await rankInSlices(docs, query, remaining.length);
+		await pause();
 		for (const h of hits) {
 			const page = byRel.get(h.id);
 			if (page && !seen.has(page.relPath)) {
@@ -151,9 +165,14 @@ function selectRelatedPages(
 	const expect: Hashes = {};
 	let usedBytes = 0;
 	for (const p of ordered) {
+		await pause();
 		const masked = mask(p.rawText);
 		const escapedBytes = Buffer.byteLength(escapeXmlTags(masked), "utf8");
-		if (pages.length > 0 && usedBytes + escapedBytes > maxBytes) continue;
+		if (pages.length > 0 && usedBytes + escapedBytes > maxBytes) {
+			// Best matches first: the first ranked page that does not fit ends the list, so lower-ranked pages are never masked.
+			if (!forcedPaths.has(p.relPath)) break;
+			continue;
+		}
 		if (pages.length === 0 && escapedBytes > maxBytes) {
 			// A single oversized hand-edited page still fits via forced/first slot if within budget;
 			// cut only after masking so secrets cannot straddle the cut.
@@ -169,17 +188,19 @@ function selectRelatedPages(
 	return { pages, expect };
 }
 
-function selectIndexLines(
+async function selectIndexLines(
 	allLines: readonly WikiIndexLineItem[],
 	query: string,
 	mask: (text: string) => string,
 	maxLines: number,
-): { lines: string[]; omitted: number } {
+	pause: () => Promise<void> | undefined,
+): Promise<{ lines: string[]; omitted: number }> {
 	if (allLines.length === 0) return { lines: [], omitted: 0 };
 	let ordered: WikiIndexLineItem[];
 	if (query.trim() !== "") {
 		const docs: RankDoc[] = allLines.map((l) => ({ id: l.id, text: l.line }));
-		const hits = rank(docs, query, allLines.length);
+		const hits = await rankInSlices(docs, query, allLines.length);
+		await pause();
 		const byId = new Map(allLines.map((l) => [l.id, l]));
 		const picked: WikiIndexLineItem[] = [];
 		const seen = new Set<string>();
@@ -197,8 +218,18 @@ function selectIndexLines(
 	} else {
 		ordered = [...allLines];
 	}
-	const kept = ordered.slice(0, maxLines).map((l) => mask(l.line));
-	return { lines: kept, omitted: Math.max(0, ordered.length - kept.length) };
+	// Best matches first, until the line count or the byte budget is reached.
+	const kept: string[] = [];
+	let usedBytes = 0;
+	for (const l of ordered) {
+		if (kept.length >= maxLines) break;
+		await pause();
+		const masked = mask(l.line);
+		usedBytes += Buffer.byteLength(escapeXmlTags(masked), "utf8") + 1;
+		if (usedBytes > MAX_INDEX_BYTES) break;
+		kept.push(masked);
+	}
+	return { lines: kept, omitted: ordered.length - kept.length };
 }
 
 function pickRawBatch(
@@ -300,14 +331,19 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 		const t = nowDate.toISOString();
 
 		try {
+			const pause = createPause();
 			const allPages = deps.listPages();
-			const { pages, expect } = selectRelatedPages(allPages, conversation, missingExistingPaths, deps.mask, maxPagesBytes);
-			const { lines: indexLines, omitted: omittedIndexCount } = selectIndexLines(
+			await pause();
+			const query = uniqueQuery(conversation);
+			const { pages, expect } = await selectRelatedPages(allPages, query, missingExistingPaths, deps.mask, maxPagesBytes, pause);
+			const { lines: indexLines, omitted: omittedIndexCount } = await selectIndexLines(
 				deps.listIndexLines(),
-				conversation,
+				query,
 				deps.mask,
 				maxIndexLines,
+				pause,
 			);
+			if (shut || signal.aborted) return;
 			const input: IngestInput = {
 				mode: "conversation",
 				sessionId,
@@ -408,14 +444,19 @@ export function createIngester(deps: IngestDeps, opts: IngestOptions): Ingester 
 		const maskedRaw = deps.mask(rawItem.text);
 
 		try {
+			const pause = createPause();
 			const allPages = deps.listPages();
-			const { pages, expect } = selectRelatedPages(allPages, maskedRaw, missingExistingPaths, deps.mask, maxPagesBytes);
-			const { lines: indexLines, omitted: omittedIndexCount } = selectIndexLines(
+			await pause();
+			const query = uniqueQuery(maskedRaw);
+			const { pages, expect } = await selectRelatedPages(allPages, query, missingExistingPaths, deps.mask, maxPagesBytes, pause);
+			const { lines: indexLines, omitted: omittedIndexCount } = await selectIndexLines(
 				deps.listIndexLines(),
-				maskedRaw,
+				query,
 				deps.mask,
 				maxIndexLines,
+				pause,
 			);
+			if (shut || signal.aborted) return;
 			const input: IngestInput = {
 				mode: "raw",
 				sessionId,

@@ -685,12 +685,8 @@ test("Defect 1 regression: widget shows the fallback model with queued between a
 		await clock.advance(20);
 		await flushMicrotasks();
 
-		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · explore · fb-model:low · queued$/);
-
-		// Wait for 1500ms retry backoff so attempt 2 starts running, then emit 2 tool calls on fallback model
-		await new Promise((r) => setTimeout(r, 1650));
-		await clock.advance(50);
-		await flushMicrotasks();
+		// A retry on another model has no backoff: attempt 2 already runs on the fallback model. Then emit 2 tool calls on it.
+		assert.match(await progress(inst), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] t1 · explore · fb-model:low · 0s$/);
 		assert.ok(rec2, "second attempt must have spawned");
 
 		rec2.emitLine({ type: "turn_start" });

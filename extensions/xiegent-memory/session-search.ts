@@ -32,8 +32,8 @@ import { rank, tokenize } from "./bm25.ts";
 
 export const MAX_FILES = 300;
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const DEFAULT_LIMIT = 5;
-export const MAX_LIMIT = 20;
+const DEFAULT_LIMIT = 5;
+const MAX_LIMIT = 20;
 
 /** Longest text fragment indexed as one BM25 document, so one huge message cannot exhaust memory. */
 const MAX_CHUNK_CHARS = 20_000;
@@ -47,7 +47,7 @@ const SNIPPET_CHARS = 300;
 /** Characters of context kept before the match inside the snippet window. */
 const SNIPPET_LEAD = 100;
 
-export type SessionScope = "project" | "all";
+type SessionScope = "project" | "all";
 
 export interface SearchOptions {
 	/** Sessions root directory (normally <agent dir>/sessions). */
@@ -487,14 +487,14 @@ export async function searchSessions(opts: SearchOptions): Promise<string> {
 }
 
 export const DEFAULT_SEMANTIC_TIMEOUT_MS = 8_000;
-export const DEFAULT_SESSION_INDEX_TIMEOUT_MS = 180_000;
+const DEFAULT_SESSION_INDEX_TIMEOUT_MS = 180_000;
 export const MAX_CSEARCH_STDOUT_BYTES = 1_048_576;
 export const DEFAULT_CSEARCH_SCRIPT = SHARED_DEFAULT_CSEARCH_SCRIPT;
 const MAX_CSEARCH_STDERR_BYTES = 4096;
 
-export type FallbackReason = "timeout" | "no-index" | "cli-error" | "bad-json" | "disabled";
+type FallbackReason = "timeout" | "no-index" | "cli-error" | "bad-json" | "disabled";
 
-export interface CsearchRunRequest {
+interface CsearchRunRequest {
 	command: string;
 	args: string[];
 	stdin: string;
@@ -515,7 +515,7 @@ export interface CsearchRunResult {
 
 export type CsearchRunner = (req: CsearchRunRequest) => Promise<CsearchRunResult>;
 
-export interface HybridSearchOptions extends SearchOptions {
+interface HybridSearchOptions extends SearchOptions {
 	semanticTimeoutMs?: number;
 	csearchScript?: string;
 	csearchHome?: string;
@@ -525,7 +525,7 @@ export interface HybridSearchOptions extends SearchOptions {
 	semanticEnabled?: boolean;
 }
 
-export interface SessionIndexOptions {
+interface SessionIndexOptions {
 	root: string;
 	csearchScript?: string;
 	csearchHome?: string;
@@ -542,7 +542,7 @@ export function stripControlChars(text: string): string {
 }
 
 /** Shared resolution (design R7): arg -> `CSEARCH_SCRIPT` -> `install.json` -> default. */
-export function resolveCsearchScript(
+function resolveCsearchScript(
 	explicit?: string,
 	opts: { csearchHome?: string; env?: Record<string, string | undefined> } = {},
 ): string {

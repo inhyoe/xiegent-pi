@@ -14,7 +14,7 @@ Quiet design takes precision. Reduce visual intensity in designs that are too lo
 1. **Intensity sources:** color saturation; contrast extremes; competing bold, heavy elements; excess motion; too many elements, patterns, decorations; everything large and loud with no hierarchy.
 2. **Context:** purpose (marketing vs tool vs reading), audience (some contexts need energy), what's working (keep good ideas), the core message.
 
-If any of this is unclear from the codebase, don't guess: STOP and call the AskUserQuestion tool.
+If any of this is unclear from the codebase, don't guess: STOP and call the `ask_user` tool.
 
 **CRITICAL**: "Quieter" means refined and easier on the eyes, not boring or generic. Luxury, not laziness. Quiet without intent collapses to generic, so plan first: color approach (desaturate, mute), hierarchy (very few elements stay bold, the rest recede), what to remove entirely, how restraint signals quality.
 

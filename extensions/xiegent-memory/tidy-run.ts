@@ -3,6 +3,18 @@ import type { TidyNoteInput } from "./tidy.ts";
 import { isValidTarget, normalizeProposalTarget } from "./reflect-run.ts";
 import { runModelChild, type ModelChildOpts } from "./model-child-run.ts";
 
+export const TIDY_NO_NOTES = "(no notes)";
+
+/**
+ * One `<notes>` entry of the tidy prompt. buildTidyPrompt joins these with "\n"
+ * (TIDY_NO_NOTES when there are none): createTidier sizes the prompt from that.
+ */
+export function tidyNoteLine(n: TidyNoteInput): string {
+	const recall = `ageDays=${n.ageDays} recallCount=${n.recallCount} daysSinceRecall=${n.daysSinceRecall ?? "never"} retention=${n.retention.toFixed(3)}`;
+	const head = `- ${n.scope}/notes/${n.name}: ${n.description} (${n.bytes} bytes, ${recall})`;
+	return n.body !== undefined ? `${head}\n<body>\n${n.body}\n</body>` : head;
+}
+
 /**
  * Full instructions for the tool-less tidy child. The child sees both rules
  * files and the notes list (plus bodies for mechanically chosen candidates)
@@ -21,16 +33,7 @@ export function buildTidyPrompt(input: {
 		input.rules.length > 0
 			? input.rules.map((r) => `<${r.scope}-rules>\n${r.text}\n</${r.scope}-rules>`).join("\n\n")
 			: "(no rules)";
-	const notes =
-		input.notes.length > 0
-			? input.notes
-					.map((n) => {
-						const recall = `ageDays=${n.ageDays} recallCount=${n.recallCount} daysSinceRecall=${n.daysSinceRecall ?? "never"} retention=${n.retention.toFixed(3)}`;
-						const head = `- ${n.scope}/notes/${n.name}: ${n.description} (${n.bytes} bytes, ${recall})`;
-						return n.body !== undefined ? `${head}\n<body>\n${n.body}\n</body>` : head;
-					})
-					.join("\n")
-			: "(no notes)";
+	const notes = input.notes.length > 0 ? input.notes.map(tidyNoteLine).join("\n") : TIDY_NO_NOTES;
 	return [
 		"You are the tidy step for long-term memory. Read the rules and the notes and propose cleanup.",
 		"",

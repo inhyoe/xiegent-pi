@@ -23,6 +23,7 @@ import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
 import { fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
 import { assistantReportText } from "./narration.ts";
+import { isTimeUp } from "../shared/task-mailbox.ts";
 
 /** The surface of pi's ExtensionAPI the in-child guards use: registering handlers. Kept local (instead of importing the pi package) so tests can import this module directly. */
 type GuardPi = {
@@ -173,9 +174,10 @@ export function matchesFormat(pattern: string, text: string): boolean {
 }
 
 /**
- * Enforces the role's output format and the required-reads report in the child: when the run is about to
- * settle and the final message does not match the format, or does not name every skill it was told to read,
- * ask the model to rewrite it (at most MAX_FORMAT_CORRECTIONS times for both checks together).
+ * Enforces the role's output format in the child: when the run is about to settle and the final message does not
+ * match the format, ask the model to rewrite it (at most MAX_FORMAT_CORRECTIONS times). A final message in the
+ * format that only fails to name every skill it was told to read is accepted with one note line for the lead:
+ * rewriting a whole report for that one line costs far more than the line is worth.
  */
 function registerFinalFormatGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
 	const t = readTaskEnv(env);
@@ -198,22 +200,33 @@ function registerFinalFormatGuard(pi: GuardPi, env: Record<string, string | unde
 	// A correction is a rewrite of the final message from what the child already knows; tool calls
 	// after it only re-run the investigation (seen in testing despite the instruction), so block them.
 	pi.on("tool_call", () => (corrections > 0 ? { block: true, reason: "Only rewrite your final message in the required format now; tools are disabled for this step." } : undefined));
+	const missingOf = (text: string): string[] => {
+		try {
+			return reportNames.length ? missingReports(text, reportNames) : [];
+		} catch {
+			return [];
+		}
+	};
+	// The note goes on the message itself: pi applies a message_end replacement before the lead's RPC stream sees the message.
+	pi.on("message_end", (event) => {
+		const m = event?.message;
+		if (m?.role !== "assistant" || m.stopReason !== "stop" || !Array.isArray(m.content) || m.content.some((p: any) => p?.type === "toolCall")) return;
+		const text = assistantReportText(m.content);
+		if (!text || (pattern && !matchesFormat(pattern, text))) return;
+		const missing = missingOf(text);
+		if (!missing.length) return;
+		return { message: { ...m, content: [...m.content, { type: "text", text: `[harness note: the report names no applied rule for the skill(s) ${missing.join(", ")}]` }] } };
+	});
 	pi.on("agent_before_settle", (event) => {
 		if (event.outcome !== "completed" || corrections >= MAX_FORMAT_CORRECTIONS) return;
 		const last = [...event.context.contextMessages].reverse().find((m: any) => m.role === "assistant") as any;
 		const text = assistantReportText(last?.content);
-		const formatOk = !pattern || matchesFormat(pattern, text);
-		let missing: string[] = [];
-		try {
-			missing = reportNames.length ? missingReports(text, reportNames) : [];
-		} catch {
-			missing = [];
-		}
-		if (formatOk && missing.length === 0) return;
+		if (!pattern || matchesFormat(pattern, text)) return;
 		corrections++;
-		const parts: string[] = [];
-		if (!formatOk) parts.push(`Your final message does not follow the required output format${hint ? ` (${hint})` : ""}. The lead reads only your final message, so write the complete final message again in that format. Do not call tools.`);
-		if (missing.length) parts.push(`Your final report must name each skill you were told to read, with one rule you applied from it and the file:line where, or why it did not apply. Missing: ${missing.join(", ")}.`);
+		const missing = missingOf(text);
+		const parts = [`Your final message does not follow the required output format${hint ? ` (${hint})` : ""}. The lead reads only your final message, so write the complete final message again in that format.`];
+		if (missing.length) parts.push(`Also name each skill you were told to read, with one rule you applied from it and the file:line where, or why it did not apply. Missing: ${missing.join(", ")}.`);
+		parts.push("Do not call tools.");
 		return {
 			entries: [
 				...event.entries,
@@ -696,7 +709,7 @@ function rawQuoteBlocks(cmd: string): boolean {
 			continue;
 		}
 		if (c === '"') quote = quote === '"' ? null : '"';
-		else if (c === "'") quote = "'";
+		else if (c === "'" && quote === null) quote = "'"; // an apostrophe inside double quotes is plain text
 	}
 	return quote !== null;
 }
@@ -789,6 +802,203 @@ function shellOperatorIn(cmd: string): boolean {
 	const decoded = decodeAnsiCSpans(cmd);
 	return decoded !== cmd && shellOperatorParsed(decoded);
 }
+
+/**
+ * Plain reads every read-only role (one with a bash allowlist, see DEFAULT_BASH_ALLOW in index.ts) may run besides its
+ * list. They print only what the read, ls and grep tools already show; a bash result passes the same secret redaction
+ * as a read result. readOnlyExtraViolation and gitGrepPagerOption hold the limits.
+ */
+const READ_ONLY_EXTRA: readonly string[] = ["ls", "wc", "cat", "head", "tail", "date", "git grep"];
+
+/**
+ * Why a command let through only by READ_ONLY_EXTRA is still blocked: a word bash would expand first (`cat $TOKEN` prints
+ * the variable's value in its error, which no read tool shows), `tail` following a file (it never ends), or `date` with
+ * more than its output format (`-s` sets the clock, `-f` reads a file), or part of a line (partLineReason), which `wc
+ * --files0-from` prints too (a file's text as file names, cut at each NUL). `git grep` gets the read-only git checks besides.
+ */
+function readOnlyExtraViolation(cmd: string, entry: string): string | undefined {
+	if (entry === "git grep") return partLineReason(entry, parseGitInvocation(shellWords(decodeAnsiCQuoting(cmd)).slice(1)).rest);
+	if (entry === "wc" && shellWords(cmd).slice(1).some((a) => a.length > 2 && "--files0-from".startsWith(a.split("=")[0]))) {
+		return "wc --files0-from prints a file's text as file names, which the secret mask cannot judge: use the read tool.";
+	}
+	if (entry === "head" || entry === "tail") {
+		const part = partLineReason(entry, shellWords(cmd).slice(1));
+		if (part !== undefined) return part;
+	}
+	const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+	if (expansion !== undefined) return `${entry} cannot contain shell expansions here, because bash would rewrite the word first: ${expansion}`;
+	// GNU tail reads `-5f` as follow too, and takes any unambiguous abbreviation of --follow.
+	if (entry === "tail" && shellWords(cmd).slice(1).some((a) => /^[-+][^-]*[fF]/.test(a) || (a.length > 2 && "--follow".startsWith(a.split("=")[0])))) {
+		return "tail cannot follow a file here, because it never ends: drop -f, -F or --follow.";
+	}
+	if (entry === "date" && shellWords(cmd).slice(1).some((a) => !/^(?:-u|\+.*)$/s.test(a))) return "date takes only -u and a +FORMAT here.";
+	return undefined;
+}
+
+/**
+ * Why `args` (the words after the program) print part of a line: head or tail counting bytes (`-c`, `--bytes`, BSD's `-b`,
+ * GNU's `-5c`, `+5c`, `-2k`), or grep and git grep printing only the match (`-o`, `--only-matching`) or coloring it inside the
+ * line. The secret mask runs on the output, and a piece of a line can carry a secret too short for it. Words after `--`, and the
+ * value of an option that takes one (`-n -5`, `-e -o`), are not options.
+ */
+function partLineReason(entry: string, args: readonly string[]): string | undefined {
+	const lines = entry === "head" || entry === "tail";
+	const bytes = `${entry} prints whole lines only here: -c, --bytes and a byte count cut a line, which the secret mask cannot judge. Count lines with -n, or use the read tool with offset and limit.`;
+	const only = `${entry} prints whole lines only here: -o, --only-matching and --color print part of a line, which the secret mask cannot judge. Drop the option (-n adds line numbers), or use the read tool.`;
+	const valued = entry === "head" ? "n" : entry === "tail" ? "ns" : entry === "grep" ? "efABCmdD" : "efABCmO";
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--") break;
+		if (a.startsWith("--")) {
+			const [name, value] = a.split("=");
+			if (lines && name.length > 2 && "--bytes".startsWith(name)) return bytes;
+			if (!lines && name.length > 2 && "--only-matching".startsWith(name)) return only;
+			if (!lines && name.length > 5 && ("--color".startsWith(name) || "--colour".startsWith(name)) && value !== "never") return only;
+			continue;
+		}
+		if (a.length < 2 || !(a[0] === "-" || (lines && a[0] === "+"))) continue;
+		const body = a.slice(1);
+		// GNU's old count form: digits, then letters; c, b, k and m count bytes.
+		if (lines && /^[0-9]/.test(body)) {
+			if (/[cbkm]/i.test(body.replace(/^[0-9]+/, ""))) return bytes;
+			continue;
+		}
+		if (a[0] === "+") continue;
+		for (let j = 0; j < body.length; j++) {
+			const f = body[j];
+			if (lines && (f === "c" || f === "b")) return bytes;
+			if (!lines && f === "o") return only;
+			if (valued.includes(f)) {
+				// The rest of the word is the value; a letter at the end takes the next word (git's -O only an attached one).
+				if (j === body.length - 1 && f !== "O") i++;
+				break;
+			}
+		}
+	}
+	return undefined;
+}
+
+/** The `git grep` option that runs a program (`-O[cmd]`, `--open-files-in-pager[=cmd]` or an abbreviation of it), if any. */
+function gitGrepPagerOption(cmd: string): string | undefined {
+	const words = shellWords(decodeAnsiCQuoting(cmd));
+	if (words[0] !== "git") return undefined;
+	const inv = parseGitInvocation(words.slice(1));
+	if (inv.subcommand !== "grep") return undefined;
+	return inv.rest.find((a) => /^-[^-]*O/.test(a) || (a.length > 3 && "--open-files-in-pager".startsWith(a.split("=")[0])));
+}
+
+/**
+ * `cd <dir> && rest` with <dir> a plain literal (GIT_DASHC_DIR, not an option) that resolves inside cwd: the rest and the
+ * folder it runs in. Undefined otherwise, so the whole command, which starts with `cd`, is judged and blocked. With
+ * CDPATH set, bash may look a bare name up elsewhere, so only `/`, `.` and `..` names count then.
+ */
+function cdPrefix(cmd: string, cwd: string | undefined, env: Record<string, string | undefined>): { rest: string; cwd: string } | undefined {
+	const m = /^cd[ \t]+([^\s;&|<>()]+)[ \t]*&&[ \t]*([\s\S]*)$/.exec(cmd);
+	if (m === null || cwd === undefined || !GIT_DASHC_DIR.test(m[1]) || m[1].startsWith("-")) return undefined;
+	if (env.CDPATH && !/^(?:\/|\.\.?(?:\/|$))/.test(m[1])) return undefined;
+	if (!isInsideCwd(cwd, m[1])) return undefined;
+	return { rest: m[2], cwd: path.resolve(cwd, m[1]) };
+}
+
+/**
+ * The parts of `a | b | c`, split on each unquoted single `|`; undefined when there is none, or when the command holds
+ * what this split does not read (`||`, `|&`, `>|`, `$'...'`, a substitution or backtick): that command is judged whole.
+ */
+function pipeParts(cmd: string): string[] | undefined {
+	const parts: string[] = [];
+	let quote: string | null = null;
+	let start = 0;
+	for (let i = 0; i < cmd.length; i++) {
+		const c = cmd[i];
+		if (quote === "'") {
+			if (c === "'") quote = null;
+			continue;
+		}
+		if (c === "\\") {
+			i++;
+			continue;
+		}
+		if (c === "`" || (c === "$" && (cmd[i + 1] === "(" || cmd[i + 1] === "'"))) return undefined;
+		if (c === '"') quote = quote === '"' ? null : '"';
+		else if (quote === null && c === "'") quote = "'";
+		else if (quote === null && c === "|") {
+			if (cmd[i + 1] === "|" || cmd[i + 1] === "&" || cmd[i - 1] === ">") return undefined;
+			parts.push(cmd.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	parts.push(cmd.slice(start).trim());
+	return parts.length > 1 ? parts : undefined;
+}
+
+const PIPE_COUNT = /^[0-9]{1,9}$/;
+/** The words each filter after a pipe takes: flags alone, and flags with a value in the next word. Nothing else, no file. */
+const PIPE_FILTERS: ReadonlyMap<string, { flags: readonly string[]; valued: ReadonlyMap<string, RegExp> }> = new Map([
+	["head", { flags: [], valued: new Map([["-n", PIPE_COUNT]]) }],
+	["tail", { flags: [], valued: new Map([["-n", /^\+?[0-9]{1,9}$/]]) }],
+	["wc", { flags: ["-l", "-c", "-w", "-m"], valued: new Map() }],
+	["sort", { flags: ["-n", "-r", "-u", "-h", "-f", "-V"], valued: new Map([["-k", /^[0-9][0-9.,a-zA-Z]{0,20}$/], ["-t", /^.$/su]]) }],
+	["uniq", { flags: ["-c", "-d", "-u", "-i"], valued: new Map() }],
+	["grep", { flags: ["-n", "-i", "-v", "-c", "-E", "-F", "-w", "-x", "-l", "-h"], valued: new Map([["-A", PIPE_COUNT], ["-B", PIPE_COUNT], ["-C", PIPE_COUNT], ["-m", PIPE_COUNT], ["-e", /^/]]) }],
+]);
+
+/** Why one part after a pipe is blocked: it must be a PIPE_FILTERS command with only its listed words; grep also takes its one pattern. */
+function pipeFilterViolation(part: string): string | undefined {
+	const raw = shellRawWords(part);
+	const words = shellWords(part);
+	const spec = PIPE_FILTERS.get(words[0] ?? "");
+	const refuse = `${READ_ONLY_BASH_FORM} Not allowed after the pipe: ${part}`;
+	if (spec === undefined || raw[0] !== words[0] || raw.length !== words.length || shellOperatorIn(part)) return refuse;
+	if (raw.some((w) => w.startsWith("#") || wordHasShellExpansion(w))) return refuse;
+	// Head, tail and grep print whole lines only (no byte count, no -o): the reason names the whole-line form.
+	const partLine = words[0] === "head" || words[0] === "tail" || words[0] === "grep" ? partLineReason(words[0], words.slice(1)) : undefined;
+	if (partLine !== undefined) return partLine;
+	let patterns = 0;
+	let operands = 0;
+	for (let i = 1; i < words.length; i++) {
+		const w = words[i];
+		const value = spec.valued.get(w);
+		// A value attached to its flag (`head -n5`, `grep -A3`, `sort -k2,3`) is the same flag; -e and -t keep theirs apart.
+		const attached = /^(-[nckABCm])(.+)$/.exec(w);
+		const attachedValue = attached === null ? undefined : spec.valued.get(attached[1]);
+		if (attached !== null && attachedValue !== undefined) {
+			if (!attachedValue.test(attached[2])) return refuse;
+		} else if (value !== undefined) {
+			const v = words[++i];
+			if (v === undefined || !value.test(v)) return refuse;
+			if (w === "-e" && words[0] === "grep") patterns++;
+		} else if (spec.flags.includes(w) || (/^-[A-Za-z]{2,}$/.test(w) && [...w.slice(1)].every((f) => spec.flags.includes(`-${f}`))) || ((words[0] === "head" || words[0] === "tail") && /^-[0-9]{1,9}$/.test(w))) {
+			// One listed flag, a cluster of listed flags (`sort -rn`), or `head -20`.
+			continue;
+		} else if (words[0] === "grep" && !w.startsWith("-")) {
+			operands++;
+		} else {
+			return refuse;
+		}
+	}
+	// grep reads a second operand (or one beside -e) as a file.
+	if (words[0] === "grep" && patterns + operands === 0) return refuse;
+	if (operands > (patterns > 0 ? 0 : 1)) return refuse;
+	return undefined;
+}
+
+/**
+ * The block reason when a read-only role's command is outside its forms: the allowed form and the fitting tool in two
+ * sentences, not the whole allowlist.
+ */
+function readOnlyBashReason(cmd: string): string {
+	const first = shellWords(cmd)[0] ?? "";
+	const hint = first === "cd"
+		? "cd works only as `cd <dir> &&` with a plain folder inside the working directory."
+		: /^(?:cat|head|tail|less|more|sed|awk|grep|rg|find|fd|ls|tree|wc|nl|stat|file|sort|uniq|cut|xargs|jq)$/.test(first)
+			? "For files, use the read, grep, find and ls tools."
+			: "Run other steps as separate calls, and use the read, grep, find and ls tools for files.";
+	return `${READ_ONLY_BASH_FORM} ${hint}`;
+}
+
+/** The first sentence of readOnlyBashReason; it states the forms a read-only role's bash runs. */
+const READ_ONLY_BASH_FORM =
+	"This agent's bash runs one allowed check or lookup, or ls, wc, cat, head, tail, date or git grep, optionally after `cd <dir> &&` and piped into head, tail, wc, sort, uniq or grep with plain flags and no file, with no other shell operator.";
 
 /**
  * The gh lookups a read-only role may run, as allowlist prefixes: REVIEW_BASH_ALLOW (index.ts) carries
@@ -1338,67 +1548,93 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 		const input = event.input as { command?: unknown; timeout?: unknown };
 		if (input.timeout === undefined || input.timeout === null) input.timeout = CHILD_BASH_TIMEOUT_S;
 		const cmd = String(input.command ?? "").trim();
+		// The one command the allowlist checks judge (cmd without a leading `cd <dir> &&` and without the filters piped after
+		// it), and the folder it runs in. The git-write floor and the full-suite guard below still read the whole cmd.
+		let one = cmd;
+		let oneCwd: string | undefined;
 		if (allow.length) {
-			const shellOperator = shellOperatorIn(cmd);
-			const words = shellWords(decodeAnsiCQuoting(cmd));
+			try {
+				oneCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+			} catch {
+				oneCwd = undefined; // no cwd to resolve -C or cd against: fail closed
+			}
+			const cd = cdPrefix(cmd, oneCwd, env);
+			if (cd !== undefined) ({ rest: one, cwd: oneCwd } = cd);
+			const parts = pipeParts(one);
+			if (parts !== undefined) {
+				for (const part of parts.slice(1)) {
+					const filterReason = pipeFilterViolation(part);
+					if (filterReason !== undefined) return { block: true, reason: filterReason };
+				}
+				one = parts[0];
+			}
+			const shellOperator = one === "" || shellOperatorIn(one);
+			const words = shellWords(decodeAnsiCQuoting(one));
+			const prefixes = [...allow, ...READ_ONLY_EXTRA];
 			// A git command with global options gets no prefix credit: only the scoped -C form
 			// (scopedGitDashCCanonical) may pass, checked via its plain equivalent. Env-assignment
 			// prefixes (GIT_DIR=...) never start with an allowed prefix and stay rejected as before.
 			const gitGlobals = words[0] === "git" && words[1]?.startsWith("-") === true;
-			let allowed = allow.some((p) => cmd === p || cmd.startsWith(`${p} `));
+			let allowed = prefixes.some((p) => one === p || one.startsWith(`${p} `));
 			if (gitGlobals) {
-				let cwd: string | undefined;
-				try {
-					cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-				} catch {
-					cwd = undefined; // no cwd to resolve -C against: fail closed
-				}
-				const canonical = scopedGitDashCCanonical(cmd, cwd);
-				allowed = canonical !== undefined && allow.some((p) => canonical === p || canonical.startsWith(`${p} `));
+				const canonical = scopedGitDashCCanonical(one, oneCwd);
+				allowed = canonical !== undefined && prefixes.some((p) => canonical === p || canonical.startsWith(`${p} `));
 			}
 			if (!allowed || shellOperator) {
 				return {
 					block: true,
-					reason: gitGlobals && !shellOperator ? "git global options are not allowed for this agent, except a single -C <dir> inside the working directory before an allowed read-only git subcommand" : `bash is limited to single commands starting with: ${allow.join(", ")} (no shell operators) for this agent`,
+					reason: gitGlobals && !shellOperator ? "git global options are not allowed for this agent, except a single -C <dir> inside the working directory before an allowed read-only git subcommand" : readOnlyBashReason(one),
 				};
 			}
 			// A raw word that starts with # begins a shell comment: bash drops it and the rest of the line, so
 			// the command that would run is not the one judged here. Quoted or mid-word # is not a comment.
-			if (shellRawWords(cmd).some((word) => word.startsWith("#"))) {
+			if (shellRawWords(one).some((word) => word.startsWith("#"))) {
 				return { block: true, reason: "a word that starts with # begins a shell comment: bash drops it and the rest of the line, so the command that runs is not the one that was checked. Quote the word or remove it." };
 			}
 			// A command that passed on the gh read prefixes alone gets no credit beyond their exact forms.
 			// When a broader entry matches too (librarian's `gh`, a configured `gh pr`), the role keeps what it had.
-			const matched = allow.filter((p) => cmd === p || cmd.startsWith(`${p} `));
+			const matched = allow.filter((p) => one === p || one.startsWith(`${p} `));
+			// A command let through only by READ_ONLY_EXTRA gets that list's limits, judged in its plain form so that
+			// `git -C <dir> grep` counts as `git grep`.
+			const plain = gitGlobals ? scopedGitDashCCanonical(one, oneCwd) : one;
+			if (plain !== undefined && !allow.some((p) => plain === p || plain.startsWith(`${p} `))) {
+				const extra = READ_ONLY_EXTRA.find((p) => plain === p || plain.startsWith(`${p} `));
+				const extraReason = extra === undefined ? undefined : readOnlyExtraViolation(plain, extra);
+				if (extraReason !== undefined) return { block: true, reason: extraReason };
+			}
 			if (matched.length > 0 && matched.every((p) => GH_READ_PREFIXES.includes(p))) {
-				const ghReason = ghReadViolation(cmd);
+				const ghReason = ghReadViolation(one);
 				if (ghReason !== undefined) return { block: true, reason: ghReason };
 			}
 			// The same for the test runner: a command that passed on `node --test` alone may use only the listed
 			// options, a preload file and test paths under the working directory.
 			if (matched.length > 0 && matched.every((p) => p === NODE_TEST_PREFIX)) {
-				const nodeReason = nodeTestViolation(cmd);
+				const nodeReason = nodeTestViolation(one);
 				if (nodeReason !== undefined) return { block: true, reason: nodeReason };
 			}
 			// And for the check commands with a fixed form (npm scripts, bun test, pytest, ruff, tsc, flutter, dart):
 			// no entry of these starts with another one, so a command passes on one of them at most. A flutter or
 			// dart command with a write option is left to the write-option check below, which blocks it with its own reason.
-			if (matched.length > 0 && matched.every((p) => CHECK_FORM_OF.has(p)) && flutterDartWriteOption(cmd) === undefined) {
-				const formCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+			if (matched.length > 0 && matched.every((p) => CHECK_FORM_OF.has(p)) && flutterDartWriteOption(one) === undefined) {
+				const formCwd = oneCwd ?? process.cwd();
 				for (const entry of matched) {
-					const formReason = checkFormViolation(cmd, entry, (word) => fs.existsSync(path.join(formCwd, word)));
+					const formReason = checkFormViolation(one, entry, (word) => fs.existsSync(path.join(formCwd, word)));
 					if (formReason !== undefined) return { block: true, reason: formReason };
 				}
 			}
 		}
-		const writeOpt = allow.length > 0 ? (flutterDartWriteOption(cmd) ?? gitReadOnlyWriteOption(cmd)) : undefined;
+		const writeOpt = allow.length > 0 ? (flutterDartWriteOption(one) ?? gitReadOnlyWriteOption(one)) : undefined;
 		if (writeOpt) {
 			return { block: true, reason: `read-only role cannot use file-writing options (${writeOpt})` };
+		}
+		const pager = allow.length > 0 ? gitGrepPagerOption(one) : undefined;
+		if (pager !== undefined) {
+			return { block: true, reason: `git grep cannot open a pager or program here (${pager}): drop -O and --open-files-in-pager.` };
 		}
 		// After the write-option check (so a quoted `--output` keeps its specific reason), a read-only
 		// git command must not contain a word bash would rewrite first: the checks judge decoded words,
 		// so a brace/glob/parameter/tilde/backslash expansion could turn a judged word into another one.
-		const expansion = allow.length > 0 && shellWords(decodeAnsiCQuoting(cmd))[0] === "git" ? gitShellExpansion(cmd) : undefined;
+		const expansion = allow.length > 0 && shellWords(decodeAnsiCQuoting(one))[0] === "git" ? gitShellExpansion(one) : undefined;
 		if (expansion !== undefined) {
 			return { block: true, reason: `read-only git commands cannot contain shell expansions, because bash would rewrite the word before git runs: ${expansion}` };
 		}
@@ -1423,12 +1659,20 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 	});
 }
 
+/** The last turn of a run that hit its time limit (child-run.ts onRunLimit) only writes the report: every tool call in it is blocked. */
+function registerWrapUpGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
+	const { mailbox } = readTaskEnv(env);
+	if (!mailbox) return;
+	pi.on("tool_call", () => (isTimeUp(mailbox) ? { block: true, reason: "Time is up: tools are off. Write your final report now." } : undefined));
+}
+
 /**
  * Registers every guard that runs inside a child task process: the bash timeout/allowlist/git-write
  * guard first, the final-format/required-reads guard second, and the scope/edit-lock guard last (a call
  * blocked by an earlier guard never takes a file lock). `env` carries the child's PI_TASK_* values.
  */
 export function registerChildGuards(pi: GuardPi, env: Record<string, string | undefined> = process.env): void {
+	registerWrapUpGuard(pi, env);
 	registerReviewerPathGuard(pi, env);
 	registerBashGuard(pi, env);
 	registerFinalFormatGuard(pi, env);

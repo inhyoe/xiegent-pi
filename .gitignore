@@ -6,7 +6,7 @@ node_modules/
 skills/device-qa/qa-shots/
 skills/device-qa/scripts/qa-shots/
 bench/harbor/jobs/
-bench/harbor/__pycache__/
+__pycache__/
 
 docs/specs/
 plans/

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { autoApplyBatch } from "../extensions/xiegent-memory/index.ts";
+import xiegentMemory, { autoApplyBatch } from "../extensions/xiegent-memory/index.ts";
 import { createReflector, toConversation } from "../extensions/xiegent-memory/reflect.ts";
 import { applyBatch, ensureRepo, fileHashes, memoryHome, readRules, relPath, serializeRules } from "../extensions/xiegent-memory/store.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -1017,3 +1017,52 @@ test("notify line: the error is masked before the 300-char cut, so a straddling 
 	assert.deepEqual(fake.calls.notify, [line]);
 	assert.equal(fake.calls.notify.some((n) => n.includes("SEC")), false);
 });
+
+// A print or json run (no UI) exits right after agent_settled, which would kill a Reflection or ingest child mid-run.
+for (const hasUI of [false, true]) {
+	test(`agent_settled ${hasUI ? "with a UI starts" : "without a UI (hasUI false) starts neither"} Reflection and wiki ingest`, async (t) => {
+		const root = tmpDir("xmem-settled-ui-");
+		const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+		const bridge = Symbol.for("xiegent.memory");
+		const savedBridge = globalThis[bridge];
+		t.after(() => {
+			if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+			if (savedBridge === undefined) delete globalThis[bridge];
+			else globalThis[bridge] = savedBridge;
+		});
+		process.env.PI_CODING_AGENT_DIR = root;
+		fs.writeFileSync(path.join(root, "xiegent-memory.json"), JSON.stringify({ tidy: { enabled: false }, recall: { enabled: false } }));
+		const handlers = new Map();
+		const runs = [];
+		const branch = [{ type: "message", id: "u1", message: { role: "user", content: "fix the parser bug in src/parse.ts" } }];
+		const on = (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+		xiegentMemory({ on, registerTool() {}, registerCommand() {} }, {
+			memoryHome: path.join(root, "memory"),
+			env: { XIEGENT_WORKLOG: "off" },
+			wikiMinConversationBytes: 1,
+			reflectionRunner: async () => {
+				runs.push("reflection");
+				return "[]";
+			},
+			wikiRunner: async () => {
+				runs.push("wiki");
+				return "[]";
+			},
+		});
+		const ctx = { cwd: root, hasUI, ui: { notify() {} }, sessionManager: { getBranch: () => branch } };
+		const fire = async (type, event = {}) => {
+			for (const handler of handlers.get(type) ?? []) await handler({ type, ...event }, ctx);
+		};
+		t.after(() => fire("session_shutdown"));
+		await fire("session_start", { reason: "startup" });
+		for (let i = 0; i < 25; i++) await fire("tool_execution_end", { toolCallId: `c${i}`, toolName: "bash", isError: false });
+		await fire("agent_settled");
+		if (hasUI) {
+			await waitFor(() => runs.includes("reflection") && runs.includes("wiki"));
+		} else {
+			await new Promise((r) => setTimeout(r, 100));
+			assert.deepEqual(runs, []);
+		}
+	});
+}

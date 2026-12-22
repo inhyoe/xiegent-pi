@@ -193,7 +193,7 @@ test("the shapes this screen restates still match the rules of redact.ts (drift 
 	const tokenRules = source
 		.slice(rulesAt, rulesEnd)
 		.split("\n")
-		.filter((l) => l.startsWith("\t[/\\b"));
+		.filter((l) => l.startsWith("\t[/\\b") || l === "\tredactJwts,");
 	assert.equal(tokenRules.length, 9, `redact.ts RULES has ${tokenRules.length} word-boundary token rules; this test restates 9: update tokenBeginsAt and this test`);
 	// And the behaviour: a sample at the minimum length is refused when split, one character less passes (per shape).
 	const edges = [

@@ -15,8 +15,6 @@ import {
 	pendingQuestions,
 	postQuestion,
 	postReport,
-	sendInstruction,
-	takeInstructions,
 	waitForAnswer,
 } from "../extensions/shared/task-mailbox.ts";
 import { encodeTaskEnv, readTaskEnv, TASK_MAILBOX_ENV } from "../extensions/shared/task-env.ts";
@@ -95,15 +93,6 @@ test("answerQuestion returns false for unknown or already-answered ids", async (
 	assert.equal(await waitForAnswer(dir, id, { timeoutMs: 100, pollMs: 10 }), "first");
 });
 
-test("takeInstructions consumes once and preserves order", () => {
-	const dir = freshDir();
-	sendInstruction(dir, "first");
-	sendInstruction(dir, "second");
-	sendInstruction(dir, "third");
-	assert.deepEqual(takeInstructions(dir), ["first", "second", "third"]);
-	assert.deepEqual(takeInstructions(dir), []);
-});
-
 test("drainNew returns only new items across calls", () => {
 	const dir = freshDir();
 	const q1 = postQuestion(dir, "q1?");
@@ -128,14 +117,12 @@ test("corrupt and partial files are skipped, never throw", async () => {
 	fs.writeFileSync(path.join(dir, "questions", "bad.json"), "{not json");
 	fs.writeFileSync(path.join(dir, "questions", "wrong.json"), JSON.stringify({ nope: 1 }));
 	fs.writeFileSync(path.join(dir, "reports", "bad.json"), "[1,2");
-	fs.writeFileSync(path.join(dir, "inbox", "bad.json"), JSON.stringify({ message: 42 }));
 	const id = postQuestion(dir, "real?");
 	fs.writeFileSync(path.join(dir, "answers", `${id}.json`), "{partial");
 	assert.deepEqual(pendingQuestions(dir).map((q) => q.id), [id]);
 	const drained = drainNew(dir, emptyCursor());
 	assert.deepEqual(drained.questions.map((q) => q.id), [id]);
 	assert.deepEqual(drained.reports, []);
-	assert.deepEqual(takeInstructions(dir), []);
 	assert.equal(await waitForAnswer(dir, id, { timeoutMs: 60, pollMs: 10 }), undefined);
 	assert.equal(answerQuestion(dir, id, "repaired"), true);
 	assert.equal(await waitForAnswer(dir, id, { timeoutMs: 100, pollMs: 10 }), "repaired");
@@ -147,9 +134,7 @@ test("atomic writes leave no temp files behind", () => {
 		const id = postQuestion(dir, `q${i}?`);
 		answerQuestion(dir, id, `a${i}`);
 		postReport(dir, `r${i}`);
-		sendInstruction(dir, `m${i}`);
 	}
-	takeInstructions(dir);
 	const names = allFiles(dir).map((f) => path.basename(f));
 	assert.ok(names.length > 0);
 	for (const n of names) {

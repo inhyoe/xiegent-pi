@@ -53,5 +53,5 @@ Keep the surface small: fewer methods, fewer tests; fewer params, simpler setup.
 
 ## Going deeper
 
-- Deepening a cluster given its dependencies: [DEEPENING.md](DEEPENING.md).
-- Alternative interfaces via parallel sub-agents: [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
+- Only when deepening a cluster given its dependencies: [DEEPENING.md](DEEPENING.md).
+- Only when comparing alternative interfaces through parallel `task` items: [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).

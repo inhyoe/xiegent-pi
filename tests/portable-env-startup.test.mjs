@@ -12,6 +12,7 @@ import { getPortableEnvState, PORTABLE_ENV_STATE_KEY } from "../extensions/share
 import { applyBatch, ensureRepo } from "../extensions/xiegent-memory/store.ts";
 import { applyEnvSync } from "../extensions/xiegent-ux/env-sync/sync.ts";
 import { portableEnvExtension } from "../extensions/xiegent-ux/portable-env/index.ts";
+import { startupMessages } from "../extensions/xiegent-ux/portable-env/notices.ts";
 import { tmpDir } from "./tmp.mjs";
 
 let seq = 0;
@@ -163,7 +164,7 @@ test("order: pull -> overlay -> lock -> startup ready -> login, in the backgroun
 	assert.equal(seen.lock.pullFailed, false);
 });
 
-test("row 1: every step throws - handler still returns, startup resolves, nothing rejects or notifies", async () => {
+test("row 1: every step throws - handler still returns, startup resolves, nothing rejects, only the overlay failure is shown", async () => {
 	const state = resetShared();
 	const dirs = makeDirs();
 	const runtime = {};
@@ -189,7 +190,45 @@ test("row 1: every step throws - handler still returns, startup resolves, nothin
 	assert.ok(Date.now() - t0 < 50, "handler returns within 50 ms");
 	await runtime.pending; // must resolve, never reject
 	await state.startupReadyPromise; // env-sync can proceed after its wait
-	assert.deepEqual(notifications, []);
+	assert.deepEqual(notifications.map((n) => n.msg), [startupMessages.ko.overlayFailed]);
+});
+
+test("a failed overlay step is shown once in one line and skips the lock step for that start; a working overlay still runs it", async () => {
+	for (const language of ["en", "ko"]) {
+		resetShared();
+		const dirs = makeDirs();
+		fs.writeFileSync(path.join(dirs.agentDir, "xiegent-ui.json"), JSON.stringify({ version: 1, language }));
+		const overlayDir = path.join(dirs.privateDir, "overlay");
+		fs.mkdirSync(overlayDir, { recursive: true });
+		fs.writeFileSync(path.join(overlayDir, "settings.overlay.json"), JSON.stringify({ defaultProvider: "anthropic" }));
+		fs.writeFileSync(path.join(overlayDir, "mcp.json"), JSON.stringify({ mcpServers: {} }));
+		let lockCalls = 0;
+		const runtime = {};
+		const pi = fakePi();
+		const opts = baseOpts(dirs, { state: runtime, runLockSync: async () => (lockCalls++, { notices: [] }) });
+		delete opts.applyOverlay; // the real overlay step
+		portableEnvExtension(opts)(pi.api);
+		const sid = nextSession();
+		const { ctx, notifications } = fakeCtx(sid);
+
+		start(pi, ctx);
+		await runtime.pending;
+		assert.equal(lockCalls, 1, `${language}: a working overlay runs the lock step`);
+
+		for (const [file, text] of [
+			[path.join(dirs.agentDir, "mcp.local.json"), "{broken"],
+			[path.join(overlayDir, "settings.overlay.json"), "{broken"],
+		]) {
+			fs.writeFileSync(file, text);
+			start(pi, ctx);
+			await runtime.pending;
+			assert.equal(lockCalls, 1, `${language}: ${path.basename(file)} broken - the lock step is skipped`);
+		}
+		const failed = notifications.filter((n) => n.msg === startupMessages[language].overlayFailed);
+		assert.equal(failed.length, 1, `${language}: one notice per session: ${JSON.stringify(notifications)}`);
+		assert.equal(failed[0].level, "warning");
+		assert.doesNotMatch(failed[0].msg, /\n|broken/);
+	}
 });
 
 test("row 2: pull blocked - lock still runs with pullFailed, one notice per session across two session_starts", async () => {
@@ -306,6 +345,26 @@ test("row 4: three memory commits coalesce to one running push plus one queued, 
 	assert.equal(pushSeen[0].opts.agentDir, dirs.agentDir);
 	assert.equal(pushSeen[0].opts.sessionKey, sid);
 	assert.equal(typeof pushSeen[0].opts.pullAndMerge, "function");
+});
+
+test("commits an earlier session could not push go up at the next start; with nothing ahead no push runs", async () => {
+	for (const [pull, pushes] of [
+		[{ status: "up-to-date", ahead: true }, 1],
+		[{ status: "merged", ahead: true }, 1],
+		[{ status: "up-to-date" }, 0],
+		[{ status: "offline", notice: "offline" }, 0],
+	]) {
+		resetShared();
+		const dirs = makeDirs();
+		const runtime = {};
+		const homes = [];
+		const pi = fakePi();
+		portableEnvExtension(baseOpts(dirs, { state: runtime, pullMemory: async () => pull, pushMemory: async (home) => (homes.push(home), { status: "pushed" }) }))(pi.api);
+		start(pi, fakeCtx(nextSession()).ctx);
+		await runtime.pending;
+		await runtime.pushPending;
+		assert.deepEqual(homes, Array(pushes).fill(dirs.home), JSON.stringify(pull));
+	}
 });
 
 test("row 5 (real steps): local-only memory repo without overlay stays silent and creates no overlay or commit", async () => {
@@ -492,6 +551,58 @@ test("applyPackages: only the versions runLockSync chose are applied - when-skip
 	]);
 	await capturedLockOpts.applyPackages({ "npm:win-only-pkg": "9.9.9" });
 	assert.equal(envSyncCalls.length, 1, "a versions map with only skipped packages applies nothing");
+});
+
+test("ids the effective manifest excludes (overlay -, when not met) reach the lock step as excluded and are never applied; kept ids are", async () => {
+	resetShared();
+	const dirs = makeDirs();
+	const TG = "npm:@llblab/pi-telegram";
+	fs.writeFileSync(path.join(dirs.repoDir, "config", "packages.json"), JSON.stringify({ packages: ["npm:public-pkg", "npm:public-removed"] }));
+	const overlayDir = path.join(dirs.privateDir, "overlay");
+	fs.mkdirSync(overlayDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(overlayDir, "settings.overlay.json"),
+		JSON.stringify({
+			packages: [
+				`-${TG}`,
+				"-npm:public-removed",
+				{ source: "npm:win-only-pkg", when: { os: ["win32"] } },
+				{ source: "-npm:mac-removed", when: { os: ["darwin"] } },
+				{ source: "npm:both-pkg", when: { os: ["win32"] } },
+				"npm:both-pkg",
+				"npm:keep-pkg",
+			],
+		}),
+	);
+	const envSyncCalls = [];
+	let capturedLockOpts;
+	const runtime = {};
+	const pi = fakePi();
+	portableEnvExtension(
+		baseOpts(dirs, {
+			state: runtime,
+			platform: { os: "linux", arch: "x64", runtime: "pi", homedir: dirs.homedir, env: {}, hasBin: () => false },
+			applyEnvSync: async (envOpts) => {
+				envSyncCalls.push(envOpts);
+				return { level: "info", message: "ok", changed: 1 };
+			},
+			runLockSync: async (lockOpts) => {
+				capturedLockOpts = lockOpts;
+				return { notices: [] };
+			},
+		}),
+	)(pi.api);
+	const { ctx, notifications } = fakeCtx(nextSession());
+	start(pi, ctx);
+	await runtime.pending;
+	assert.deepEqual([...capturedLockOpts.excludedIds].sort(), [TG, "npm:public-removed", "npm:win-only-pkg"]);
+
+	// A lock step that still hands over an excluded id: nothing is installed and no restart notice is shown.
+	await capturedLockOpts.applyPackages({ [TG]: "0.9.0", "npm:win-only-pkg": "1.0.0" });
+	assert.equal(envSyncCalls.length, 0);
+	await capturedLockOpts.applyPackages({ [TG]: "0.9.0", "npm:keep-pkg": "2.0.0", "npm:mac-removed": "1.0.0" });
+	assert.deepEqual(envSyncCalls[0].manifestOverride.packages, ["npm:keep-pkg@2.0.0", "npm:mac-removed@1.0.0"]);
+	assert.deepEqual(notifications, []);
 });
 
 test("lock package apply: packages the env-sync step changed show one restart notice per session; an apply that changed nothing stays silent", async () => {
