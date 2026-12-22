@@ -458,15 +458,167 @@ test("F16 git decisions: environment changes earlier in the line and worktree ad
 		`git --exec-path=${OUT} -C ${SL} fetch`,
 	]);
 	// Decision 2: worktree add takes at most one plain start point; other options fail closed.
-	expectAllowed([`git -C ${SL} worktree add ../wt -b x origin/main`, `git -C ${SL} worktree add ../wt main`, `git -C ${SL} worktree add ../wt -b x HEAD~1`]);
+	expectAllowed([`git -C ${SL} worktree add ../wt -b x origin/main`, `git -C ${SL} worktree add ../wt main`, `git -C ${SL} worktree add ../wt -b x HEAD~1`, `git -C ${SL} worktree add --detach ../wt`]);
 	expectDenied([
 		`git -C ${SL} worktree add ../wt -b x origin/main extra`,
-		`git -C ${SL} worktree add --detach ../wt`,
+		`git -C ${SL} worktree add --lock ../wt`,
 		`git -C ${SL} worktree add -B x ../wt`,
 		`git -C ${SL} worktree add -f ../wt`,
 		`git -C ${SL} worktree add ${SL}/inner -b x`,
 		`git -C ${SL} worktree add $DIR -b x`,
 	]);
+});
+
+test("F16 git: fetch takes origin, plain branch names and one quiet flag, nothing else", (t) => {
+	const { SL, BS, OUT, live, expectDenied, expectAllowed } = fixture(t);
+	const NB = WIN ? BS : SL;
+	const allowed = ["origin", "-q origin", "--quiet origin", "origin -q", "origin --quiet", "origin main", "origin main feat/x-1.2", "-q origin main", "origin -q main", "origin main --quiet", "'origin' \"main\""];
+	expectAllowed(allowed.map((args) => `git -C ${SL} fetch ${args}`));
+	expectAllowed(allowed.map((args) => `git fetch ${args}`), live);
+	expectAllowed([`git -C "${NB}" fetch -q origin main`, `& git -C '${NB}' fetch origin main`, `Set-Location ${BS}; git fetch origin main -q; git pull --ff-only`, `pwsh -c "git -C ${SL} fetch origin main"`, `git -C ${SL} fetch origin main 2>&1 | tail -3`, `git -C ${SL} fetch origin main > ${OUT}/log.txt 2>&1`, `git -C ${SL} fetch origin > ${OUT}/log.txt main`]);
+	const denied = [
+		"origin tag v1",
+		"origin main tag v1",
+		"origin main:main",
+		"origin :main",
+		"origin +main",
+		"origin +main:main",
+		"origin main~1",
+		"origin main^",
+		"origin '^main'",
+		"origin refs/heads/*",
+		"origin 'refs/heads/*'",
+		"origin {main,--prune}",
+		"origin ''",
+		"origin --",
+		"upstream",
+		"main",
+		"upstream main",
+		"https://example.invalid/a.git",
+		"../other",
+		"'\\origin'",
+		'"\\origin"',
+		// The parser drops this backslash; bash does not.
+		'"\\origin" origin',
+		'origin "\\main" main',
+		`"\\origin" main > ${OUT}/origin origin`,
+		"''",
+		"-q",
+		"--quiet",
+		"-q -p",
+		"-q main",
+		"-p",
+		"--prune",
+		"--all",
+		...["-p", "--prune", "-f", "--force", "-t", "--tags", "--all", "--upload-pack=x", "--upload-pack x", "--recurse-submodules", "--depth=1", "-qf"].flatMap((o) => [`${o} origin`, `origin ${o}`, `origin main ${o}`, `-q origin ${o}`]),
+	];
+	expectDenied(denied.map((args) => `git -C ${SL} fetch ${args}`));
+	expectDenied(denied.map((args) => `git fetch ${args}`), live);
+	// PowerShell's own expansions; a value the reader cannot work out is no plain name either.
+	expectDenied(["$b", "$(Get-Date)", "(Get-Date)", "@('main')", "@args", "main,--prune", "$env:BRANCH"].flatMap((w) => [`git -C ${SL} fetch origin ${w}`, `$b = 'main'; & git -C '${NB}' fetch origin ${w}`, `pwsh -c 'git -C ${SL} fetch origin ${w.replaceAll("'", "")}'`]));
+	// pull stays exactly `--ff-only`.
+	expectDenied([`git -C ${SL} pull --ff-only origin main`, `git -C ${SL} pull -q --ff-only`, `git -C ${SL} pull --ff-only --prune`, `git -C ${SL} pull --ff-only ''`, `git -C ${SL} pull "\\--ff-only"`]);
+});
+
+test("F16 git: worktree add takes -q and --detach among its arguments, no other option and no folder inside", (t) => {
+	const { SL, BS, OUT, OB, live, expectDenied, expectAllowed } = fixture(t);
+	const NB = WIN ? BS : SL;
+	const NO = WIN ? OB : OUT;
+	const allowed = ["--detach ../wt", "../wt --detach", "-q ../wt", "../wt -q", "-q --detach ../wt origin/main", "--detach ../wt HEAD~1 -q", "../wt -q -b x origin/main", "-b x -q ../wt origin/main", "-b x ../wt origin/main -q"];
+	expectAllowed(allowed.map((args) => `git -C ${SL} worktree add ${args}`));
+	expectAllowed(allowed.map((args) => `git worktree add ${args}`), live);
+	expectAllowed([`git -C "${NB}" worktree add -q --detach "${NO}${path.sep}wt" origin/main`, `Set-Location ${BS}; & git worktree add -q '${NO}${path.sep}wt' -b x origin/main`]);
+	const denied = [
+		...["-f", "--force", "-B", "--lock", "--orphan", "--track", "--checkout", "--no-checkout", "--quiet", "-d", "-qf", "--"].flatMap((o) => [`${o} ../wt`, `-q ${o} ../wt`, `../wt --detach ${o}`, `-b x ../wt origin/main ${o}`]),
+		"--detach ../wt main extra",
+		"-q --detach",
+		"-b -q ../wt",
+		"-b --detach ../wt",
+		"-q ../wt -b x -b y",
+		"-b x -b y ../wt",
+		"--detach ./x",
+		"-q x",
+		`--detach ${SL}/inner`,
+		`-q ${SL}`,
+		// A leading `@` or blank belongs to the folder name, so these lie inside the live root.
+		"@../x",
+		"' ../x'",
+		// Only bash and pwsh 7 turn a bare `~` into the home; quoted, and in Windows PowerShell and cmd, git gets it as it is and makes the folder inside.
+		...["~/wt", "'~/wt'", '"~/wt"', "'~\\wt'", "~", "~-/../wt"].flatMap((w) => [`${w} -b x`, `-q --detach ${w}`]),
+	];
+	expectDenied(denied.map((args) => `git -C ${SL} worktree add ${args}`));
+	expectDenied(denied.map((args) => `git worktree add ${args}`), live);
+	expectDenied(["$x", "$(Get-Date)", "(Get-Date)", "@args"].flatMap((w) => [`git -C ${SL} worktree add --detach ../wt ${w}`, `git -C ${SL} worktree add --detach ${w}`]));
+	// The folder is the word git gets, not the target of a redirection in front of it.
+	expectDenied([`echo don\\'t; git worktree add > ${OUT}/log.txt sub`, `git worktree add sub > ${OUT}/log.txt`], live);
+	expectAllowed([`git -C ${SL} worktree add > ${OUT}/log.txt ../wt`, `git -C ${SL} worktree add -b x ../wt origin/main >/dev/null 2>&1`, `git -C ${SL} worktree add ../wt 2> "${NO}${path.sep}log.txt"`]);
+	// `2>&1` names no file, so a branch called 1 stays one of git's words.
+	expectAllowed([`git -C ${SL} worktree add ../wt -b 1 2>&1`, `git -C ${SL} fetch origin 1 2>&1`, `git -C ${SL} worktree add ../wt >&${OUT}/log.txt`]);
+});
+
+// `echo don\'t;` in front: PowerShell reads the quote as the start of a string that never ends, so only the bash reading sees
+// the git command behind it and has to block it on its own.
+test("F16 git: fetch, pull --ff-only and worktree add pass only when the shell fills in none of their words", (t) => {
+	const { SL, live, out, expectDenied, expectAllowed } = fixture(t);
+	const sub = ["$(echo x)", "`echo x`", '"$(echo x)"', "<(echo x)", ">(echo x)"];
+	const bashOnly = [
+		...sub.flatMap((s) => [`git -C ${SL} fetch ${s}`, `git -C ${SL} fetch origin ${s}`, `git -C ${SL} fetch origin main ${s}`, `git -C ${SL} pull --ff-only ${s}`, `git -C ${SL} worktree ${s} add ../wt`, `git -C ${SL} worktree add ../wt ${s}`, `git ${s} -C ${SL} fetch`]),
+		`git -C ${SL} fetch origin main$(echo :main)`,
+		`git -C ${SL} worktree add ../wt$(echo x)`,
+		`$(echo x)git -C ${SL} fetch`,
+		`cd ${SL} && git fetch origin $(echo --prune)`,
+		...["$X", '"$X"', "${X}", "$((1))", "x$((1))", "*", "m?in", "[m]ain", "{a,b}", "m{a,b}"].flatMap((w) => [`git -C ${SL} fetch ${w}`, `git -C ${SL} fetch origin ${w}`, `git -C ${SL} pull --ff-only ${w}`, `git -C ${SL} worktree add ../${w}`, `git -C ${SL} worktree add ../wt ${w}`]),
+		...["$X", '"$X"', "${X}", "*", "{a,b}"].map((w) => `git -C ${w} -C ${SL} fetch`),
+		`$X/git -C ${SL} fetch`,
+		`*/git -C ${SL} fetch`,
+		`git -C ${SL} worktree add ../wt@(x)`,
+		`git -C ${SL} worktree add ../wt+(x)`,
+	];
+	expectDenied(bashOnly);
+	expectDenied(bashOnly.map((c) => `echo don\\'t; ${c}`));
+	// PowerShell code: what bash fills in counts, what single quotes hand on as written does not.
+	expectDenied([`pwsh -c "git -C ${SL} worktree add ../wt \`cat\` "`, `pwsh -c "git -C ${SL} fetch origin \`cat f\` main"`, `pwsh -c "git -C ${SL} fetch origin $true"`, `pwsh -c "\\$b = 'main'; git -C ${SL} fetch origin $b"`]);
+	for (const args of ["fetch", "pull --ff-only", "fetch origin main", "worktree add ../wt -b x"]) {
+		const c = `git -C ${SL} ${args}`;
+		expectAllowed([`pwsh -c '${c}; Write-Output $LASTEXITCODE'`, `powershell -Command '${c}; exit $LASTEXITCODE'`, `echo $(pwsh -c '${c}; exit $LASTEXITCODE')`]);
+	}
+	// PowerShell's own variable counts as the value the line gives it.
+	expectAllowed([`pwsh -c '$b = "main"; git -C ${SL} fetch origin $b'`]);
+	expectDenied(["main:main", "--prune"].map((value) => `pwsh -c '$b = "${value}"; git -C ${SL} fetch origin $b'`));
+	// Only the command's own words count, not a substitution elsewhere in the line or around it.
+	expectAllowed([`echo don\\'t; git -C ${SL} fetch origin main`, `echo $(date); git -C ${SL} fetch origin`, `x=$(git -C ${SL} fetch origin main 2>&1)`]);
+	const rel = path.basename(live);
+	expectAllowed([`git -C ${rel} log $(git merge-base a b)..HEAD`, `git -C ${rel} diff $BASE`, `echo don\\'t; git -C ${rel} log $(git merge-base a b)..HEAD`], path.dirname(out));
+});
+
+// A program in front can add words or fill some in: bash a substitution, cmd a `%NAME%`, xargs its items, an alias the arguments of the call.
+test("F16 git: fetch, pull --ff-only and worktree add never pass in code another program reads again", (t) => {
+	const { SL, expectDenied, expectAllowed } = fixture(t);
+	const carriers = [
+		(c) => `bash -c "${c}"`,
+		(c) => `bash -c '${c}'`,
+		(c) => `bash -c "bash -c '${c}'"`,
+		(c) => `bash -c "echo \\$(${c})"`,
+		(c) => `bash <<< "${c}"`,
+		(c) => `bash <<EOF\n${c}\nEOF`,
+		(c) => `echo "${c}" | bash`,
+		(c) => `echo don\\'t; eval "${c}"`,
+		(c) => `cmd /c "${c}"`,
+		(c) => `bash -c 'cmd /c "${c}"'`,
+		(c) => `bash -c "pwsh -c '${c}'"`,
+		(c) => `pwsh -c "cmd /c '${c}'"`,
+		(c) => `cat > s.ps1 <<'EOF'\n${c}\nEOF\npwsh -File s.ps1`,
+		(c) => `find . -maxdepth 0 -exec ${c} \\;`,
+		(c) => `echo x | xargs ${c}`,
+		(c) => `echo x | xargs "-r" ${c}`,
+		(c) => `echo x | parallel ${c}`,
+		(c) => `parallel ::: '${c}'`,
+		(c) => `git -c alias.up='!${c}' up`,
+	];
+	for (const args of ["fetch", "fetch origin main", "pull --ff-only", "worktree add ../wt", "fetch $(echo --prune)", "worktree add -q ../%WT%"]) expectDenied(carriers.map((run) => run(`git -C ${SL} ${args}`)));
+	// A read passes in them as it does typed directly, except where the guard follows no git at all (`cmd /c`, a bare `xargs`).
+	expectAllowed(carriers.map((run) => run(`git -C ${SL} log`)).filter((c) => !/cmd \/c|xargs git/.test(c)));
+	expectDenied([`eval "git -C ${SL} fetch" $(echo --prune)`, `git -c alias.up='!git -C ${SL} fetch' up --prune`, `parallel git -C ${SL} fetch ::: --prune`, `find . -exec git -C ${SL} worktree add {} \\;`]);
 });
 
 test("F16 git: the P5 non-interactive -c flags are read as absent, so the hook order does not change the judgement", (t) => {
