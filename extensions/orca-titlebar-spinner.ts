@@ -1,6 +1,6 @@
 // @orca-managed-pi-extension
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { isOrcaInstalled } from './shared/orca-install.ts'
+import { hasOrcaManagedCopy, isOrcaInstalled } from './shared/orca-install.ts'
 import { taskDepth } from './shared/task-env.ts'
 
 interface TitlePainterCtx {
@@ -83,7 +83,7 @@ function resolvePainter(ctx: unknown): TitlePainterCtx | null {
 }
 
 export default function (extensionPi: ExtensionAPI): void {
-  if (!process.env.ORCA_PANE_KEY?.trim() || taskDepth() >= 1 || !isOrcaInstalled()) return
+  if (!process.env.ORCA_PANE_KEY?.trim() || taskDepth() >= 1 || !isOrcaInstalled() || hasOrcaManagedCopy('orca-titlebar-spinner.ts')) return
   const pi = extensionPi as unknown as TitlebarPi
   // Child processes inherit pane identity; only the owner may report the pane's needs-input marker.
   const markerOwnerPid = process.env.ORCA_PI_TITLE_MARKER_OWNED

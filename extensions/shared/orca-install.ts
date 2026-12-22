@@ -6,6 +6,7 @@
  * 2. This process is running inside an Orca session (non-blank Orca session env vars).
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const DEFAULT_WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD";
@@ -130,6 +131,36 @@ export function isOrcaAvailable(env: NodeJS.ProcessEnv = process.env, opts?: Orc
 		if (typeof opts === "string") return isOrcaInstalled(env, opts);
 		if (typeof opts?.orcaInstalled === "function") return Boolean(opts.orcaInstalled());
 		return isOrcaInstalled(env, opts?.platform ?? process.platform);
+	} catch {
+		return false;
+	}
+}
+
+/** First line of every pi extension Orca writes; the package's own copies start with it too. */
+const ORCA_MANAGED_MARK = "@orca-managed-pi-extension";
+
+/** The agent dir's settings.json switches `<agentDir>/extensions/<name>` off (`pi config` writes `-extensions/<name>`). */
+function isDisabledInSettings(agentDir: string, name: string): boolean {
+	try {
+		const settings: unknown = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
+		const entries = (settings as { extensions?: unknown } | null)?.extensions;
+		return Array.isArray(entries) && entries.some((e) => typeof e === "string" && /^[-!]/.test(e) && e.replaceAll("\\", "/").endsWith(`/${name}`));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * True when Orca's own copy of `name` sits in `<agentDir>/extensions/` and settings.json does not switch it off, so pi loads it
+ * next to this package. Orca keeps that copy up to date, so the package's copy registers nothing: Orca's ownership check compares
+ * process ids only, and two copies in one process each reported every status event.
+ */
+export function hasOrcaManagedCopy(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	try {
+		// pi expands a leading `~` in this variable too.
+		const agentDir = env.PI_CODING_AGENT_DIR?.trim().replace(/^~(?=$|[\\/])/, os.homedir()) || path.join(os.homedir(), ".pi", "agent");
+		const text = fs.readFileSync(path.join(agentDir, "extensions", name), "utf8");
+		return text.slice(0, 200).includes(ORCA_MANAGED_MARK) && !isDisabledInSettings(agentDir, name);
 	} catch {
 		return false;
 	}

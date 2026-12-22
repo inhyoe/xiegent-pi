@@ -910,6 +910,38 @@ test("Scenario 4-2: skips unsupported OS/runtime items and emits one-line summar
 	);
 });
 
+test("an extension retired with when.os [] is unlinked on every PC without a skip notice", async (t) => {
+	const { root, homedir, repoDir, privateDir, agentDir } = setupBaseDirs();
+	if (!canSymlink(root)) {
+		t.skip("symlink requires Developer Mode on Windows");
+		return;
+	}
+	const extDir = path.join(privateDir, "overlay", "extensions");
+	fs.mkdirSync(extDir, { recursive: true });
+	const manifest = (when) => fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify({ "old-menu.ts": when === undefined ? {} : { when } }));
+	const link = path.join(agentDir, "extensions", "old-menu.ts");
+	const linked = () => fs.lstatSync(link, { throwIfNoEntry: false }) !== undefined;
+	const apply = (os) => overlay.applyOverlay({ repoDir, privateDir, agentDir, homedir, ctx: mkCtx({ os, runtime: "pi", homedir }) });
+
+	for (const os of ["win32", "linux", "darwin"]) {
+		fs.writeFileSync(path.join(extDir, "old-menu.ts"), "export default function() {}\n");
+		manifest(undefined);
+		await apply(os);
+		assert.equal(linked(), true, `${os}: linked while it is in use`);
+
+		fs.unlinkSync(path.join(extDir, "old-menu.ts"));
+		manifest({ os: [] });
+		const res = await apply(os);
+		assert.equal(linked(), false, `${os}: the dangling link is gone`);
+		assert.equal(res.changed, true);
+		assert.equal(res.notice, undefined, `${os}: no notice for a retired extension`);
+		assert.deepEqual(res.skipped, []);
+	}
+
+	manifest({ os: ["win32"] });
+	assert.match((await apply("linux")).notice ?? "", /old-menu\.ts/, "an extension for another OS is still named");
+});
+
 test("Scenario 4-4: realpath comparison through symlinked temp dir & case-collision refusal in extensions manifest", async (t) => {
 	const { root, homedir, repoDir, privateDir, agentDir } = setupBaseDirs();
 	if (!canSymlink(root)) {
