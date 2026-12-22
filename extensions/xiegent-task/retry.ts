@@ -136,6 +136,12 @@ export function startupStderrLimitKind(stderr: string | undefined): "quota" | un
 	if (!stderr) return undefined;
 	return STARTUP_MODEL_MISSING_RE.test(stderr) ? "quota" : undefined;
 }
+function storedLoginRefused(error: string | undefined): boolean {
+	return !!error && (/\bsign-in is no longer valid\b/i.test(error) ||
+		(/\bOAuth refresh failed for [\w.-]+(?=[:\s]|$)/i.test(error) &&
+			/\b(?:invalid_grant|invalid_refresh_token|refresh_token_(?:expired|invalidated|reused))\b/i.test(error)));
+}
+
 /** The slice of pi's model registry this module needs: `ModelRegistry.find(provider, modelId)` from ctx.modelRegistry. */
 export interface ModelRegistryLike {
 	find(provider: string, modelId: string): unknown;
@@ -251,6 +257,8 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 	hasNewCommits?: (cwd: string, before: string, after: string) => boolean | undefined | Promise<boolean | undefined>;
 	/** One line per limit handover or stop (index.ts writes it to the route log). */
 	note?: (line: string) => void;
+	/** Observes login loss or a completed attempt, with only the provider id. */
+	onProviderLogin?: (provider: string, event: "ended" | "completed") => void;
 	/**
 	 * `<base>/<id>` when a model is on one of several accounts of the same company (the account hook's accountGroupOf), else
 	 * undefined. A non-limit failure moves to the next chain entry of the same group without using a retry (account
@@ -273,6 +281,15 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 	const { runChild, rests, maskModel } = deps;
 	const nowFn = deps.now ?? (() => Date.now());
 	const isDone = deps.isDone ?? ((s: T) => s.status !== "queued" && s.status !== "running");
+	const reportProviderLogin = (model: string | undefined, event: "ended" | "completed"): void => {
+		const provider = model && /^([\w.-]+)\//.exec(model)?.[1];
+		if (!provider || provider === "agy") return;
+		try {
+			deps.onProviderLogin?.(provider, event);
+		} catch {
+			// A broken notification must not affect retries or results.
+		}
+	};
 	const groupOf = (m: string | undefined): string | undefined => {
 		if (!m || !deps.accountGroup) return undefined;
 		try {
@@ -397,12 +414,19 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 			// Headless agy has no RPC steer command. Keep the queue for a handover if it skips or fails.
 			const text = pendingSteers.length && isAgyModel(model) ? [prompt, ...pendingSteers].join("\n\n") : prompt;
 			await runChild({ ...spec, model, prompt: text, pendingSteers }, state, maxConcurrent, signal, onChange, opts);
-			if (state.status !== "error" || signal?.aborted) return state;
+			if (signal?.aborted) return state;
+			if (state.status !== "error") {
+				if (deps.onProviderLogin && state.status === "completed") reportProviderLogin(model, "completed");
+				return state;
+			}
 			// Only the parent's unopened ready gate proves that a handover cannot duplicate the request.
 			const terminal = state.managedTerminal;
 			const identity = terminal?.promptNotSent === true && terminal.reason === "identity_unknown" && terminal.confirmed === true;
 			const readyTimeout = terminal?.promptNotSent === true && terminal.reason === "ready_timeout";
 			if (!identity && !readyTimeout && (terminal?.retryable === false || isManagedChildModel(model))) return state;
+			if (deps.onProviderLogin && (identity || (!terminal && state.limit !== "quota" && storedLoginRefused(state.error)))) {
+				reportProviderLogin(model, "ended");
+			}
 			if ((identity || readyTimeout) && model) left.add(model);
 			const loginError = identity ? `managed child stopped (identity_unknown) on ${state.model}; sign in again with /login ${state.model?.split("/")[0]}` : undefined;
 			const limit = identity ? "denied" : readyTimeout ? undefined : state.limit;
