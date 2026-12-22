@@ -104,13 +104,16 @@ function makeCtx(over = {}) {
 		pending: false,
 		mode: "tui",
 		model: undefined,
+		cwd: ROOT,
+		trusted: false,
 		compactCalls: 0,
 		notices: [],
 		...over,
 	};
 	const ctx = {
 		mode: state.mode,
-		cwd: ROOT,
+		cwd: state.cwd,
+		isProjectTrusted: () => state.trusted,
 		model: state.model,
 		ui: { notify: (text, level) => void state.notices.push([text, level]) },
 		hasPendingMessages: () => state.pending,
@@ -614,10 +617,10 @@ function turnEnd(manager, tokens, over = {}) {
 	};
 }
 
-function midRun(compaction, manager = runningSession(), deps = {}) {
+function midRun(compaction, manager = runningSession(), deps = {}, over = {}) {
 	registerIdleSources({ tasks: [{ id: "t1", status: "running", description: "d", undelivered: false }] });
 	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction })), ...deps });
-	const { ctx, state } = makeCtx({ model: OPUS });
+	const { ctx, state } = makeCtx({ model: OPUS, ...over });
 	ctx.sessionManager.getBranch = () => manager.getBranch();
 	const end = (tokens, over) => {
 		state.tokens = tokens;
@@ -672,6 +675,23 @@ test("S3-4b turn_end leaves the run alone below the line, at its end, and where 
 	resetSlots();
 	const own = { thresholdPercent: 99, modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 30 } } };
 	assert.ok(await midRun(own).end(300_001), "the model's own percentage wins");
+});
+
+test("S3-4f a trusted project's compaction settings count over the global ones, as they do for Pi", async (t) => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "xg-handoff-project-"));
+	t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+	fs.mkdirSync(path.join(cwd, ".pi"));
+	const compacts = async (project, trusted = true) => {
+		fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ compaction: project }));
+		resetSlots();
+		return (await midRun({ thresholdPercent: 60 }, undefined, {}, { cwd, trusted }).end(600_001)) !== undefined;
+	};
+	assert.equal(await compacts({}), true);
+	assert.equal(await compacts({ enabled: false }), false);
+	assert.equal(await compacts({ enabled: false }, false), true, "the file of an untrusted project is not read");
+	assert.equal(await compacts({ reserveTokens: 400_000 }), false, "Pi's own line comes first");
+	assert.equal(await compacts({ modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 90 } } }), false);
+	assert.equal(await compacts({ keepRecentTokens: 45_000 }), false, "the kept part it asks for leaves too little to free");
 });
 
 test("S3-4c a run that stays above the line compacts whenever that frees enough, not on every turn", async () => {

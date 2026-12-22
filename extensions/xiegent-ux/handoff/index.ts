@@ -16,10 +16,8 @@
  * Lead only (PI_TASK_DEPTH 0); `XIEGENT_HANDOFF=off` disables everything.
  * Pure logic is in handoff.ts.
  */
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { buildSessionProjection, estimateTokens, type ExtensionAPI, findCutPoint } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, estimateTokens, type ExtensionAPI, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
 import { readSharedSnapshots, readUserPrompts, recordUserInput } from "../../shared/handoff-state.ts";
@@ -45,6 +43,8 @@ export interface HandoffDeps {
 	settingsPath?: string;
 	handoffAt?: number;
 }
+
+type SettingsContext = { cwd: string; isProjectTrusted(): boolean; model?: Parameters<typeof computeCompactionThreshold>[1] };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -101,13 +101,6 @@ function firstKeptId(branch: unknown[], keepRecentTokens: number): string | unde
 	return freed.reduce((sum, message) => sum + estimateTokens(message), 0) > keepRecentTokens / 2 ? entries[cut].sourceEntry.id : undefined;
 }
 
-function defaultSettingsPath(): string {
-	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	return agentDir
-		? path.join(agentDir, "settings.json")
-		: path.join(os.homedir(), ".pi", "agent", "settings.json");
-}
-
 export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {}): void {
 	if (taskDepth() >= 1) return;
 	if (isOff("XIEGENT_HANDOFF")) return;
@@ -117,18 +110,13 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	let warnedAtStart = false;
 	let armed = true;
 
-	const readSettings = (): unknown => {
-		try {
-			return JSON.parse(fs.readFileSync(deps.settingsPath ?? defaultSettingsPath(), "utf8")) as unknown;
-		} catch {
-			return undefined;
-		}
+	/** The settings Pi works with: those of a trusted project over the global ones. */
+	const readSettings = (ctx: SettingsContext): unknown => {
+		const agentDir = deps.settingsPath === undefined ? undefined : path.dirname(deps.settingsPath);
+		return SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() }).getSettings();
 	};
-	const piThresholdOf = (ctx: unknown): number | undefined => {
-		const model = isRecord(ctx) && isRecord(ctx.model) ? ctx.model : undefined;
-		return computeCompactionThreshold(readSettings(), model);
-	};
-	const appliedAt = (ctx: unknown): number => {
+	const piThresholdOf = (ctx: SettingsContext): number | undefined => computeCompactionThreshold(readSettings(ctx), ctx.model);
+	const appliedAt = (ctx: SettingsContext): number => {
 		try {
 			return effectiveHandoffAt(handoffAt, piThresholdOf(ctx));
 		} catch {
@@ -216,7 +204,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		// Without tool results the run is about to settle, which agent_settled handles.
 		if (leftToPi || event.outcome !== "completed" || event.toolResults.length === 0) return undefined;
 		if (event.entries.some((entry: { type: string }) => entry.type === "compaction")) return undefined;
-		const line = percentCompaction(readSettings(), ctx.model);
+		const line = percentCompaction(readSettings(ctx), ctx.model);
 		// Pi's own count: what the last response reported and the results behind it.
 		const tokens = line && ctx.getContextUsage()?.tokens;
 		if (!line || !tokens || tokens <= line.above) return undefined;

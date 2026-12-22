@@ -30,6 +30,7 @@ declare module "@earendil-works/pi-coding-agent" {
 	export function findCutPoint(entries: any[], startIndex: number, endIndex: number, keepRecentTokens: number): { firstKeptEntryIndex: number };
 	export function getAgentDir(): string;
 	export function getMarkdownTheme(): any;
+	export const SettingsManager: { create(cwd: string, agentDir?: string, options?: { projectTrusted?: boolean }): { getSettings(): unknown } };
 }
 
 declare module "@earendil-works/pi-tui" {

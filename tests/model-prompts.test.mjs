@@ -156,7 +156,7 @@ const stub = (name, code) => {
 	fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version: "0.0.0", type: "module", main: "index.js" }));
 	fs.writeFileSync(path.join(dir, "index.js"), code);
 };
-stub("@earendil-works/pi-coding-agent", "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;\nexport const getMarkdownTheme = () => ({});\nexport const buildSessionProjection = () => ({ entries: [] });\nexport const estimateTokens = () => 0;\nexport const findCutPoint = () => ({ firstKeptEntryIndex: 0 });\n");
+stub("@earendil-works/pi-coding-agent", "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;\nexport const getMarkdownTheme = () => ({});\nexport const buildSessionProjection = () => ({ entries: [] });\nexport const estimateTokens = () => 0;\nexport const findCutPoint = () => ({ firstKeptEntryIndex: 0 });\nexport const SettingsManager = {};\n");
 stub("@earendil-works/pi-tui", "export class Container { addChild() {} }\nexport class Markdown {}\nexport class Spacer {}\nexport class Text {}\nexport const truncateToWidth = (s) => s;\n");
 stub("typebox", "export const Type = new Proxy({}, { get: () => (...a) => ({ a }) });\n");
 const agentDir = path.join(tmp, "agent");
