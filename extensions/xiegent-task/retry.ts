@@ -385,7 +385,10 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 		// Edits of any attempt may be uncommitted, and an agy write child works in a clone of HEAD that lacks them: no handover
 		// goes to one from then on. An agy reviewer sees the worktree directly or via a review snapshot.
 		let touched = false;
-		const handoverClosed = (m: string): boolean => !available(m) || isKnown?.(m) === false || (touched && isAgyModel(m) && state.target !== "agent:reviewer");
+		const handoverClosed = (m: string): boolean => !available(m) || (touched && isAgyModel(m) && state.target !== "agent:reviewer");
+		// Only for the moves that used to read `chain`, which has no unknown model. A limit still reaches a configured fallback
+		// the registry does not list (no login filter there).
+		const unknownToPi = (m: string): boolean => isKnown?.(m) === false;
 		for (let attempt = 0; ; ) {
 			const toolsBefore = state.usage.toolCalls;
 			const headBefore = spec.limitRoute ? await headOf() : undefined;
@@ -448,7 +451,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				// A table handover may have put only the new account, not its siblings, in chain.
 				const route = spec.limitRoute;
 				const table = route ? [...route.candidates, ...(route.fallback ?? [])].map((c) => c.model) : [];
-				const sibling = [...table, ...chain].find((m) => m && !handoverClosed(m) && groupOf(m) === group);
+				const sibling = [...table, ...chain].find((m) => m && !handoverClosed(m) && !unknownToPi(m) && groupOf(m) === group);
 				if (!sibling) return state;
 				chain = [sibling, ...chain.slice(idx + 1).filter((m) => m !== sibling)];
 				next = 0;
@@ -483,7 +486,7 @@ export function createRetrier<S extends RetrySpec, T extends RetryState, O = unk
 				if (state.error?.startsWith("timed out")) return state;
 				const route = spec.limitRoute;
 				if (route) {
-					const h = nextOnLimit({ candidates: route.candidates, fallback: route.fallback, current: model, committed, resting: handoverClosed });
+					const h = nextOnLimit({ candidates: route.candidates, fallback: route.fallback, current: model, committed, resting: (m) => handoverClosed(m) || unknownToPi(m) });
 					if (!h.ok) {
 						state.items.push({ type: "text", text: `role-model ${route.role ?? "child"}: non-limit failure on ${model}; ${committed ? "no same-company candidate after commit" : "no available candidate"}; stopping` });
 						return state;
