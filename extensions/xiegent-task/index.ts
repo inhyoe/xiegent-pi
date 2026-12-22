@@ -3083,6 +3083,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const accounts = isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : readAccounts();
 		const login = makeLoginCheck(accounts);
 		const check = (ref: string): string | undefined => {
+			// recordEndReview never takes an agy PASS as the confirmation of the whole change.
+			if (item.final_review === true && isAgyModel(ref)) return "agy-final-review";
 			const spawned = isAgyModel(ref) ? ref : resolveSubsRef(ref, accounts);
 			if ((rests.get(spawned) ?? 0) > nowFn() && (isAgyModel(ref) || !openOnAnotherAccount(ref))) return "limit-rest";
 			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
@@ -3839,6 +3841,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				.map((list, i) =>
 					list.map((s, j) => {
 						const item = worktreeItems[i];
+						// An owner mapping (including route.simple and panels) bypasses routeReview's agy-final-review check.
+						if (item.final_review === true && !s.limitRoute && (isAgyModel(s.model) || s.fallback?.some(isAgyModel))) {
+							const [model, ...fallback] = plannedOf(s).filter((ref): boolean => !isAgyModel(ref));
+							if (!model) throw new Error("final_review needs a non-agy reviewer; agy cannot confirm the whole change.");
+							s = { ...s, model, fallback };
+						}
 						// A resume keeps its planned reads. Match the original item's own prompt, not scope/peer/worktree text.
 						const skills = plans[i].resume ? [] : roleSkillNames(runItems[i]).map(roleSkillFile);
 						const skillFiles = skills.map((x) => x.file);
@@ -3857,7 +3865,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						// The worktree id is reserved once: only the item's first child keeps it, a panel sibling gets a fresh id.
 						const specWithReads = { ...s, mustRead: env.mustRead, mustReport: env.mustReport };
 						const specForSession =
-							item.mustRead?.length && (isAgyModel(s.model) || s.fallback?.some(isAgyModel))
+							item.mustRead?.length && plannedOf(s).some(isAgyModel)
 								? withAgyExplicitMustRead(specWithReads, item.mustRead)
 								: specWithReads;
 						const attached = attachSession(specForSession, item, plans[i]);

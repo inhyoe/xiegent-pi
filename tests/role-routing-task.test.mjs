@@ -375,7 +375,7 @@ test("T11: every candidate skipped (no logins at all) keeps the mapping", async 
 	assert.match(logs[0], /no usable candidate/);
 });
 
-test("T12: the cross-review and multimodal categories are not routed by the table (only multimodal uses agy)", async () => {
+test("T12: the cross-review and multimodal categories are not routed by the table (only multimodal starts on agy)", async () => {
 	const src = fs.readFileSync(new URL("extensions/xiegent-task/index.ts", REPO), "utf8");
 	// routeRole is called from the subagent_type branch and for a resumed role child's limit candidates (attachSession, limitRoute only)
 	assert.equal((src.match(/routeRole\(/g) ?? []).length, 2, "two calls");
@@ -384,7 +384,7 @@ test("T12: the cross-review and multimodal categories are not routed by the tabl
 	const cfg = JSON.parse(SHIPPED_CONFIG);
 	assert.equal(cfg.categories["cross-review"].model, "google-ai-ultra/gemini-4-neon");
 	assert.equal(cfg.categories["cross-review"].thinking, "xhigh");
-	assert.deepEqual(cfg.categories["cross-review"].fallback, [DEEPSEEK]);
+	assert.deepEqual(cfg.categories["cross-review"].fallback, ["agy/gemini-4-neon-xhigh", DEEPSEEK]);
 	assert.equal(cfg.categories.multimodal.model, "agy/gemini-4-hydrogen-medium");
 	return (async () => {
 		const { spawned, agySpawned, logs } = await run({ jobs: [{ category: "cross-review" }, { category: "multimodal" }], registry: registryFor(["google-ai-ultra"], { extraKnown: ["google-ai-ultra"] }) });

@@ -571,10 +571,10 @@ test("4 저장소 설정의 categories에 multimodal과 cross-review가 설계 �
 	assert.deepEqual(mm.fallback, ["anthropic/claude-sonnet-5-6"]);
 	assert.deepEqual(mm.tools, ["read", "grep", "find", "ls"]);
 	assert.equal(cr.model, "google-ai-ultra/gemini-4-neon");
-	assert.deepEqual(cr.fallback, ["commandcode/deepseek/deepseek-v4.1-flash-fast"]);
+	assert.deepEqual(cr.fallback, ["agy/gemini-4-neon-xhigh", "commandcode/deepseek/deepseek-v4.1-flash-fast"]);
 	assert.deepEqual(cr.tools, ["read", "grep", "find", "ls", "bash"]);
 	assert.ok(agyModelName(mm.model), mm.model);
-	assert.equal(agyModelName(cr.model), undefined, "cross-review runs as a native pi child, not through agy");
+	assert.equal(agyModelName(cr.model), undefined, "cross-review starts as a native pi child, not through agy");
 });
 
 async function taskHarness(personalConfig, opts = {}) {

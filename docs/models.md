@@ -4,7 +4,7 @@ README의 '역할별 모델' 절에서 옮긴 설명입니다(2026-11-17). 쓰�
 
 ## 2026-12-11 역할 표 배치와 근거 (`config/role-model-table.json`)
 
-소유자 결정(2026-12-11)에 따라 코딩 역할에는 Opus·Astra 같은 고급 모델과 agy 모델(`agy-claude-*`, 2026-12-10부터 `multimodal` 전용)을 넣지 않고 Neon·Sonnet·Sol·Terra·DeepSeek을 쓰며, 리뷰어·검증자는 Opus·Astra·Neon 3사로 고정했습니다. 역할 표에서 정한 추론 수준과 실행할 때의 상한은 다릅니다. Pi 하위 작업은 표나 난이도 판정에서 `max`를 받아도 최대 `xhigh`로 실행합니다.
+소유자 결정(2026-12-11)에 따라 코딩 역할에는 Opus·Astra 같은 고급 모델과 agy Claude 모델(`agy-claude-*`)을 넣지 않고 Neon·Sonnet·Sol·Terra·DeepSeek을 쓰며, 리뷰어·검증자는 Opus·Astra·Neon 3사로 고정했습니다. 2026-12-22부터는 네이티브 Neon의 사용량이 다 되거나 시작에 실패하면 같은 Neon을 agy(`agy-gemini-4-neon`)로 먼저 실행하고, `cross-review` 범주도 agy Neon을 첫 대체로 씁니다(`docs/role-model-table.md`의 2026-12-22 절). 역할 표에서 정한 추론 수준과 실행할 때의 상한은 다릅니다. Pi 하위 작업은 표나 난이도 판정에서 `max`를 받아도 최대 `xhigh`로 실행합니다.
 
 ### 근거: Vals Terminal-Bench 4.0 (2026-12-08, 같은 하네스 mini-swe-agent)
 
