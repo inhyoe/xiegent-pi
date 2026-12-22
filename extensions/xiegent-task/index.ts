@@ -3699,8 +3699,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			prompt: Type.String(help("Self-contained brief in the form of skills/delegation-brief/SKILL.md. A missing field is noted in the result; the task starts anyway.")),
 			subagent_type: Type.Optional(Type.String(help("Named agent; exclusive with category."))),
 			category: Type.Optional(Type.String(help("Worker category; exclusive with subagent_type."))),
-			files: Type.Optional(Type.Array(Type.String(), help("Paths this child may edit; a trailing / allows new files in it. Parallel editors without files or scope start with a note."))),
-			scope: Type.Optional(Type.String(help("The part of those files this child owns. Parallel editors see each other's scopes."))),
+			files: Type.Optional(Type.Array(Type.String(), help("Paths this child may edit; a trailing / allows new files in it. Give parallel editors separate files."))),
+			scope: Type.Optional(Type.String(help("The part this child owns of files it shares with a parallel editor; each sees the others' scopes."))),
 			hard: Type.Optional(Type.Boolean(help("Use the role's hard-task model order for complex work."))),
 			impl_model: Type.Optional(Type.String(help("Reviewer only: implementation model (provider/id) for independent model routing."))),
 			review_mode: Type.Optional(Type.String(help("Reviewer: change, spec or plan. Omit for mixed or unknown scope."))),
@@ -4185,7 +4185,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	const parallelNotes = (items: Item[], specs: ChildSpec[][]): string[] => {
 		const names = unscopedParallelItems(items, specs);
-		return names.length ? [noteLine(`parallel editing tasks without files or scope: ${names.map((n) => `"${n}"`).join(", ")}; each was told which files the others named`)] : [];
+		return names.length ? [noteLine(`parallel editing tasks that may reach the same files: ${names.map((n) => `"${n}"`).join(", ")}; each was told which files the others named`)] : [];
 	};
 
 	/** A batch runs each item's own checks, so call-level ones next to `tasks` are dropped. */

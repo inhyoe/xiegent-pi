@@ -41,10 +41,25 @@ test("two editing tasks without files and scope are told of each other; the lead
 	}
 });
 
-test("only the part missing files or scope is named and told", () => {
+test("only parts that may reach the same files are named", () => {
+	const b = (over) => item({ description: "Change B", ...over });
+	const named = (items, cwd = {}) => unscopedParallelItems(items, items.map((_, i) => [spec(cwd[i] ? { cwd: cwd[i] } : {})]));
+	const a = item({ files: ["lib/a.ts"] });
+	assert.deepEqual(named([a, b({ files: ["lib/b.ts"] })]), [], "separate files");
+	assert.deepEqual(named([a, b({ files: ["lib/a.ts.md", "lib/a/"] })]), [], "a longer name is another path");
+	assert.deepEqual(named([a, b({ files: ["lib/a.ts"] })]), ["Change A", "Change B"], "one file, no scope");
+	assert.deepEqual(named([a, b({ files: ["lib/"] })]), ["Change A", "Change B"], "a folder around it");
+	assert.deepEqual(named([a, b({ files: [path.join(work, "lib", "x", "..", "a.ts")], scope: "Footer." })]), ["Change A"], "the part that says nothing");
+	assert.deepEqual(named([a, b({ files: ["a.ts"] })], { 1: path.join(work, "lib") }), ["Change A", "Change B"], "each entry resolves in its own cwd");
+	assert.deepEqual(named([a, b({}), item({ description: "Change C", files: ["c.ts"] })]), ["Change B"], "no files");
+	assert.deepEqual(named([a, b({ worktree: true })]), [], "a worktree of its own");
+	assert.deepEqual(named([a, b({ worktree: true }), item({ description: "Change C" })]), ["Change C"]);
+});
+
+test("files without a scope: the block lists the peers", () => {
 	const items = [item({ files: ["a.ts"], scope: "A." }), item({ description: "Change B", files: ["b.ts"] })];
 	const specs = [[spec()], [spec()]];
-	assert.deepEqual(unscopedParallelItems(items, specs), ["Change B"]);
+	assert.deepEqual(unscopedParallelItems(items, specs), []);
 	const out = withScopes(items, specs);
 	assert.ok(!out[0][0].prompt.includes("Other tasks edit"), out[0][0].prompt);
 	assert.ok(out[0][0].prompt.includes("- backend: b.ts"), out[0][0].prompt);

@@ -375,7 +375,7 @@ test("an empty prompt and an unknown role stay errors that start nothing", async
 	assert.equal(spawns().length, before);
 });
 
-test("parallel editors without files or scope start with one note and see what the others named", async () => {
+test("a parallel editor without files starts with one note and sees what the others named", async () => {
 	const t = await instance();
 	const before = spawns().length;
 	const res = await t.run({
@@ -385,7 +385,7 @@ test("parallel editors without files or scope start with one note and see what t
 		],
 	});
 	assert.equal(spawns().length, before + 2);
-	assert.deepEqual(noteLines(res), ['note: parallel editing tasks without files or scope: "파일 없음"; each was told which files the others named']);
+	assert.deepEqual(noteLines(res), ['note: parallel editing tasks that may reach the same files: "파일 없음"; each was told which files the others named']);
 	const [named, bare] = res.details.children.map((c) => c.prompt);
 	const line = "Other tasks edit the same repository at the same time. Files they named: src/a.ts.";
 	assert.ok(bare.includes(line), bare);
