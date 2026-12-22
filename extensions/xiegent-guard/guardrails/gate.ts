@@ -2695,9 +2695,6 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
 	return scan;
 }
 
-/** A path segment that stands for every dot name (`.*`, `src/.*?`): a dot, then only `*` and `?` with at least one `*`. */
-const ANY_DOT_NAME_RE = /(?:^|\/)\.\?*\*[*?]*(?:\/|$)/;
-
 /**
  * The first word of `text` that names the guarded folder, or something in it, from any of `dirs` (where the pwsh runs; `[]` or `""` is a
  * folder that is not known): a spelling the raw-text match for absolute paths cannot see. For a script that reaches a PowerShell by stdin (the
@@ -2752,8 +2749,7 @@ function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matc
 			if (dir === "") continue;
 			if (patterns) {
 				if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
-				// `.*` in a text is a regular expression far more often than a file pattern: as a word of the text it names no folder (as a write target it does).
-				for (const word of scan.globWords) if (!ANY_DOT_NAME_RE.test(word) && wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+				for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
 			}
 			for (const word of scan.pathWords) {
 				if (memo.lookups >= MAX_SPELLING_LOOKUPS) break;

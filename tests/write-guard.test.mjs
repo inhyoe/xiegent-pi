@@ -674,7 +674,7 @@ test("Scenario 4-2: reads and design-gate reasons come before the write-guard re
 	}
 });
 
-test("Scenario 4-3 (§13.4-1): scoped and limited-edit children, lock dir cleaned in finally", async () => {
+test("Scenario 4-3 (§13.4-1): scoped and limited-edit children; the scope guard reads a path as pi does", async () => {
 	const root = tmpDir("xg-wg-");
 	const a = makeFile(root, path.join("docs", "a.md"));
 	const spaced = makeFile(root, path.join("docs", "a b.md"));
@@ -700,8 +700,10 @@ test("Scenario 4-3 (§13.4-1): scoped and limited-edit children, lock dir cleane
 		const resA = await combined.call(writeCall(path.join("docs", "a.md")), ctx);
 		assert.match(resA?.reason ?? "", /write replaces the whole file and would erase other workers' parallel edits/, "(a) the scope guard speaks first");
 		const resB = await combined.call(writeCall(nbspSpelling), ctx);
-		assert.equal(resB?.reason, WRITE_GUARD_REASON, "(b) the scope sees no NBSP file, so the write guard is the one that blocks");
-		assert.equal(fs.existsSync(lockDir), true, "(b) the scope lock on the literal NBSP spelling is left behind by the block (lazy reclamation, §13.4-1)");
+		// Until 2026-12-23 the scope guard judged the literal spelling, let the call through and left a lock on it for the write guard's block.
+		assert.equal(resB?.block, true);
+		assert.match(resB.reason, /write replaces the whole file and would erase other workers' parallel edits/, "(b) the scope guard sees the spaced file too");
+		assert.equal(fs.existsSync(lockDir), false, "(b) no lock on the literal NBSP spelling");
 		assert.equal(fs.readFileSync(spaced, "utf8"), "data\n", "(b) the spaced file is untouched");
 		void a;
 

@@ -19,9 +19,10 @@ export const TASK_MUST_READ_ENV = "PI_TASK_MUST_READ";
 export const TASK_MUST_REPORT_ENV = "PI_TASK_MUST_REPORT";
 export const TASK_MAILBOX_ENV = "PI_TASK_MAILBOX";
 export const TASK_EDIT_LIMIT_ENV = "PI_TASK_EDIT_LIMIT";
+export const TASK_TEMP_FILES_ENV = "PI_TASK_TEMP_FILES";
 export const TASK_CODEGRAPH_ENV = "XIEGENT_TASK_CODEGRAPH";
 
-/** The decoded child environment: depth, the role's bash allowlist (command prefixes), git-write exemption, final-format regex and hint, assigned files, required reads, required report names, and the optional mailbox dir. */
+/** The decoded child environment: depth, the role's bash allowlist (command prefixes), git-write exemption, final-format regex and hint, assigned files, required reads, required report names, the optional mailbox dir, and whether temporary files are free. */
 export interface TaskEnv {
 	depth: number;
 	bashAllow: string[];
@@ -33,13 +34,15 @@ export interface TaskEnv {
 	mustReport: string[];
 	mailbox?: string;
 	editLimit?: "small";
+	/** The child's bash writes temporary files anyway, so edit and write may too, also when it has assigned files. */
+	tempFiles?: boolean;
 }
 
 /**
  * Serializes a TaskEnv to the PI_TASK_* strings the child process reads. Produces byte-identical
  * output to the previous hand-encoded childEnv: depth as a plain number string, the allowlist
  * comma-joined, git-write as "1" or "", format/hint defaulting to "", files as JSON or "" when
- * empty, must-read/must-report always as JSON, and the mailbox dir defaulting to "".
+ * empty, must-read/must-report always as JSON, the mailbox dir defaulting to "", and temp-files as "1" or "".
  */
 export function encodeTaskEnv(v: TaskEnv): Record<string, string> {
 	return {
@@ -53,6 +56,7 @@ export function encodeTaskEnv(v: TaskEnv): Record<string, string> {
 		[TASK_MUST_REPORT_ENV]: JSON.stringify(v.mustReport),
 		[TASK_MAILBOX_ENV]: v.mailbox ?? "",
 		[TASK_EDIT_LIMIT_ENV]: v.editLimit ?? "",
+		[TASK_TEMP_FILES_ENV]: v.tempFiles ? "1" : "",
 	};
 }
 
@@ -86,6 +90,7 @@ export function readTaskEnv(env: Record<string, string | undefined> = process.en
 		mustReport: jsonStrings(env[TASK_MUST_REPORT_ENV], true),
 		...(mailbox ? { mailbox } : {}),
 		...(env[TASK_EDIT_LIMIT_ENV] === "small" ? { editLimit: "small" as const } : {}),
+		...(env[TASK_TEMP_FILES_ENV] === "1" ? { tempFiles: true } : {}),
 	};
 }
 

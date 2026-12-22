@@ -150,6 +150,7 @@ function splitShellSegments(cmd: string): string[] {
 	let cur = "";
 	let quote: string | undefined;
 	let escaped = false;
+	let groups = 0;
 	const end = (): void => { const s = cur.trim(); if (s) segments.push(s); cur = ""; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
@@ -159,6 +160,9 @@ function splitShellSegments(cmd: string): string[] {
 		if (c === "'" || c === '"') { quote = c; cur += c; continue; }
 		if (c === "\n" || c === "\r" || c === ";") { end(); continue; }
 		if (c === "&" || c === "|") { end(); if (cmd[i + 1] === c) i++; continue; }
+		// A subshell opens where a command starts; `$(` and `f(` do not.
+		if (c === "(" && cur.trim() === "") { groups++; continue; }
+		if (c === ")" && groups > 0) { groups--; end(); continue; }
 		cur += c;
 	}
 	end();
@@ -204,9 +208,23 @@ function fullSuitePaths(args: string[], valueOpts: Set<string>): boolean {
 	return paths.length === 0 || paths.some((p) => p.includes("*"));
 }
 
+/** Words in front of a command that leave it the same command: shell keywords and programs that only start it. */
+const COMMAND_FRONT = new Set(["{", "!", "if", "then", "elif", "else", "do", "while", "until", "time", "env", "npx", "nohup", "exec", "command"]);
+
+/** How many words stand in front of the command at the start of `tokens`; 0 when the command is the first word. */
+function frontWords(tokens: string[]): number {
+	const [first] = tokens;
+	if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || COMMAND_FRONT.has(first)) return 1;
+	if (first === "uv" && tokens[1] === "run") return 2;
+	if (first !== "timeout" && first !== "gtimeout" && first !== "nice") return 0;
+	let i = 1;
+	while (tokens[i]?.startsWith("-")) i += /^(?:-[ksn]|--signal|--kill-after|--adjustment)$/.test(tokens[i]) ? 2 : 1;
+	return first === "nice" ? i : i + 1; // timeout's duration
+}
+
 function isFullSuiteTokens(rawTokens: string[], testScript: string | undefined, depth: number): boolean {
 	let tokens = rawTokens;
-	while (tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]) || tokens[0] === "env" || tokens[0] === "time" || tokens[0] === "npx" || (tokens[0] === "uv" && tokens[1] === "run"))) tokens = tokens[0] === "uv" ? tokens.slice(2) : tokens.slice(1);
+	for (let n = 1; tokens.length && n > 0; tokens = tokens.slice(n)) n = frontWords(tokens);
 	if (!tokens.length) return false;
 	const name = (tokens[0].split(/[\\/]/).pop() ?? "").replace(/\.(?:exe|cmd|bat)$/i, "");
 	const args = tokens.slice(1);

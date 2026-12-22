@@ -141,7 +141,8 @@ const FIXED_LEVEL_ROLES: ReadonlySet<string> = new Set(["reviewer", "planner", "
 const OPUS_5_RE = /(?:^|\/)claude-opus-5-[56]$/;
 /**
  * The level for a difficulty decision. Its `max` only says "hard", and Opus does hard work at `high`: on five tasks run twice (2026-12-23)
- * `xhigh` had no fewer defects and took 35 % more model time, and Anthropic's guide keeps it for runs over 30 minutes (a child has 20).
+ * `xhigh` had no fewer defects with Opus 5.5 and passed the same checks with 5.6, for 35 % and 29 % more model time, and Anthropic's
+ * guide keeps it for runs over 30 minutes (a child has 20).
  * Work that Jev calls risky keeps the top level.
  */
 const levelFor = (d: RouteDecision, model: string | undefined): string =>
@@ -158,7 +159,7 @@ const NO_REVIEWER = "No usable reviewer";
 const REVIEW_BASH_ALLOW: string[] = [
 	"git status", "git diff", "git log", "git show", "git blame", "git ls-files",
 	"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "pnpm run", "yarn test", "bun test",
-	"npx tsc", "npx vitest", "npx jest", "npx eslint", "node --test",
+	"npx tsc", "npx vitest", "npx jest", "npx eslint", "npx oxlint", "node --test",
 	"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 	// `uv run` is listed only with the check it runs: the bare prefix would run any command after it (issue #307).
 	"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest", "uv run python -m pytest", "uv run python3 -m pytest", "uv run ruff check", "uv run mypy", "ruff check", "mypy",

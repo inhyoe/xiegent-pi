@@ -444,7 +444,7 @@
       "kind": "same",
       "pi": "extensions/shared/task-env.ts",
       "agy": "core/shared/task-env.ts",
-      "sha256": "0c236e587c1d92d0a92c71385a544f4c8766bc0ba671991fdb2402dbe6900918"
+      "sha256": "a60b91f85ef71d412440857709aebdba4971f69f2bd25b7aa8a25a251fc776b8"
     },
     {
       "id": "core-task-check-validate",

@@ -895,24 +895,3 @@ test("a regex in interpreter code that lists no files is no path pattern for the
 		assert.notEqual(findGitDirBashTarget(`node - <<'EOF'\n${body}\nEOF`, fx.home), undefined, body);
 	}
 });
-
-test("`.*` as a word of the text (a regular expression) is no path into the git dir; as a write target it is", (t) => {
-	const fx = fixture(t);
-	for (const command of [
-		// Refused in real runs: the write goes to a folder the reader cannot name, and a later command holds a regular expression.
-		`cp a.mjs $T/tests/; (cd $T && node --test a.mjs | grep -E "took .* ms")`,
-		`echo a > $T/b.ts; rg "src/.*" x; rg ".*/tests/.*?" x`,
-		`cat > $D/v.mjs <<'EOF'\nimport { execFileSync } from "node:child_process";\nconsole.log(/^- For .* rules/.test("x"), execFileSync("ls"));\nfs.writeFileSync("out.txt", "x");\nEOF\nnode $D/v.mjs`,
-		`python3 - <<'EOF'\nimport re, subprocess\nsubprocess.run(["ls"])\nopen("/tmp/o.txt", "w").write(str(re.findall(r"a .* b", "x")))\nEOF`,
-	]) assert.equal(findGitDirBashTarget(command, fx.home), undefined, command);
-	for (const command of [
-		"rm -rf .*",
-		"cp x .*/hooks/pre-push",
-		"T=.*; echo x > $T/config",
-		"Get-ChildItem .* | Remove-Item -Recurse",
-		// A pattern that spells part of the name still counts as a word of the text.
-		"cp a $T/; ls .g*",
-		"cp a $T/; ls .g?t/config",
-		"cp a $T/; ls .???",
-	]) assert.notEqual(findGitDirBashTarget(command, fx.home), undefined, command);
-});
