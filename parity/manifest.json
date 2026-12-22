@@ -275,7 +275,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/continue/continue.ts",
       "agy": "core/review/continue/continue.ts",
-      "sha256": "3c9567d59a78602d5d57e370fc4b89c93a2f9b09e9245ed289991fc22cd05f0f"
+      "sha256": "c312a7bcc95aa68664f0b102d6a09460edfaf6d6f15c93acffa418150b59a0bb"
     },
     {
       "id": "core-review-jev-difficulty",
@@ -289,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "a00a3628af1849f251058f03806c675db5200f1f74e44e64dd1856c7f8acf7f5"
+      "sha256": "c33d84d578aa03627fbef30eebf82f5fbd114109caf95f2651502f8311636cd0"
     },
     {
       "id": "core-review-warden-rules",
@@ -353,6 +353,13 @@
       "pi": "extensions/shared/invisible.ts",
       "agy": "core/shared/invisible.ts",
       "sha256": "581b1cda921d017ad8e8fea2283b3ed2b8f98b7221989cf66c1baf58bb3f0be0"
+    },
+    {
+      "id": "core-shared-nested-calls",
+      "kind": "same",
+      "pi": "extensions/shared/nested-calls.ts",
+      "agy": "core/shared/nested-calls.ts",
+      "sha256": "b7e6a3c9f938d52eaceb89eb09d8723d5f0e28ed2707c61e92d26a577910c9f3"
     },
     {
       "id": "core-shared-jev-fallback",
@@ -437,7 +444,7 @@
       "kind": "same",
       "pi": "extensions/shared/task-env.ts",
       "agy": "core/shared/task-env.ts",
-      "sha256": "0c236e587c1d92d0a92c71385a544f4c8766bc0ba671991fdb2402dbe6900918"
+      "sha256": "a60b91f85ef71d412440857709aebdba4971f69f2bd25b7aa8a25a251fc776b8"
     },
     {
       "id": "core-task-check-validate",
@@ -482,7 +489,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-task/pre-guards.ts",
       "agy": "core/task/pre-guards.ts",
-      "sha256": "66e16060899323fdc716db4c6ce1e511ab5f3fbd77806473bf51a77c64791b3b"
+      "sha256": "ec2b324354c829910d0b1446f5b5b49d25e3aa5a5b8183fc6045267e4ddf1704"
     },
     {
       "id": "core-task-web-search",

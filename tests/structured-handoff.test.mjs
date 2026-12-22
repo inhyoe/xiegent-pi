@@ -253,6 +253,30 @@ test("S1-1 handler returns the structured summary and preserves firstKeptEntryId
 	assert.equal(result.compaction.details.prompts.length, 2);
 });
 
+test("S1-1b edits and todo changes made inside codemode are in the summary", () => {
+	const call = (n, name, args, status = "ok") => ({ id: `cm/${n}`, name, status, ...(args ? { arguments: args } : { argumentsBytes: 9000 }) });
+	const { summary } = logic.buildStructuredSummary({
+		branchEntries: [
+			entry(asstCalls([{ id: "cm", name: "codemode", args: { code: "..." } }, { id: "w1", name: "write", args: { path: "src/direct.ts" } }])),
+			{ type: "custom", id: "s1", customType: "rpiv-todo-state", data: { tasks: [{ id: 1, subject: "끝난 일", status: "completed" }, { id: 2, subject: "남은 일", status: "pending" }], nextId: 3 } },
+			entry({
+				...toolOk("cm", "codemode"),
+				nestedCalls: {
+					calls: [
+						call(1, "edit", { path: "src/nested.ts" }), call(2, "write", { path: "docs/specs/nested.md" }), call(3, "write", { path: "src/refused.ts" }, "error"),
+						call(4, "read", { path: "src/only-read.ts" }), call(5, "write"),
+					],
+					complete: false,
+				},
+			}),
+			entry(toolOk("w1", "write")),
+		],
+		cwd: ROOT, tasks: [], bg: [],
+	});
+	for (const fragment of ["src/nested.ts", "docs/specs/nested.md", "src/direct.ts", '#2 [pending] "남은 일"', "Completed: 1"]) assert.ok(summary.includes(fragment), `missing ${fragment} in:\n${summary}`);
+	for (const fragment of ["src/refused.ts", "src/only-read.ts", "끝난 일"]) assert.ok(!summary.includes(fragment), `${fragment} in:\n${summary}`);
+});
+
 test("S1-2 summary shrinks to the byte/code-point caps, files first, markers intact", () => {
 	const branch = [];
 	for (let i = 0; i < 25; i++) {

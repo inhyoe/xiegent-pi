@@ -96,6 +96,8 @@ export function stripCodeAndQuotes(text: string): string {
  * 언어 비중 계산에서 제외할 것: 펜스 코드 블록, GFM 표 행(코드 셀 포함),
  * 인용 줄(>), 들여쓴 코드 블록(4칸·탭), 로그/스택으로 보이는 줄,
  * 인라인 코드, URL, Windows/Unix 경로, 확장자 있는 파일명.
+ * 경로와 파일명은 글자 묶음의 첫 글자에서만 찾기 시작한다(파일명은 앞 파일명 바로 뒤의 ~·-에서도): 묶음 안의 모든 글자에서
+ * 시작하면 구분자 없는 5만 자 도구 결과 하나에 8초가 걸린다.
  */
 export function stripForLangCheck(text: string): string {
 	if (typeof text !== "string") return "";
@@ -112,8 +114,8 @@ export function stripForLangCheck(text: string): string {
 		.replace(/`[^`\n]*`/g, " ")
 		.replace(/https?:\/\/\S+/g, " ")
 		.replace(/[A-Za-z]:\\[^\s]*/g, " ")
-		.replace(/[\w.~-]+(?:\/[\w.~-]+)+/g, " ")
-		.replace(/[\w~-]+\.[A-Za-z0-9]{1,5}\b/g, " ");
+		.replace(/(?<![\w.~-])[\w.~-]+(?:\/[\w.~-]+)+/g, " ")
+		.replace(/(?:(?<![\w~-])|(?=[~-])(?<=\.[A-Za-z0-9]{1,5}))[\w~-]+\.[A-Za-z0-9]{1,5}\b/g, " ");
 }
 
 function isHangul(ch: string): boolean {

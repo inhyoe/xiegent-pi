@@ -19,6 +19,7 @@ import {
 	TASK_MAILBOX_ENV,
 	TASK_MUST_READ_ENV,
 	TASK_MUST_REPORT_ENV,
+	TASK_TEMP_FILES_ENV,
 } from "../extensions/shared/task-env.ts";
 import { childEnv } from "../extensions/xiegent-task/retry.ts";
 
@@ -44,6 +45,7 @@ test("encode produces exactly today's PI_TASK_* strings", () => {
 		[TASK_MUST_REPORT_ENV]: JSON.stringify(["s"]),
 		[TASK_MAILBOX_ENV]: "",
 		[TASK_EDIT_LIMIT_ENV]: "",
+		[TASK_TEMP_FILES_ENV]: "",
 	});
 });
 
@@ -53,6 +55,14 @@ test("childEnv sets the role from the child target, never from the parent", () =
 		const child = childEnv({ tmpDir: "/tmp/x", spec: { target }, depth: 1, env });
 		assert.equal(child.PI_TASK_ROLE, role, String(target));
 	}
+});
+
+test("childEnv frees temporary files only for a child whose bash takes any command", () => {
+	const free = (spec) => readTaskEnv(childEnv({ tmpDir: "/tmp/x", spec, depth: 0, env: { [TASK_TEMP_FILES_ENV]: "1" } })).tempFiles === true;
+	assert.equal(free({ tools: ["read", "bash", "edit", "write"] }), true);
+	assert.equal(free({ tools: ["read", "edit", "write"] }), false, "a planner has no bash");
+	assert.equal(free({ tools: ["read", "bash", "edit"], bashAllow: "npm test" }), false, "a list of commands");
+	assert.equal(free({}), false, "never inherited from the parent");
 });
 
 test("encode matches childEnv byte-for-byte, including defaults", () => {

@@ -272,9 +272,12 @@ if (args.includes("--session-dir") && sid) { fs.mkdirSync(sdir, { recursive: tru
 const ref = args[args.indexOf("--model") + 1] ?? "p/m";
 const cut = ref.indexOf("/");
 const message = { role: "assistant", content: [{ type: "text", text: "Done: fake child ran\\nVerified: fake\\nOpen: none" }], stopReason: "stop", provider: ref.slice(0, cut), model: ref.slice(cut + 1), usage: { input: 1, output: 1 } };
-if (process.env.XG_FAKE_HANG) setInterval(() => {}, 1000); else {
+// Ends with the test run: a runner that is killed cannot stop its children.
+const runner = process.ppid;
+const stay = () => setInterval(() => { try { process.kill(runner, 0); } catch { process.exit(1); } }, 1000);
+if (process.env.XG_FAKE_HANG) stay(); else {
 process.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");
-if (process.env.XG_FAKE_IDLE) { process.stdout.write(JSON.stringify({ type: "agent_settled" }) + "\\n"); process.stdin.on("data", () => {}); setInterval(() => {}, 1000); }
+if (process.env.XG_FAKE_IDLE) { process.stdout.write(JSON.stringify({ type: "agent_settled" }) + "\\n"); process.stdin.on("data", () => {}); stay(); }
 }
 `,
 );
@@ -372,7 +375,7 @@ test("an empty prompt and an unknown role stay errors that start nothing", async
 	assert.equal(spawns().length, before);
 });
 
-test("parallel editors without files or scope start with one note and see what the others named", async () => {
+test("a parallel editor without files starts with one note and sees what the others named", async () => {
 	const t = await instance();
 	const before = spawns().length;
 	const res = await t.run({
@@ -382,7 +385,7 @@ test("parallel editors without files or scope start with one note and see what t
 		],
 	});
 	assert.equal(spawns().length, before + 2);
-	assert.deepEqual(noteLines(res), ['note: parallel editing tasks without files or scope: "파일 없음"; each was told which files the others named']);
+	assert.deepEqual(noteLines(res), ['note: parallel editing tasks that may reach the same files: "파일 없음"; each was told which files the others named']);
 	const [named, bare] = res.details.children.map((c) => c.prompt);
 	const line = "Other tasks edit the same repository at the same time. Files they named: src/a.ts.";
 	assert.ok(bare.includes(line), bare);

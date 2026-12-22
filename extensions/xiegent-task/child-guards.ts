@@ -9,7 +9,7 @@
  * The parent passes its per-child values through the environment (see runChild in index.ts); every
  * guard here reads them from the given `env` object instead of process.env directly, so tests can
  * drive the guards with a plain object. Besides registerChildGuards it exports gitWriteSubcommand (tests)
- * and matchesFormat, MAX_FORMAT_CORRECTIONS, toolPath (also used on the lead side in index.ts).
+ * and matchesFormat, MAX_FORMAT_CORRECTIONS (also used on the lead side in child-run.ts) and toolPath (tests).
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -21,6 +21,7 @@ import { baseName, decodeAnsiCQuoting, expandEnvSplitWords, isPipeBefore, reinte
 import { parseGitInvocation } from "../shared/git-invocation.ts";
 import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
+import { resolvePiToolPath } from "../xiegent-guard/write-guard/identity.ts";
 import { fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
 import { assistantReportText } from "./narration.ts";
 import { isTimeUp } from "../shared/task-mailbox.ts";
@@ -275,11 +276,17 @@ async function lockFile(file: string): Promise<() => void> {
 	}
 }
 
-/** Resolves a tool's path argument the way pi's file tools do (leading "@", "~/", relative to cwd). */
+/**
+ * A tool's path argument as pi's file tools resolve it (leading "@", "~/", a `file://` URL, relative to cwd): a guard that reads
+ * it otherwise judges another file than the one that is written. A URL pi cannot read makes the tool itself fail.
+ */
 export function toolPath(cwd: string, p: unknown): string {
-	let s = String(p ?? "").replace(/^@/, "");
-	if (s === "~" || s.startsWith("~/")) s = path.join(os.homedir(), s.slice(1));
-	return path.resolve(cwd, s);
+	const raw = String(p ?? "");
+	try {
+		return resolvePiToolPath(raw, cwd);
+	} catch {
+		return path.resolve(cwd, raw);
+	}
 }
 
 /** Path segments (case-folded) a reviewer may never edit or write, even inside its repository. */
@@ -323,6 +330,21 @@ function repoRootOf(dir: string): string {
 }
 
 /**
+ * Whether `target` is a temporary file: under the system's temporary folder, not under `cwd`, and in no git work tree (a
+ * repository or worktree kept under /tmp is project code). Links are followed on both sides.
+ */
+function isTempFile(target: string, cwd: string): boolean {
+	const to = realOrNearest(target);
+	if (to.danglingLink) return false;
+	const isIn = (folder: string): boolean => {
+		const rel = path.relative(foldPath(realOrNearest(folder).path), foldPath(to.path));
+		return rel !== "" && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+	};
+	const temp = process.platform === "win32" ? [os.tmpdir()] : [os.tmpdir(), "/tmp"];
+	return temp.some(isIn) && !isIn(cwd) && !fs.existsSync(path.join(repoRootOf(path.dirname(to.path)), ".git"));
+}
+
+/**
  * Reviewer child (`PI_TASK_EDIT_LIMIT=small`): since 2026-12-07 it fixes what it finds in any file of its repository.
  * Edit and write stay inside the git top-level folder of its cwd, never under `.git`, `.xiegent` or `.pi` there, so a
  * reviewer cannot change hooks, the push-verify list, pi extensions or the agent definitions the next session loads.
@@ -351,10 +373,12 @@ function registerReviewerPathGuard(pi: GuardPi, env: Record<string, string | und
 
 /**
  * Scoped child (the lead gave `files`): edit and write only inside those files, never overwrite an existing file
- * with write (another worker may be editing it), and take the file's lock around each edit.
+ * with write (another worker may be editing it), and take the file's lock around each edit. A temporary file outside every
+ * repository is no worker's part: a child whose bash writes there anyway (PI_TASK_TEMP_FILES) may, for 18 of 20 refusals here
+ * were probe files in /tmp (2026-12-23).
  */
 function registerScopeGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
-	const files = readTaskEnv(env).files;
+	const { files, tempFiles } = readTaskEnv(env);
 	if (files.length === 0) return;
 	// A directory entry ends in "/" (pre-guards appends it even on Windows, where resolved paths use "\"),
 	// so compare against the resolved directory plus the platform separator.
@@ -363,8 +387,10 @@ function registerScopeGuard(pi: GuardPi, env: Record<string, string | undefined>
 	const held = new Map<string, () => void>();
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		const p = toolPath(ctx?.cwd ?? process.cwd(), event.input?.path);
+		const cwd = ctx?.cwd ?? process.cwd();
+		const p = toolPath(cwd, event.input?.path);
 		if (!inScope(p)) {
+			if (tempFiles === true && isTempFile(p, cwd)) return;
 			return { block: true, reason: `${p} is outside the files assigned to you (${files.join(", ")}). Other workers own other files; mention needed changes in your report instead.` };
 		}
 		let release: () => void;
@@ -808,7 +834,7 @@ function shellOperatorIn(cmd: string): boolean {
  * list. They print only what the read, ls and grep tools already show; a bash result passes the same secret redaction
  * as a read result. readOnlyExtraViolation and gitGrepPagerOption hold the limits.
  */
-const READ_ONLY_EXTRA: readonly string[] = ["ls", "wc", "cat", "head", "tail", "date", "git grep"];
+const READ_ONLY_EXTRA: readonly string[] = ["ls", "wc", "cat", "head", "tail", "date", "git grep", "node --version", "node -v"];
 
 /**
  * Why a command let through only by READ_ONLY_EXTRA is still blocked: a word bash would expand first (`cat $TOKEN` prints
@@ -817,6 +843,7 @@ const READ_ONLY_EXTRA: readonly string[] = ["ls", "wc", "cat", "head", "tail", "
  * --files0-from` prints too (a file's text as file names, cut at each NUL). `git grep` gets the read-only git checks besides.
  */
 function readOnlyExtraViolation(cmd: string, entry: string): string | undefined {
+	if (entry.startsWith("node ")) return shellWords(cmd).length > 2 ? `${entry} takes nothing after it here.` : undefined;
 	if (entry === "git grep") return partLineReason(entry, parseGitInvocation(shellWords(decodeAnsiCQuoting(cmd)).slice(1)).rest);
 	if (entry === "wc" && shellWords(cmd).slice(1).some((a) => a.length > 2 && "--files0-from".startsWith(a.split("=")[0]))) {
 		return "wc --files0-from prints a file's text as file names, which the secret mask cannot judge: use the read tool.";
@@ -1177,7 +1204,7 @@ export function nodeTestViolation(cmd: string): string | undefined {
 
 /**
  * Check commands a read-only role may run in a fixed form only. REVIEW_BASH_ALLOW (index.ts) carries
- * these thirty-five entries; a command let through by them alone must also fit the form of its entry
+ * these thirty-six entries; a command let through by them alone must also fit the form of its entry
  * (see checkFormViolation). A broader or longer entry (a configured `npm`, `pytest --cov`) keeps a
  * role's use as it was. Each form was checked against the real tool: issue #310 lists what the tools
  * did with the options refused here (npm --node-options ran code from the command line, bun and
@@ -1214,7 +1241,7 @@ const CHECK_FORM_OF: ReadonlyMap<string, CheckFormName> = new Map<string, CheckF
 	["uv run pytest", "pytest"], ["uv run python -m pytest", "pytest"], ["uv run python3 -m pytest", "pytest"],
 	["ruff check", "ruff"], ["uv run ruff check", "ruff"],
 	["npx tsc", "tsc"],
-	["npx jest", "paths"], ["npx eslint", "paths"], ["mypy", "paths"], ["uv run mypy", "paths"],
+	["npx jest", "paths"], ["npx eslint", "paths"], ["npx oxlint", "paths"], ["mypy", "paths"], ["uv run mypy", "paths"],
 	["npx vitest", "vitest"],
 	["cargo test", "names"],
 	["cargo check", "nothing"], ["cargo clippy", "nothing"], ["make test", "nothing"], ["make check", "nothing"],
@@ -1400,7 +1427,8 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 			`Allowed: ${entry} [--no-fix] [--no-cache] [--statistics] [--exit-zero] [-q] [-v] [--preview] [--select codes] [--ignore codes] [--extend-select codes] [--output-format name] [--target-version py3xx] [--line-length n] [paths inside the working directory].`,
 	},
 	tsc: {
-		flags: new Set(["--noEmit", "--pretty"]),
+		// --incremental writes only tsc's own cache file, as `npm run typecheck` of such a project does here too.
+		flags: new Set(["--noEmit", "--pretty", "--incremental"]),
 		valued: new Map<string, (value: string) => boolean>([
 			["-p", checkInsidePath],
 			["--project", checkInsidePath],
@@ -1411,7 +1439,7 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 		positional: (word) => checkInsidePath(word) && /\.(ts|tsx|mts|cts)$/.test(word),
 		// Without it tsc writes a .js file next to every source file.
 		required: "--noEmit",
-		allowed: () => "Allowed: npx tsc --noEmit [--pretty] [-p path] [source files inside the working directory].",
+		allowed: () => "Allowed: npx tsc --noEmit [--incremental] [--pretty] [-p path] [source files inside the working directory].",
 	},
 	// No option whose value is a file, a folder, a program, a port or a device: those ran outside code or wrote outside (issue #321).
 	"flutter-test": {

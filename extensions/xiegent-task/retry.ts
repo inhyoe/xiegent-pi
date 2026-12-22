@@ -10,6 +10,7 @@ import { nextOnLimit, type LimitCandidate } from "./role-routing.ts";
 /** The child-spawn inputs that end up as PI_TASK_* environment values. A subset of ChildSpec. */
 export interface ChildEnvSpec {
 	target?: string;
+	tools?: string[];
 	bashAllow?: string;
 	gitWrite?: boolean;
 	finalFormat?: string;
@@ -49,6 +50,8 @@ export function childEnv(opts: {
 			mustReport: opts.spec.mustReport ?? [],
 			editLimit: opts.spec.editLimit,
 			mailbox: opts.mailbox,
+			// Not for a planner (edit and write, but no bash) or a role with a list of commands: neither reaches such a file otherwise.
+			tempFiles: opts.spec.tools?.includes("bash") === true && !opts.spec.bashAllow,
 		}),
 		CONTEXT_MODE_DATA_DIR: ctxModeDir,
 		CONTEXT_MODE_DIR: ctxModeDir,

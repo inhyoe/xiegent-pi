@@ -299,6 +299,7 @@ export interface ScopeItem {
 	category?: string;
 	files?: string[];
 	scope?: string;
+	worktree?: boolean;
 }
 
 /** The spec fields withScopes reads and writes. Structural: index.ts passes its own ChildSpec. */
@@ -320,10 +321,20 @@ function resolveScopePath(cwd: string, p: unknown): string {
 
 const editsFiles = (spec: ScopeSpec) => spec.tools.includes("edit") || spec.tools.includes("write");
 
-/** Descriptions of the parallel editing items that name no files or no scope. */
+/** True when two absolute entries are one path, or one is a folder around the other. */
+const pathsMeet = (a: string, b: string): boolean => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+
+/**
+ * Descriptions of the parallel editing items that may reach another one's files without saying their part: no files
+ * named, or a file that another item names too and no scope. An item in a worktree of its own reaches nobody's files.
+ */
 export function unscopedParallelItems(items: ScopeItem[], specsPerItem: ScopeSpec[][]): string[] {
-	const editing = items.filter((_, i) => specsPerItem[i].some(editsFiles));
-	return editing.length < 2 ? [] : editing.filter((it) => !(it.files?.length && it.scope?.trim())).map((it) => it.description);
+	const editing = items
+		.map((it, i) => ({ it, files: (it.files ?? []).map((f) => resolveScopePath(specsPerItem[i][0].cwd, f)), edits: !it.worktree && specsPerItem[i].some(editsFiles) }))
+		.filter((e) => e.edits);
+	if (editing.length < 2) return [];
+	const shares = (e: (typeof editing)[number]) => editing.some((o) => o !== e && o.files.some((q) => e.files.some((p) => pathsMeet(p, q))));
+	return editing.filter((e) => e.files.length === 0 || (!e.it.scope?.trim() && shares(e))).map((e) => e.it.description);
 }
 
 /**

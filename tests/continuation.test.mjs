@@ -19,6 +19,7 @@ import {
 	isLegitimateWait,
 	neutralizeTodoText,
 	readTodoState,
+	worklogDue,
 } from "../extensions/xiegent-review/continue/continue.ts";
 import continueFactory from "../extensions/xiegent-review/continue/index.ts";
 import { FOLLOWUP_CLAIM_KEY, claimFollowup, settleKey } from "../extensions/shared/followup-claim.ts";
@@ -239,6 +240,32 @@ test("S1-4 compaction을 넘어 남는다", () => {
 		asst("끝났습니다."),
 	];
 	assert.deepEqual(readTodoState(branchMessages(branch), -1).open, [{ id: 1, subject: "a", status: "pending" }]);
+});
+
+// A todo call inside codemode leaves no todo result, only rpiv-todo's state entry and a record on the codemode result.
+const stateEntry = (tasks, data = {}) => ({ type: "custom", customType: "rpiv-todo-state", data: { action: "update", params: {}, tasks, nextId: 100, ...data } });
+
+test("S1-5 a list finished inside codemode is finished, and one opened there is open", () => {
+	const open = [T(1, "a", "pending"), T(2, "b", "pending")];
+	const half = [T(1, "a", "completed"), T(2, "b", "pending")];
+	const done = [T(1, "a", "completed"), T(2, "b", "completed")];
+	const finished = [user("해줘"), snap(open), stateEntry(half), stateEntry(done), asst("끝났습니다.")];
+	assert.deepEqual(readTodoState(branchMessages(finished), 0), { open: [], completedCount: 2, completedAfter: true });
+	assert.deepEqual(runOnce(finished), [], "no follow-up about a finished list");
+	assert.equal(worklogDue(branchMessages(finished)), true);
+
+	const opened = [user("해줘"), stateEntry(open), asst("시작했습니다.")];
+	assert.deepEqual(readTodoState(branchMessages(opened), -1).open.map((t) => t.id), [1, 2]);
+	assert.equal(runOnce(opened).length, 1);
+
+	// Both calls of one message ran before either result was written: the todo result predates the last state entry.
+	const beside = [user("해줘"), stateEntry(open), stateEntry(half), stateEntry(done), snap(half), asst("끝났습니다.")];
+	assert.deepEqual(readTodoState(branchMessages(beside), -1).open, []);
+	// A broken or foreign entry is skipped, and the baseline is read at the user's message.
+	for (const bad of [stateEntry("x"), stateEntry([null]), { type: "custom", customType: "rpiv-todo-state" }, { ...stateEntry(done), customType: "other" }]) {
+		assert.deepEqual(readTodoState(branchMessages([stateEntry(half), bad]), -1).open.map((t) => t.id), [2]);
+	}
+	assert.equal(readTodoState(branchMessages([stateEntry(done), user("또 해줘"), asst("네.")]), 1).completedAfter, false);
 });
 
 // ---------- S2: continuation ----------

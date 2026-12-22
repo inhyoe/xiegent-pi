@@ -19,6 +19,7 @@ import {
 	type TaskSnapshotItem,
 } from "../../shared/handoff-state.ts";
 import { stripInvisible } from "../../shared/invisible.ts";
+import { nestedCallsOf } from "../../shared/nested-calls.ts";
 import type { UiLanguage } from "../../shared/ui-language.ts";
 import { redactText } from "../../shared/redact.ts";
 import { isLegitimateWait, readTodoState } from "../../xiegent-review/continue/continue.ts";
@@ -186,9 +187,10 @@ function parseBranch(branchEntries: unknown): BranchEntry[] {
 	return out;
 }
 
+/** The messages, and between them the custom entries: the todo list is read from both. */
 function messagesOf(entries: BranchEntry[]): unknown[] {
 	const out: unknown[] = [];
-	for (const e of entries) if (e.message) out.push(e.message);
+	for (const e of entries) if (e.message || e.type === "custom") out.push(e.message ?? e.raw);
 	return out;
 }
 
@@ -242,48 +244,20 @@ function normalizePath(rawPath: string, cwd: string | undefined): string {
 const SPEC_REL_RE = /^(?:docs\/specs|plans)\/[^/]+\.md$/;
 const SPEC_TEXT_RE = /(?:docs\/specs|plans)\/[A-Za-z0-9._-]+\.md/g;
 
-function collectSpecPaths(entries: BranchEntry[], promptTexts: string[], cwd: string | undefined): string[] {
+/** The paths that successful calls of the named file tools got, in branch order; calls from inside codemode count too. */
+function filePathsOf(entries: BranchEntry[], tools: readonly string[], cwd: string | undefined): string[] {
 	const ok = successfulToolCallIds(entries);
-	const found: string[] = [];
-	for (const e of entries) {
-		const m = e.message;
-		if (!m || m.role !== "assistant") continue;
-		for (const call of toolCallsOf(m)) {
-			if (call.name !== "write" && call.name !== "edit" && call.name !== "read") continue;
-			if (call.id === undefined || !ok.has(call.id)) continue;
-			const p = call.args.path;
-			if (typeof p !== "string") continue;
-			const rel = normalizePath(p, cwd);
-			if (SPEC_REL_RE.test(rel)) found.push(rel);
-		}
+	const out: string[] = [];
+	for (const { message: m } of entries) {
+		if (!m) continue;
+		const calls = m.role === "assistant" ? toolCallsOf(m).filter((c) => c.id !== undefined && ok.has(c.id)) : nestedCallsOf(m);
+		for (const call of calls) if (tools.includes(call.name) && typeof call.args.path === "string") out.push(normalizePath(call.args.path, cwd));
 	}
-	for (const text of promptTexts) {
-		for (const match of text.matchAll(SPEC_TEXT_RE)) found.push(match[0]);
-	}
-	const seen = new Set<string>();
-	const recentFirst: string[] = [];
-	for (let i = found.length - 1; i >= 0; i--) {
-		if (seen.has(found[i])) continue;
-		seen.add(found[i]);
-		recentFirst.push(found[i]);
-	}
-	return recentFirst.slice(0, SPEC_PATHS_MAX);
+	return out;
 }
 
-function collectChangedFiles(entries: BranchEntry[], cwd: string | undefined): string[] {
-	const ok = successfulToolCallIds(entries);
-	const found: string[] = [];
-	for (const e of entries) {
-		const m = e.message;
-		if (!m || m.role !== "assistant") continue;
-		for (const call of toolCallsOf(m)) {
-			if (call.name !== "edit" && call.name !== "write") continue;
-			if (call.id === undefined || !ok.has(call.id)) continue;
-			const p = call.args.path;
-			if (typeof p !== "string") continue;
-			found.push(normalizePath(p, cwd));
-		}
-	}
+/** Each path once, the latest first. */
+function latestFirst(found: string[]): string[] {
 	const seen = new Set<string>();
 	const recentFirst: string[] = [];
 	for (let i = found.length - 1; i >= 0; i--) {
@@ -292,6 +266,18 @@ function collectChangedFiles(entries: BranchEntry[], cwd: string | undefined): s
 		recentFirst.push(found[i]);
 	}
 	return recentFirst;
+}
+
+function collectSpecPaths(entries: BranchEntry[], promptTexts: string[], cwd: string | undefined): string[] {
+	const found = filePathsOf(entries, ["write", "edit", "read"], cwd).filter((p) => SPEC_REL_RE.test(p));
+	for (const text of promptTexts) {
+		for (const match of text.matchAll(SPEC_TEXT_RE)) found.push(match[0]);
+	}
+	return latestFirst(found).slice(0, SPEC_PATHS_MAX);
+}
+
+function collectChangedFiles(entries: BranchEntry[], cwd: string | undefined): string[] {
+	return latestFirst(filePathsOf(entries, ["edit", "write"], cwd));
 }
 
 function collectDecisions(entries: BranchEntry[]): DecisionItem[] {

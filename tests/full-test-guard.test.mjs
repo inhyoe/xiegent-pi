@@ -74,6 +74,43 @@ test("fullSuiteCommand: segments, prefixes and bash -c are seen through; quotes 
 	assert.equal(fullSuiteCommand('echo "a && npm test"'), undefined);
 });
 
+// 2026-12-23: six children tried the whole suite in these forms 11 times; four of those runs took 105 to 291 seconds.
+test("fullSuiteCommand: groups, loops, conditions, timeout and nohup are seen through; a file list from xargs or a substitution is not the full suite", () => {
+	const node = "node --test --import ./tests/hermetic-env.mjs";
+	for (const cmd of [
+		"(npm test)",
+		"(npm test > /tmp/x.log 2>&1; echo DONE >> /tmp/x.log) & p=$!",
+		"cd a && (cd b; (npm test))",
+		// The `)` of a substitution does not close the group around it.
+		"(cd $(git rev-parse --show-toplevel) && npm test) &",
+		"(true; node --test --test-concurrency $(echo 1) tests/*.test.mjs)",
+		"{ npm test; }",
+		"for i in 1 2; do npm test; done",
+		"if ! npm test; then echo no; fi",
+		"while true; do npm test; done",
+		"timeout 600 npm test",
+		"timeout -k 5 --signal=KILL 600 env CI=1 npm test",
+		"nohup npm test > x &",
+		"nice -n 10 npm test",
+		"nice npm test",
+		`(${node} tests/*.test.mjs > /tmp/full.txt 2>&1; echo "exit $?" >> /tmp/full.txt) & P=$!`,
+		`timeout 280 ${node} tests/*.test.mjs`,
+	]) assert.ok(fullSuiteCommand(cmd, { testScript: GLOB_SCRIPT }), cmd);
+	for (const cmd of [
+		`(${node} tests/a.test.mjs)`,
+		`timeout 280 ${node} tests/a.test.mjs tests/b.test.mjs`,
+		`grep -l x tests/a.mjs | xargs ${node}`,
+		`${node} $(cat /tmp/list)`,
+		`(${node} $(cat /tmp/list) tests/a.test.mjs)`,
+		"timeout 600",
+		"timeout 600 npm run typecheck",
+		"echo (npm test)",
+		"echo '(npm test)'",
+		"nice -n 10",
+		"{ echo npm test; }",
+	]) assert.equal(fullSuiteCommand(cmd, { testScript: GLOB_SCRIPT }), undefined, cmd);
+});
+
 test("fullSuiteCommand: node --test file/glob/option-value rules", () => {
 	assert.ok(fullSuiteCommand("node --test --import ./tests/hermetic-env.mjs"));
 	assert.equal(fullSuiteCommand("node --test --import ./tests/hermetic-env.mjs tests/a.test.mjs"), undefined);

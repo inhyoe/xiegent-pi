@@ -61,6 +61,15 @@ const doneBranch = (n, request = "기능을 만들어줘", extra = []) => {
 	return [user(request), snap(tasks), snap(done), ...extra, asst("모두 끝났습니다.")];
 };
 
+/** `memory` called from a codemode script: only the record on the codemode result names it. */
+const nestedMemWrite = (status = "ok", target = "worklog") => [
+	asst("기록합니다.", [{ type: "toolCall", id: "cm1", name: "codemode", arguments: { code: "await tools.memory(...)" } }]),
+	{
+		role: "toolResult", toolCallId: "cm1", toolName: "codemode", content: [{ type: "text", text: "Script completed" }], isError: false,
+		nestedCalls: { calls: [{ id: "cm1/1", name: "memory", status, arguments: { action: "add", scope: "project", target, text: "- 요청: x" } }], complete: true },
+	},
+];
+
 // ---------- harness ----------
 function setup(env = {}) {
 	delete globalThis[WORKLOG_LEDGER];
@@ -214,6 +223,19 @@ test("a failed model worklog write does not suppress the automatic entry", async
 	await s.settle(doneBranch(3, "기능을 만들어줘", memWrite(true)));
 	await s.waitFor(() => s.autoCount() === 1);
 	assert.deepEqual(s.sent, []);
+});
+
+test("a worklog write from inside codemode suppresses the automatic entry; a failed one or a note does not", async () => {
+	for (const [extra, entries] of [[nestedMemWrite(), 0], [nestedMemWrite("error"), 1], [nestedMemWrite("ok", "notes/x.md"), 1]]) {
+		const s = setup();
+		wireMemory(s);
+		if (entries === 0) await s.settleAndWait(doneBranch(3, "기능을 만들어줘", extra));
+		else {
+			await s.settle(doneBranch(3, "기능을 만들어줘", extra));
+			await s.waitFor(() => s.autoCount() === 1);
+		}
+		assert.equal(s.autoCount(), entries);
+	}
 });
 
 test("one finished and one open todo trigger continuation but no worklog entry", async () => {

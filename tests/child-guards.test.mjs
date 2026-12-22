@@ -746,7 +746,7 @@ test("launchers S8: the review allowlist is exactly this list, in this order", (
 	assert.deepEqual(reviewAllowlist(), [
 		"git status", "git diff", "git log", "git show", "git blame", "git ls-files",
 		"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "pnpm run", "yarn test", "bun test",
-		"npx tsc", "npx vitest", "npx jest", "npx eslint", "node --test",
+		"npx tsc", "npx vitest", "npx jest", "npx eslint", "npx oxlint", "node --test",
 		"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 		"pytest", "python -m pytest", "python3 -m pytest", ...UV_RUN_ENTRIES, "ruff check", "mypy",
 		"cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
@@ -1046,7 +1046,7 @@ const pytestAllowed = (entry) =>
 	`Allowed: ${entry} [-q -v -x -s -l] [--lf] [--ff] [--co] [--no-header] [--no-summary] [--strict-markers] [-rA] [-k expr] [-m expr] [--tb=style] [--maxfail=n] [--durations=n] [--color=yes|no|auto] [-p no:plugin] [paths or node ids inside the working directory].`;
 const ruffAllowed = (entry) =>
 	`Allowed: ${entry} [--no-fix] [--no-cache] [--statistics] [--exit-zero] [-q] [-v] [--preview] [--select codes] [--ignore codes] [--extend-select codes] [--output-format name] [--target-version py3xx] [--line-length n] [paths inside the working directory].`;
-const TSC_ALLOWED = "Allowed: npx tsc --noEmit [--pretty] [-p path] [source files inside the working directory].";
+const TSC_ALLOWED = "Allowed: npx tsc --noEmit [--incremental] [--pretty] [-p path] [source files inside the working directory].";
 
 /** The review allowlist entry a command passes on. */
 function entryOf(command) {
@@ -1290,6 +1290,7 @@ test("check-forms S9: npx tsc needs --noEmit and takes -p and source files only"
 			"npx tsc --noEmit -outDir x",
 			"npx tsc --noEmit --declaration",
 			"npx tsc --noEmit --watch",
+			"npx tsc --noEmit --incremental --tsBuildInfoFile x",
 			"npx tsc --noEmit --project=x",
 			"npx tsc src/a.ts --noEmit --outDir /x",
 		],
@@ -1299,12 +1300,13 @@ test("check-forms S9: npx tsc needs --noEmit and takes -p and source files only"
 	await formBlocked(["npx tsc --noEmit -p", "npx tsc --noEmit -p /abs", "npx tsc --noEmit -p ../x", "npx tsc --noEmit --project @x", "npx tsc -p --noEmit"], "value for ");
 	// tsc reads `false` after a boolean option as its value: `--noEmit false` writes files.
 	await formBlocked(
-		["npx tsc --noEmit false src/a.ts", "npx tsc --noEmit true", "npx tsc --noEmit @args.txt", "npx tsc --noEmit /abs/a.ts", "npx tsc --noEmit ../a.ts", "npx tsc --noEmit src/a.js", "npx tsc --noEmit src"],
+		["npx tsc --noEmit --incremental false", "npx tsc --noEmit false src/a.ts", "npx tsc --noEmit true", "npx tsc --noEmit @args.txt", "npx tsc --noEmit /abs/a.ts", "npx tsc --noEmit ../a.ts", "npx tsc --noEmit src/a.js", "npx tsc --noEmit src"],
 		"path ",
 	);
 	await formAllowed([
 		"npx tsc --noEmit",
 		"npx tsc --noEmit --pretty",
+		"npx tsc --noEmit --incremental",
 		"npx tsc --noEmit -p .",
 		"npx tsc --noEmit --project tsconfig.json",
 		"npx tsc -p packages/a --noEmit",
@@ -1356,13 +1358,13 @@ test("check-forms S12: a broader or longer configured entry keeps what it had; a
 	assert.ok(blocked.reason.startsWith(`pytest${LIMITED}option `), blocked.reason.slice(0, 90));
 });
 
-test("check-forms S14: all thirty-five entries are in the review allowlist, and no entry is left with unchecked arguments", () => {
+test("check-forms S14: all thirty-six entries are in the review allowlist, and no entry is left with unchecked arguments", () => {
 	const EXPECTED = [
 		"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "yarn test", "bun test", "pnpm run",
 		"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest", "uv run python -m pytest", "uv run python3 -m pytest",
 		"ruff check", "uv run ruff check", "npx tsc",
-		// The other twelve (docs/specs/2026-11-25-review-check-forms-rest-design.md).
-		"npx vitest", "npx jest", "npx eslint", "mypy", "uv run mypy", "cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
+		// The other twelve (docs/specs/2026-11-25-review-check-forms-rest-design.md), and npx oxlint (2026-12-23).
+		"npx vitest", "npx jest", "npx eslint", "npx oxlint", "mypy", "uv run mypy", "cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
 		// The Flutter and Dart five (docs/specs/2026-11-25-review-flutter-dart-forms-design.md).
 		"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 	];
@@ -1392,7 +1394,7 @@ test("check-forms S15: the reason names the entry and the word and lists what is
 	const bytes = (s) => Buffer.byteLength(s, "utf8");
 	assert.deepEqual(
 		[bytes(LIMITED), bytes(existingPathsAllowed("npm test")), bytes(PNPM_RUN_ALLOWED), bytes(pytestAllowed("pytest")), bytes(ruffAllowed("ruff check")), bytes(TSC_ALLOWED)],
-		[28, 83, 109, 257, 256, 91],
+		[28, 83, 109, 257, 256, 107],
 	);
 	const long = await reasonOf(`npm test '-\u0007${"x".repeat(298)}'`, "option ");
 	assert.equal(/[\u0000-\u001F]/.test(long), false);
@@ -1491,6 +1493,8 @@ test("check-forms-rest T1: none of the twelve takes an option", async () => {
 			"mypy src --junit-xml x",
 			"uv run mypy --python-executable x",
 			"npx eslint --fix",
+			"npx oxlint --fix",
+			"npx oxlint -c /tmp/e.json a.js",
 			"npx eslint -c /tmp/e.mjs a.js",
 			"npx eslint -o x a.js",
 			"npx eslint --cache --cache-location x",
@@ -1565,6 +1569,7 @@ test("check-forms-rest T4: the plain commands pass", async () => {
 		"npx eslint .",
 		"npx eslint src tests/a.js",
 		"npx eslint -- src",
+		"npx oxlint src tests/a.js",
 		"npx jest",
 		"npx jest tests/a.test.js",
 		"npx jest -- tests",
@@ -2173,8 +2178,11 @@ const READ_PASS = [
 	"date",
 	"date -u",
 	"date '+%F %T'",
+	"node --version",
+	"node -v | head -n 1",
 ];
 const READ_REFUSE = [
+	"node --version a.mjs", "node -v -e 1", "node -vv", "node --versions", "node", "node a.mjs", "node -p 1",
 	"git log | tee out.txt", "git log > out.txt", "git log | sort -o out.txt", "git log | sort --compress-program=sh",
 	"git log | uniq - out.txt", "git log | head -n 5 > x", "git log | sh", "git log | xargs rm",
 	"git log | grep -fA x", "git log | sort -ofile", "git log | head -n5 file", "git log | head -nx", "git log | grep -A3x x",
