@@ -69,7 +69,7 @@ export const COLAB_STATUS_INTERVAL_MS = 30_000;
 export const COLAB_UP_WIDGET_KEY = "colab-gpu-up";
 // Longer than every step limit of `csearch up --web-fallback` added up (about 75 min: one CLI try, the web step, three
 // more CLI tries, the server start). Killing uv at the limit leaves the real `up` running, so it must have ended by then.
-export const COLAB_UP_TIMEOUT_MS = 4_800_000;
+const COLAB_UP_TIMEOUT_MS = 4_800_000;
 /** A start from this UI asks for L4 first (the user's decision, 2026-12-22), with browser fallback before the other CLI GPU types. */
 const COLAB_UP_FIRST_GPU = "L4";
 const COLAB_UI = {
@@ -112,7 +112,7 @@ export function colabUnconfiguredNotice(csearchHome?: string, home?: string, lan
 	return COLAB_UI[language].unconfigured(colabSessionDisplayPath(csearchHome, home));
 }
 export const COLAB_GPU_USAGE = COLAB_UI.ko.usage;
-export type ColabUpSpawn = (cmd: string, args: string[], opts: Record<string, unknown>) => ChildProcess;
+type ColabUpSpawn = (cmd: string, args: string[], opts: Record<string, unknown>) => ChildProcess;
 
 export interface ColabStatusOptions {
 	csearchHome?: string;

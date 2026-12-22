@@ -409,7 +409,7 @@ export function reviewerTurnState(): { next?: number } {
 }
 
 /** Takes the turn of one new reviewer child: starts at a random 0..1023 and increments by one per call. */
-export function takeReviewerTurn(random: () => number = Math.random): number {
+function takeReviewerTurn(random: () => number = Math.random): number {
 	const s = reviewerTurnState();
 	const v = typeof s.next === "number" && Number.isInteger(s.next) && s.next >= 0 ? s.next : Math.floor(random() * 1024);
 	s.next = v + 1;
@@ -553,7 +553,7 @@ export interface LimitCandidate {
 	low?: boolean;
 }
 
-export type LimitHandoff =
+type LimitHandoff =
 	| { ok: true; model: string; company: string | undefined; low: boolean; line: string }
 	| { ok: false; reason: "all-limited" | "committed-no-same-company" | "no-candidates"; line: string };
 
@@ -660,7 +660,7 @@ export const REVIEWER_ANY = ["claude-opus-5-6", "claude-opus-5-5", "agy-claude-o
 /** Step 2, another upper model of the implementation's company (독립성 낮음). */
 const REVIEWER_SAME_COMPANY = ["claude-opus-5-6", "claude-opus-5-5", "agy-claude-opus-5-5", "claude-fable-5-2", "gpt-6.3-astra", "gpt-6.2-astra", "gemini-4-neon"];
 /** Step 3, the last resort (독립성 낮음). */
-export const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
+const REVIEWER_LAST = "deepseek-v4.1-flash-fast";
 /** A reviewer whose implementation model is unknown (구현 모델 모름). */
 const REVIEWER_IMPL_UNKNOWN = ["claude-opus-5-6", "claude-opus-5-5", "agy-claude-opus-5-5", "gpt-6.3-astra", "gpt-6.2-astra", "claude-fable-5-2"];
 

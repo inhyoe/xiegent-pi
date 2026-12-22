@@ -2026,6 +2026,32 @@ function parallelParse(args: string[]): { start: number | undefined; end: number
 
 const INTERPRETERS = new Set(["python", "python3", "node", "ruby", "perl", "deno", "bun", "php"]);
 
+/**
+ * Interpreter code that starts a process: what that process does is not in the text, so a guarded path the code names may be its
+ * target. A backtick runs a command in Perl, Ruby and PHP; in JavaScript only a tagged template does (`` $`rm x` `` in zx), so a plain
+ * template literal run by a JavaScript runtime is no process.
+ */
+const PROCESS_START_RE = /exec|spawn|subprocess|child_process|popen|fork|passthru|proc_open|\bsystem\b|\bqx\b|%x[({[]|\bpty\b|Deno\.Command|Bun\.\$/i;
+const JS_RUNTIMES = new Set(["node", "deno", "bun"]);
+function codeStartsProcess(body: string, runner: string): boolean {
+	if (PROCESS_START_RE.test(body)) return true;
+	if (!JS_RUNTIMES.has(runner)) return body.includes("`");
+	// A tag is a name or a call right before an opening backtick; backticks pair up in order (one inside `${...}` counts as a fresh pair).
+	let opening = true;
+	for (let at = body.indexOf("`"); at !== -1; at = body.indexOf("`", at + 1)) {
+		if (at > 0 && body[at - 1] === "\\") continue;
+		if (opening && at > 0 && /[\w$)\]]/.test(body[at - 1])) return true;
+		opening = !opening;
+	}
+	return false;
+}
+
+/**
+ * Code that lists or matches files by pattern, itself or through a module that expands patterns: only there (or in a command a started
+ * process runs, where the shell expands it) a word with `*`, `?` or `[` is a path pattern and not, say, a regex.
+ */
+const LISTING_CALL_RE = /glob|fnmatch|readdir|listdir|scandir|walk|iterdir|opendir|minimatch|micromatch|picomatch|wildcard|shelljs|rimraf|copyfiles|["'`](?:del|cpy|cpx|trash|zx)["'`]|\bDir\s*\[|\bDir\.(?:children|entries|each_child|foreach)/i;
+
 /** How a program body (a heredoc a shell, pwsh or an interpreter runs) is read: as shell commands, by the PowerShell reading, or as code. */
 type ProgramLang = "shell" | "pwsh" | "code";
 
@@ -2683,9 +2709,9 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
  * folder change spelled in it does not make the words that start with the name count by the name.
  * Every part is bounded (distinct words, look-ups, pattern tests), and the answer for the same folders and text is kept.
  */
-function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false): string | undefined {
+function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false, patterns = true): string | undefined {
 	const folders = [...new Set(dirs.length === 0 ? [""] : dirs)];
-	const key = `${foldersFollowed ? "f" : "s"}\u0001${folders.join("\0")}\u0001${text}`;
+	const key = `${foldersFollowed ? "f" : "s"}${patterns ? "p" : ""}\u0001${folders.join("\0")}\u0001${text}`;
 	if (memo.answers.has(key)) return memo.answers.get(key);
 	let scan = memo.byText.get(text);
 	if (scan === undefined) {
@@ -2721,8 +2747,10 @@ function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matc
 				if (abs !== "" && matcher.matchesAbs(abs)) return word;
 			}
 			if (dir === "") continue;
-			if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
-			for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+			if (patterns) {
+				if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
+				for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+			}
 			for (const word of scan.pathWords) {
 				if (memo.lookups >= MAX_SPELLING_LOOKUPS) break;
 				memo.lookups++;
@@ -3113,7 +3141,9 @@ function findBashWriteTarget(
 			const label = matcher.rawInterpreterHit(slashedForSpelling(body));
 			if (label !== undefined || !codeWrites(body)) return label;
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
-			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve);
+			// A word with `*`, `?` or `[` is a path pattern only in code that lists files or starts a process (and in Perl's `<.g*>`).
+			const patterns = v.base === "perl" || LISTING_CALL_RE.test(body) || codeStartsProcess(body, v.base);
+			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve, false, patterns);
 		};
 		// An interpreter's own heredoc (`python - <<'EOF'`, `node <<'EOF' && echo ok`) is its program; the bodies a pipe brings a program are too.
 		const programBodies =
@@ -3918,8 +3948,29 @@ function matchesSpellingWithBoundary(rawNorm: string, allRoots: string[]): boole
 	return false;
 }
 
+/** Characters that end a path word in code text (a `$` stays in: it marks a variable part). */
+const CODE_WORD_STOP_RE = /[\s'"`,;()[\]{}<>=|&+]/;
+
+/**
+ * True when the name at `idx` of `text` belongs to an absolute literal path without `..` whose folder is not called like the
+ * guarded folder's parent (`parents`): a worktree under `.../workspaces/<name>/`. Such a path cannot lead back through a `..` written
+ * elsewhere in the code; an absolute path into the guarded folder is found by its own spelling.
+ */
+function isPlainRootedPlace(text: string, idx: number, parents: ReadonlySet<string>): boolean {
+	let start = idx;
+	while (start > 0 && !CODE_WORD_STOP_RE.test(text[start - 1])) start--;
+	let end = idx + 1;
+	while (end < text.length && !CODE_WORD_STOP_RE.test(text[end])) end++;
+	// A `..` after the name in the same word (`.../workspaces/<name>/../../..`) climbs back out of the place.
+	if (text.slice(idx + 1, end).split("/").some((p) => /^\.+$/.test(p))) return false;
+	const parts = text.slice(start, idx).split("/");
+	if (!/^(?:[a-z]:)?$/i.test(parts[0]) || parts.length < 3) return false;
+	return parts.slice(1).every((p) => /^[\w.@-]+$/.test(p) && !/^\.+$/.test(p)) && !parents.has(parts[parts.length - 1].toLowerCase());
+}
+
 function hasDotDotRootReentry(rawNorm: string, allRoots: string[]): boolean {
 	if (!rawNorm.includes("/..") && !rawNorm.includes("../")) return false;
+	const parents = new Set(allRoots.map((r) => (r.replace(/\/+$/, "").split("/").at(-2) ?? "").toLowerCase()));
 	const rootBases = [
 		...new Set(
 			allRoots
@@ -3930,11 +3981,21 @@ function hasDotDotRootReentry(rawNorm: string, allRoots: string[]): boolean {
 	for (const base of rootBases) {
 		const needle = `/${base}`;
 		let pos = 0;
+		let exempted = false;
 		for (;;) {
 			const idx = rawNorm.indexOf(needle, pos);
 			if (idx === -1) break;
-			if (!isNameContinuation(rawNorm, idx + needle.length)) return true;
+			if (!isNameContinuation(rawNorm, idx + needle.length)) {
+				if (!isPlainRootedPlace(rawNorm, idx, parents)) return true;
+				exempted = true;
+			}
 			pos = idx + 1;
+		}
+		// A `..` elsewhere can climb from an exempted place up to the guarded folder's parent, where a relative `<name>/...` reaches it.
+		if (exempted) {
+			for (let at = rawNorm.indexOf(base); at !== -1; at = rawNorm.indexOf(base, at + 1)) {
+				if ((at === 0 || CODE_WORD_STOP_RE.test(rawNorm[at - 1])) && !isNameContinuation(rawNorm, at + base.length)) return true;
+			}
 		}
 	}
 	return false;
@@ -5195,13 +5256,15 @@ export function detectRequiredCommands(input: {
 	return [];
 }
 
-/** Pre-push block reason listing the missing commands. */
-export function buildPrePushReason(head: string, missing: string[]): string {
+/** Pre-push block reason: the missing commands as one ready bash call in the repository root. */
+export function buildPrePushReason(head: string, missing: string[], root: string): string {
+	const dir = /^[\w@%+=:,./-]+$/.test(root) ? root : `'${root.replace(/'/g, "'\\''")}'`;
 	return (
 		`${GUARDRAILS_TAG} git push blocked: no successful pre-push verification recorded for HEAD ${head.slice(0, 12)}. ` +
-		`Run these commands first (they must exit 0), then push again. Run each one in its own bash call, without a timeout argument and not in the same message as the push, or the result is not recorded:\n` +
-		missing.map((c) => `- ${c}`).join("\n") +
-		`\nOr run /skip-verify-once to bypass the next push.`
+		`Run this as one bash call. It must exit 0, with no pipe and no timeout argument, or it is not recorded:\n` +
+		`cd ${[dir, ...missing].join(" && ")}\n` +
+		`It may end with \`&& git push ...\`: the push then runs only after every check passed.\n` +
+		`Or run /skip-verify-once to bypass the next push.`
 	);
 }
 

@@ -19,7 +19,7 @@ import { isOff } from "../../shared/flags.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { withCodexFast } from "./codex-fast.ts";
 
-export const THINKING_PIN_KEY = Symbol.for("xiegent.thinkingPin.v1");
+const THINKING_PIN_KEY = Symbol.for("xiegent.thinkingPin.v1");
 
 const MAX_DROPPED_PER_SESSION = 5_000;
 /** Payloads remembered between two assistant replies. One more and the reply can no longer be matched, so nothing is learned from it. */
@@ -68,13 +68,6 @@ function sessionState(sessionId: string): SessionState {
 	if (!state) {
 		state = { dropped: new Set(), pending: [], overflowed: false, disabled: false, warned: false };
 		sessions.set(sessionId, state);
-	}
-	// A state made by the earlier shape of this module survives a /reload on globalThis: it held
-	// the whole last payload and no pending list. Let the payload go and keep the dropped set.
-	if (!Array.isArray(state.pending)) {
-		state.pending = [];
-		state.overflowed = false;
-		Reflect.deleteProperty(state, "lastPayload");
 	}
 	return state;
 }

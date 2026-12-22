@@ -121,7 +121,7 @@ test("batch and flat task fields keep validation and share concise guidance", as
 	assert.match(batch.properties.cwd.description, /call's cwd/);
 	const itemFields = [
 		"description", "prompt", "subagent_type", "category", "files", "scope", "hard", "impl_model",
-		"review_mode", "reviewer_model", "final_review", "thinking", "mustRead", "cwd", "worktree", "resume", "checks",
+		"review_mode", "reviewer_model", "final_review", "thinking", "mustRead", "cwd", "worktree", "timeout_minutes", "resume", "checks",
 	];
 	assert.deepEqual(Object.keys(batch.properties).sort(), itemFields.sort());
 	assert.deepEqual(Object.keys(flat).sort(), [...itemFields, "tasks", "schedule"].sort());

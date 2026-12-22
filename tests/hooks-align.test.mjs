@@ -16,8 +16,6 @@ delete process.env.XIEGENT_TASK_SCHEDULE;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, "..");
-// Assembled so this file itself does not carry the masking placeholder literally.
-const REDACTED_API_KEY = "[".concat("REDACTED", ":api-key]");
 
 const noteFor = (label) =>
 	`  note "${label}": no \`checks\` given, so the harness cannot verify completion by code; quote the requirement in \`prompt\` and pass proof commands in \`checks\`.`;
@@ -144,7 +142,7 @@ test("R1: a single oversized task starts with or without obsolete guard argument
 
 // ---- R3 ----
 
-test("R3-S1: missing-checks notes attach once per implementer item and never block the batch", async () => {
+test("R3-S1: start results carry no missing-checks note and never block the batch", async () => {
 	const repo = gitRepo();
 	const t = await taskInstance(repo, DEFAULT_CONFIG, { hasUI: true });
 	try {
@@ -161,35 +159,35 @@ test("R3-S1: missing-checks notes attach once per implementer item and never blo
 		assert.match(text, /^Started 4 background task\(s\):/);
 		assert.equal(res.details.background.length, 4);
 		await until(() => spawns() === before + 4, 10000, "all four children to start");
-		assert.equal(occurrences(text, noteFor("add parser")), 1, text);
-		assert.equal(occurrences(text, noteFor("fix css")), 1, text);
+		assert.equal(occurrences(text, noteFor("add parser")), 0, text);
+		assert.equal(occurrences(text, noteFor("fix css")), 0, text);
 		assert.equal(occurrences(text, 'note "ship script"'), 0, text);
 		assert.equal(occurrences(text, 'note "scan repo"'), 0, text);
-		assert.equal(Buffer.byteLength(noteFor("add parser")) - Buffer.byteLength("add parser"), 149);
+		assert.equal(text.includes("no `checks` given"), false, text);
 	} finally {
 		await t.shutdown();
 	}
 });
 
-test("R3 panel: one item fanned out to a panel gets exactly one note", async () => {
+test("R3 panel: one item fanned out to a panel gets no missing-checks note", async () => {
 	const repo = gitRepo();
 	const t = await taskInstance(repo, { agents: { backend: { panel: [{ model: "p/a" }, { model: "p/b" }] } }, retries: 0, parallelGuard: false }, { hasUI: true });
 	try {
 		const res = await t.run({ description: "panel work", prompt: "implement the panel feature", subagent_type: "backend" });
 		const text = res.content[0].text;
 		assert.equal(res.details.background.length, 2, text);
-		assert.equal(occurrences(text, noteFor("panel work")), 1, text);
+		assert.equal(occurrences(text, noteFor("panel work")), 0, text);
 	} finally {
 		await t.shutdown();
 	}
 });
 
-test("R3-S2: task_send and resume results carry no missing-checks note; a mixed batch notes only the fresh item", async () => {
+test("R3-S2: task_send, resume and mixed batch results carry no missing-checks note", async () => {
 	const repo = gitRepo();
 	const t = await taskInstance(repo, DEFAULT_CONFIG, { hasUI: true, testDeps: { runTaskChecks: async (args) => passResult(args.checks), autoReview: false } });
 	try {
 		const res = await t.run({ description: "original work", prompt: "do the original work", subagent_type: "backend" });
-		assert.equal(occurrences(res.content[0].text, noteFor("original work")), 1, res.content[0].text);
+		assert.equal(occurrences(res.content[0].text, noteFor("original work")), 0, res.content[0].text);
 		const id = /\b(t\d+)\b/.exec(res.content[0].text)[1];
 		await until(() => t.messages.some((m) => m.content.includes(`task_id="${id}"`)), 10000, "first notification");
 		const sent = await t.tools.task_send.execute("call", { task_id: id, message: "second please" }, undefined, undefined, t.ctx);
@@ -206,7 +204,7 @@ test("R3-S2: task_send and resume results carry no missing-checks note; a mixed 
 			],
 		});
 		const mixedText = mixed.content[0].text;
-		assert.equal(occurrences(mixedText, noteFor("fresh work")), 1, mixedText);
+		assert.equal(occurrences(mixedText, noteFor("fresh work")), 0, mixedText);
 		assert.equal(occurrences(mixedText, 'note "continued work"'), 0, mixedText);
 		assert.equal(occurrences(mixedText, 'note "original work"'), 0, mixedText);
 	} finally {
@@ -246,7 +244,7 @@ test("R3-S3: a checks entry with shell operators is dropped with a note and the 
 	}
 });
 
-test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds newlines to one line", async () => {
+test("R3-S3: a description with a secret, a task tag and newlines adds no note line", async () => {
 	const repo = gitRepo();
 	const t = await taskInstance(repo, DEFAULT_CONFIG, { hasUI: true });
 	try {
@@ -258,14 +256,7 @@ test("R3-S3: the note label redacts secrets, neutralizes task tags, and folds ne
 		});
 		const text = res.content[0].text;
 		const noteLines = text.split("\n").filter((l) => l.startsWith("  note "));
-		assert.equal(noteLines.length, 1, text);
-		const [line] = noteLines;
-		assert.equal(line.includes(secret), false, line);
-		assert.equal(line.includes("A".repeat(8)), false, line);
-		assert.ok(line.includes(REDACTED_API_KEY), line);
-		assert.equal(line.includes("</task-"), false, line);
-		assert.ok(line.includes("&lt;/task-notification>"), line);
-		assert.ok(line.includes("now\": no `checks` given"), line);
+		assert.equal(noteLines.length, 0, text);
 	} finally {
 		await t.shutdown();
 	}

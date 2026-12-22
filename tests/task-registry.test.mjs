@@ -82,6 +82,100 @@ test("several settles within the flush window arrive as one notification", async
 	assert.deepEqual(h.sent[0].tasks, [a.state, b.state]);
 });
 
+/** Like harness(), but the flush timer records its delay. */
+function timedHarness(send) {
+	const sent = [];
+	const armed = [];
+	const reg = createTaskRegistry({
+		send: send ?? ((m) => sent.push(m)),
+		setTimer: (fn, ms) => (armed.push({ fn, ms }), armed.length),
+		clearTimer: () => {},
+	});
+	const fire = () => armed.splice(0).forEach((t) => t.fn());
+	return { reg, sent, armed, fire };
+}
+
+test("the last completion goes out at once; one with another task still running waits for the batch", async () => {
+	const h = timedHarness();
+	const a = start(h, "one");
+	const b = start(h, "two");
+	Object.assign(a.state, { status: "completed", output: "out a", endedAt: Date.now() });
+	h.reg.settle(a);
+	await tick();
+	assert.deepEqual(h.armed.map((t) => t.ms), [500], "t2 still runs: t1 waits for company");
+	h.fire();
+	Object.assign(b.state, { status: "completed", output: "out b", endedAt: Date.now() });
+	h.reg.settle(b);
+	await tick();
+	assert.deepEqual(h.armed.map((t) => t.ms), [0], "nothing else runs: no batching delay");
+	h.fire();
+	assert.equal(h.sent.length, 2);
+});
+
+test("a question or report from a running child still waits for the batch", () => {
+	const h = timedHarness();
+	const t = start(h, "asker");
+	assert.equal(h.reg.notifyQuestion(t.id, { questionId: "q1", question: "which file?" }), true);
+	assert.deepEqual(h.armed.map((x) => x.ms), [500]);
+	h.fire();
+	assert.equal(h.reg.notifyReport(t.id, "halfway"), true);
+	assert.deepEqual(h.armed.map((x) => x.ms), [500]);
+});
+
+test("a send that throws does not escape the timer and the notice is sent again", async () => {
+	const sent = [];
+	let fail = true;
+	const h = timedHarness((m) => {
+		if (fail) {
+			fail = false;
+			throw new Error("stale ctx");
+		}
+		sent.push(m);
+	});
+	const t = start(h, "x");
+	Object.assign(t.state, { status: "completed", output: "Done: x", endedAt: Date.now() });
+	h.reg.settle(t);
+	await tick();
+	assert.doesNotThrow(() => h.fire());
+	assert.equal(t.delivered, false);
+	assert.equal(h.armed.length, 1, "a retry is armed");
+	h.fire();
+	assert.equal(sent.length, 1);
+	assert.match(sent[0].content, /task_id="t1" status="completed"/);
+	assert.equal(t.delivered, true);
+});
+
+test("a quiet report whose send throws is sent again", () => {
+	const sent = [];
+	let fail = true;
+	const h = timedHarness((m) => {
+		if (fail) {
+			fail = false;
+			throw new Error("stale ctx");
+		}
+		sent.push(m);
+	});
+	const t = start(h, "x");
+	h.reg.notifyReport(t.id, "note", { quiet: true });
+	assert.doesNotThrow(() => h.fire());
+	h.fire();
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].quiet, true);
+});
+
+test("statusBlock adds its closing sentence only when a listed task finished undelivered", () => {
+	const h = harness();
+	const a = start(h, "running");
+	assert.equal(h.reg.statusBlock().includes("check with task_output"), false, "only a running task");
+	const b = start(h, "done");
+	Object.assign(b.state, { status: "completed", output: "x", endedAt: Date.now() });
+	b.delivered = true;
+	assert.equal(h.reg.statusBlock().includes("check with task_output"), false, "the finished task was delivered");
+	b.delivered = false;
+	assert.match(h.reg.statusBlock(), /result NOT delivered yet\nA task listed completed\/failed has finished[^\n]*check with task_output/);
+	h.reg.cancel(a.id);
+});
+
 test("cancel one and all; cancelled tasks are never notified", async () => {
 	const h = harness();
 	const a = start(h, "one");
@@ -378,7 +472,7 @@ test("40KB body: notification keeps head, the Done tail and the omission marker"
 	assert.match(c, /Verified: npm test/);
 	assert.match(c, /Open: none\n<\/task-notification>$/);
 	assert.ok(c.includes(`[… `) && c.includes(` bytes omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`), "omission marker names the task");
-	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
+	assert.ok(Buffer.byteLength(c, "utf8") <= 16700, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
 
 test("error notification with a 40KB output keeps the Done tail and the marker", async () => {
@@ -394,7 +488,7 @@ test("error notification with a 40KB output keeps the Done tail and the marker",
 	assert.match(c, /Open: none\n<\/task-notification>$/);
 	assert.ok(c.includes(`omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`), "omission marker names the task");
 	assert.equal(c.includes("[truncated:"), false, "no head-only cap before the trim");
-	assert.ok(Buffer.byteLength(c, "utf8") <= 4400, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
+	assert.ok(Buffer.byteLength(c, "utf8") <= 16700, `notification is ${Buffer.byteLength(c, "utf8")} bytes`);
 });
 
 test("3KB body arrives unchanged", async () => {
@@ -404,6 +498,17 @@ test("3KB body arrives unchanged", async () => {
 	await complete(h, t, output);
 	const c = h.sent[0].content;
 	assert.equal(c.includes(output), true, "no trimming and no marker");
+	assert.equal(c.includes("omitted in middle"), false);
+});
+
+test("a 12KB report arrives whole in the notification", async () => {
+	const h = harness();
+	const t = start(h);
+	const output = longReport(200);
+	assert.ok(Buffer.byteLength(output, "utf8") > 12 * 1024, `the fixture is ${Buffer.byteLength(output, "utf8")} bytes`);
+	await complete(h, t, output);
+	const c = h.sent[0].content;
+	assert.equal(c.includes(output), true, "the whole report, no trimming");
 	assert.equal(c.includes("omitted in middle"), false);
 });
 
@@ -419,11 +524,11 @@ test("task_output still returns the full output", async () => {
 test("a multi-byte cut point keeps valid text and drops no word", async () => {
 	const h = harness();
 	const t = start(h);
-	// One unbroken Korean line around the 1024/3072 byte cuts, plus an emoji (a surrogate pair) across it.
-	const headRun = "한".repeat(600);
-	const tailRun = "글".repeat(2000);
+	// One unbroken Korean line around the 4096/12288 byte cuts, plus an emoji (a surrogate pair) across it.
+	const headRun = "한".repeat(2000);
+	const tailRun = "글".repeat(6000);
 	const output = `${headRun}😀${"a".repeat(100)}${tailRun}\nDone: 끝`;
-	assert.ok(Buffer.byteLength(output, "utf8") > 4096, "the fixture is over the body limit");
+	assert.ok(Buffer.byteLength(output, "utf8") > 16384, "the fixture is over the body limit");
 	await complete(h, t, output);
 	const c = h.sent[0].content;
 	assert.equal(c.includes("\uFFFD"), false, "no broken characters");
@@ -516,7 +621,7 @@ const resultHeader = 't1 agent:backend "work" status=completed\n\nchecks: none\n
 
 for (const first of ["notice", "output"]) {
 	test(`bounded pages recover the retained report and late evidence (${first} first)`, async () => {
-		for (const size of [4095, 4096, 4097, 51199, 51200, 51201, 61052, 155555]) {
+		for (const size of [4095, 4096, 4097, 16383, 16384, 16385, 51199, 51200, 51201, 61052, 155555]) {
 			const h = harness();
 			const t = start(h);
 			const tail = "\nOpen: 보류";
@@ -538,7 +643,7 @@ for (const first of ["notice", "output"]) {
 			assert.equal(h.sent.length, first === "notice" || size > 51200 ? 1 : 0);
 			if (h.sent.length) {
 				const notice = h.sent[0].content;
-				assert.equal(notice.includes("bytes omitted in middle"), size > 4096);
+				assert.equal(notice.includes("bytes omitted in middle"), size > 16384);
 				assert.ok(notice.includes(tail));
 				if (size > 51200) assert.ok(notice.includes("cursor"));
 			}

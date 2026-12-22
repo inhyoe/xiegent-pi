@@ -834,7 +834,10 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 		const merged = mergeSettings({ local: localObj, overlay: overlayObj, ctx: opts.ctx, tokens });
 		for (const item of merged.skipped) skipped.push(item);
 		nextSettingsText = `${JSON.stringify(merged.settings, null, 2)}\n`;
-		settingsChanged = localRaw === undefined || localRaw.replace(/\r\n/g, "\n") !== nextSettingsText;
+		// pi saves settings.json without a final newline: line endings and trailing whitespace are not a
+		// change, or every start after a pi save would rewrite the file and ask for a reload.
+		const layout = (text: string): string => text.replace(/[ \t]*\r?\n/g, "\n").trimEnd();
+		settingsChanged = localRaw === undefined || layout(localRaw) !== layout(nextSettingsText);
 	}
 
 	// 3. Validate & plan overlay/mcp.json + $AGENT/mcp.local.json -> $AGENT/mcp.json

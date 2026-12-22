@@ -11,7 +11,7 @@ import {
 } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord, WordToken } from "../../shared/bash-parse.ts";
 import { parseGitInvocation } from "../../shared/git-invocation.ts";
-import { baseName, commandIndex, isPipeBefore, reinterpCodes } from "../../shared/bash-analyze.ts";
+import { baseName, commandIndex, isPipeBefore, reinterpCodes, separatorBefore } from "../../shared/bash-analyze.ts";
 
 /** Why a command is not read-only (docs/specs/2026-11-18-gate-block-reasons-design.md R1); wording only, never a second verdict. */
 export type ReasonCode =
@@ -89,12 +89,6 @@ const GIT_READONLY = new Set([
 
 /** git subcommands allowed only in list/get forms. */
 const GIT_LIST_ONLY = new Set(["branch", "tag", "remote", "stash", "worktree"]);
-
-/** Arguments allowed after a list-only git subcommand. */
-const GIT_LIST_FLAGS = new Set([
-	"-a", "-r", "-v", "-l", "--list", "--show-current", "--contains",
-	"--get", "--get-all", "list",
-]);
 
 /** find primaries that write. */
 const FIND_WRITERS = new Set([
@@ -708,10 +702,8 @@ function orcaArgsReadOnly(args: string[]): boolean {
 	}
 	if (key !== "orchestration check") return true;
 	if (flags.has("--wait") && !flags.has("--timeout-ms")) return false;
-	if (flags.has("--help") || flags.has("--peek") || flags.has("--all")) return true;
-	// A consuming check marks the returned batch handled, so only the caller's own mailbox reads.
-	const term = flags.get("--terminal");
-	return !!orcaOwnTerminal && !flags.has("--run") && (term === undefined || term === orcaOwnTerminal);
+	// A consuming check marks the returned batch handled, so it is not read-only.
+	return flags.has("--help") || flags.has("--peek") || flags.has("--all");
 }
 
 /** True when gh only reads: fixed verb sets, or api without a writing option. */
@@ -2868,14 +2860,11 @@ export function isNewFormLine(command: string): boolean {
  * for this outermost judgment: nested command lines are judged without it.
  */
 export function isReadOnlyBash(command: string, opts?: ReadOnlyOptions): boolean {
-	return readOnlyVerdict(command, opts).readOnly;
+	return readOnlyVerdict(command).readOnly;
 }
 
-/** `orcaOwnTerminal`: the caller's own Orca terminal handle; a consuming `orca orchestration check` is read-only only for that mailbox. */
-export type ReadOnlyOptions = { orcaOwnTerminal?: string };
-
-/** The caller's own Orca terminal handle during one readOnlyVerdict call (see ReadOnlyOptions). */
-let orcaOwnTerminal: string | undefined;
+/** No option is read; isReadOnlyBash keeps the parameter so its callers stay unchanged. */
+export type ReadOnlyOptions = Record<string, never>;
 
 /**
  * The verdict of isReadOnlyBash with the reason it was rejected.
@@ -2884,17 +2873,14 @@ let orcaOwnTerminal: string | undefined;
  * recursive substitution branch, which names the substitution), and a
  * rejection that recorded nothing reads as "not-listed".
  */
-export function readOnlyVerdict(command: string, opts?: ReadOnlyOptions): ReadOnlyVerdict {
+export function readOnlyVerdict(command: string): ReadOnlyVerdict {
 	const outer = reasonSink;
-	const outerOrca = orcaOwnTerminal;
 	const sink: { reason?: ReasonCode } = {};
 	reasonSink = sink;
-	orcaOwnTerminal = opts?.orcaOwnTerminal;
 	try {
 		return judgeReadOnly(command) ? { readOnly: true } : { readOnly: false, reason: sink.reason ?? "not-listed" };
 	} finally {
 		reasonSink = outer;
-		orcaOwnTerminal = outerOrca;
 	}
 }
 
@@ -3065,13 +3051,52 @@ export function gitForcesOrAmends(command: string, depth = 0): boolean {
 	return false;
 }
 
-/** One `git commit`/`merge`/`cherry-pick` step the end-review gate judges (design §4.3-1). */
+/** One `git commit`/`merge`/`cherry-pick` step the end-review gate judges, in one directory it may run in (design §4.3-1). */
 export interface EndReviewGitStep {
-	/** Directories to apply in order from the session cwd: the `cd X` before the step, then each `git -C X`. Relative entries are relative to what came before. */
+	sub: "commit" | "merge" | "cherry-pick";
+	/** The `cd` targets that lead from the session cwd to the step, in order. Relative ones are relative to what came before, by name (`cd link/..` stays where it was). */
 	dirs: string[];
-	/** True when a directory could not be read from the text (variable, substitution, bare `cd`): the target repository is unknown. */
+	/** Each `git -C X` after them: git goes there from the folder itself, whatever link led to it. */
+	gitDirs: string[];
+	/** True when a directory could not be read from the text (variable, pattern, substitution, bare `cd`): the target repository is unknown. */
 	unknown: boolean;
 }
+
+/** The `cd` targets that lead from the session cwd to a directory; undefined when one could not be read. */
+type DirChain = readonly string[] | undefined;
+
+/** More possible directories than this for one step: the target counts as unknown. */
+const MAX_DIR_CHAINS = 32;
+
+const mergeChains = (...lists: DirChain[][]): DirChain[] => {
+	const seen = new Map<string, DirChain>();
+	for (const chain of lists.flat()) seen.set(chain === undefined ? "" : `/${chain.join("\0")}`, chain);
+	return seen.size > MAX_DIR_CHAINS ? [undefined] : [...seen.values()];
+};
+
+/** Words that open or join a compound command, where the text order does not tell which `cd` ran before a step. */
+const COMPOUND_WORDS = new Set(["if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "coproc", "{", "}", "!"]);
+
+/** A folder written out: no variable but a leading `$HOME`, no pattern or brace, no `~user` or `~-`. */
+const WRITTEN_OUT = /^(?:(?:~|\$HOME|\$\{HOME\})(?=\/|$)|(?!~))[^$`*?[\]{}]*$/;
+/**
+ * Text after which a `cd` may not go where its name says: CDPATH set in any form (`read CDPATH`, `for CDPATH in`), or physical mode
+ * (`set -P`, `set -o physical`), where `cd link/..` leaves through the link.
+ */
+const CD_ELSEWHERE = /\bCDPATH\b|\b(?:set|shopt)\b(?:\s+[-+\w]+){0,8}?\s+[-+][A-Za-z]*(?:P|[os]\s+["']?physical\b)/;
+/** `name/..`: git goes to the parent of what `name` links to, not back to where it was. */
+const UP_FROM_NAME = /(?:^|[\\/])(?!\.{1,2}(?:[\\/]|$))[^\\/]+[\\/]+(?:\.[\\/]+)*\.\.(?:[\\/]|$)/;
+
+/** True when bash passes this folder on as the text says. A quoted `~` and a single-quoted or escaped `$HOME` are not expanded. */
+const isPlainFolder = (w: BashWord, seg: BashSegment): boolean =>
+	!w.uncertain && WRITTEN_OUT.test(w.text) && !(w.quoted && w.text.startsWith("~")) && !/['\\]\$\{?HOME/.test(seg.raw);
+
+/** The segment without its heredoc bodies, which are not shell text. */
+const headline = (seg: BashSegment): string => (seg.heredocs.length > 0 ? seg.raw.split("\n", 1)[0] : seg.raw).trim();
+
+/** True when the text order of the segments does not tell the order they run in (a loop, a branch, a function). */
+const isCompound = (segments: BashSegment[]): boolean =>
+	segments.some((seg) => COMPOUND_WORDS.has(headline(seg).replace(/^[\s(]+/, "").split(/[\s(;]/, 1)[0]) || /^[^'"`$]*\(\s*\)/.test(headline(seg)));
 
 /** Subcommand flags that only stop or skip an operation in progress and create no commit. */
 const END_REVIEW_EXEMPT_FLAGS = new Set(["--abort", "--quit", "--skip"]);
@@ -3079,47 +3104,157 @@ const END_REVIEW_EXEMPT_FLAGS = new Set(["--abort", "--quit", "--skip"]);
 /**
  * Every `git commit`, `git merge` and `git cherry-pick` step of a bash command (also inside substitutions),
  * found with the gate's shell split, so text inside quotes (`echo 'git commit'`) is not a step.
- * `merge`/`cherry-pick` with only `--abort`/`--quit`/`--skip` are left out. Each step carries its target
- * directories (`cd X &&` before it, `git -C X`) for the caller to resolve to a repository.
+ * `merge`/`cherry-pick` with only `--abort`/`--quit`/`--skip` are left out. A step is returned once for each directory
+ * it may run in, for the caller to resolve to repositories: a `cd` moves the steps after it only when it surely ran in
+ * their shell (a plain `;` or `&&` list, inside its own `( ... )`); after a pipe, `||`, `&`, a closed subshell or
+ * anywhere in a compound command, both places stay possible. So a step is never judged only in a wrong repository.
  */
-export function endReviewGitSteps(command: string, depth = 0): EndReviewGitStep[] {
-	const steps: EndReviewGitStep[] = [];
-	if (depth > 8) return steps;
-	let cd: string | undefined;
-	let cdUnknown = false;
-	for (const seg of parseBash(command)) {
-		const at = commandIndex(seg.words);
-		if (at < seg.words.length) {
-			const head = baseName(seg.words[at].text);
-			if (head === "cd") {
-				const arg = seg.words[at + 1];
-				if (arg && !arg.uncertain && arg.text !== "-" && !arg.text.startsWith("-") && seg.substitutions.length === 0) {
-					cd = arg.text;
-					cdUnknown = false;
-				} else {
-					cd = undefined;
-					cdUnknown = true;
+export function endReviewGitSteps(command: string, depth = 0, from: DirChain[] = [[]], byName = !CD_ELSEWHERE.test(command)): EndReviewGitStep[] {
+	if (depth > 8) return [];
+	const segments = parseBash(command);
+	const compound = isCompound(segments);
+	const inCase = segments.some((seg) => /^[\s(]*case\s/.test(headline(seg)));
+	const found: Array<{ at: DirChain[]; step: Omit<EndReviewGitStep, "dirs"> } | { at: DirChain[]; nested: string }> = [];
+	/** Where the next step may run, and where the list goes on when its `&&` part stops early. */
+	let now = from;
+	let base = from;
+	let all = from;
+	let first = true;
+	/** The directories outside each open subshell, innermost last. */
+	const outer: DirChain[][] = [];
+	for (const [i, seg] of segments.entries()) {
+		const sep = i === 0 ? "" : separatorBefore(command, segments, i);
+		const next = i + 1 < segments.length ? separatorBefore(command, segments, i + 1) : "";
+		if (sep !== "&&") {
+			now = base = mergeChains(base, now);
+			first = true;
+		}
+		// A heredoc body is not shell text: only the segment's first line can open or close a subshell.
+		let text = headline(seg);
+		for (; text.startsWith("("); text = text.slice(1).trimStart()) {
+			outer.push(mergeChains(base, now));
+			base = now;
+			first = true;
+		}
+		// `f() { git commit`: the body starts after the name.
+		const body = /^(function\s+)?[\w.:-]+\s*\(\s*\)/.exec(text);
+		const skip = body ? (body[1] ? 2 : 1) : 0;
+		const at = skip + commandIndex(seg.words.slice(skip));
+		const wrapper = seg.words.slice(skip, at);
+		const here = now;
+		// The code of `eval "cd B"` is one word here: a cd in it leads anywhere.
+		const evalCd = wrapper.some((w) => w.text === "eval") && seg.words.slice(at).some((w) => /\b(?:cd|pushd|popd)\b/.test(w.text));
+		const head = evalCd ? "popd" : at < seg.words.length ? baseName(seg.words[at].text) : "";
+		if (head === "cd" || head === "pushd" || head === "popd") {
+			const arg = seg.words[at + 1];
+			// A `(` left in the text opens a subshell after a keyword that this split does not track. `cd A B` fails and moves nothing.
+			const plain = arg && seg.words.length === at + 2 && isPlainFolder(arg, seg) && !/^(?:-|\+\d)/.test(arg.text) && byName;
+			const target = head !== "popd" && plain && seg.substitutions.length === 0 && !text.includes("(") ? arg.text : undefined;
+			const rooted = target !== undefined && /^(?:[\\/~]|\$(?:HOME|\{HOME\})(?:\/|$)|[A-Za-z]:[\\/])/.test(target);
+			const moved = target === undefined ? [undefined] : mergeChains(now.map((c) => (rooted ? [target] : c === undefined ? undefined : [...c, target])));
+			// `env cd B` moves no shell, `command cd B` does.
+			const sure = wrapper.length === 0 && !compound && (sep === "" || sep === ";" || sep === "&&") && (next === "" || next === ";" || next === "&&" || next === "||");
+			now = sure ? moved : mergeChains(now, moved);
+			if (!sure) base = mergeChains(base, now);
+			else if (first) base = now;
+			all = mergeChains(all, now);
+		} else if (head === "git") {
+			const words = seg.words.slice(at + 1);
+			const inv = parseGitInvocation(words.map((w) => w.text));
+			const sub = inv.subcommand;
+			const exempt = inv.rest.length > 0 && inv.rest.every((a) => END_REVIEW_EXEMPT_FLAGS.has(a));
+			if (sub === "commit" || ((sub === "merge" || sub === "cherry-pick") && !exempt)) {
+				const gitDirs: string[] = [];
+				let read = true;
+				for (let k = 0; k + 1 < inv.globals.length; k++) {
+					if (inv.globals[k] !== "-C") continue;
+					gitDirs.push(inv.globals[++k]);
+					read &&= isPlainFolder(words[k], seg) && !UP_FROM_NAME.test(words[k].text);
 				}
-			} else if (head === "git") {
-				const words = seg.words.slice(at + 1);
-				const inv = parseGitInvocation(words.map((w) => w.text));
-				const sub = inv.subcommand;
-				const exempt = inv.rest.length > 0 && inv.rest.every((a) => END_REVIEW_EXEMPT_FLAGS.has(a));
-				if (sub === "commit" || ((sub === "merge" || sub === "cherry-pick") && !exempt)) {
-					const dirs = cd === undefined ? [] : [cd];
-					const unknown = cdUnknown || words.slice(0, inv.globals.length).some((w) => w.uncertain);
-					for (let i = 0; i + 1 < inv.globals.length; i++) {
-						if (inv.globals[i] !== "-C") continue;
-						dirs.push(inv.globals[i + 1]);
-						i += 1;
-					}
-					steps.push({ dirs, unknown });
-				}
+				// `env -C B git commit` runs in a folder this split does not follow.
+				const moved = wrapper.some((w) => /^(?:-[A-Za-z]*[CD]|--chdir)/.test(w.text));
+				found.push({ at: here, step: { sub, gitDirs, unknown: moved || !read || words.slice(0, inv.globals.length).some((w) => w.uncertain) } });
 			}
 		}
-		for (const sub of seg.substitutions) steps.push(...endReviewGitSteps(sub, depth + 1));
+		for (const nested of seg.substitutions) found.push({ at: here, nested });
+		for (let close = findOuterClose(text); close !== -1; close = findOuterClose(text)) {
+			text = text.slice(close + 1);
+			// The subshell's own directories stay possible: a `)` in a comment or a `case` pattern closes nothing. In a compound command
+			// it may also close one that this split did not see open; the shell is then back in a folder it was in before.
+			const before = outer.pop() ?? (compound && !/\b(?:cd|pushd|popd)\b/.test(text) ? all : [undefined]);
+			now = base = mergeChains(before, base, now);
+			all = mergeChains(all, now);
+			// `case x in a) git commit`: the command after a pattern shares its segment. A cd there leads anywhere (above).
+			if (inCase && text.trim()) found.push({ at: now, nested: text });
+		}
+		first = false;
 	}
-	return steps;
+	return found.flatMap((f) => {
+		const places = compound ? all : f.at;
+		if ("nested" in f) return endReviewGitSteps(f.nested, depth + 1, places, byName);
+		return places.map((chain) => ({ ...f.step, dirs: [...(chain ?? [])], unknown: chain === undefined || f.step.unknown }));
+	});
+}
+
+/** Global git options that run no other program and read no other repository than the one in the directory. */
+const PLAIN_GIT_GLOBAL = /^(?:-C|-P|--no-pager|--no-optional-locks|--literal-pathspecs)$/;
+const PLAIN_GIT_CONFIG = /^(?:user\.(?:name|email)|commit\.gpgsign|core\.quotepath)=/i;
+/** Options that let a hunk choice or an editor decide the content (`add -p`, `add -e`, `commit --patch`), also shortened. */
+const PICKS_CONTENT = { add: /^(?:-[a-zA-Z]*[eip]|--(?:patc|inter|e))/, commit: /^(?:-[aeinoqsvz]*p|--(?:patc|int))/ };
+
+/** `git add` or `git commit` that records files as they are: no patch or editor form, no other config or program. */
+function recordsFilesAsTheyAre(args: string[]): boolean {
+	const { subcommand, globals, rest } = parseGitInvocation(args);
+	if (subcommand !== "add" && subcommand !== "commit") return false;
+	for (let k = 0; k < globals.length; k++) {
+		if (globals[k] === "-c") {
+			if (!PLAIN_GIT_CONFIG.test(globals[++k] ?? "")) return false;
+		} else if (!PLAIN_GIT_GLOBAL.test(globals[k])) return false;
+		else if (globals[k] === "-C") k++;
+	}
+	const end = rest.indexOf("--");
+	return !(end === -1 ? rest : rest.slice(0, end)).some((a) => PICKS_CONTENT[subcommand].test(a));
+}
+
+/** `set` options that stop a script early or print more, and nothing else. */
+const PLAIN_SET = /^(?:[-+][eux]*o?|errexit|nounset|xtrace|pipefail)$/;
+/** Commands that print or test, when the read-only check passes their options. Not `npm test`: that runs what the project says. */
+const PRINTERS = new Set(["git", "cat", "echo", "grep", "head", "ls", "printf", "pwd", "rg", "sort", "tail", "test", "[", "true", ":", "uniq", "wc"]);
+
+/**
+ * One command that leaves the files of a work tree as they are: `cd`, `set -e`, plain `git add` and `git commit`, or one that only
+ * prints. Nothing stands before its name: `env -C B git commit` runs elsewhere.
+ */
+function leavesFilesAsTheyAre(seg: BashSegment, depth: number): boolean {
+	const [name, ...args] = seg.words.map((w) => w.text);
+	const plain = name === "cd" || (name === "set" && args.every((a) => PLAIN_SET.test(a))) || (name === "git" && recordsFilesAsTheyAre(args));
+	if (!plain) return PRINTERS.has(name) && !isMutatingBash(seg.raw);
+	return (
+		seg.assignments.length === 0 &&
+		!seg.words.some((w) => w.uncertain) &&
+		!seg.redirects.some((r) => r.op.includes(">") && !/^(?:\/dev\/(?:null|stdout|stderr)|\d+|-)$/.test(r.target)) &&
+		seg.substitutions.every((inner) => commitsWhatIsThere(inner, depth + 1))
+	);
+}
+
+/** How many segments can run before the last commit is done: all of them unless the call is a plain list, where only the rest of that commit's pipeline runs beside it. */
+function untilCommitted(command: string, segments: BashSegment[]): number {
+	const before = segments.map((_, i) => (i === 0 ? ";" : separatorBefore(command, segments, i)));
+	const list = before.every((s) => s !== undefined && /^(?:;|&&|\|\||\|&?)$/.test(s)) && !segments.some((seg) => /^[^'"`$<>]*\(/.test(headline(seg)));
+	if (!list || isCompound(segments)) return segments.length;
+	let end = segments.map((seg) => endReviewGitSteps(seg.raw).length > 0).lastIndexOf(true) + 1;
+	while (/^\|&?$/.test(before[end] ?? "")) end++;
+	return end;
+}
+
+/**
+ * True when nothing in the call can put other content into a work tree before its last commit is done. Only then does the work tree as
+ * it is now say what the commit will hold (`cp B/f f && git commit -am x` and `git commit -am x & cp B/f f` do not).
+ */
+export function commitsWhatIsThere(command: string, depth = 0): boolean {
+	if (depth > 8) return false;
+	const segments = parseBash(command);
+	return segments.slice(0, depth > 0 ? segments.length : untilCommitted(command, segments)).every((seg) => leavesFilesAsTheyAre(seg, depth));
 }
 
 const GATE_CHECK_TEXT: Partial<Record<ReasonCode, { label: string; alternative: string }>> = {

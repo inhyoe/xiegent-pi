@@ -48,8 +48,17 @@ test("only the part missing files or scope is named and told", () => {
 	const out = withScopes(items, specs);
 	assert.ok(!out[0][0].prompt.includes("Other tasks edit"), out[0][0].prompt);
 	assert.ok(out[0][0].prompt.includes("- backend: b.ts"), out[0][0].prompt);
-	assert.ok(out[1][0].prompt.includes("Files they named: a.ts."), out[1][0].prompt);
+	// Files without a scope: the block lists the peers, so no second peer line, and no empty "Your part".
+	assert.ok(!out[1][0].prompt.includes("Other tasks edit"), out[1][0].prompt);
+	assert.ok(out[1][0].prompt.includes("Other workers are changing these parts at the same time:\n- backend: A."), out[1][0].prompt);
+	assert.ok(!out[1][0].prompt.includes("Your part"), out[1][0].prompt);
+	assert.ok(out[0][0].prompt.includes("Your part: A."), out[0][0].prompt);
 	assert.deepEqual(out[1][0].files, [path.join(work, "b.ts")]);
+});
+
+test("an editing task without files still gets the peer line next to a scoped one", () => {
+	const out = withScopes([item({ files: ["a.ts"], scope: "A." }), item({ description: "Change B" })], [[spec()], [spec()]]);
+	assert.equal(out[1][0].prompt, "Do the change.\n\nOther tasks edit the same repository at the same time. Files they named: a.ts.");
 });
 
 test("two scoped tasks see each other as peers", () => {

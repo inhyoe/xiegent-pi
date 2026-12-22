@@ -103,25 +103,35 @@ test("A7-2: a security-reviewer re-review of the same part gets no round notice"
 
 // ---- time notice ----
 
-test("timeNotice: fires at the first full hour, then only once per further hour", () => {
+test("timeNotice: fires at the first full hour with a child running, then only once per further hour", () => {
 	const now = 10 * 60 * MIN;
 	const states = [
-		state({ startedAt: now - 40 * MIN, endedAt: now - 20 * MIN }), // 20 min finished
+		state({ startedAt: now - 40 * MIN, endedAt: now - 25 * MIN }), // 15 min finished
 		state({ startedAt: now - 25 * MIN }), // still running
 	];
 
-	assert.equal(timeNotice(states, now, 0), undefined, "45 min of child time is still under the first hour");
+	assert.equal(timeNotice(states, now, 0), undefined, "40 min is still under the first hour");
 
-	const first = timeNotice(states, now + 20 * MIN, 0);
+	const first = timeNotice(states, now + 25 * MIN, 0);
 	assert.ok(first, "65 min crosses the hour");
 	assert.equal(first.hours, 1);
-	assert.equal(first.line, "notice: child tasks have run 65 min in total this session. Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.");
-	assert.equal(timeNotice(states, now + 20 * MIN, 1), undefined, "the same hour is noticed once");
+	assert.equal(first.line, "notice: child tasks have been running for 65 min this session (65 min added up over parallel ones). Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.");
+	assert.equal(timeNotice(states, now + 25 * MIN, 1), undefined, "the same hour is noticed once");
 
-	const later = timeNotice(states, now + 80 * MIN, 1);
+	const later = timeNotice(states, now + 85 * MIN, 1);
 	assert.ok(later);
 	assert.equal(later.hours, 2);
-	assert.match(later.line, /125 min in total/);
+	assert.match(later.line, /for 125 min this session/);
+});
+
+test("timeNotice: children that run side by side count once, and a gap between two children does not count", () => {
+	const now = 10 * 60 * MIN;
+	const wave = Array.from({ length: 8 }, () => state({ startedAt: now - 20 * MIN }));
+	assert.equal(timeNotice(wave, now, 0), undefined, "8 x 20 min side by side are 20 min, not 160");
+	const hour = timeNotice(wave, now + 45 * MIN, 0);
+	assert.match(hour.line, /for 65 min this session \(520 min added up/);
+	const gap = [state({ startedAt: now - 300 * MIN, endedAt: now - 270 * MIN }), state({ startedAt: now - 20 * MIN })];
+	assert.equal(timeNotice(gap, now, 0), undefined, "30 + 20 min of running, 250 min of nothing between them");
 });
 
 test("timeNotice: states without a start time add nothing", () => {

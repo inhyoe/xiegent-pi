@@ -8,7 +8,7 @@ State the exact scope, stack and styling conventions, convention documents found
 | --- | --- | --- |
 | Accessibility | Files, components, states or checks | Findings count or `Clear` |
 
-One row per domain under **Use domain skills as the sources of truth**. `Clear` = inspected, no actionable finding. `Not reviewed` must say why.
+One row per domain of step 4 (**Review by domain**). `Clear` = inspected, no actionable finding. `Not reviewed` must say why.
 
 ## Findings
 

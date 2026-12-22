@@ -6,7 +6,7 @@ Strip a design to its essence. Remove whatever doesn't earn its place: redundant
 
 Find the complexity sources: too many elements (competing buttons, redundant information, clutter); excessive variation (colors, fonts, sizes, styles without purpose); information overload (no progressive disclosure); visual noise (needless borders, shadows, backgrounds); confusing hierarchy; feature creep.
 
-Find the essence: the ONE primary user goal; what is necessary vs nice-to-have; what can be removed, hidden or combined; the 20% that delivers 80% of the value. If any of this is unclear from the codebase, don't guess: STOP and call the AskUserQuestion tool.
+Find the essence: the ONE primary user goal; what is necessary vs nice-to-have; what can be removed, hidden or combined; the 20% that delivers 80% of the value. If any of this is unclear from the codebase, don't guess: STOP and call the `ask_user` tool.
 
 **CRITICAL**: Simplicity removes obstacles between users and goals, not features. Every element must justify its existence.
 

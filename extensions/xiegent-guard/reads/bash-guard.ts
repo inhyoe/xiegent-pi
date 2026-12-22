@@ -918,8 +918,10 @@ const POSITIONAL_MARKER = "__xiegent_positional__";
 const GLOB_MARKER = "__xiegent_glob__";
 
 function fail(what: string, target: string): string {
+	// The model never sees the guard's internal markers; each stands for a value known only at run time.
+	const shown = target.replace(/__xiegent_[A-Za-z0-9_]*?__/g, "<run-time value>");
 	return (
-		`Do not modify source files through bash (${what}: ${target}). ` +
+		`Do not modify source files through bash (${what}: ${shown}). ` +
 		`${GUARD_TEXT.editTool} ` +
 		`Generators such as dart format, flutter gen-l10n and dart run stay allowed.` +
 		` ${GUARD_TEXT.readOnlyAnalysis}`
@@ -3245,6 +3247,19 @@ function envAssignmentViolation(words: BashWord[], whole: string, depth: number)
  * file path keeps its baseline treatment (allowed; only process-
  * substitution and runtime-fd scripts are blocked, elsewhere).
  */
+/**
+ * True when the wrapper chain before `cmdIdx` ends in `command -v` or `command -V`: those print how
+ * each name would resolve and run nothing, so a name known only at run time is safe there.
+ */
+function isCommandLookup(words: BashWord[], cmdIdx: number): boolean {
+	let i = cmdIdx - 1;
+	let lookup = false;
+	for (; i >= 0 && !words[i].quoted && words[i].text.startsWith("-"); i--) {
+		if (/^-[pvV]*[vV][pvV]*$/.test(words[i].text)) lookup = true;
+	}
+	return lookup && i >= 0 && baseName(words[i].text) === "command";
+}
+
 function generalInvariantViolation(command: string, depth: number): string | undefined {
 	const marked = markRuntimeExpansions(command);
 	const segments = parseBashShared(marked);
@@ -3302,7 +3317,7 @@ function generalInvariantViolation(command: string, depth: number): string | und
 							if (deferredHit !== undefined) return deferredHit;
 						}
 					}
-					if (!seg.raw.trimStart().startsWith("((") && isDynamicCommandWord(cmdWord)) {
+					if (!seg.raw.trimStart().startsWith("((") && isDynamicCommandWord(cmdWord) && !isCommandLookup(words, cmdIdx)) {
 						return fail("command name decided at run time cannot be checked", firstGuardedInCode(command) ?? cmdWord.text);
 					}
 				}

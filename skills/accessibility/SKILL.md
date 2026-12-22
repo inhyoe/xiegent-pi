@@ -12,6 +12,8 @@ metadata:
 
 Target: WCAG 2.2 AA (all applicable A and AA criteria must pass; AAA is optional).
 
+The rules below are enough for a design spec. Read [references/A11Y-PATTERNS.md](references/A11Y-PATTERNS.md) only when you write or fix markup or script for a linked pattern, or need the full criteria list by level (a conformance audit, or a spec that names every applicable criterion).
+
 ## Audit workflow
 
 With a rendered page:
@@ -53,7 +55,7 @@ Automation finds only a subset of barriers: a score of 100 is not conformance, a
 - **Keyboard (2.1):** use native `<button>`, `<a href>`, form controls (Enter/Space, focus, semantics come free). Only for a non-native element (`div role="button"`) add `tabindex="0"` and a `keydown` handler for Enter/Space (`preventDefault`); never add it to a native button (double trigger).
 - **No keyboard traps:** Tab must enter and leave every component. For dialogs use native `<dialog>` or the [modal focus trap pattern](references/A11Y-PATTERNS.md#modal-focus-trap).
 - **Focus visible (2.4.7):** never `outline: none` alone. Use `:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }`; a custom color needs ≥3:1 against every background it lands on.
-- **Focus not obscured (2.4.11, new in 2.2):** focus must not be entirely hidden by sticky headers, footers or panels (AAA 2.4.12: no part hidden). Use `scroll-margin-top`/`scroll-margin-bottom` on `:focus` and `:target`.
+- **Focus not obscured (2.4.11, new in 2.2):** focus must not be entirely hidden by sticky headers, footers or panels (AAA 2.4.12: no part hidden). Use `scroll-padding-top`/`scroll-padding-bottom` on the scroll container (or `scroll-margin` on the targets).
 - **Skip links (2.4.1):** see the [skip link pattern](references/A11Y-PATTERNS.md#skip-link).
 - **Target size (2.5.8, new in 2.2):** ≥24×24 CSS px (AA); recommended 44×44. Exceptions: inline text links, browser-sized controls, targets whose 24px circle overlaps no other target.
 - **Dragging (2.5.7, new in 2.2):** every drag needs a single-pointer alternative; see the [dragging movements pattern](references/A11Y-PATTERNS.md#dragging-movements).
@@ -90,7 +92,7 @@ Automation finds only a subset of barriers: a score of 100 is not conformance, a
 - [ ] Windows High Contrast Mode
 - [ ] `prefers-reduced-motion: reduce`
 - [ ] Focus order logical and matches visual order
-- [ ] Targets ≥24×24px
+- [ ] Targets ≥24×24 CSS px
 
 ## Common issues by impact
 
@@ -100,8 +102,4 @@ Automation finds only a subset of barriers: a score of 100 is not conformance, a
 
 ## References
 
-- [WCAG 2.2 Quick Reference](https://www.w3.org/WAI/WCAG22/quickref/)
-- [WAI-ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/)
-- [Deque axe Rules](https://dequeuniversity.com/rules/axe/)
-- [WCAG criteria reference](references/WCAG.md)
-- [Accessibility code patterns](references/A11Y-PATTERNS.md)
+[WCAG 2.2 Quick Reference](https://www.w3.org/WAI/WCAG22/quickref/), [WAI-ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/), [Deque axe Rules](https://dequeuniversity.com/rules/axe/).

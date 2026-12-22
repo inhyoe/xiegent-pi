@@ -504,7 +504,7 @@ test("T14b (share-env R5.4): the shipped table's official openai-codex refs run 
 });
 
 
-test("T16: Jev difficulty routing does not overwrite table-fixed effort, while explicit thinking and jev roles still apply", async () => {
+test("T16: Jev difficulty routing does not overwrite table-fixed effort or the role config's level, while explicit thinking still applies", async () => {
 	const mockLow = async () => ({
 		thinking: "low",
 		tier: "mechanical",
@@ -538,8 +538,35 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 		{ model: OPUS, thinking: "xhigh" },
 		{ model: CURRENT_OPUS, thinking: "xhigh" },
 		{ model: SONNET, thinking: "low" },
-		{ model: ASTRA, thinking: "low" },
+		// backend's level comes from the role config (xhigh), so Jev's "low" does not replace it
+		{ model: ASTRA, thinking: "xhigh" },
 	]);
+});
+
+test("T16c: no difficulty call for a role whose thinking comes from its config; a role without one still takes Jev's level", async () => {
+	const calls = [];
+	const mockLow = async (text) => {
+		calls.push(text);
+		return { thinking: "low", tier: "mechanical", confidence: 0.9, risky: false, tierProbs: { mechanical: 0.9, ordinary: 0.1, hard: 0 }, hardReported: true, log: "jev: mock -> low" };
+	};
+	const shipped = JSON.parse(SHIPPED_CONFIG);
+	const { thinking: _unset, ...backendWithoutThinking } = shipped.agents.backend;
+	const { spawned } = await run({
+		providers: WITH_OPENAI,
+		difficulty: mockLow,
+		config: JSON.stringify({ agents: { backend: backendWithoutThinking } }),
+		jobs: [{ role: "explore" }, { role: "qa" }],
+	});
+	assert.deepEqual(spawned.map((s) => s.thinking), ["high", "low"], "explore keeps high and qa keeps low from the role config");
+	assert.equal(calls.length, 0, "no classifier call for roles with a configured level");
+	const control = await run({
+		providers: WITH_OPENAI,
+		difficulty: mockLow,
+		config: JSON.stringify({ agents: { backend: backendWithoutThinking } }),
+		jobs: [{ role: "backend" }],
+	});
+	assert.equal(calls.length, 1, "a role with no configured level still asks Jev");
+	assert.equal(control.spawned[0].thinking, "low");
 });
 
 test("T16b: a reviewer whose first model is agy (Gemini) and fails moves to Opus at xhigh, not at the Gemini cap (high)", async () => {

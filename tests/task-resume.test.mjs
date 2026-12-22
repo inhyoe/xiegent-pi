@@ -261,7 +261,7 @@ test("resume: a full key written by another parent session works", async () => {
 
 	const t = await instance("ffffffff-2222-4000-8000-000000000000", work);
 	await t.run({ description: "continue", prompt: "pick it up here", subagent_type: "devops", resume: full });
-	await until(() => spawns().filter((l) => l.prompt !== undefined).at(-1)?.prompt === "pick it up here", 15000, "the resumed child");
+	await until(() => spawns().filter((l) => l.prompt !== undefined).at(-1)?.prompt?.startsWith("pick it up here\n\nRun started "), 15000, "the resumed child");
 	const spawn = spawns().filter((l) => l.spawn).at(-1);
 	assert.equal(spawn.args[spawn.args.indexOf("--session") + 1], savedSpawn.sessionFile, `a full key reaches the other session's file: ${spawn.args.join(" ")}`);
 });

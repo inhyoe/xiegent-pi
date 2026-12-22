@@ -356,9 +356,17 @@ const NONLINEAR_FLOW_KEYWORDS = new Set(["if", "elif", "else", "fi", "case", "es
 const GUIDANCE =
 	"The command was not run. Work in a separate worktree with its own dedicated node_modules directory (or run a standalone install in a directory without linked node_modules).";
 
-export function buildLinkedDepsErrorReason(): string {
+/** Which rule blocked an install: each one has a fixed sentence, so the reason never carries argv or paths. */
+export type LinkedDepsRule = "earlier" | "dir" | "linked";
+const RULE_TEXT: Record<LinkedDepsRule, string> = {
+	earlier: "A program that ran earlier in this call could change node_modules before npm: run the install as its own bash call.",
+	dir: "The directory npm would install in cannot be determined.",
+	linked: "Linked node_modules were found at the install target.",
+};
+
+export function buildLinkedDepsErrorReason(rule?: LinkedDepsRule): string {
 	// Never echo user-supplied argv, environment values or filesystem paths.
-	return `${GUARDRAILS_TAG} ${GUIDANCE}`;
+	return rule === undefined ? `${GUARDRAILS_TAG} ${GUIDANCE}` : `${GUARDRAILS_TAG} ${RULE_TEXT[rule]} ${GUIDANCE}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1850,9 +1858,13 @@ function extractCmdStringCodes(base: string, commandWords: BashWord[]): string[]
 
 interface ScopeState {
 	curDir: string;
+	/** Where the shell may be instead of curDir: the folders before the cds that a `;`, line break, pipe or `||` did not make succeed. */
+	altDirs: string[];
 	prevDir: string | undefined;
-	needsCdSuccess: boolean;
-	subshellStack: string[];
+	/** The folder before each cd of the current && chain ("" when not known): a failed cd skips the rest of its chain and stays there. */
+	failDirs: string[];
+	/** The state outside each open subshell: a cd inside one moves nothing after its `)`. */
+	subshellStack: Array<{ curDir: string; altDirs: string[]; failDirs: string[]; prevDir: string | undefined }>;
 	envConfig: EnvConfigState;
 	shellVars: Map<string, string>;
 	precedingRisk: string | undefined;
@@ -1892,7 +1904,7 @@ export function findLinkedDepsBlock(
 		const baseEnv = initialEnvConfig(opts.env);
 
 		let blocked: GuardBlock | undefined;
-		const block = (): void => { blocked = { reason: buildLinkedDepsErrorReason() }; };
+		const block = (rule?: LinkedDepsRule): void => { blocked = { reason: buildLinkedDepsErrorReason(rule) }; };
 		let npmShadowed = false;
 		let sawAnyNpmCall = false;
 		let nestedTargetUncertain = false;
@@ -1926,8 +1938,9 @@ export function findLinkedDepsBlock(
 					}
 					st = {
 						curDir: unknownStart ? "" : v.cwd,
+						altDirs: [],
 						prevDir: undefined,
-						needsCdSuccess: false,
+						failDirs: [],
 						subshellStack: [],
 						envConfig: cloneEnvConfig(inheritedEnv),
 						shellVars: new Map<string, string>(),
@@ -1961,14 +1974,21 @@ export function findLinkedDepsBlock(
 					const headRaw = segmentHeadRaw(v.segment);
 					const parsed = parseRawSegment(headRaw);
 
-					// Push subshell scope(s) before evaluating this segment
-					for (let s = 0; s < parsed.openSubshells; s++) {
-						st.subshellStack.push(st.curDir);
+					// A failed cd keeps the shell where it was and skips the rest of its && chain, so after ';', a newline, a
+					// pipeline or '||' npm may run in every folder the chain passed through. One folder not known makes all unknown.
+					if (st.failDirs.length > 0 && sepBefore !== "&&") {
+						const dirs = [...st.altDirs, ...st.failDirs];
+						if (st.curDir === "" || dirs.includes("")) {
+							st.curDir = "";
+							st.altDirs = [];
+						} else st.altDirs = [...new Set(dirs)].filter((d) => d !== st.curDir);
+						st.failDirs = [];
 					}
 
-					// After a failed cd, ';', a newline or a pipeline can run npm in
-					// the original directory. Only an && chain requires cd to succeed.
-					if (st.needsCdSuccess && sepBefore !== "&&") st.curDir = "";
+					// Push subshell scope(s) before evaluating this segment
+					for (let s = 0; s < parsed.openSubshells; s++) {
+						st.subshellStack.push({ curDir: st.curDir, altDirs: [...st.altDirs], failDirs: [...st.failDirs], prevDir: st.prevDir });
+					}
 					const effectiveDir = sepBefore.includes("||") ? "" : st.curDir;
 
 					// Record function shadowing of npm (e.g. `npm() { ... }`, `function npm { ... }`)
@@ -1994,7 +2014,7 @@ export function findLinkedDepsBlock(
 					const unwrapped = unwrapWrappers(parsed.words, v.words, segEnv, effectiveDir, platform);
 					// A reinterpreted string has its own scope. Do not lose the outer
 					// command's cwd override, prefix assignment or preceding link creation.
-					if (st.precedingRisk || unwrapped.cwdOverride || unwrapped.cwdUnknown || !effectiveDir ||
+					if (st.precedingRisk || unwrapped.cwdOverride || unwrapped.cwdUnknown || !effectiveDir || st.altDirs.length > 0 ||
 						unwrapped.envConfig.prefix?.value !== inheritedEnv.prefix?.value ||
 						unwrapped.envConfig.workspaces.length !== inheritedEnv.workspaces.length ||
 						unwrapped.envConfig.hasWorkspacesFlag !== inheritedEnv.hasWorkspacesFlag) nestedTargetUncertain = true;
@@ -2039,7 +2059,8 @@ export function findLinkedDepsBlock(
 
 					if (npmCheck.isNpm) {
 						sawAnyNpmCall = true;
-						if (npmShadowed || parsed.parseUncertain) return block();
+						if (npmShadowed) return block("earlier");
+						if (parsed.parseUncertain) return block();
 
 						const cls = classifyNpmInvocation(
 							npmCheck.args,
@@ -2069,26 +2090,32 @@ export function findLinkedDepsBlock(
 							isCurrentMutatingNpm = true;
 							isCurrentNpmLink = cls.subcommand === "link" || cls.subcommand === "ln";
 
-							if (st.precedingRisk !== undefined || parsed.hasNonlinearKeyword || unwrapped.cwdUnknown) return block();
-							if ((v.depth > 0 || outerLevel > 0) && nestedTargetUncertain) return block();
+							if (st.precedingRisk !== undefined || parsed.hasNonlinearKeyword) return block("earlier");
+							if (unwrapped.cwdUnknown) return block("dir");
+							if ((v.depth > 0 || outerLevel > 0) && nestedTargetUncertain) return block("dir");
 
-							const runDir = unwrapped.cwdOverride ?? effectiveDir;
-							const targets = cls.prefixes.length > 0 ? cls.prefixes : [runDir];
-							for (const target of targets) {
-								const hit = checkTargetDirectory(
-									target,
-									runDir,
-									cls.workspaces,
-									cls.hasWorkspacesFlag,
-									fsOps,
-									platform,
-								);
-								if (hit !== undefined) return block();
+							// A folder of its own (`--prefix`, `env -C`) is read from the folder the shell is in; with two candidates that is not known.
+							const ownDir = unwrapped.cwdOverride !== undefined || cls.prefixes.length > 0;
+							if (ownDir && st.altDirs.length > 0 && effectiveDir !== "") return block("dir");
+							const runDirs = unwrapped.cwdOverride !== undefined || effectiveDir === "" ? [unwrapped.cwdOverride ?? effectiveDir] : [effectiveDir, ...st.altDirs];
+							for (const runDir of runDirs) {
+								const targets = cls.prefixes.length > 0 ? cls.prefixes : [runDir];
+								for (const target of targets) {
+									const hit = checkTargetDirectory(
+										target,
+										runDir,
+										cls.workspaces,
+										cls.hasWorkspacesFlag,
+										fsOps,
+										platform,
+									);
+									if (hit !== undefined) return block(hit.startsWith("linked node_modules") ? "linked" : "dir");
+								}
 							}
 						}
 					}
 
-					if (npmShadowed && sawAnyNpmCall) return block();
+					if (npmShadowed && sawAnyNpmCall) return block("earlier");
 
 					// Handle nested code sources: queue decoded bodies for depth < WALK_MAX_DEPTH so
 					// nested scopes can inspect real `&&` vs `;` separators, and continue past depth 4.
@@ -2116,13 +2143,17 @@ export function findLinkedDepsBlock(
 
 					// Update cd/pushd/popd tracking for this scope
 					if (firstBase === "cd" || firstBase === "pushd" || firstBase === "chdir") {
-						const next = computeCdTarget(cmdWords.slice(1), effectiveDir, st.prevDir, platform);
+						// A cd from one of two candidate folders lands in a folder that is not known, and so does one after a
+						// pipe (it runs in its own subshell) or after '||' (it may be skipped).
+						const next = st.altDirs.length > 0 || sepBefore.includes("|") ? undefined : computeCdTarget(cmdWords.slice(1), effectiveDir, st.prevDir, platform);
+						st.failDirs.push(st.altDirs.length > 0 ? "" : effectiveDir);
 						st.prevDir = effectiveDir;
 						st.curDir = next ?? "";
-						st.needsCdSuccess = true;
+						st.altDirs = [];
 					} else if (firstBase === "popd") {
 						st.prevDir = effectiveDir;
 						st.curDir = "";
+						st.altDirs = [];
 					} else if (parsed.hasNonlinearKeyword) {
 						st.precedingRisk = "conditional or loop control flow";
 					} else if (cmdWords.length > 0) {
@@ -2135,9 +2166,12 @@ export function findLinkedDepsBlock(
 
 					// Pop subshell scope(s) at segment end, restoring outer directory!
 					for (let s = 0; s < parsed.closeSubshells; s++) {
-						const outerDir = st.subshellStack.pop();
-						if (outerDir !== undefined) {
-							st.curDir = outerDir;
+						const outer = st.subshellStack.pop();
+						if (outer !== undefined) {
+							st.curDir = outer.curDir;
+							st.altDirs = outer.altDirs;
+							st.failDirs = outer.failDirs;
+							st.prevDir = outer.prevDir;
 						}
 					}
 

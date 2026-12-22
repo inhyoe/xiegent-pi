@@ -1,11 +1,9 @@
 /**
- * Shared handoff state: xiegent-task and xiegent-ux/bg publish snapshot readers,
- * and xiegent-ux/handoff records lead user prompts per session. Each extension
+ * Shared handoff state: xiegent-task and xiegent-ux/bg publish snapshot readers. Each extension
  * loads through its own jiti loader (moduleCache: false), so the state lives on
  * globalThis under a Symbol.for key and is updated in place.
  * No pi imports: tests import this module directly.
  */
-import { randomUUID } from "node:crypto";
 import { stripInvisible } from "./invisible.ts";
 import { redactText } from "./redact.ts";
 
@@ -43,11 +41,8 @@ export const RAW_HARD_MAX_CP = 200_000;
 export const PROMPT_STORAGE_MAX_CP = 2_000;
 export const OVERLONG_PLACEHOLDER = "(길이 초과 생략)";
 
-const MAX_SESSIONS = 8;
-
 interface SharedHandoffState {
 	sources: { task?: () => TaskSnapshotItem[]; bg?: () => BgSnapshotItem[] };
-	promptsBySession: Map<string, PromptItem[]>;
 }
 
 function slot(): Record<symbol, unknown> {
@@ -64,13 +59,9 @@ function ensureState(): SharedHandoffState {
 	if (isPlainObject(current)) {
 		const state = current as unknown as SharedHandoffState;
 		if (!isPlainObject(state.sources)) state.sources = {};
-		if (!(state.promptsBySession instanceof Map)) state.promptsBySession = new Map();
 		return state;
 	}
-	const fresh: SharedHandoffState = {
-		sources: {},
-		promptsBySession: new Map(),
-	};
+	const fresh: SharedHandoffState = { sources: {} };
 	g[HANDOFF_STATE_KEY] = fresh;
 	return fresh;
 }
@@ -138,75 +129,4 @@ export function prepareStoredText(
 	const cps = Array.from(redacted);
 	if (cps.length > maxCp) return { text: cps.slice(0, maxCp).join(""), incomplete: true };
 	return { text: redacted, incomplete: false };
-}
-
-export function recordUserInput(sessionKey: string, text: string, source: unknown): void {
-	try {
-		if (typeof sessionKey !== "string" || sessionKey.length === 0) return;
-		if (typeof text !== "string") return;
-		let promptSource: PromptItem["source"] | undefined;
-		if (source === "interactive") {
-			const trimmed = text.trim();
-			if (trimmed.length === 0 || trimmed.startsWith("/")) return;
-			promptSource = "interactive";
-		} else if (source === "extension" && text.startsWith("[telegram] ")) {
-			promptSource = "telegram";
-		} else {
-			return;
-		}
-		const state = ensureState();
-		// §11.9: a fresh id per input event, so a repeated sentence after a
-		// restart never collides with a carried item's id and gets dropped.
-		const id = "p:" + randomUUID();
-		const prepared = prepareStoredText(text, PROMPT_STORAGE_MAX_CP);
-		const item: PromptItem = {
-			id,
-			source: promptSource,
-			text: prepared.text,
-			...(prepared.incomplete ? { incomplete: true as const } : {}),
-		};
-		const existing = state.promptsBySession.get(sessionKey);
-		if (existing) {
-			existing.push(item);
-			// LRU touch: move the session to the end.
-			state.promptsBySession.delete(sessionKey);
-			state.promptsBySession.set(sessionKey, existing);
-			return;
-		}
-		if (state.promptsBySession.size >= MAX_SESSIONS) {
-			const oldest = state.promptsBySession.keys().next().value;
-			if (typeof oldest === "string") state.promptsBySession.delete(oldest);
-		}
-		state.promptsBySession.set(sessionKey, [item]);
-	} catch {
-		// Recording must never break the caller's input handler.
-	}
-}
-
-export function readUserPrompts(sessionKey: string): PromptItem[] {
-	try {
-		if (typeof sessionKey !== "string" || sessionKey.length === 0) return [];
-		const current = slot()[HANDOFF_STATE_KEY];
-		if (!isPlainObject(current)) return [];
-		const bySession = (current as { promptsBySession?: unknown }).promptsBySession;
-		if (!(bySession instanceof Map)) return [];
-		const list = bySession.get(sessionKey);
-		if (!Array.isArray(list)) return [];
-		return list.filter(isPromptItem).map((item) => ({ ...item }));
-	} catch {
-		return [];
-	}
-}
-
-export function readUserInputs(sessionKey: string): string[] {
-	return readUserPrompts(sessionKey).map((item) => item.text);
-}
-
-function isPromptItem(value: unknown): value is PromptItem {
-	if (!isPlainObject(value)) return false;
-	return (
-		typeof value.id === "string" &&
-		typeof value.text === "string" &&
-		(value.source === "interactive" || value.source === "telegram" || value.source === "unknown")
-	);
 }

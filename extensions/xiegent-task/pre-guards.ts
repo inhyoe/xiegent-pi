@@ -71,7 +71,8 @@ const LEGACY_LABELS = new Map([
 ]);
 const BRIEF_KNOWN_FIELDS = new Set(LEGACY_LABELS.values());
 export interface BriefViolation { description: string; role: string; missing: string[]; }
-const BRIEF_LABEL_RE = /^\s*(?:[-*]\s+|#{1,6}\s+)?\[([^\]\r\n]+)\]:?\s*(.*)$/;
+/** `[Purpose]`, or `Purpose:` at the start of a line; only a known field name starts a field. */
+const BRIEF_LABEL_RE = /^\s*(?:[-*]\s+|#{1,6}\s+)?(?:\[([^\]\r\n]+)\]:?|([^[\]:\r\n]+):)\s*(.*)$/;
 const BRIEF_PLACEHOLDERS = new Set(["-", "…", "...", "?", "TODO", "TBD"]);
 function briefContentIsEmpty(lines: string[]): boolean {
 	const tokens: string[] = [];
@@ -91,11 +92,11 @@ function briefFieldBodies(prompt: string) {
 	const flush = () => { if (current !== undefined) raw.set(current, [...(raw.get(current) ?? []), ...content]); };
 	for (const line of String(prompt ?? "").split(/\r\n|\n|\r/)) {
 		const m = line.match(BRIEF_LABEL_RE);
-		const label = m?.[1].trim();
+		const label = (m?.[1] ?? m?.[2])?.trim();
 		if (m && label && (BRIEF_KNOWN_FIELDS.has(label) || LEGACY_LABELS.has(label))) {
 			flush();
 			current = label;
-			content = [m[2]];
+			content = [m[3]];
 		} else if (current !== undefined) {
 			// A blank quoted label at the end of a relayed report has no body; the
 			// harness footer must not make it a conflicting second instruction.
@@ -329,7 +330,8 @@ export function unscopedParallelItems(items: ScopeItem[], specsPerItem: ScopeSpe
  * Parallel editing by scope: the lead splits one change into parts, possibly inside the same file, and gives each
  * editing child its files and scope. Each child sees the other children's scopes; inside the child, edits outside
  * its files and write over existing files are blocked, and edits to one file are serialized by a lock.
- * A parallel editing child without files or scope is told that others edit the repository and which files they named.
+ * A parallel editing child without files is told that others edit the repository and which files they named; one with files
+ * gets the block instead, which lists the peers itself.
  */
 export function withScopes<S extends ScopeSpec>(items: ScopeItem[], specsPerItem: S[][]): S[][] {
 	const editing = items.map((_, i) => specsPerItem[i].some(editsFiles));
@@ -337,7 +339,7 @@ export function withScopes<S extends ScopeSpec>(items: ScopeItem[], specsPerItem
 	const scoped = items.map((it, i) => (editing[i] && it.files?.length ? i : -1)).filter((i) => i >= 0);
 	return specsPerItem.map((specs, i) => {
 		const it = items[i];
-		if (parallel && editing[i] && !(it.files?.length && it.scope?.trim())) {
+		if (parallel && editing[i] && !scoped.includes(i)) {
 			const named = [...new Set(scoped.filter((j) => j !== i).flatMap((j) => items[j].files!))];
 			const line = `Other tasks edit the same repository at the same time. Files they named: ${named.join(", ") || "none"}.`;
 			specs = specs.map((s) => ({ ...s, prompt: `${s.prompt}\n\n${line}`, ownPrompt: s.prompt, routeText: it.prompt }));
@@ -347,7 +349,7 @@ export function withScopes<S extends ScopeSpec>(items: ScopeItem[], specsPerItem
 		const peers = scoped.filter((j) => j !== i).map((j) => `- ${items[j].subagent_type ?? items[j].category}: ${items[j].scope ?? items[j].files!.join(", ")}`);
 		const block = [
 			"<scope>",
-			`Your part: ${it.scope ?? "(see the task)"}`,
+			...(it.scope?.trim() ? [`Your part: ${it.scope}`] : []),
 			`Files you may edit: ${files.join(", ")}. Edits to other files are blocked.`,
 			...(peers.length ? [`Other workers are changing these parts at the same time:`, ...peers] : []),
 			"Change only your part. Use the edit tool on existing files (write over an existing file is blocked: it would erase the others' edits). Do not run formatters or other commands that rewrite whole files. If a build or test fails because of code outside your part, report it instead of fixing it.",

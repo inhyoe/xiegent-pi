@@ -1,10 +1,11 @@
 /**
- * Lead-only git lifecycle wiring: on `session_start` a linked-worktree cwd is lease-confirmed
- * before anything else runs (until then the `tool_call` hold gate blocks mutating/executing
- * tools, so a session that started inside a worktree another process is reaping never writes
- * into it), then a background Safe Reaper pass + drift scan refreshes the status badge. A
- * successful `gh pr merge` bash result re-runs the same pass at once, and the drift block is
- * injected as hidden context on the first eligible user turn. All state lives on the shared
+ * Lead-only git lifecycle wiring: on `session_start` a linked-worktree cwd is lease-confirmed in
+ * the background (until then the `tool_call` hold gate blocks mutating/executing tools, so a
+ * session that started inside a worktree another process is reaping never writes into it; the
+ * first held call waits for that attempt), then a background Safe Reaper pass + drift scan
+ * refreshes the status badge. A successful `gh pr merge` bash result re-runs the same pass at
+ * once, and the drift block is injected as hidden context on the first eligible user turn after
+ * a scan result is known. All state lives on the shared
  * `globalThis[Symbol.for("xiegent.git-lifecycle.v1")]` object (see shared/git-lifecycle.ts);
  * test seams are factory options, never environment variables.
  */
@@ -95,7 +96,6 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 		const state = opts.state ?? getGitLifecycleState();
 		state.cwdLeaseConfirmed ??= false;
 		state.scanGen ??= 0;
-		state.reaping ??= false;
 		state.driftInjected ??= false;
 		state.sessionReaped ??= false;
 		state.inFlightMutatingGit ??= 0;
@@ -194,7 +194,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 			startScan(ctx, cwd);
 		};
 
-		const leaseCall = (pending: PendingLease): Promise<LeaseAcquireResult> =>
+		const leaseCall = (pending: PendingLease, lockTimeoutMs = opts.lockTimeoutMs): Promise<LeaseAcquireResult> =>
 			writeSessionLease({
 				cwd: pending.cwd,
 				paths: [pending.wtRoot],
@@ -204,7 +204,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 				exec: opts.exec,
 				fsOps: opts.fsOps,
 				now: opts.now,
-				lockTimeoutMs: opts.lockTimeoutMs,
+				lockTimeoutMs,
 				lockPollMs: opts.lockPollMs,
 				pidAlive: opts.pidAlive,
 				processStartTime: opts.processStartTime,
@@ -250,11 +250,9 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 			const pending: PendingLease = { sessionId, cwd, wtRoot: probe.wtRoot, branch: probe.branch, commonGitDir: probe.commonGitDir };
 			pendingLease = pending;
 			state.cwdLeaseConfirmed = false;
-			const p = leaseCall(pending);
-			state.cwdLeasePromise = p;
 			let res: LeaseAcquireResult;
 			try {
-				res = await p;
+				res = await leaseCall(pending);
 			} catch {
 				res = { ok: false, reason: "lifecycle-lock-busy" };
 			}
@@ -314,8 +312,15 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					startScan(ctx, cwd);
 					return;
 				}
-				confirmPromise = confirmLease(ctx, cwd, sessionKey);
-				await confirmPromise;
+				// One bounded lock wait, in the background: the first request never waits for it, the
+				// first held tool_call does. `state.inFlight` covers this attempt and the scan it starts.
+				state.cwdLeaseConfirmed = false;
+				const confirming = confirmLease(ctx, cwd, sessionKey);
+				confirmPromise = confirming;
+				const pass: Promise<void> = confirming
+					.catch(() => undefined)
+					.then(() => (state.inFlight === pass ? undefined : state.inFlight));
+				state.inFlight = pass;
 			} catch {
 				/* session_start wiring never breaks the session; the tool_call gate stays fail-closed */
 			}
@@ -335,16 +340,6 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					}
 					if (state.cwdLeaseConfirmed) return undefined;
 				}
-				if (state.cwdLeasePromise) {
-					let res: LeaseAcquireResult | undefined;
-					try {
-						res = await state.cwdLeasePromise;
-					} catch {
-						res = undefined;
-					}
-					if (res && pendingLease) applyLease(res, pendingLease, ctx);
-					if (state.cwdLeaseConfirmed) return undefined;
-				}
 				if (state.cwdLeaseBlockReason === "worktree-reaped") return { block: true, reason: blockReason() };
 				if (!pendingLease) {
 					const probe = await probeCwd(cwd);
@@ -360,15 +355,19 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					}
 					pendingLease = { sessionId: state.sessionId, cwd, wtRoot: probe.wtRoot, branch: probe.branch, commonGitDir: probe.commonGitDir };
 				}
-				const p = leaseCall(pendingLease);
-				state.cwdLeasePromise = p;
+				// One lock attempt without a wait, shared by every call that arrives while it runs: a held
+				// lock blocks each call at once instead of queueing a lock wait per call, and the first call
+				// after the lock frees (or becomes reclaimable) confirms the lease.
+				const pending = pendingLease;
+				const p = (state.cwdLeasePromise ??= leaseCall(pending, 0));
 				let res: LeaseAcquireResult;
 				try {
 					res = await p;
 				} catch {
 					res = { ok: false, reason: "lifecycle-lock-busy" };
 				}
-				if (applyLease(res, pendingLease, ctx)) return undefined;
+				if (state.cwdLeasePromise === p) state.cwdLeasePromise = undefined;
+				if (applyLease(res, pending, ctx)) return undefined;
 				return { block: true, reason: blockReason() };
 			} catch {
 				return state.cwdLeaseConfirmed ? undefined : { block: true, reason: blockReason() };
@@ -381,15 +380,9 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 				const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
 				if (!isEligiblePrompt(prompt, typeof messageType === "string" ? messageType : undefined)) return undefined;
 				if (prompt.includes("<xiegent-git-drift>")) return undefined;
-				// The drift block goes in once per session: after that a scan in flight (a merge's rescan) has
-				// nothing to give this prompt, so the prompt does not wait for it.
-				if (state.driftInjected) return undefined;
-				if (state.inFlight) {
-					await Promise.race([
-						state.inFlight.catch(() => undefined),
-						new Promise<void>((res) => setTimeout(res, 500)),
-					]);
-				}
+				// The drift block goes in once per session, with the first eligible prompt that finds a scan
+				// result (the latest one, so a drift that already ended is not reported). A prompt never
+				// waits for a scan.
 				if (!state.driftInjected && state.drift?.contextBlock) {
 					state.driftInjected = true;
 					return { message: { customType: "xiegent-git-drift", content: state.drift.contextBlock, display: false } };

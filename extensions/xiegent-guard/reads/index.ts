@@ -238,7 +238,11 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 			const total = totalLines(abs);
 			if (total === undefined) return undefined;
 			const [from, to] = readRange(event.input ?? {}, total);
-			coverage.mark(abs, from, to);
+			// pi cuts a read at 2,000 lines or 50 KB and reports how many lines it showed; only
+			// those count as read.
+			const truncation = event?.details?.truncation;
+			const shown = truncation?.truncated === true ? Number(truncation.outputLines) : Number.NaN;
+			coverage.mark(abs, from, Number.isSafeInteger(shown) ? Math.min(to, from + shown - 1) : to);
 			return undefined;
 		} catch {
 			return undefined;

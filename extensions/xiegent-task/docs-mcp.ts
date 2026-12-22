@@ -163,6 +163,14 @@ function safeLog(log: (line: string) => void, line: string): void {
 	}
 }
 
+/** Implementation roles do not look library docs up; for them the bridge only adds about 1.2k characters to every request. */
+const NO_DOCS_ROLES = new Set(["backend", "frontend", "qa", "devops"]);
+
+/** Whether a child of this role (`<role>` or `agent:<role>`) gets the docs bridge. Categories and other roles keep it. */
+export function docsMcpForRole(roleOrTarget: string | undefined): boolean {
+	return !NO_DOCS_ROLES.has((roleOrTarget ?? "").replace(/^agent:/, ""));
+}
+
 export function docsMcpEnabled(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv): boolean {
 	if (isOff("XIEGENT_DOCS_MCP", env)) return false;
 	return !(argv.includes("--no-tools") || argv.includes("-nt") || argv.includes("--no-mcp"));

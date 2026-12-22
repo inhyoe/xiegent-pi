@@ -1,10 +1,10 @@
 // Backend/frontend items always carry the tdd skill as a required read, even when the lead never named it
 // (extensions/xiegent-task/index.ts: the mustReadEnv call in the task tool's execute path). The path goes
-// through mustReadEnv's param list, so its dedup and existing-files-only rules apply, and the child prompt
-// gains a <skills> block saying the lead's [시험] field already agreed the seams. Other roles and category
-// items get neither. Driven through the real extension factory with stub pi packages and a fake child (the
-// harness from tests/task-mustread-scope.test.mjs): what is asserted is the PI_TASK_MUST_READ /
-// PI_TASK_MUST_REPORT environment and the prompt the spawned child actually received.
+// through mustReadEnv's param list, so its dedup and existing-files-only rules apply; the child gets the skill
+// once, as text in its message or as a read. The prompt gains a <skills> block saying the seams the brief names
+// are the agreed ones. Other roles and category items get neither. Driven through the real extension factory
+// with stub pi packages and a fake child (the harness from tests/task-mustread-scope.test.mjs): what is asserted
+// is the PI_TASK_MUST_READ / PI_TASK_MUST_REPORT environment and the prompt the spawned child actually received.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -139,8 +139,11 @@ const norm = (p) => {
 	r = r.split("\\").join("/");
 	return process.platform === "win32" || process.platform === "darwin" ? r.toLowerCase() : r;
 };
-const tddCount = (spawn) => list(spawn.mustRead).filter((f) => norm(f) === norm(tddFile)).length;
-const SKILLS_BLOCK = `<skills>\nThe tdd skill is attached (${tddSlash}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.\n</skills>`;
+/** The bodies of the files whose text was put into the child's message. */
+const inlined = (spawn) => [...spawn.prompt.matchAll(/<<<XG-FILE-([0-9a-f]+) name="[^"]*" sha256=[0-9a-f]{12}>>>\n([\s\S]*?)\n<<<XG-END-\1>>>/g)].map((m) => m[2]);
+/** How often the tdd skill reaches the child: as a required read, or as text in its message. */
+const tddCount = (spawn) => list(spawn.mustRead).filter((f) => norm(f) === norm(tddFile)).length + inlined(spawn).filter((b) => b === "# tdd\n").length;
+const SKILLS_BLOCK = `<skills>\nThe tdd skill is attached (${tddSlash}): read it before writing tests. The seams the brief names are the agreed ones; do not ask the lead or the user to confirm seams.\nYour final report names each attached skill (tdd) with one rule you applied and where, or why it did not apply.\n</skills>`;
 
 // (1) A backend/frontend item with no mustRead of its own still gets the tdd skill, once, plus the block.
 test("backend and frontend items without mustRead get the tdd skill and the <skills> block", async () => {
@@ -150,7 +153,7 @@ test("backend and frontend items without mustRead get the tdd skill and the <ski
 		assert.equal(tddCount(s), 1, `${role} must require the tdd skill exactly once: ${s.mustRead}`);
 		assert.ok(list(s.mustReport).includes("tdd"), `${role} must report the tdd skill: ${s.mustReport}`);
 		assert.ok(s.prompt.includes(SKILLS_BLOCK), `${role} prompt must carry the skills block: ${s.prompt}`);
-		assert.ok(s.prompt.trimEnd().endsWith("</skills>"), `${role} prompt must end with the skills block: ${s.prompt}`);
+		assert.match(s.prompt, /<\/skills>\n\nRun started [^\n]*\.$/, `only the clock line follows the skills block of ${role}`);
 	}
 });
 

@@ -9,7 +9,7 @@ Orchestrate only: route the interface to each `better-*` skill, collect their ev
 
 ## Check prerequisites before review
 
-This Xiegent option installs only the orchestrator, not the six owning skills or `interface-review`. Check which are available in the current session before starting. Do not install missing skills on the user's behalf. If no owning skill is available, stop with `Incomplete` and list the unavailable domains; offer a separately scoped review, not a stand-in for the missing owners.
+This Xiegent option installs only the orchestrator, not the six owning skills or `interface-review`. Check which appear in the session's skill list before starting. Do not install missing skills on the user's behalf. If no owning skill is available, stop with `Incomplete` and list the unavailable domains; offer a separately scoped review, not a stand-in for the missing owners.
 
 Report on evidence, not taste. Escalation triggers fail whatever the style guide says; a density, radius or voice you merely dislike is not a finding. `Approve` requires that you inspected what you claim.
 
@@ -29,7 +29,7 @@ Identify framework, styling system, component library, tokens, viewports, previe
 
 ### 4. Review by domain
 
-Load every owning skill and finish each domain before consolidating, in this order: `better-accessibility`, `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`. Take each skill's principles, references and verification checks; this file's severity ladder and format replace theirs. If a skill is unavailable, mark the domain `Not reviewed`, name it, continue; never recreate its rules from memory, substitute a neighbour or claim holistic coverage. An issue two skills cover goes to the owner of the underlying rule, with secondary effects in **Why**.
+Read every available owning skill's SKILL.md and [review-format.md](review-format.md) in one batch, then finish each domain before consolidating, in this order: `better-accessibility`, `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`. Take each skill's principles, references and verification checks; this file's severity ladder and format replace theirs. If a skill is unavailable, mark the domain `Not reviewed`, name it, continue; never recreate its rules from memory, substitute a neighbour or claim holistic coverage. An issue two skills cover goes to the owner of the underlying rule, with secondary effects in **Why**.
 
 ### 5. Require evidence
 
@@ -77,19 +77,6 @@ Run safe, relevant project checks; inspect the rendered interface when runtime o
 
 Edit source only when the user also asks you to implement the findings; then keep the report as the change scope and re-run the relevant verification.
 
-## Before you finish
-
-| Mistake | Fix |
-| --- | --- |
-| Findings section per domain | One table, by severity then reach |
-| Rendering claim backed only by source | Inspect rendered state or mark **Not verified** |
-| Missing name or focus ring rated `MEDIUM` | Triggers are `HIGH` on sight |
-| Coverage row with no file, component or check | Inspect, or `Not reviewed` with reason |
-| Domain `Clear` though its skill never loaded | `Not reviewed`, name the skill |
-| Same symptom in one row per component | One row against the shared token or component |
-| **After** adds wrapper, token or ARIA | Check deletion or the native element first |
-| Fix in a library the project doesn't use | Rewrite in the project's idiom |
-
 ## Review output format
 
-The format lives in [review-format.md](review-format.md): scope and coverage, the findings table, verification and the verdict. A review is not finished until its findings are reported there.
+Report in the [review-format.md](review-format.md) format (scope and coverage, one findings table, verification, verdict); a review is not finished until its findings are reported there.

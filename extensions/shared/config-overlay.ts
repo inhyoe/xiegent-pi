@@ -8,7 +8,9 @@
  * Pure apart from `readShippedJson` and `loadTaskConfigRaw`, which read the two files they are handed. No pi imports: the
  * lead's task extension, the role table reader and the login notice import this module directly.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -61,6 +63,22 @@ export function formatOverrides(paths: readonly string[], file: string): string 
 	if (paths.length === 0) return undefined;
 	const rest = paths.length - MAX_NAMED_OVERRIDES;
 	return `${file} overrides shipped values: ${paths.slice(0, MAX_NAMED_OVERRIDES).join(", ")}${rest > 0 ? ` (+${rest} more)` : ""}`;
+}
+
+/**
+ * True when this PC has not been told `line` yet, and remembers it in `markFile`. The overrides are the owner's choice: the line is
+ * news when it is new or changed, not at every start. A mark that cannot be written only means that the line comes again.
+ */
+export function isNewNotice(line: string, markFile: string): boolean {
+	const mark = createHash("sha256").update(line).digest("hex");
+	try {
+		if (fs.readFileSync(markFile, "utf8").trim() === mark) return false;
+	} catch { /* no mark yet */ }
+	try {
+		fs.mkdirSync(path.dirname(markFile), { recursive: true });
+		fs.writeFileSync(markFile, `${mark}\n`);
+	} catch { /* told again next time */ }
+	return true;
 }
 
 /**

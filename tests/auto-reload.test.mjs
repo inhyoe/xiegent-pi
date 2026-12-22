@@ -4,7 +4,7 @@
 //
 // (a) 순수 함수 시험은 감시 경로·시계·stat을 인자로 넣은 createAutoReload를 fake pi로 돌린다.
 // (b) 실제 진입점 시험은 실제 pi 세션(scenario-session.mjs)에 임시 폴더를 감시하는 판을 올려, 답을
-//     마치고 감시 파일 mtime을 앞으로 당긴 뒤 다시 답하게 해 session_start{reason:"reload"}와 알림 1번을 본다.
+//     마치고 감시 파일(settings.json 내용)을 바꾼 뒤 다시 답하게 해 session_start{reason:"reload"}와 알림 1번을 본다.
 // (c) 모듈 사본 두 개(?copy=)로 자동 표식이 옛 사본 → 새 사본으로 넘어가는지 본다.
 //
 // 되돌림 확인: agent_settled에서 감지 결과를 무시하면(auto-reload/index.ts의 `if (fingerprint === state.fingerprint) return;`
@@ -18,6 +18,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 
 import { WAKE_STATE_KEY, registerWakeSource } from "../extensions/shared/wake-state.ts";
 import continueFactory from "../extensions/xiegent-review/continue/index.ts";
@@ -80,6 +81,13 @@ function tree() {
 function touchForward(file, seconds = 5) {
 	const next = new Date(Date.now() + seconds * 1000);
 	fs.utimesSync(file, next, next);
+}
+
+let settingsEdits = 0;
+/** settings.json counts by content: write a new package list, then push the mtime forward as touchForward does. */
+function changeSettings(file, seconds = 5) {
+	fs.writeFileSync(file, `${JSON.stringify({ packages: [`npm:pi-example-${++settingsEdits}`] })}\n`);
+	touchForward(file, seconds);
 }
 
 const newState = () => ({ fingerprint: null, reloads: [], pendingAt: null, forced: false, registered: false });
@@ -149,14 +157,14 @@ test("S2 바뀐 것이 없으면 입력창 검사도 하지 않고 0회다 (기�
 	assert.equal(editorReads, 0);
 });
 
-test("S3 감시 파일 mtime이 앞으로 가면 /xiegent-reload를 expandPromptTemplates와 함께 1회 보낸다", async () => {
+test("S3 감시 파일이 바뀌면(settings.json은 내용) /xiegent-reload를 expandPromptTemplates와 함께 1회 보낸다", async () => {
 	const { codeDir, agentDir } = tree();
 	const pi = fakePi();
 	const t = clock();
 	createAutoReload({ codeDir, agentDir, now: t.now, state: newState(), env: env() })(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
 	assert.ok(pi.commands.has("xiegent-reload"), "the command the message dispatches to is registered");
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.deepEqual(pi.sent, [{ text: "/xiegent-reload", options: { expandPromptTemplates: true } }]);
 });
@@ -177,7 +185,7 @@ test("S4 입력창에 글이 있으면 이번엔 0회, 다음 settle에 비어 �
 	let typed = "  쓰던 글  ";
 	createAutoReload({ codeDir, agentDir, now: clock().now, state: newState(), env: env() })(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf({ ui: { getEditorText: () => typed } }));
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("agent_settled", {}, ctxOf({ ui: { getEditorText: () => typed } }));
 	assert.equal(pi.sent.length, 0, "deferred while the editor has text");
 	typed = "   ";
@@ -193,7 +201,7 @@ test("S5 반복: 같은 프로세스에서 60초 안 두 번째는 0회, 10분�
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
 	// mtime은 실제 시계가 만드는 값이라, 시험용 시계를 앞으로 당길 때마다 더 크게 잎으로 민다.
 	let ahead = 0;
-	const change = () => touchForward(path.join(agentDir, "settings.json"), (ahead += 100));
+	const change = () => changeSettings(path.join(agentDir, "settings.json"), (ahead += 100));
 
 	change();
 	await pi.fire("agent_settled", {}, ctxOf());
@@ -235,10 +243,10 @@ test("S6 unreadable, missing and nonfinite times keep the path but have no times
 	const agentDir = tmpDir("xg-auto-reload-missing-agent-");
 	const files = [path.join(codeDir, "package.json"), ...WATCHED_AGENT_FILES.map(name => path.join(agentDir, name))].sort();
 	const missing = JSON.stringify(files.map(file => [file, null]));
-	const probe = statMtime => currentFingerprint({ codeDir, agentDir, env: env(), statMtime });
+	const probe = stat => currentFingerprint({ codeDir, agentDir, env: env(), stat });
 	const raise = () => { throw new Error("EACCES"); };
-	for (const stat of [undefined, raise, () => NaN, () => Infinity]) assert.equal(probe(stat), missing);
-	assert.equal(probe(file => file.startsWith(agentDir) ? raise() : 5),
+	for (const stat of [undefined, () => undefined, raise, () => ({ mtimeMs: NaN, size: 1 }), () => ({ mtimeMs: Infinity, size: 1 })]) assert.equal(probe(stat), missing);
+	assert.equal(probe(file => file.startsWith(agentDir) ? raise() : { mtimeMs: 5, size: 1 }),
 		JSON.stringify(files.map(file => [file, file.startsWith(agentDir) ? null : 5])));
 });
 
@@ -246,11 +254,11 @@ test("[#182] one probe per watched path; swapped times, rollback and same-time r
 	const { codeDir, agentDir } = tree();
 	const times = new Map([["settings.json", 100], ["models.json", 200]]);
 	const probes = [];
-	const statMtime = file => {
+	const stat = file => {
 		probes.push(file);
-		return times.get(path.basename(file)) ?? 300;
+		return { mtimeMs: times.get(path.basename(file)) ?? 300, size: 1 };
 	};
-	const fingerprint = () => currentFingerprint({ codeDir, agentDir, statMtime });
+	const fingerprint = () => currentFingerprint({ codeDir, agentDir, stat });
 	const original = fingerprint();
 	assert.equal(new Set(probes).size, WATCHED_AGENT_FILES.length + 2);
 	assert.equal(probes.length, new Set(probes).size);
@@ -271,8 +279,8 @@ test("[#182] reuse one snapshot per settle, not the editor decision or the next 
 	const state = newState();
 	let probes = 0;
 	let time = 1;
-	const statMtime = () => (++probes, time);
-	createAutoReload({ codeDir, agentDir, statMtime, state, env: env(), now: clock().now })(pi.api);
+	const stat = () => (++probes, { mtimeMs: time, size: 1 });
+	createAutoReload({ codeDir, agentDir, stat, state, env: env(), now: clock().now })(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
 	const perScan = probes;
 	assert.ok(perScan > 0);
@@ -291,7 +299,7 @@ test("[#182] an earlier external check cannot hide a change after agent_end or r
 		const pi = fakePi();
 		const state = newState();
 		let time = 1;
-		createAutoReload({ ...tree(), state, env: env(), statMtime: () => time, now: clock().now })(pi.api);
+		createAutoReload({ ...tree(), state, env: env(), stat: () => ({ mtimeMs: time, size: 1 }), now: clock().now })(pi.api);
 		await pi.fire("session_start", { reason: "startup" }, ctxOf());
 		assert.equal(state.sendIfDue(ctxOf()), false);
 		time++;
@@ -318,7 +326,7 @@ test("S7 off 스위치·taskDepth 1이면 명령·핸들러를 등록하지 않�
 	createAutoReload({ codeDir, agentDir, now: clock().now, state: newState(), env: env() })(pi.api);
 	const ctx = ctxOf({ hasUI: false });
 	await pi.fire("session_start", { reason: "startup" }, ctx);
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("agent_settled", {}, ctx);
 	assert.equal(pi.sent.length, 0, "hasUI false");
 });
@@ -362,12 +370,71 @@ test("S8 손상된 globalThis 칸(다른 판·이상한 값)은 제자리에서 
 		const shared = getAutoReloadState(store);
 		createAutoReload({ codeDir, agentDir, now: clock().now, state: shared, env: env() })(pi.api);
 		await pi.fire("session_start", { reason: "startup" }, ctxOf());
-		touchForward(path.join(agentDir, "settings.json"));
+		changeSettings(path.join(agentDir, "settings.json"));
 		await pi.fire("agent_settled", {}, ctxOf());
 		assert.equal(pi.sent.length, 1);
 	} finally {
 		globalThis[STATE_SYMBOL] = original;
 	}
+});
+
+test("S31 pi's own settings.json writes (/model, thinking level, start-up records) do not reload; packages, compaction or any other key do", async () => {
+	const write = async (agentDir, change) => {
+		const settings = SettingsManager.create(tmpDir("xg-auto-reload-cwd-"), agentDir);
+		change(settings);
+		await settings.flush();
+		touchForward(path.join(agentDir, "settings.json"));
+	};
+	const userChanges = {
+		packages: settings => settings.setPackages(["npm:pi-example-a", "npm:pi-example-b"]),
+		compaction: settings => settings.setCompactionEnabled(false),
+		other: settings => settings.setTheme("light"),
+	};
+	for (const [name, userChange] of Object.entries(userChanges)) {
+		const { codeDir, agentDir } = tree();
+		fs.writeFileSync(path.join(agentDir, "settings.json"), `${JSON.stringify({ packages: ["npm:pi-example-a"], defaultModel: "m0" })}\n`);
+		const pi = fakePi();
+		const t = clock();
+		createAutoReload({ codeDir, agentDir, now: t.now, state: newState(), env: env() })(pi.api);
+		await pi.fire("session_start", { reason: "startup" }, ctxOf());
+		await write(agentDir, settings => {
+			settings.setDefaultModelAndProvider("anthropic", "m1");
+			settings.setDefaultThinkingLevel("high");
+			settings.setLastChangelogVersion("9.9.9");
+			settings.setExtensionChangelogVersion("npm:pi-example-a", "1.0.0");
+			settings.getOrCreateDeviceId();
+		});
+		await pi.fire("agent_settled", {}, ctxOf());
+		assert.deepEqual(pi.sent, [], `${name}: pi's own writes`);
+		await write(agentDir, userChange);
+		await pi.fire("agent_settled", {}, ctxOf());
+		assert.deepEqual(pi.sent, [RELOAD_MESSAGE], name);
+	}
+});
+
+test("S32 settings.json key order and formatting do not count, and a half-written file counts as unchanged until it can be read", async () => {
+	const { codeDir, agentDir } = tree();
+	const file = path.join(agentDir, "settings.json");
+	fs.writeFileSync(file, `${JSON.stringify({ theme: "dark", retry: { enabled: true, maxRetries: 3 }, packages: ["npm:pi-example-a"] })}\n`);
+	const pi = fakePi();
+	createAutoReload({ codeDir, agentDir, now: clock().now, state: newState(), env: env() })(pi.api);
+	await pi.fire("session_start", { reason: "startup" }, ctxOf());
+
+	fs.writeFileSync(file, `{\n  "packages": [ "npm:pi-example-a" ],\n  "retry": { "maxRetries": 3, "enabled": true },\n  "theme": "dark"\n}\n`);
+	touchForward(file);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.deepEqual(pi.sent, [], "reordered and reformatted");
+
+	const next = `${JSON.stringify({ theme: "dark", retry: { enabled: true, maxRetries: 5 }, packages: ["npm:pi-example-a"] })}\n`;
+	fs.writeFileSync(file, next.slice(0, 40));
+	touchForward(file, 10);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.deepEqual(pi.sent, [], "half-written");
+
+	fs.writeFileSync(file, next);
+	touchForward(file, 15);
+	await pi.fire("agent_settled", {}, ctxOf());
+	assert.deepEqual(pi.sent, [RELOAD_MESSAGE], "readable again with a changed retry setting");
 });
 
 test("S9 감시 목록에 토큰 갱신으로 자주 바뀌는 파일은 없다", () => {
@@ -424,8 +491,8 @@ test("E1 실제 세션: 답을 마치고 감시 파일이 바뀌면 다시 로�
 	assert.deepEqual(s.errors, []);
 	assert.equal(s.ui.notifies.length, 0, "nothing to reload yet");
 
-	// 감시 파일을 앞으로 당긴 뒤 다시 답하게 한다 → agent_settled이 /xiegent-reload를 부르고 세션이 다시 로드된다.
-	touchForward(path.join(agentDir, "settings.json"), 5);
+	// 감시 파일을 바꾼 뒤 다시 답하게 한다 → agent_settled이 /xiegent-reload를 부르고 세션이 다시 로드된다.
+	changeSettings(path.join(agentDir, "settings.json"), 5);
 	await s.prompt("둘째 요청");
 
 	await waitFor(() => s.ui.notifies.some((n) => n.message === NOTICE), 20_000, "the auto reload notice");
@@ -453,7 +520,7 @@ test("E2 실제 세션: 입력창에 글이 있으면 다시 로드하지 않고
 	await bindRealReload(s, () => typed);
 
 	await s.prompt("첫 요청");
-	touchForward(path.join(agentDir, "settings.json"), 5);
+	changeSettings(path.join(agentDir, "settings.json"), 5);
 	await s.prompt("둘째 요청");
 	assert.equal(s.ui.notifies.filter((n) => n.message === NOTICE).length, 0, "deferred while typing");
 
@@ -611,7 +678,7 @@ test("S19 보낸 다시 로드가 실제로 일어나지 않으면(session_start
 	const t = clock();
 	createAutoReload({ codeDir, agentDir, now: t.now, state: newState(), env: env() })(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.deepEqual(pi.sent, [RELOAD_MESSAGE]);
 
@@ -657,7 +724,7 @@ test("S20 continue와 같은 settle: /xiegent-reload가 continue 후속보다 �
 			const branch = [{ role: "user", content: "로그인 기능을 만들어줘" }, todo, { role: "assistant", content: "끝났습니다." }];
 			const ctx = ctxOf({ sessionManager: { getBranch: () => branch, getLeafId: () => "L3" } });
 			await pi.fire("session_start", { reason: "startup" }, ctx);
-			touchForward(path.join(agentDir, "settings.json"));
+			changeSettings(path.join(agentDir, "settings.json"));
 			await pi.fire("agent_settled", {}, ctx);
 			assert.equal(pi.sent.length, 2, JSON.stringify(pi.sent));
 			assert.deepEqual(pi.sent[0], RELOAD_MESSAGE, "the reload is queued first");
@@ -702,7 +769,7 @@ test("S22 다시 로드 뒤 알림이 예외를 던져도 새 기준은 저장�
 	const t = clock();
 	createAutoReload({ codeDir, agentDir, now: t.now, state: newState(), env: env() })(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.equal(pi.sent.length, 1);
 	const throwing = ctxOf({ ui: { notify: () => { throw new Error("notify broke"); } } });
@@ -720,7 +787,7 @@ test("S23 continue가 먼저 보낸 settle에서는 앞 핸들러가 61초 걸�
 		createAutoReload({ codeDir, agentDir, now: t.now, env: env() })(pi.api);
 		// 세션 leaf는 settle 식별자가 아니다(같은 settle 안에서도 바뀔 수 있다): 여기서는 leaf 없이 판단한다.
 		await pi.fire("session_start", { reason: "startup" }, ctxOf());
-		touchForward(path.join(agentDir, "settings.json"));
+		changeSettings(path.join(agentDir, "settings.json"));
 		assert.equal(getAutoReloadState().sendIfDue(ctxOf()), true, "continue 쪽 호출이 보낸다");
 		t.advance(61_000);
 		await pi.fire("agent_settled", {}, ctxOf());
@@ -757,7 +824,7 @@ test("S26 핸들러 순서가 바뀌어(auto-reload 먼저) continue가 간격 �
 		const t = clock();
 		createAutoReload({ codeDir, agentDir, now: t.now, env: env() })(pi.api);
 		await pi.fire("session_start", { reason: "startup" }, ctxOf());
-		touchForward(path.join(agentDir, "settings.json"));
+		changeSettings(path.join(agentDir, "settings.json"));
 		await pi.fire("agent_settled", {}, ctxOf());
 		assert.equal(pi.sent.length, 1, "first send, not confirmed");
 		// 다음 settle: auto-reload 핸들러가 먼저 돌아 59,999ms라 간격에 막히고, 같은 settle의 continue가 60,000ms에 대신 보낸다.
@@ -803,7 +870,7 @@ test("S27 모듈을 재사용하는 /new·resume·fork 뒤에도 디스크가 �
 		const first = fakePi();
 		createAutoReload(deps)(first.api);
 		await first.fire("session_start", { reason: "startup" }, ctxOf());
-		touchForward(path.join(agentDir, "settings.json"));
+		changeSettings(path.join(agentDir, "settings.json"));
 		// 같은 모듈에서 factory를 다시 부른다(새 인스턴스).
 		const pi = fakePi();
 		createAutoReload(deps)(pi.api);
@@ -822,7 +889,7 @@ test("S28 진짜 다시 로드(session_start reload) 뒤에는 기준이 새 값
 	const pi = fakePi();
 	createAutoReload(deps)(pi.api);
 	await pi.fire("session_start", { reason: "startup" }, ctxOf());
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	// /new 뒤 입력창에 글이 있으면 미룬다.
 	await pi.fire("session_start", { reason: "new" }, ctxOf());
 	await pi.fire("agent_settled", {}, ctxOf({ ui: { getEditorText: () => "draft" } }));
@@ -841,7 +908,7 @@ test("S28 진짜 다시 로드(session_start reload) 뒤에는 기준이 새 값
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.equal(pi.sent.length, 1);
 	// 횟수 상한: 10분 안 3회까지(60초 간격), 4번째는 막힌다.
-	touchForward(path.join(agentDir, "settings.json"), 100);
+	changeSettings(path.join(agentDir, "settings.json"), 100);
 	await pi.fire("session_start", { reason: "new" }, ctxOf());
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.equal(pi.sent.length, 2);
@@ -867,7 +934,7 @@ test("S29 모듈 사본 두 개: 새 사본의 /new는 자기 평가 시점 기�
 		const a = fakePi();
 		oldCopy.createAutoReload(deps)(a.api);
 		await a.fire("session_start", { reason: "startup" }, ctxOf());
-		touchForward(settings);
+		changeSettings(settings);
 		const a2 = fakePi();
 		oldCopy.createAutoReload(deps)(a2.api);
 		await a2.fire("session_start", { reason: "new" }, ctxOf());
@@ -883,7 +950,7 @@ test("S29 모듈 사본 두 개: 새 사본의 /new는 자기 평가 시점 기�
 		await b.fire("agent_settled", {}, ctxOf());
 		assert.equal(b.sent.length, 0);
 		// 디스크가 또 바뀌면 같은 새 사본의 /resume은 기준을 덮지 않아 1회 보낸다.
-		touchForward(settings, 10);
+		changeSettings(settings, 10);
 		await b.fire("session_start", { reason: "resume" }, ctxOf());
 		await b.fire("agent_settled", {}, ctxOf());
 		assert.equal(b.sent.length, 1);
@@ -906,7 +973,7 @@ test("S30 session_start 없이 첫 settle이 기준을 잡은 뒤 디스크가 �
 	createAutoReload(deps)(pi.api);
 	await pi.fire("agent_settled", {}, ctxOf());
 	assert.equal(pi.sent.length, 0, "first settle only takes the baseline");
-	touchForward(path.join(agentDir, "settings.json"));
+	changeSettings(path.join(agentDir, "settings.json"));
 	await pi.fire("session_start", { reason: "new" }, ctxOf());
 	t.advance(61_000);
 	await pi.fire("agent_settled", {}, ctxOf());
@@ -931,7 +998,7 @@ test("S10 모듈 사본 두 개(?copy=): 자동 표식이 옛 사본 → 새 사
 		const a = fakePi();
 		oldCopy.createAutoReload({ codeDir, agentDir, env: env() })(a.api);
 		await a.fire("session_start", { reason: "startup" }, ctx);
-		touchForward(path.join(agentDir, "settings.json"));
+		changeSettings(path.join(agentDir, "settings.json"));
 		await a.fire("agent_settled", {}, ctx);
 		assert.equal(a.sent.length, 1);
 		assert.equal(newCopy.getAutoReloadState().pendingAt !== null, true, "the pending mark is in the shared slot");

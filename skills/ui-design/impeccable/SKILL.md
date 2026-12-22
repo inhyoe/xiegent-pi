@@ -11,22 +11,32 @@ license: Apache 2.0
 Build distinctive production UI, complete except for user-supplied assets. Bound all screenshots, scans, edits and rebuilds to one inspection (desktop + mobile together or all shipped device classes), one batch of fixes and at most one confirmation pass.
 
 ## Setup
-1. From the project cwd run `sh "<skill-base-dir>/scripts/impeccable" context` once per session; add `--target <path>` for a named file/route. Replace `<skill-base-dir>` with this skill’s folder. Use the `sh` prefix for the POSIX wrapper even if the archive lost its executable bit; on Windows without sh use `scripts/impeccable.cmd`. The launcher uses a compatible local engine when available; if setup would need a download, get approval first or use step 2. Follow its PRODUCT.md, DESIGN.md, surface and native directives.
+1. From the project cwd run `sh "<skill-base-dir>/scripts/impeccable" context` once per session; add `--target <path>` for a named file/route. Replace `<skill-base-dir>` with this skill’s folder. Use the `sh` prefix for the POSIX wrapper even if the archive lost its executable bit; on Windows without sh use `scripts/impeccable.cmd`. The launcher uses a compatible local engine when available; if setup would need a download, get approval first or use step 2. Follow its PRODUCT.md, DESIGN.md, surface and native directives. In the same tool batch, read the command's reference (step 3) and, for a command that edits UI, [craft-floor](reference/craft-floor.md).
 2. If refused or unavailable, before another tool call say “Context loading did not run; I’ll read the existing project context directly.” Read available PRODUCT.md and DESIGN.md directly; never invent context. Continue planning or editing with permitted tools.
-3. Load the matching reference below, or [new-work](reference/new-work.md) for new surfaces and redesigns. Inspect target and current UI. If unavailable, check committed goldens/fixtures against current tokens, CSS, components and assets; resolve conflicts and compare themes/variants.
-4. After deciding direction, read [craft-floor](reference/craft-floor.md) immediately before any UI edit, even a minor one. Skip for planning only.
+3. The matching reference is the command's row below, or [new-work](reference/new-work.md) for new surfaces and redesigns; use the `.native.md` variant when context reports ios, android or adaptive. Inspect target and current UI. If unavailable, check committed goldens/fixtures against current tokens, CSS, components and assets; resolve conflicts and compare themes/variants.
+4. Have [craft-floor](reference/craft-floor.md) read before any UI edit, even a minor one: in new-work, read it at its build step. Skip for planning only.
+
+## This harness (pi)
+References were written for other harnesses; here:
+- Users type `/skill:impeccable <command>`; there is no `/impeccable` command, so tell users the `/skill:` form wherever a reference shows `/impeccable ...`. `npx impeccable ...` means `sh "<skill-base-dir>/scripts/impeccable" ...`.
+- The structured question tool (`AskUserQuestion`) is `ask_user`; without it, ask in text and stop.
+- The shipped `impeccable-*` agents (asset producer, finish reviewer, documenter, manual edit applier) are not installed: wherever a reference spawns one, follow its file in `reference/degraded/` inline. For critique's blind assessments A and B, use the `task` tool when you have it (two children in one call, each prompt naming `reference/critique.md` and its letter); otherwise run inline as the degraded run.
+- No browser tool: take each reference's no-browser branch (`--open`). Run long waits such as `live-poll` with `bg_run` (it notifies on exit) or in the foreground with a bash timeout; never poll on a timer.
+- Image generation: only when context reports `IMAGE_GEN_AVAILABLE`, or when `codemode` lists an image model and the user agrees to its cost; otherwise build code-led.
+- No edit hooks: `hooks on` installs nothing that runs in pi. Follow `MANUAL_DETECTOR_REQUIRED` (one `detect` run at the end).
+- The skill files are pinned by the xiegent package: on `UPDATE_AVAILABLE`, tell the user; never run `update`.
 
 ## How to design
 - Explicit aesthetics (era, materials, fonts, palette) outrank generic pattern warnings. Keep documentary content, but never decorate with military, supremacist or hate emblems or stylizations; choose neutral motifs.
 - Refinement preserves identity, behavior, copy and unrelated work. Ask before changing facts or adding claims. Redesign preserves product truth, content, function, constraints and native affordances, but replaces the old visual world and DESIGN.md. Judge visual evidence, not file presence; missing DESIGN.md alone does not mean greenfield.
 
 ## Modes
-Choose by surface, not product; save only in its brief. **Persuade** (marketing, pricing): earn action with committed direction and real imagery where needed. **Operate** (tools, dashboards): prioritize tasks, scanning, consistency and native conventions. **Read** (docs, including indexes): structure for comprehension. **Experience** (galleries, portfolios): show the work first, recede around it. See [operate](reference/operate.md) for Operate/Read.
+Choose by surface, not product; save only in its brief. **Persuade** (marketing, pricing): earn action with committed direction and real imagery where needed. **Operate** (tools, dashboards): prioritize tasks, scanning, consistency and native conventions. **Read** (docs, including indexes): structure for comprehension. **Experience** (galleries, portfolios): show the work first, recede around it. Read [operate](reference/operate.md) only when building or restyling an Operate or Read surface. The `mode-*.md` files repeat what `concept-seed` prints; read one only when that command could not run.
 
 ## Commands
 | Command | Use | Reference |
 |---|---|---|
-| `craft [feature]` | Deprecated alias for an ordinary new-work request | [craft.md](reference/craft.md) |
+| `craft [feature]` | Deprecated alias: an ordinary new-work request, with init first when PRODUCT.md is missing; never require it | [new-work.md](reference/new-work.md) |
 | `shape [feature]` | Plan UX/UI before writing code | [shape.md](reference/shape.md) |
 | `init` | Capture durable product context in PRODUCT.md | [init.md](reference/init.md) |
 | `document` | Generate DESIGN.md from existing project code | [document.md](reference/document.md) |
@@ -55,5 +65,5 @@ Choose by surface, not product; save only in its brief. **Persuade** (marketing,
 - Explicit or clearly implied command: follow its reference (native version where provided); ask once if two fit. `teach` aliases `init`. `shape` owns discovery, using new-work only for visual-world and surface concepts.
 - Otherwise use general design guidance. With no PRODUCT.md, initialize before new work or replacement, but refine existing code as context directs and offer init afterward. After init resume without re-running context; init loads native guidance for ios, android or adaptive.
 - `sh "<skill-base-dir>/scripts/impeccable" pin <pin|unpin> <command>` toggles standalone shortcuts. Summarize results; relay error stderr verbatim.
-- For `/impeccable hooks <on|off|status|ignore-rule|ignore-file|ignore-value|reset>` load [hooks](reference/hooks.md) for post-edit detection.
-- For `/impeccable doctor` or drift questions load [doctor](reference/doctor.md) to check project artifacts. Report `CONTEXT_STALE` as directed; never run doctor or repair without request, except `auto` changes on the next write.
+- For `hooks <status|off|ignore-rule|ignore-file|ignore-value|reset>` (detector config and ignores) load [hooks](reference/hooks.md).
+- For `doctor` or drift questions load [doctor](reference/doctor.md) to check project artifacts. Report `CONTEXT_STALE` as directed; never run doctor or repair without request, except `auto` changes on the next write.

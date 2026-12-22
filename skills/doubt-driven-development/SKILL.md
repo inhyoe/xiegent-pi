@@ -8,7 +8,7 @@ description: "Use for uncertain or high-stakes decisions that need fresh-context
 
 Review non-trivial decisions while changing course is still cheap, not just at the final review. A decision is non-trivial if it changes branching logic, crosses a module or service boundary, asserts an invariant the compiler cannot check, depends on context a future reader won't see, or has an irreversible effect. Do not use it for mechanical edits, clear instructions, summarization, or routine tool runs.
 
-Run this cycle in the lead session. If you are already a subagent, report the uncertainty to the lead for a fresh review rather than spawning another reviewer. If only self-review is possible, label the result as self-review, not independent evidence. See [Orchestration patterns](references/shared/orchestration-patterns.md) for choosing the review setup.
+Run this cycle in the lead session. If you are already a subagent, report the uncertainty to the lead for a fresh review rather than spawning another reviewer. If only self-review is possible, label the result as self-review, not independent evidence.
 
 ## 1. Claim
 
@@ -20,7 +20,16 @@ Isolate the smallest artifact and its contract: a diff or function, a proposal a
 
 ## 3. Doubt
 
-Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. Send independent claims as separate tasks. Example (replace paths, facts and criterion with your own):
+Use the native `task` tool with a fresh `reviewer` and the [review brief](../delegation-brief/SKILL.md#review-reviewer-security-reviewer). Request a read-only review. Send the artifact, observed evidence and contract, not session history, rationale, or a suggested verdict. Send independent claims as separate tasks. Choose the setup:
+
+- **Direct review** (default): one fresh `reviewer` task for one artifact and perspective.
+- **Parallel review**: separate tasks for genuinely independent perspectives on the same unchanged artifact, with no shared edits; you reconcile the findings. If the second check depends on the first answer, run them in order.
+- **User-driven pipeline**: when phases depend on user judgment, hand off each phase with its results and wait for the decision.
+- **Research isolation**: when supporting the claim needs far more reading than the review, give the source search to an `explore` or `librarian` task and pass only the relevant evidence to the reviewer.
+
+Give each reviewer the artifact and contract itself, never an earlier reviewer's summary. No router subagents, reviewer-to-reviewer delegation, paraphrase chains or nested review trees.
+
+Example (replace paths, facts and criterion with your own):
 
 ```text
 [Purpose]
@@ -64,7 +73,4 @@ Stop when only trivial or previously considered findings remain, after three cyc
 
 ## Related skills
 
-- `code-review` reviews the finished change; this cycle challenges decisions in flight.
-- `source-driven-development` verifies framework facts; this cycle checks reasoning about the artifact.
-- A failing `tdd` RED test demonstrates doubt for the behavioral claim it exercises.
-- Use `diagnosing-bugs` when a finding needs a reproducer.
+Use `code-review` for the finished change, `source-driven-development` for framework facts, a failing `tdd` test for a behavioral claim, and `diagnosing-bugs` when a finding needs a reproducer.

@@ -300,6 +300,16 @@ const REFUSED = [
 	["worker-start", String.raw`"C:\Windows\System32\OpenSSH\ssh.exe" host "orca orchestration worker-start"`],
 	["worker-start", String.raw`"C:\Program Files\nodejs\node.exe" -e "require('child_process').execSync('orca orchestration worker-start')"`],
 	["unresolved", `${"$(true) ".repeat(4100)}; sh -c "pwsh -ec ${Buffer.from("orca orchestration worker-start", "utf16le").toString("base64")}"`],
+	// ANSI-C code whose escapes lost their backslash in the tokenizer: every name spelled only by escapes, or named next to an expansion.
+	["unresolved", String.raw`bash -c "\$'\x6frca' \$'\x6frchestration' \$'\x77orker-start'"`],
+	["unresolved", String.raw`bash -c "\$'\157rca' \$'\157rchestration' worker-start"`],
+	["unresolved", String.raw`bash -c "\$'\u6frca' \$'\u006frchestration' worker-start"`],
+	["unresolved", String.raw`eval "\$'\'\'; \x6frca \x6frchestration \x77orker-start'"`],
+	["unresolved", String.raw`bash -c "echo \$'a'; \$O \$G worker-start"`],
+	// A NUL ends the quote and leaves nothing.
+	["unresolved", String.raw`bash -c "or\$'\0'ca orch\$'\0'estration work\$'\0'er-start"`],
+	["unresolved", String.raw`bash -c "or\$'\x00'ca orch\$'\x00'estration work\$'\x00'er-start"`],
+	["unresolved", String.raw`eval "or\$'\u0000zz'ca orch\$'\c@'estration work\$'\0'er-start"`],
 ];
 
 // Commands that must pass: the allowed subcommands, other Orca groups, and text that only mentions the words.
@@ -406,6 +416,10 @@ const ALLOWED = [
 	"git commit -F - <<EOF && git push\nfix: orca orchestration worker-start is blocked\nEOF",
 	"git grep -x \"orca orchestration worker-start\"",
 	"git grep -x \"orca orchestration send --type handoff\"",
+	// ANSI-C code that cannot name Orca once decoded
+	String.raw`bash -c "echo \$'a'"`,
+	String.raw`bash -c "echo hi \$'a' \$HOME"`,
+	String.raw`bash -c "printf '%s\n' \$'\tx'"`,
 	"",
 ];
 

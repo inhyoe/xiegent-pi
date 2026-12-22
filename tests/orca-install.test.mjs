@@ -334,6 +334,30 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 		}
 	});
 
+	test("the package's status copy leaves the shared queue to Orca's own copy, and joins it when it is the one that reports", async () => {
+		const dir = mkTmp("xg-orca-queue-");
+		const bin = makeFile(dir, process.platform === "win32" ? "orca.exe" : "orca", 0o755);
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
+		const saved = globalThis.__orcaPiStatusPostQueue;
+		const orcasDrain = () => {};
+		/** Loads a fresh package copy after Orca's copy set up the queue, as pi does, and returns who drains the queue then. */
+		const drainAfterLoad = async (copy) => {
+			globalThis.__orcaPiStatusPostQueue = { activePost: null, pendingPost: null, latestPost: null, finalPosts: [], finalRetryTimer: null, postRevision: 0, retryTimer: null, drain: orcasDrain };
+			const { default: factory } = await import(`../extensions/orca-agent-status.ts?queue=${copy}`);
+			withEnv({ ORCA_PANE_KEY: "test-orca-install-pane", XIEGENT_ORCA_BIN: bin, PI_CODING_AGENT_DIR: agentDir }, () => factory(fakePi().api));
+			return globalThis.__orcaPiStatusPostQueue.drain;
+		};
+		try {
+			assert.notEqual(await drainAfterLoad(1), orcasDrain, "no copy of Orca's: this one reports, so it drains");
+			fs.writeFileSync(path.join(agentDir, "extensions", "orca-agent-status.ts"), "// @orca-managed-pi-extension\nexport default function () {}\n");
+			assert.equal(await drainAfterLoad(2), orcasDrain, "Orca's copy reports, with its own subagent list");
+		} finally {
+			if (saved === undefined) delete globalThis.__orcaPiStatusPostQueue;
+			else globalThis.__orcaPiStatusPostQueue = saved;
+		}
+	});
+
 	test("hasOrcaManagedCopy expands a leading ~ like pi does", () => {
 		const home = os.homedir();
 		const dir = fs.mkdtempSync(path.join(home, "xg-orca-home-"));

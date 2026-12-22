@@ -67,7 +67,7 @@ Responsive layout goes in Layout, depth in Elevation & Depth, radius and form la
 - An existing `DESIGN.md` is stale (the design drifted).
 - Before a large redesign, to capture the current state.
 
-If a `DESIGN.md` exists, never silently overwrite it: show it first, then STOP and call the AskUserQuestion tool. The choice is refresh, overwrite, or merge.
+If a `DESIGN.md` exists, never silently overwrite it: show it first, then STOP and call the `ask_user` tool. The choice is refresh, overwrite, or merge.
 
 ## Two paths
 

@@ -294,8 +294,3 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 export function roleConfig(config: TaskConfig, name: string): RoleConfig | undefined {
 	return config.agents[name];
 }
-
-/** The brief-guard config, or undefined when the guard is turned off. */
-export function briefGuardConfig(config: TaskConfig): Record<string, never> | undefined {
-	return config.briefGuard === false ? undefined : config.briefGuard;
-}

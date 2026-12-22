@@ -64,7 +64,10 @@ test("invoke the actual shell wrapper from a mode-0644 copy, passing paths with 
 			IMPECCABLE_LAUNCHER_PROBE: "1",
 		},
 	});
-	assert.deepEqual(output.trimEnd().split("\n"), [fs.realpathSync(install), "context", "--target", "a folder/app.html"]);
+	// `cd -- … && pwd` keeps the name it was given (macOS: /var, not /private/var), so compare the folder, not its spelling.
+	const [skillDir, ...args] = output.trimEnd().split("\n");
+	assert.equal(fs.realpathSync(skillDir), fs.realpathSync(install));
+	assert.deepEqual(args, ["context", "--target", "a folder/app.html"]);
 });
 
 test("architecture report scaffold satisfies the actual visual tool's no-network contract", () => {

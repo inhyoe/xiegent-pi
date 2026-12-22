@@ -38,13 +38,13 @@ import { readOnlyIsOff } from "../shared/readonly-state.ts";
 import { registerTaskChild } from "./child-entry.ts";
 import { createIdleCloser, type IdleCloser } from "./idle-closer.ts";
 import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions, type MailboxCursor } from "../shared/task-mailbox.ts";
-import { applyThinkingOverride, briefFollowupMissing, briefGuardViolations, briefMissingText, delegationToolBriefViolation, followupFileExtension, followupScopeViolations, unscopedParallelItems, withScopes } from "./pre-guards.ts";
+import { applyThinkingOverride, briefGuardViolations, briefMissingText, delegationToolBriefViolation, followupFileExtension, followupScopeViolations, unscopedParallelItems, withScopes } from "./pre-guards.ts";
 import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
-import { blockingPending, clearOnReviewerPass, endReviewBlockReason, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
-import { prepareEndReview, reportsWholeChange, sameEndReviewSnapshot, type EndReviewScope } from "./end-review.ts";
+import { blockingPending, clearOnReviewerPass, endReviewBlockReason, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, recordReviewed, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
+import { captureImplementerStart, changedWorktrees, passedReview, prepareEndReview, reportsWholeChange, watchToolCalls, type EndReviewScope, type ImplementerStart } from "./end-review.ts";
 import { annotateQaOutput } from "./qa-evidence.ts";
-import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
+import { formatOverrides, isNewNotice, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
 import { getUiLanguage } from "../shared/ui-language.ts";
 import { OAUTH_REQUIRED_PROVIDERS } from "../setup-flow/recommend.ts";
@@ -60,8 +60,8 @@ import { isAgyReviewerFixAttempt, planAgyReviewerFix, runAgyReviewerFix } from "
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
 import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
-import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
-import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReadsBody } from "./inline-reads.ts";
+import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, agyExplicitMustRead, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReads } from "./inline-reads.ts";
 import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingStore } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, hasHookObject, pinSession, readAccounts, setAccountRegistry, spreadChain, subscriptionOnly } from "./account-hooks.ts";
@@ -71,8 +71,10 @@ import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, h
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
 import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
 import { appendTaskUsage } from "./task-usage.ts";
+import { runClockLine } from "./task-notify.ts";
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
-import { registerWakeSource } from "../shared/wake-state.ts";
+import { registerHeadlessHold } from "../shared/headless-hold.ts";
+import { noteWakeQueued, registerWakeSource } from "../shared/wake-state.ts";
 import { type TaskSessionRecord, createSessionStore, defaultSessionRoot, newSessionId, qualifyKey, resumeKey } from "./session-store.ts";
 import { type WorktreeInfo, createWorktree, fastForwardReviewWorktree, git as worktreeGit, inspectWorktree, remapPaths, remapText, worktreeNote, worktreePrompt } from "./worktree.ts";
 import { type Scheduler, createScheduler, formatLocal, formatSpan } from "./schedule.ts";
@@ -141,10 +143,6 @@ const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const WIDGET_KEY = "xiegent-task";
 /** Start of the error a reviewer gets when no upper model can review it (quality-first spec, Requirement 4). */
 const NO_REVIEWER = "No usable reviewer";
-function missingChecksLine(description: string | undefined): string {
-	const label = leadText(redactText(description || "task")).replace(/\s+/g, " ").trim();
-	return `  note "${label}": no \`checks\` given, so the harness cannot verify completion by code; quote the requirement in \`prompt\` and pass proof commands in \`checks\`.`;
-}
 /** The read-only review allowlist: reviewer, security-reviewer and debugger share this one object (no copies). */
 const REVIEW_BASH_ALLOW: string[] = [
 	"git status", "git diff", "git log", "git show", "git blame", "git ls-files",
@@ -233,18 +231,6 @@ interface CategoryConfig extends RoleConfig {
 	prompt_append?: string;
 	tools?: string[];
 }
-interface TaskConfig {
-	agents?: Record<string, RoleConfig>;
-	categories?: Record<string, CategoryConfig>;
-	maxConcurrent?: number;
-	timeoutMinutes?: number;
-	/** Time limit for children running at thinking level "max" (default 30). */
-	maxEffortTimeoutMinutes?: number;
-	/** Automatic retries of a failed child (default 2). Only children that are read-only or failed before any tool call are retried. */
-	retries?: number;
-	/** Notes a missing or empty required field of a delegation prompt (see briefGuardViolations). false turns it off. */
-	briefGuard?: false;
-}
 interface AgentDef {
 	builtinReviewer?: true;
 	name: string;
@@ -267,15 +253,13 @@ interface AgentDef {
  * the shipped file only adds to an owner file that exists, and is left out when it is missing or unusable (`shippedPath` is the
  * test seam). A warning line names the shipped values the owner's file overrides.
  */
-function loadConfig(shippedPath: string = shippedTaskConfigPath()): { config: NormalizedTaskConfig; error?: string; warnings: string[] } {
+function loadConfig(shippedPath: string = shippedTaskConfigPath()): { config: NormalizedTaskConfig; error?: string; warnings: string[]; overrides?: string } {
 	try {
 		if (!fs.existsSync(CONFIG_PATH)) return { config: parseTaskConfig({}).config, warnings: [] };
 		const { raw, overridden, shippedProblem } = loadTaskConfigRaw(CONFIG_PATH, shippedPath);
 		const { config, warnings } = parseTaskConfig(raw);
 		if (shippedProblem) warnings.push(`config/xiegent-task.json not usable (${shippedProblem}); only your xiegent-task.json is read`);
-		const overrides = formatOverrides(overridden, "xiegent-task.json");
-		if (overrides) warnings.push(overrides);
-		return { config, warnings };
+		return { config, warnings, overrides: formatOverrides(overridden, "xiegent-task.json") };
 	} catch (e) {
 		return { config: parseTaskConfig({}).config, warnings: [], error: `${CONFIG_PATH}: ${(e as Error).message}` };
 	}
@@ -314,19 +298,41 @@ const plannedOf = (s: Pick<ChildSpec, "model" | "fallback" | "limitRoute">): str
 /** Review roles get the required-read text in their instruction even when their tools include edit and write (a reviewer may end without editing). */
 const INLINE_MUST_READ_TARGETS = new Set(["agent:reviewer", "agent:security-reviewer"]);
 
+/** Caps of the exact required-read text a child that edits gets in its first message: per file, and for all files together. */
+const EDIT_INLINE_FILE_BYTES = 48 * 1024;
+const EDIT_INLINE_TOTAL_BYTES = 128 * 1024;
+const WHOLE_READS_INTRO = "The required-read file text below is complete and exact: read it here in full instead of reading those files again; `edit` can use it as it stands.";
+
 /**
- * The required-read file text to put before the instruction of a pi child that can end without editing: one without edit and
- * write at run time, or a review role. Empty for every other child and when nothing is required. A secret or credential
- * file is shown as its name and the secret-file mark; a control character or a passed size limit throws, naming the file; nothing is cut.
+ * The required-read file text to put before the instruction of a pi child, and `whole`: the files whose exact text it holds,
+ * which need not be read again. A child that can end without editing (no edit and write at run time, or a review role) gets
+ * every file: a secret or credential file is shown as its name and the secret-file mark; a control character or a passed
+ * size limit throws, naming the file; nothing is cut. A child that edits gets, in the lead's order, each file whose exact text
+ * fits EDIT_INLINE_FILE_BYTES and what is left of EDIT_INLINE_TOTAL_BYTES; any other file stays an ordinary required read.
  * Agy children inline their own.
  */
-function inlineMustReadBlock(spec: ChildSpec, mustRead: string[], env: NodeJS.ProcessEnv, platform: string): string {
+function inlineMustReadBlock(spec: ChildSpec, mustRead: string[], env: NodeJS.ProcessEnv, platform: string): { block: string; whole: string[] } {
 	// An agy first model has its own copy of the files; its pi fallback builds the block when it is reached (runRouted).
-	if (mustRead.length === 0 || isAgyModel(spec.model)) return "";
-	if (spec.tools.some((t) => t === "edit" || t === "write") && !INLINE_MUST_READ_TARGETS.has(spec.target)) return "";
+	if (mustRead.length === 0 || isAgyModel(spec.model)) return { block: "", whole: [] };
+	const opts = { baseCwd: spec.cwd, env, platform };
+	if (spec.tools.some((t) => t === "edit" || t === "write") && !INLINE_MUST_READ_TARGETS.has(spec.target)) {
+		// One file at a time: a secret, missing or too large file only stays a read, it never fails the task.
+		const planned = mustRead.flatMap((f) => {
+			try {
+				return planAgyInputs([f], opts, EDIT_INLINE_FILE_BYTES);
+			} catch {
+				return [];
+			}
+		});
+		const { lines, whole } = inlineReads(planned, { fileBytes: EDIT_INLINE_FILE_BYTES, totalBytes: EDIT_INLINE_TOTAL_BYTES });
+		return { block: lines.length ? [WHOLE_READS_INTRO, ...lines].join("\n") : "", whole };
+	}
 	try {
-		const planned = planAgyInputs(mustRead, { baseCwd: spec.cwd, env, platform }, AGY_INLINE_READ_MAX_FILE_BYTES, "mask");
-		return planned.length === 0 ? "" : ["Read the required-read file text below in full before you answer; it is the same text as the listed paths.", ...inlineReadsBody(planned)].join("\n");
+		const planned = planAgyInputs(mustRead, opts, AGY_INLINE_READ_MAX_FILE_BYTES, "mask");
+		if (planned.length === 0) return { block: "", whole: [] };
+		const { lines, whole } = inlineReads(planned);
+		const intro = whole.length === planned.length ? WHOLE_READS_INTRO : "The required-read file text below is complete and exact except where redacted: read it here in full instead of reading those files again, unless a file's text is redacted; `edit` can use it as it stands.";
+		return { block: [intro, ...lines].join("\n"), whole };
 	} catch (e) {
 		const file = (e as { inlineFile?: string }).inlineFile;
 		throw new Error(`mustRead file cannot be put into the instruction of ${spec.target}: ${(e as Error).message}${file ? `: ${file}` : ""}`);
@@ -729,7 +735,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		arState.relayDeps.redactFn = testDeps.redactFn;
 	}
 
-	const { config, error: configError, warnings: configWarnings } = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
+	const { config, error: configError, warnings: configWarnings, overrides: configOverrides } = loadConfig(testDeps?.roleRouting?.shippedConfigPath);
 	/** XIEGENT_TASK_RESUME=off: children stay --no-session and `resume` is rejected (see ./session-store.ts). */
 	const resumeWarnings: string[] = [];
 	const sessionStore = isOff("XIEGENT_TASK_RESUME")
@@ -1054,12 +1060,15 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	/**
 	 * Advisory Jev check for reviewer children (fail-open, display-only).
 	 * Runs one classify call over the reviewer's final output and records ok/check in usage.
-	 * Never throws, never touches output: any failure means no mark.
+	 * Never throws, never touches output: any failure means no mark. It never holds the completion
+	 * notice back, so the mark shows up later in /tasks and task_output; VERIFY_TIMEOUT_MS caps the
+	 * whole provider chain, not each provider.
 	 */
 	const VERIFY_TIMEOUT_MS = 10_000;
 	const VERIFY_STATE_CHARS = 6000;
 	async function markReviewerVerdict(t: BgTask): Promise<void> {
 		const s = t.state;
+		const run = t.run;
 		try {
 			if (!isJevReviewTarget(s.target) || s.status !== "completed" || !s.output || !registry) return;
 			const res = await classifyJevFn(
@@ -1079,14 +1088,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						grounded: { type: "bool", instructions: "The report cites specific file paths with line numbers for each finding." },
 					},
 				},
-				{ timeoutMs: VERIFY_TIMEOUT_MS, maxRetries: 0 },
+				{ timeoutMs: VERIFY_TIMEOUT_MS, maxRetries: 0, signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS) },
 			);
 				const mark = markVerify({
 					verdict: res?.answers?.verdict?.choice,
 					grounded: res?.answers?.grounded?.probability,
 					confidence: res?.answers?.verdict?.confidence,
 				});
-				if (mark !== "skip") s.usage.verify = mark;
+				if (mark !== "skip" && t.run === run) s.usage.verify = mark; // a follow-up run gets its own mark
 		} catch {
 			/* fail-open: no mark */
 		}
@@ -1152,13 +1161,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// Start fingerprints live on globalThis, keyed by the task object: /reload hands the same BgTask objects to the adopting
 	// instance, which settles a task started before the reload. Ids (`t1`...) restart per session, so they are not the key.
 	const END_REVIEW_STARTS_KEY = Symbol.for("xiegent-task.end-review-starts");
-	const endReviewStarts: WeakMap<BgTask, string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, string>());
+	const endReviewStarts: WeakMap<BgTask, ImplementerStart | string> = ((globalThis as unknown as Record<symbol, WeakMap<BgTask, ImplementerStart | string> | undefined>)[END_REVIEW_STARTS_KEY] ??= new WeakMap<BgTask, ImplementerStart | string>());
 	// Shared across reloads, but only for the fresh final_review run: either an exact scope or a notice.
 	const endReviewScopesKey = Symbol.for("xiegent-task.end-review-scopes");
 	const endReviewRuns = ((globalThis as Record<symbol, unknown>)[endReviewScopesKey] ??= new WeakMap<BgTask, EndReviewScope | string>()) as WeakMap<BgTask, EndReviewScope | string>;
 	const endReviewNotes = new Map<string, string>();
 	const isEndReviewImplTarget = (target: string | undefined): boolean => target === "agent:backend" || target === "agent:frontend";
-	/** One async step of a settling task: an implementer that changed the tree marks its repository pending (cancelled and error runs too), a reviewer that passed clears the mark. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
+	/** One async step of a settling task: an implementer marks each worktree it changed pending (cancelled and error runs too), a final reviewer that passed clears the marks it covered. resolveRepo is a sync git call, so it runs once here, never on the completion path itself. Never throws. */
 	const recordEndReview = async (t: BgTask): Promise<void> => {
 		try {
 			if (!isEndReviewEnabled()) return;
@@ -1174,23 +1183,25 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (s.status !== "completed" || s.startedAt === undefined || parseReviewVerdict(s.output) !== "pass") return;
 				const run = t.run;
 				const startedAt = s.startedAt;
-				const verified = !isAgyModel(s.model) && reportsWholeChange(scope, s.output) &&
-					await sameEndReviewSnapshot(scope, s.cwd);
+				const passed = !isAgyModel(s.model) && reportsWholeChange(scope, s.output) ? await passedReview(scope, s.cwd) : { marks: [], worktrees: [] };
 				if (t.run !== run || t.state !== s) return;
-				if (!verified || !clearOnReviewerPass(scope.repo, scope.mark, startedAt)) {
+				const cleared = passed.marks.filter((mark) => clearOnReviewerPass(scope.repo, mark, startedAt));
+				for (const { root, files } of passed.worktrees) recordReviewed({ key: scope.repo.key, top: root }, files);
+				if (cleared.length < scope.marks.length) {
 					endReviewNotes.set(t.id, "end-review: still pending; the whole-change snapshot was not confirmed or has changed. Run a fresh reviewer with final_review: true.");
 				}
 				return;
 			}
 			const start = endReviewStarts.get(t);
 			if (start === undefined || !isDone(s)) return;
-			const end = await computeTreeFingerprintRetryFn(s.cwd);
-			if (start !== "unknown" && end !== "unknown" && start === end) return; // an unreadable fingerprint stays pending: the safe side
-			const repo = resolveRepo(s.cwd);
-			if (!repo) return; // outside a repository no reviewer could clear a mark
-			markPending(repo, { at: nowFn(), taskId: t.id });
-			const entry = pendingFor(repo);
-			if (entry) endReviewNotes.set(t.id, endReviewPendingNote(entry));
+			// changedWorktrees returns only worktrees of a repository: outside one no reviewer could clear a mark.
+			const at = nowFn();
+			const lines = (await changedWorktrees(start, s, computeTreeFingerprintRetryFn)).map(({ repo, paths }) => {
+				markPending(repo, { at, taskId: t.id, paths });
+				const entry = pendingFor(repo);
+				return entry ? endReviewPendingNote(entry) : "";
+			}).filter(Boolean);
+			if (lines.length) endReviewNotes.set(t.id, lines.join("\n"));
 		} catch { /* a bookkeeping failure never blocks delivery */ }
 	};
 	/** Appends the owed end-review line inside each task's completion notification. */
@@ -1209,15 +1220,17 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	const tasks = createTaskRegistry({
 		recordUsage: (t) => appendTaskUsage(pi, t),
-		send: ({ content, tasks: states, quiet }) =>
+		send: ({ content, tasks: states, quiet }) => {
 			void pi.sendMessage<CompletionDetails>(
 				// A firing's children carry a `[schedule jN fired]` line above their notifications.
 				{ customType: "xiegent-task:completion", content: scheduler.annotate(withEndReviewNotes(content, states)), display: true, details: { tasks: states } },
 				quiet ? { triggerTurn: false } : busy ? { deliverAs: "steer" } : { triggerTurn: true },
-			),
+			);
+			if (busy && !quiet) noteWakeQueued();
+		},
 		verifyReviewer: async (t) => {
 			await recordEndReview(t);
-			await markReviewerVerdict(t);
+			void markReviewerVerdict(t);
 		},
 		runChecks: (t, run, signal) => runChecksFor({ checks: [...(t.checks ?? [])], cwd: t.state.cwd, taskId: t.id, run, roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [], isStale: () => (t.run ?? 0) !== run, signal }),
 		gitStatus: testDeps?.gitStatus ?? runGitStatus,
@@ -1373,6 +1386,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		},
 		send: (content) => {
 			void pi.sendMessage({ customType: "xiegent-task:stall", content, display: true }, busy ? { deliverAs: "steer" } : { triggerTurn: true });
+			if (busy) noteWakeQueued();
 		},
 		enabled: !isOff("XIEGENT_STALL_NOTICE"),
 		...testDeps?.stall,
@@ -1536,7 +1550,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const startFollowUpOn = (t: BgTask, s: ChildSession, prompt: string): void => {
 		const prevOutput = t.state.output;
 		idleCloser.running(t.id);
-		void s.followUp(prompt).then(
+		const clock = runClockLine(t.timeoutMs, nowFn(), t.bash);
+		void s.followUp(clock ? `${prompt}\n\n${clock}` : prompt).then(
 			() => {
 				recordSession(t.id, t.state.resumeKey);
 				settleTask(t);
@@ -1601,7 +1616,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	const closedText = (id: string) => {
 		const prev = tasks.get(id)?.state.output?.trim();
-		return leadText(`Task ${id} is closed; it cannot be continued. Use task_close(${id}) if needed and start a new task.${prev ? `\nPrevious answer:\n${leadText(cap(prev, 1000))}` : ""}`);
+		const key = tasks.get(id)?.state.resumeKey;
+		const next = key ? `continue it with task resume: "${key}" (keeps its context) or start a new task` : "it cannot be continued; start a new task";
+		return leadText(`Task ${id} is closed; ${next}.${prev ? `\nPrevious answer:\n${leadText(cap(prev, 1000))}` : ""}`);
 	};
 	const continueAgyTask = async (t: BgTask, bound: AgyBinding, prompt: string): Promise<string | undefined> => {
 		const wt = t.state.worktree;
@@ -1722,16 +1739,24 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	};
 	const roleSkillFile = (name: string) => ({ name, file: `${xiegentSkillsDir()}/${name}/SKILL.md` });
 	/** One prompt format for direct and paired roles. Checks stay last; the lead has agreed the TDD seams. */
-	const includeRoleReads = (spec: ChildSpec, skills: ReturnType<typeof roleSkillFile>[], checks?: string[]): ChildSpec => {
+	const includeRoleReads = (spec: ChildSpec, skills: ReturnType<typeof roleSkillFile>[], checks?: string[], had: string[] = []): ChildSpec => {
 		const reads = spec.mustRead ?? [];
-		const piInlineReads = inlineMustReadBlock(spec, reads, baseEnv, testDeps?.platform ?? process.platform);
-		const lines = skills.filter(x => reads.includes(path.resolve(x.file))).map(({ name, file }) => name === "tdd"
-			? `The tdd skill is attached (${file}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.`
+		// `had`: the reads of the session a resume continues. That conversation already holds their text, so it is not sent again.
+		const { block: piInlineReads, whole } = inlineMustReadBlock(spec, reads.filter((f) => !had.includes(f)), baseEnv, testDeps?.platform ?? process.platform);
+		const attached = skills.filter(x => reads.includes(path.resolve(x.file)));
+		const lines = attached.map(({ name, file }) => name === "tdd"
+			? `The tdd skill is attached (${file}): read it before writing tests. The seams the brief names are the agreed ones; do not ask the lead or the user to confirm seams.`
 			: `The ${name} skill is attached (${file}).`);
+		if (lines.length) lines.push(`Your final report names each attached skill (${attached.map((s) => s.name).join(", ")}) with one rule you applied and where, or why it did not apply.`);
 		let prompt = spec.prompt;
 		if (lines.length) prompt += `\n\n<skills>\n${lines.join("\n")}\n</skills>`;
 		if (checks?.length) prompt += `\n\n${checksPromptBlock(checks)}`;
-		return !piInlineReads && prompt === spec.prompt ? spec : { ...spec, prompt, piInlineReads };
+		if (!piInlineReads && prompt === spec.prompt) return spec;
+		// A file whose exact text is in the message leaves the child's must-read list; an agy attempt still copies every file.
+		const left = reads.filter((f) => !whole.includes(f));
+		if (left.length === reads.length) return { ...spec, prompt, piInlineReads };
+		const out = { ...spec, prompt, piInlineReads, mustRead: left };
+		return plannedOf(spec).some(isAgyModel) ? withAgyExplicitMustRead(out, [...new Set([...(agyExplicitMustRead(spec) ?? []), ...reads])]) : out;
 	};
 	/** A fresh reviewer gets only matching packaged skills, not arbitrary reads from the relayed text.
 	 * Keep slot.revSpec undecorated so live and restored follow-ups never re-send them. */
@@ -2389,7 +2414,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (unknown.length) configWarnings.push(`configured model(s) not known to pi: ${unknown.map((m) => maskModel(m) ?? "").join(", ")} (fix ${CONFIG_PATH} or run pi --list-models)`);
 		}
 		if (configError) ctx.ui.notify(`Xiegent task config error: ${configError}`, "warning");
-		if (configWarnings.length) ctx.ui.notify(`Xiegent task config warning: ${configWarnings.join("; ")}`, "warning");
+		const warnings = [...configWarnings];
+		if (configOverrides && ctx.hasUI && isNewNotice(configOverrides, path.join(path.dirname(CONFIG_PATH), "xiegent-task-overrides.seen"))) warnings.push(configOverrides);
+		if (warnings.length) ctx.ui.notify(`Xiegent task config warning: ${warnings.join("; ")}`, "warning");
 		// Capture the retiring instance's session handoff BEFORE adopt: adopt deletes the global key.
 		const handoff = (globalThis as any)[HANDOFF_KEY] as SessionHandoff | undefined;
 		const adopted = tasks.adopt(event.reason);
@@ -2498,6 +2525,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	pi.on("agent_end", () => {
 		owner().closer?.leadTurnEnded();
 	});
+	registerHeadlessHold(pi);
 	pi.on("agent_settled", () => {
 		busy = false;
 	});
@@ -2622,7 +2650,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		"Read-only independent review of a risky change.",
 	)));
 
-	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; review_mode?: string; final_review?: boolean; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[] };
+	type Item = { description: string; prompt: string; subagent_type?: string; category?: string; files?: string[]; scope?: string; thinking?: string; hard?: boolean; impl_model?: string; reviewer_model?: string; review_mode?: string; final_review?: boolean; mustRead?: string[]; cwd?: string; worktree?: boolean; resume?: string; checks?: string[]; timeout_minutes?: number };
 	/** A worktree made for one item, before the child starts (see ./worktree.ts). `id` is the task id its branch is named after. */
 	type WorktreeSetup = { id: string; info: WorktreeInfo; dirty: boolean; warnings: string[] };
 
@@ -2814,6 +2842,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		pinSession(key, model);
 	};
 	const runRouted = async (spec: ChildSpec, state: ChildState, signal: AbortSignal | undefined, onChange: () => void, opts?: RunChildOpts) => {
+		const clock = runClockLine(spec.timeoutMs, nowFn(), spec.tools.includes("bash"));
+		if (clock) spec = { ...spec, prompt: `${spec.prompt}\n\n${clock}` };
 		const task = state.id ? tasks.get(state.id) : undefined;
 		const plan = task && panelPeers.get(task);
 		const peer = plan && await plan;
@@ -2874,7 +2904,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						childOpts.piFallbackReads = (attempt) => {
 							if (block !== undefined) return block;
 							try {
-								block = inlineMustReadBlock(attempt, attempt.mustRead ?? [], baseEnv, testDeps?.platform ?? process.platform);
+								block = inlineMustReadBlock(attempt, attempt.mustRead ?? [], baseEnv, testDeps?.platform ?? process.platform).block;
 							} catch {
 								block = ""; // A file agy could copy but pi cannot inline (e.g. a PNG): keep the paths.
 							}
@@ -3136,7 +3166,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// An agy head takes no thinking level (its effort is in the model name), so its Gemini cap is not applied here:
 			// the level stays for the chain's next model, and runChild caps each attempt by the model it really runs.
 			const thinking = capThinking(isAgyModel(m.model) ? undefined : m.model, m.thinking ?? defaultThinkingAtMax(cwd ?? ctx.cwd));
-			return { ...m, thinking, timeoutMs: roleTimeoutMinutes !== undefined ? roleTimeoutMinutes * 60_000 : thinking === "max" ? maxEffortTimeoutMs : timeoutMs };
+			const minutes = item.timeout_minutes ?? roleTimeoutMinutes;
+			return { ...m, thinking, timeoutMs: minutes !== undefined ? minutes * 60_000 : thinking === "max" ? maxEffortTimeoutMs : timeoutMs };
 		};
 		const allowOf = (list?: string[]) => (list?.length ? list.join(",") : undefined);
 		const base = { label: item.description || "task", prompt: item.prompt, cwd: cwd ?? ctx.cwd };
@@ -3168,10 +3199,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
-			// A reviewer or verifier with a table range clamps Jev into [min, max]; fixed effort or an unrouted reviewer
-			// (mode C or D, a verifier without impl_model, an overlay) never takes Jev's level (user decision 2026-12-08).
+			// A reviewer or verifier with a table range clamps Jev into [min, max]; fixed effort, a level from the role config,
+			// or an unrouted reviewer (mode C or D, a verifier without impl_model, an overlay) never takes Jev's level, so no
+			// difficulty call is made for its thinking (user decision 2026-12-08).
 			if (routed?.thinkingRange) rangeEffortItems.set(item, routed.thinkingRange);
-			else if (routed?.thinking !== undefined || a.name === "reviewer") fixedEffortItems.add(item);
+			else if (routed?.thinking !== undefined || (rc?.thinking !== undefined && (routed || rc.model)) || a.name === "reviewer") fixedEffortItems.add(item);
 			const limitRoute = (() => {
 				if (!routed) return undefined;
 				const candidates = routed.candidates.map((c) => ({ model: c.model, company: c.company, ...(c.low ? { low: true } : {}) }));
@@ -3288,7 +3320,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			finish = r;
 		});
 		const state = worktree ? worktreeState(spec, worktree) : newState(spec);
-		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, sessionId: planned?.sessionId });
+		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, bash: spec.tools.includes("bash"), checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, sessionId: planned?.sessionId });
 		rememberTask(t.id, { target: state.target, cwd: state.cwd });
 		if (planned && sessionStore && spec.session) {
 			state.resumeKey = freeKey(t.id, planned.sessionId);
@@ -3579,13 +3611,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	/** task id -> the absolute files its child is limited to (and its cwd); unlike plannedSessions it outlives the run and does not need the session store. */
 	const taskFiles = new Map<string, { files: string[]; cwd: string }>();
 	/**
-	 * The notes of a follow-up to a task: its brief, and the paths its [Scope] names outside the child's files, which stay as
-	 * they are while the child lives. The message is read as delivered, moved into the worktree.
+	 * The notes of a follow-up to a task: the paths its [Scope] names outside the child's files, which stay as they are while
+	 * the child lives. No brief check: the child already has the context. The message is read as delivered, moved into the worktree.
 	 */
 	const followupNotes = (t: BgTask, raw: string): string[] => {
 		const message = t.state.worktree ? remapText(raw, t.state.worktree) : raw;
-		const missing = briefGuardOn() ? briefFollowupMissing(message) : [];
-		const notes = missing.length ? [noteLine(`brief for ${t.id}: ${briefMissingText(missing)}`)] : [];
+		const notes: string[] = [];
 		const rec = t.state.resumeKey ? sessionStore?.get(t.state.resumeKey) : undefined;
 		const loop = arState.loops.get(t.id);
 		const known = taskFiles.get(t.id) ?? (loop?.allowedFiles?.length ? { files: loop.allowedFiles, cwd: loop.cwd } : rec?.files?.length ? { files: t.state.worktree ? remapPaths(rec.files, t.state.worktree) ?? rec.files : rec.files, cwd: rec.cwd } : undefined);
@@ -3679,6 +3710,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			mustRead: Type.Optional(Type.Array(Type.String(), help("Files the child reads in full before its first edit."))),
 			cwd: Type.Optional(Type.String({ description: withHelp ? "Default working directory for the call." : "Overrides the call's cwd." })),
 			worktree: Type.Optional(Type.Boolean(help("Run in a separate Git worktree; uncommitted parent changes are not copied."))),
+			timeout_minutes: Type.Optional(Type.Number(help(`Limit of one run in minutes (default ${timeoutMs / 60_000}, at most 60).`))),
 			resume: Type.Optional(Type.String(help("Continue a finished task by <taskId>@<parent> or this session's bare <taskId>."))),
 			checks: Type.Optional(Type.Array(Type.String(), help(`Up to 5 commands to run when a backend, frontend or devops child ends: ${CHECK_COMMANDS}.`))),
 		};
@@ -3699,7 +3731,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			...(agentLines.length ? ["", "Agents (subagent_type):", ...agentLines] : []),
 			...(categoryLines.length ? ["", "Categories (category):", ...categoryLines] : []),
 		].join("\n"),
-		promptSnippet: `delegate to child agents (${agentNames.join(", ")}), always in the background`,
+		promptSnippet: `delegate to child agents (${agentNames.join(", ")})`,
 		parameters: Type.Object({
 			description: Type.Optional(ItemSchema.description),
 			prompt: Type.Optional(ItemSchema.prompt),
@@ -3718,6 +3750,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			tasks: Type.Optional(Type.Array(Type.Object(itemFields(false)), { description: `Up to ${MAX_BATCH} independent jobs. Items use the matching call fields.` })),
 			cwd: ItemSchema.cwd,
 			worktree: ItemSchema.worktree,
+			timeout_minutes: ItemSchema.timeout_minutes,
 			resume: ItemSchema.resume,
 			schedule: Type.Optional(
 				Type.String({
@@ -3746,9 +3779,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			// A scheduled call is the same call, run later: one call into ./schedule.ts.
 			if (params.schedule !== undefined) return scheduleCall(params);
 			// A batch inherits the call-level worktree flag per item; an item's explicit false overrides it.
+			// A fresh item that names no role inherits the call's subagent_type or category (a resume keeps its recorded role).
 			const items: Item[] = params.tasks?.length
-				? params.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? params.worktree }))
-				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, final_review: params.final_review, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks }];
+				? params.tasks.map((it: Item) => ({ ...it, ...(it.subagent_type || it.category || it.resume ? {} : { subagent_type: params.subagent_type, category: params.category }), worktree: it.worktree ?? params.worktree, timeout_minutes: it.timeout_minutes ?? params.timeout_minutes }))
+				: [{ description: params.description ?? "task", prompt: params.prompt ?? "", subagent_type: params.subagent_type, category: params.category, files: params.files, scope: params.scope, hard: params.hard, impl_model: params.impl_model, reviewer_model: params.reviewer_model, review_mode: params.review_mode, final_review: params.final_review, thinking: params.thinking, mustRead: params.mustRead, cwd: params.cwd, worktree: params.worktree, resume: params.resume, checks: params.checks, timeout_minutes: params.timeout_minutes }];
+			// Whole minutes, 1 to 60: a value outside is clamped with one note.
+			const timeoutNotes: string[] = [];
+			for (const it of items) {
+				if (it.timeout_minutes === undefined) continue;
+				const n = Math.min(60, Math.max(1, Math.round(Number(it.timeout_minutes)) || 1));
+				if (n !== it.timeout_minutes) timeoutNotes.push(noteLine(`"${it.description}": timeout_minutes ${String(it.timeout_minutes)} set to ${n} (whole minutes, 1 to 60)`));
+				it.timeout_minutes = n;
+			}
 			if (items.some((it) => it.final_review === true)) {
 				if (!ctx.hasUI || !isEndReviewEnabled()) throw new Error("final_review needs an interactive end-review session; omit it for an ordinary reviewer.");
 				if (items.length !== 1) throw new Error("send final_review alone in its own task call, not inside tasks with other items");
@@ -3774,7 +3816,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 			}
 			/** One line per thing corrected instead of rejected; they go into the result. */
-			const notes: string[] = batchChecksNotes(params);
+			const notes: string[] = [...timeoutNotes, ...batchChecksNotes(params)];
 			for (const [i, p] of plans.entries()) {
 				if (p.base && !items[i].subagent_type && !items[i].category) notes.push(noteLine(`${p.key} resumed as its recorded role ${p.base.target}`));
 			}
@@ -3836,7 +3878,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 								: specWithReads;
 						const attached = attachSession(specForSession, item, plans[i]);
 						const contractPrompt = attached.spec.prompt;
-						const spec = includeRoleReads(attached.spec, skills, item.checks);
+						const spec = includeRoleReads(attached.spec, skills, item.checks, plans[i].base?.mustRead);
 						const roots = checksRoots[i];
 						const checksInfo = item.checks?.length && roots ? { checks: [...item.checks], checksRoots: roots } : undefined;
 						return { skillSource: runItems[i], spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
@@ -3845,23 +3887,28 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				.flat();
 			// Every routed child carries the worktree of the item it came from (a panel's children share one).
 
-			// Always background in an interactive session. Without a UI (print/json mode) the process exits
-			// when the agent settles and would kill background children, so the call waits instead.
-			if (ctx.hasUI) {
+			// Always background inside a run. Without a UI (print/json mode) pi exits when the run settles and would kill
+			// the children, so registerHeadlessHold keeps the run open until they have reported. Outside a run nothing
+			// can hold the process: the call waits for the children itself.
+			if (ctx.hasUI || busy) {
 				// Nothing may start once the session has ended or the job was cancelled: a scheduled firing
 				// can still be resolving here (worktree preparation, difficulty routing) when either arrives.
 				const endedBeforeStart = firingStopped(params);
 				if (endedBeforeStart) throw new Error(endedBeforeStart);
-				const autoReviewOn = testDeps?.autoReview !== false && isAutoReviewEnabled();
+				// Both reviews belong to interactive sessions: without a UI final_review is refused above, so a
+				// pending mark could never be cleared.
+				const autoReviewOn = ctx.hasUI && testDeps?.autoReview !== false && isAutoReviewEnabled();
 				// Start fingerprints are captured before any implementer starts: taken after a child
 				// spawns, the fingerprint could already include its first-turn edits and read as
 				// "no repo changes". A failed capture is "unknown" (the tier decision then keeps tier 2).
 				const startFingerprints = new Map<number, string>();
-				const endReviewOn = isEndReviewEnabled();
+				// End review reads every worktree of the repository: the child may write outside its cwd.
+				const implStarts = new Map<number, ImplementerStart>();
+				const endReviewOn = ctx.hasUI && isEndReviewEnabled();
 				if (autoReviewOn || endReviewOn) {
 					await Promise.all(routed.map(async (r, idx) => {
-						if (!(autoReviewOn && isAutoReviewTarget(r.spec.target)) && !(endReviewOn && isEndReviewImplTarget(r.spec.target))) return;
-						startFingerprints.set(idx, await computeTreeFingerprintRetryFn(r.spec.cwd));
+						if (autoReviewOn && isAutoReviewTarget(r.spec.target)) startFingerprints.set(idx, await computeTreeFingerprintRetryFn(r.spec.cwd));
+						if (endReviewOn && isEndReviewImplTarget(r.spec.target)) implStarts.set(idx, await captureImplementerStart(r.spec.cwd, r.spec.gitWrite === true, computeTreeFingerprintRetryFn));
 					}));
 					const endedDuringFingerprint = firingStopped(params);
 					if (endedDuringFingerprint) throw new Error(endedDuringFingerprint);
@@ -3875,6 +3922,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (finalResult?.kind === "snapshot-error") throw new Error(`final_review snapshot could not be read: ${finalResult.reason}.`);
 				if (finalResult?.kind === "mark-changed") throw new Error("final_review pending mark changed while preparing; retry final_review.");
 				const finalScope = finalResult?.kind === "ready" ? finalResult.scope : undefined;
+				if (finalResult?.kind === "no-mark") notes.push(noteLine(`end-review: nothing is pending for ${finalResult.repo.top}; this final_review runs as an ordinary change review and clears nothing.`));
 				const endedDuringReviewScope = firingStopped(params);
 				if (endedDuringReviewScope) throw new Error(endedDuringReviewScope);
 				const started = routed.map((r) => {
@@ -3896,8 +3944,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					return t;
 				});
 				for (const [idx, t] of started.entries()) {
-					const fp = startFingerprints.get(idx);
-					if (endReviewOn && fp !== undefined && isEndReviewImplTarget(t.state.target)) endReviewStarts.set(t, fp);
+					const start = implStarts.get(idx);
+					if (!start || !isEndReviewImplTarget(t.state.target)) continue;
+					watchToolCalls(start, t.state.items);
+					endReviewStarts.set(t, start);
 				}
 				if (autoReviewOn) {
 					const newLoops: AutoReviewLoopRecord[] = [];
@@ -3948,16 +3998,9 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					const w = redispatchWarning(routed[idx].spec.model, tasks.list(), sessionStartedAt, nowFn());
 					if (w) lines.push(`  ${t.id} ${w}`);
 				}
-				const mustReadCount = new Set(routed.flatMap((r) => r.spec.mustRead ?? [])).size;
+				// baseSpec: the inlined files left spec.mustRead, but the lead counts every required read.
+				const mustReadCount = new Set(routed.flatMap((r) => r.baseSpec.mustRead ?? [])).size;
 				if (mustReadCount > 0) lines.push(`must read: ${mustReadCount} file(s)`);
-				if (params.schedule === undefined) {
-					for (const [i, item] of worktreeItems.entries()) {
-						if (plans[i].resume) continue;
-						if (!item.subagent_type || !CHECK_ROLES.has(item.subagent_type)) continue;
-						if (item.checks?.length) continue;
-						lines.push(missingChecksLine(item.description));
-					}
-				}
 				// Two notices the lead otherwise misses: a part stuck in review rounds, and a long session.
 				const childStates = tasks.list().map((t) => t.state);
 				lines.push(...reviewRoundNotice(childStates, started.map((t) => t.state)));
@@ -3967,7 +4010,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					lines.push(time.line);
 				}
 				return {
-					content: [{ type: "text", text: `Started ${started.length} background task(s):\n${lines.join("\n")}\nYou will be notified on completion. Use task_output to check, task_cancel to stop, task_send to answer a waiting question or continue an idle child, task_close to end one. Continue with other work.` }],
+					content: [{ type: "text", text: `Started ${started.length} background task(s):\n${lines.join("\n")}` }],
 					details: { background: started.map((t) => t.id), children: started.map((t) => t.state) },
 				};
 			}
@@ -3989,8 +4032,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				onUpdate?.({ content: [{ type: "text", text: states.map((s) => `${s.label}: ${s.status}, ${s.usage.toolCalls} tool calls`).join("\n") }], details: { children: states } });
 			};
 			emit();
-			// No UI (print/json mode): the children run here, so this call allocates their keys and records their
-			// sessions itself, instead of leaving it to a background settle that never runs.
+			// The children run here, so this call allocates their keys and records their sessions itself, instead of
+			// leaving it to a background settle that never runs.
 			const noUiKeys = routed.map((r, i) => {
 				if (!r.planned || !sessionStore || !r.spec.session) return undefined;
 				states[i].id = tasks.nextId();
@@ -4230,7 +4273,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		scheduledCalls.set(call, firing);
 		// Same items and same pre-guards as an immediate call: what cannot start now cannot be scheduled.
 		const items: Item[] = call.tasks?.length
-			? call.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? call.worktree }))
+			? call.tasks.map((it: Item) => ({ ...it, worktree: it.worktree ?? call.worktree, timeout_minutes: it.timeout_minutes ?? call.timeout_minutes }))
 			: [{ description: call.description ?? "task", prompt: call.prompt ?? "", subagent_type: call.subagent_type, category: call.category, files: call.files, scope: call.scope, hard: call.hard, impl_model: call.impl_model, reviewer_model: call.reviewer_model, review_mode: call.review_mode, thinking: call.thinking, mustRead: call.mustRead, cwd: call.cwd, worktree: call.worktree, checks: call.checks }];
 		// Checks are validated at registration too (roles, format, cwd boundary, resolution), exactly
 		// like a direct call; the firing re-enters execute and drops the bad ones again there.
@@ -4288,7 +4331,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	pi.registerTool({
 		name: "task_cancel",
 		label: "Task Cancel",
-		description: 'Cancel a running background task (or all of them with task_id "all"). A schedule job id (j1, j2...) cancels that job instead; "all" cancels jobs too. A job cancelled while its firing is still preparing (worktree, difficulty routing) starts no child; a firing whose children already started keeps them, and only its future firings stop.',
+		description: 'Cancel a running background task (or all of them with task_id "all"). A schedule job id (j1, j2...) cancels that job instead; "all" cancels jobs too.',
 		parameters: Type.Object({ task_id: Type.String() }),
 		async execute(_id, params) {
 			const { found, cancelled } = tasks.cancel(params.task_id);
@@ -4317,7 +4360,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	pi.registerTool({
 		name: "task_send",
 		label: "Task Send",
-		description: "Send a message to a background task. If it asked a question (<task-question>) the message answers it (oldest unanswered first) and the child continues; if it is running the message is steered in after its current step; if it finished but is still open the message starts a follow-up run with its context. A closed task cannot be continued: start a new one.",
+		description: "Send a message to a background task. If it asked a question (<task-question>) the message answers it (oldest unanswered first) and the child continues; if it is running the message is steered in after its current step; if it finished but is still open the message starts a follow-up run with its context. A closed task continues with task `resume` (its key is in the notice).",
 		parameters: Type.Object({
 			task_id: Type.String({ description: "Background task id (t1, t2, ...)." }),
 			message: Type.String({ description: "Answer, instruction, or follow-up for the child." }),
@@ -4415,7 +4458,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const prevOutput = t.state.output;
 				if (!tasks.reopen(t.id)) return hit(closedText(t.id));
 				owner().closer?.running(t.id);
-				void s.followUp(message).then(
+				const clock = runClockLine(t.timeoutMs, nowFn(), t.bash);
+				void s.followUp(clock ? `${message}\n\n${clock}` : message).then(
 					() => settleTask(t),
 					() => {
 						// followUp rejected before a run started (the child session closed or died while the follow-up waited for a slot). Without this the reopened task would stay "running" forever — settle cannot settle a running state — with its previous answer already wiped. Fail it fast, with the previous answer back in the output, so the completion notification tells the lead to start a new task.
@@ -4439,7 +4483,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	pi.registerTool({
 		name: "task_close",
 		label: "Task Close",
-		description: 'End an idle background task (or every idle one with task_id "all"). A running task is only ended when you pass its id explicitly, which cancels it like task_cancel. Closed tasks cannot be continued; start a new task instead.',
+		description: 'End an idle background task (or every idle one with task_id "all"). A running task is only ended when you pass its id explicitly, which cancels it like task_cancel. A closed task continues with task `resume`.',
 		parameters: Type.Object({ task_id: Type.String({ description: 'Background task id, or "all" for every idle task.' }) }),
 		async execute(_id, params) {
 			const hit = (text: string) => ({ content: [{ type: "text", text }], details: undefined });

@@ -65,19 +65,30 @@ test("R3-S2: allowlisted commands validate and split on single spaces", () => {
 	}
 });
 
-test("R3-S3: overlong entries are rejected and the shown entry is at most 80 chars", () => {
-	const long201 = `npm test ${"a".repeat(192)}`;
-	assert.equal(long201.length, 201);
-	assert.equal(validateCheck(long201).ok, false);
-	const tokens13 = `npm test ${Array(11).fill("a").join(" ")}`;
-	assert.equal(tokens13.split(" ").length, 13);
-	assert.deepEqual(validateCheck(tokens13), { ok: false, reason: "spacing" });
+test("R3-S3: overlong entries are rejected with their true reason and the shown entry is at most 80 chars", () => {
+	const long1001 = `node --test tests/${"a".repeat(974)}.test.mjs`;
+	assert.equal(long1001.length, 1001);
+	assert.deepEqual(validateCheck(long1001), { ok: false, reason: "over 1000 characters" });
+	assert.equal(validateCheck(long1001.replace("aaaa", "aaa")).ok, true, "1000 characters pass");
+	const words = (n) => `node --test ${Array.from({ length: n - 2 }, (_, i) => `t/${i}.mjs`).join(" ")}`;
+	assert.equal(validateCheck(words(40)).ok, true, "40 words pass");
+	assert.deepEqual(validateCheck(words(41)), { ok: false, reason: "over 40 words" });
 	const huge = "x".repeat(32768);
-	assert.equal(validateCheck(huge).ok, false);
-	for (const bad of [long201, huge]) {
+	assert.deepEqual(validateCheck(huge), { ok: false, reason: "over 1000 characters" });
+	for (const bad of [long1001, huge]) {
 		assert.ok(formatCheckEntry(bad).length <= 80);
-		assert.equal(checkDropNote(bad, "characters"), `checks entry dropped (characters): "${bad.slice(0, 80)}"`);
+		assert.equal(checkDropNote(bad, validateCheck(bad).reason), `checks entry dropped (over 1000 characters): "${bad.slice(0, 80)}"`);
 	}
+});
+
+test("a node --test call with eight test files passes; its limits do not widen which commands pass", () => {
+	const files = ["task-reviewer-visibility", "auto-review-loop", "task-mustread-scope", "task-brief-guard", "english-protocol", "skill-compatibility", "task-status-sync", "task-worktree-cleanup"].map((f) => `tests/${f}.test.mjs`);
+	const cmd = `node --test --import ./tests/hermetic-env.mjs ${files.join(" ")}`;
+	assert.ok(cmd.length > 200, `over the old 200-character limit: ${cmd.length}`);
+	assert.deepEqual(validateCheck(cmd), { ok: true, argv: cmd.split(" ") });
+	assert.deepEqual(validateCheck(`${cmd} --watch`), { ok: false, reason: "argument" });
+	assert.deepEqual(validateCheck(`${cmd} plainword`), { ok: false, reason: "argument" });
+	assert.deepEqual(validateCheck(`${cmd}; rm x`), { ok: false, reason: "characters" });
 });
 
 /** Every input is refused with its reason. */
@@ -223,7 +234,7 @@ test("validateCheck: paths with spaces, non-ASCII letters, backslashes or contro
 		["node --test x.mjs", "characters"],
 		["node --test x.mjs　y.mjs", "characters"],
 		["node --test --import ./ok\u0000.mjs tests/a.test.mjs", "characters"],
-		[`node --test ${"a/".repeat(16_384)}x.mjs`, "characters"],
+		[`node --test ${"a/".repeat(16_384)}x.mjs`, "over 1000 characters"],
 	]);
 	// A space always splits: each half is judged as its own path, so `tests/my file.test.mjs` becomes two
 	// paths node will not find, never one path with a space in it.

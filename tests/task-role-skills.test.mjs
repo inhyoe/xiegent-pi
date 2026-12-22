@@ -153,12 +153,16 @@ const norm = (p) => {
 	r = r.split("\\").join("/");
 	return process.platform === "win32" || process.platform === "darwin" ? r.toLowerCase() : r;
 };
-/** Skill names (leaf folder) among the child's required reads, in order. */
-const attached = (spawn) => SKILLS.filter((n) => list(spawn.mustRead).some((f) => norm(f) === norm(skillFile(n))));
-const countOf = (spawn, name) => list(spawn.mustRead).filter((f) => norm(f) === norm(skillFile(name))).length;
+/** The bodies of the files whose text was put into the child's message. */
+const inlined = (spawn) => [...spawn.prompt.matchAll(/<<<XG-FILE-([0-9a-f]+) name="[^"]*" sha256=[0-9a-f]{12}>>>\n([\s\S]*?)\n<<<XG-END-\1>>>/g)].map((m) => m[2]);
+/** How often a skill file reaches the child: as a required read, or as text in its message (each fixture holds `# <name>`). */
+const countOf = (spawn, name) => list(spawn.mustRead).filter((f) => norm(f) === norm(skillFile(name))).length + inlined(spawn).filter((b) => b === `# ${name}\n`).length;
+/** Skill names (leaf folder) the child was given, in order. */
+const attached = (spawn) => SKILLS.filter((n) => countOf(spawn, n) > 0);
 const slash = (name) => skillFile(name).split("\\").join("/");
-const TDD_LINE = `The tdd skill is attached (${slash("tdd")}): read it before writing tests. The lead's [시험] field is the agreed set of seams; do not ask the lead or the user to confirm seams.`;
+const TDD_LINE = `The tdd skill is attached (${slash("tdd")}): read it before writing tests. The seams the brief names are the agreed ones; do not ask the lead or the user to confirm seams.`;
 const lineOf = (name) => `The ${name} skill is attached (${slash(name)}).`;
+const reportLine = (...names) => `Your final report names each attached skill (${names.join(", ")}) with one rule you applied and where, or why it did not apply.`;
 
 test("debugger and librarian always carry their one skill, as a required read and a <skills> line", async () => {
 	const t = await instance();
@@ -166,8 +170,8 @@ test("debugger and librarian always carry their one skill, as a required read an
 		const s = await runOne(t, { subagent_type: role });
 		assert.deepEqual(attached(s), [name], `${role} must require exactly ${name}: ${s.mustRead}`);
 		assert.ok(list(s.mustReport).includes(name), `${role} must report ${name}: ${s.mustReport}`);
-		assert.ok(s.prompt.includes(`<skills>\n${lineOf(name)}\n</skills>`), `${role} prompt must carry the skills line: ${s.prompt}`);
-		assert.ok(s.prompt.trimEnd().endsWith("</skills>"), s.prompt);
+		assert.ok(s.prompt.includes(`<skills>\n${lineOf(name)}\n${reportLine(name)}\n</skills>`), `${role} prompt must carry the skills line: ${s.prompt}`);
+		assert.match(s.prompt, /<\/skills>\n\nRun started [^\n]*\.$/, "only the clock line follows the skills block");
 	}
 });
 
@@ -175,7 +179,7 @@ test("backend keeps its tdd block unchanged and gets nothing else from the table
 	const t = await instance();
 	const s = await runOne(t, { subagent_type: "backend" });
 	assert.deepEqual(attached(s), ["tdd"], s.mustRead);
-	assert.ok(s.prompt.includes(`<skills>\n${TDD_LINE}\n</skills>`), s.prompt);
+	assert.ok(s.prompt.includes(`<skills>\n${TDD_LINE}\n${reportLine("tdd")}\n</skills>`), s.prompt);
 });
 
 test("writing-for-agents joins a reviewer or planner only when a handled path is skills/, agents/, AGENTS.md or CLAUDE.md", async () => {
@@ -263,6 +267,23 @@ test("category items, other roles and resumes get no table skill", async () => {
 	assert.deepEqual(attached(again), [], again.mustRead);
 });
 
+test("a resume does not get the text of a required read its session already had; a new one is sent", async () => {
+	const t = await instance();
+	const cwd = workDir();
+	const note = path.join(cwd, "NOTE.md");
+	const added = path.join(cwd, "ADDED.md");
+	fs.writeFileSync(note, "# note text\n");
+	fs.writeFileSync(added, "# added text\n");
+	const before = spawns().length;
+	const firstRes = await t.run({ description: "fix", prompt: "look at the code", subagent_type: "backend", cwd, mustRead: [note], single_reason: "one small change; nothing to split" });
+	assert.ok(inlined(spawns().slice(before)[0]).includes("# note text\n"), "the first run gets the text");
+	const key = firstRes.details.children[0].resumeKey;
+	assert.ok(key, JSON.stringify(firstRes.details.children[0]));
+	const again = await runOne(t, { subagent_type: "backend", cwd, resume: key, prompt: "continue", mustRead: [note, added] });
+	assert.deepEqual(inlined(again), ["# added text\n"], again.prompt);
+	assert.deepEqual(list(again.mustRead).map(norm), [norm(note)]);
+});
+
 test("a missing table, broken JSON or malformed entries leave only the hard-wired tdd", async () => {
 	const t = await instance();
 	const broken = [
@@ -279,7 +300,7 @@ test("a missing table, broken JSON or malformed entries leave only the hard-wire
 			assert.equal(d.prompt.includes("<skills>"), false, d.prompt);
 			const b = await runOne(t, { subagent_type: "backend" });
 			assert.deepEqual(attached(b), ["tdd"], `backend still gets tdd: ${b.mustRead}`);
-			assert.ok(b.prompt.includes(`<skills>\n${TDD_LINE}\n</skills>`), b.prompt);
+			assert.ok(b.prompt.includes(`<skills>\n${TDD_LINE}\n${reportLine("tdd")}\n</skills>`), b.prompt);
 		}
 	} finally {
 		setTable(SHIPPED);

@@ -155,7 +155,7 @@ export function withAgyExplicitMustRead<T extends ChildSpec>(spec: T, explicit: 
 	return explicit.length ? ({ ...spec, [AGY_EXPLICIT_MUST_READ]: [...explicit] } as T) : spec;
 }
 
-function agyExplicitMustRead(spec: ChildSpec): readonly string[] | undefined {
+export function agyExplicitMustRead(spec: ChildSpec): readonly string[] | undefined {
 	return (spec as ChildSpec & AgyExplicitMustReadCarrier)[AGY_EXPLICIT_MUST_READ];
 }
 

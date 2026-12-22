@@ -1102,3 +1102,94 @@ test("multi-candidate overflow keeps a masked 1024-byte preview and masks a boun
 	assert.ok(seen.includes("…[truncated]"), "preview truncation marker missing");
 	assert.ok(seen.includes("A".repeat(500)), "secret candidate body preview missing");
 });
+
+// ---------------------------------------------------------------- claim before the model call; event-loop turns
+/** Two tidiers over one last-tidy stamp, as two sessions share `.git/xiegent-memory.last-tidy`. */
+function sharedStampFakes(initial, overrides) {
+	const stamp = { value: initial, writes: [] };
+	const make = () => {
+		const fake = makeTidyFake({ readRules: firingRules, ...overrides });
+		fake.readLastTidy = () => stamp.value;
+		fake.writeLastTidy = (ms) => {
+			stamp.writes.push(ms);
+			stamp.value = ms > 0 ? ms : null;
+		};
+		return fake;
+	};
+	return { stamp, a: make(), b: make() };
+}
+
+test("claim: a second session's gate skips tidy while the first waits for its model", async () => {
+	const gate = deferred();
+	const { stamp, a, b } = sharedStampFakes(null, { run: () => gate.promise });
+	// The second session's model answers at once, so a missing claim shows as its model call, not as a wait.
+	b.run = async (prompt) => {
+		b.calls.run.push({ prompt });
+		return "[]";
+	};
+	const first = createTidier(a, { config: CFG, now: () => NOW });
+	const second = createTidier(b, { config: CFG, now: () => NOW + 60_000 });
+	const running = first.maybeRun("reflection");
+	await waitFor(() => a.calls.run.length === 1);
+	await second.maybeRun("reflection");
+	assert.equal(b.calls.run.length, 0, "the second session must see the claim");
+	gate.resolve("[]");
+	await running;
+	assert.equal(stamp.value, NOW);
+	assert.deepEqual(stamp.writes, [NOW]);
+});
+
+test("claim: a shutdown during the model call gives the previous stamp back; a model error keeps the claim", async () => {
+	const before = NOW - 48 * 3600_000;
+	const gate = deferred();
+	const aborted = sharedStampFakes(before, { run: (_prompt, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("tidy child aborted")))) });
+	const t = createTidier(aborted.a, { config: CFG, now: () => NOW });
+	const running = t.maybeRun("reflection");
+	await waitFor(() => aborted.a.calls.run.length === 1);
+	assert.equal(aborted.stamp.value, NOW, "claimed before the model call");
+	t.shutdown();
+	await running;
+	assert.equal(aborted.stamp.value, before);
+	assert.deepEqual(aborted.stamp.writes, [NOW, before]);
+
+	const never = sharedStampFakes(null, { run: (_prompt, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("tidy child aborted")))) });
+	const t2 = createTidier(never.a, { config: CFG, now: () => NOW });
+	const running2 = t2.runNow();
+	await waitFor(() => never.a.calls.run.length === 1);
+	t2.shutdown();
+	await running2;
+	assert.equal(never.stamp.value, null, "no earlier stamp: the claim is cleared");
+
+	const failing = sharedStampFakes(before, { run: () => gate.promise });
+	const t3 = createTidier(failing.a, { config: CFG, now: () => NOW });
+	const running3 = t3.maybeRun("reflection");
+	await waitFor(() => failing.a.calls.run.length === 1);
+	gate.reject(new Error("boom"));
+	await running3;
+	assert.equal(failing.stamp.value, NOW);
+	assert.deepEqual(failing.stamp.writes, [NOW]);
+});
+
+test("collecting inputs gives the event loop turns before the model call", async () => {
+	const notes = Array.from({ length: 40 }, (_, i) => ({ name: `n${i}.md`, description: `note ${i}`, bytes: 10, mtimeMs: NOW }));
+	const fake = makeTidyFake({ statNotes: (scope) => (scope === "global" ? notes : []) });
+	// Each read takes 2 ms, so collecting runs about 80 ms in total.
+	fake.readNote = () => {
+		const until = performance.now() + 2;
+		while (performance.now() < until);
+		return "body";
+	};
+	let ticked = false;
+	let tickedBeforeRun;
+	fake.run = async () => {
+		tickedBeforeRun = ticked;
+		return "[]";
+	};
+	const t = createTidier(fake, { config: CFG, now: () => NOW });
+	const running = t.runNow();
+	setImmediate(() => {
+		ticked = true;
+	});
+	await running;
+	assert.equal(tickedBeforeRun, true);
+});

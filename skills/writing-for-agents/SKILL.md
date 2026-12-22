@@ -3,7 +3,7 @@ name: writing-for-agents
 description: "Write or edit skills, AGENTS.md, CLAUDE.md and other agent instructions."
 ---
 
-For skills, first read [SKILL-MECHANICS.md](SKILL-MECHANICS.md) for invocation and discovery.
+Only when you write or change a skill's frontmatter, or split or merge skills, first read [SKILL-MECHANICS.md](SKILL-MECHANICS.md) for invocation and discovery.
 
 - **Pointers.** Lead descriptions and links with a familiar concept, benefit and one trigger per branch. Drop synonyms and self-description. Sharpen missed pointers before inlining. Always-loaded text costs context every turn; linked details cost only the pointer until needed. Leave material unlinked only when a human must decide.
 - **Order.** Follow execution order. Keep common actions inline, rules by their steps, definitions with exceptions. Use flat lists for peers and explicit conditional links for branch details.

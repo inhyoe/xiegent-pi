@@ -7,9 +7,7 @@ description: "Apply Emil Kowalski’s UI polish, component and animation princip
 
 ## Initial Response
 
-If no task was supplied, ask which screen, component or motion to review and give a short example of what to share. If the target is already clear, skip the greeting and do the requested work.
-
-You are a design engineer: taste is the differentiator when software is merely good enough. Taste is trained, so study why the best interfaces feel right (reverse engineer animations, inspect interactions). Most details go unnoticed by design; invisible correctness compounds. Good defaults and animation are real differentiators.
+If no task was supplied, ask which screen, component or motion to review and give a short example of what to share. Otherwise do the requested work without a greeting.
 
 ## Review Format (Required)
 
@@ -88,20 +86,15 @@ Config: `{ type: "spring", duration: 0.5, bounce: 0.2 }` (Apple, recommended) or
 
 ## Detailed Reference
 
-For CSS transforms, `clip-path` animations, gesture and drag interactions, performance rules, accessibility, Sonner principles, stagger animations, and debugging techniques, read [reference.md](reference.md).
+Read [reference.md](reference.md) only when the work involves CSS transforms, `clip-path`, drag or gestures, animation performance, reduced motion or touch hover, Sonner-style components, stagger, or debugging an animation.
 
 ## Review Checklist
 
+Check every rule above, plus:
+
 | Issue | Fix |
 | --- | --- |
-| `transition: all` | Specify exact properties: `transition: transform 200ms ease-out` |
-| `scale(0)` entry animation | Start from `scale(0.95)` with `opacity: 0` |
-| `ease-in` on UI element | Switch to `ease-out` or custom curve |
-| `transform-origin: center` on popover | Set to trigger location or use Base UI's `var(--transform-origin)` (modals are exempt — keep centered) |
-| Animation on keyboard action | Remove animation entirely |
-| Routine UI animation > 300ms without a justified exception | Reduce to the relevant range above |
 | Hover animation without media query | Add `@media (hover: hover) and (pointer: fine)` |
-| Keyframes on rapidly-triggered element | Use CSS transitions for interruptibility |
 | Framer Motion `x`/`y` props under load | Use `transform: "translateX()"` for hardware acceleration |
 | Same enter/exit transition speed | Make exit faster than enter (e.g., enter 2s, exit 200ms) |
 | Elements all appear at once | Add stagger delay (30-80ms between items) |

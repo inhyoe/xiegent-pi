@@ -278,8 +278,10 @@ function wholeTargets(h) {
 
 test("isolation: fake HOME, APPDATA, LOCALAPPDATA and git config, never the real ones", () => {
 	const h = makeHome();
-	for (const real of REAL_HOMES) assert.ok(!isInside(h.home, real) || isInside(h.home, os.tmpdir()));
-	assert.ok(isInside(h.home, os.tmpdir()));
+	// makeHome resolves its folder, so compare with the resolved temp folder (macOS: /var is a link to /private/var).
+	const tmp = fs.realpathSync(os.tmpdir());
+	for (const real of REAL_HOMES) assert.ok(!isInside(h.home, real) || isInside(h.home, tmp));
+	assert.ok(isInside(h.home, tmp));
 	for (const k of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"]) assert.ok(isInside(h.env[k], h.root), `${k} is inside the fake root`);
 	assert.equal(h.env.GIT_CONFIG_NOSYSTEM, "1");
 	// the child sees the fake home as os.homedir()

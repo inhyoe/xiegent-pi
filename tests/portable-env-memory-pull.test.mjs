@@ -112,7 +112,10 @@ test("Row 5: checkRemote blocked stops before fetch and emits notice once per se
 });
 
 test("Row 5: held store lock returns skipped-locked immediately without waiting or breaking foreign lock", async () => {
-	const { pcA } = initRemoteRepo();
+	const { pcA, pcB } = initRemoteRepo();
+	// The remote moves on, so this pull has something to merge: only then does it need the lock.
+	git(pcB, "commit", "-q", "--allow-empty", "-m", "from B");
+	git(pcB, "push", "-q", "origin", "main");
 	const lock = await acquireLock(pcA, 0);
 	try {
 		const t0 = Date.now();
@@ -253,7 +256,8 @@ test("empty bare remote (no origin/main ref yet) returns up-to-date without offl
 		sessionKey: "s-empty-remote",
 		checkRemote: async () => ({ ok: true }),
 	});
-	assert.deepEqual(res, { status: "up-to-date", keptCopies: [] });
+	// Local commits wait for their first push.
+	assert.deepEqual(res, { status: "up-to-date", keptCopies: [], ahead: true });
 	assert.equal(res.notice, undefined);
 });
 
@@ -335,7 +339,7 @@ test("Row 1: rules.md union merges both PCs, drops exact duplicate '- ' lines wi
 	]);
 
 	const res = await pullMemory(pcB, { sessionKey: "s-r1-merge", checkRemote: async () => ({ ok: true }) });
-	assert.deepEqual(res, { status: "merged", keptCopies: [] });
+	assert.deepEqual(res, { status: "merged", keptCopies: [], ahead: true });
 	assert.equal(res.notice, undefined);
 	assert.equal(git(pcB, "status", "--porcelain"), "");
 

@@ -237,6 +237,33 @@ test("colabMode 'off' skips Colab completely and writes no shadow log", async ()
 	assert.equal(fs.existsSync(shadowLogFile), false);
 });
 
+test("Colab availability is asked only in the modes that call Colab", async () => {
+	const dir = tmpDir("jev-avail-");
+	const reg = makeRegistry({
+		commandcode: { answers: { q: { type: "bool", probability: 0.6 } }, stopReason: "stop" },
+	});
+	const asked = {};
+	for (const colabMode of ["off", "shadow", "primary"]) {
+		asked[colabMode] = 0;
+		await classifyJev(
+			reg,
+			{ state: "hello", questions: { q: { type: "bool", instructions: "ok" } } },
+			{
+				colabMode,
+				shadowLogFile: path.join(dir, "shadow.jsonl"),
+				colabClient: {
+					isAvailable: () => {
+						asked[colabMode] += 1;
+						return false;
+					},
+					postJudge: async () => ({ ok: false, reason: "network" }),
+				},
+			},
+		);
+	}
+	assert.deepEqual(asked, { off: 0, shadow: 1, primary: 1 });
+});
+
 test("shadow mode: choice & score agreement (20% criteria tolerance) and 10MB log rotation to .1", async () => {
 	const dir = tmpDir("jev-shadow-rot-");
 	const shadowLogFile = path.join(dir, "shadow.jsonl");

@@ -110,7 +110,7 @@ test("no parallel_plan tool, no gate-hint, and only the forced-git guideline", (
 	const result = gate.handlers.before_agent_start[0]({ prompt: "새 기능을 구현해줘", systemPromptOptions: { promptGuidelines: lines } }, {});
 	assert.equal(result, undefined, "no gate-hint message");
 	assert.equal(lines.length, 1);
-	assert.match(lines[0], /force push, commit --amend, or branch deletion is always blocked/);
+	assert.match(lines[0], /force push, commit --amend, or deleting a remote branch is always blocked/);
 	assert.doesNotMatch(lines.join("\n"), /parallel_plan/);
 });
 

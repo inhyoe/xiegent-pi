@@ -136,3 +136,64 @@ test("hintForFailedEditFile: reads the edited file and never throws", () => {
 	assert.equal(hintForFailedEditFile({ content: [] }, file), undefined);
 	fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// pi's error texts for a call with one edit omit the index (edit-diff.js getNotFoundError and siblings).
+const SINGLE_NOT_FOUND = "Could not find the exact text in /tmp/x.ts. The old text must match exactly including all whitespace and newlines.";
+
+test("single-edit not-found error gets the closest-text hint for edit 0", () => {
+	assert.equal(parseFailedEditIndex(SINGLE_NOT_FOUND), 0);
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edit-hint-"));
+	const file = path.join(dir, "x.ts");
+	fs.writeFileSync(file, "const a = 1;\nfunction foo() {\n  return a + 2;\n}\n");
+	const event = {
+		content: [{ type: "text", text: SINGLE_NOT_FOUND }],
+		input: { path: file, edits: [{ oldText: "function foo() {\n  return a + 3;\n}", newText: "z" }] },
+	};
+	assert.equal(
+		hintForFailedEditFile(event, file),
+		"Closest current text (lines 2-4):\n2: function foo() {\n3:   return a + 2;\n4: }",
+	);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("empty oldText error gets no hint", () => {
+	assert.equal(hintForFailedEdit("oldText must not be empty in /tmp/x.ts.", [{ oldText: "", newText: "b" }], "a\n", 2), undefined);
+});
+
+test("duplicate error lists the first line of each match", () => {
+	const file = "x\r\nreturn 1;\r\ny\r\nreturn 1;\r\nz\r\nreturn 1;\r\n";
+	const single = "Found 3 occurrences of the text in /tmp/x.ts. The text must be unique. Please provide more context to make it unique.";
+	assert.equal(
+		hintForFailedEdit(single, [{ oldText: "return 1;", newText: "b" }], file, file.length),
+		"oldText starts at lines 2, 4, 6; add nearby lines so it matches once.",
+	);
+	const multi = "Found 2 occurrences of edits[1] in /tmp/x.ts. Each oldText must be unique. Please provide more context to make it unique.";
+	const edits = [{ oldText: "x", newText: "b" }, { oldText: "1;\r\ny\r\nreturn", newText: "b" }];
+	assert.equal(hintForFailedEdit(multi, edits, `${file}${file}`, file.length * 2), "oldText starts at lines 2, 8; add nearby lines so it matches once.");
+});
+
+test("duplicate hint stays capped and is skipped when pi matched fuzzily", () => {
+	const many = "k\n".repeat(40);
+	const err = "Found 40 occurrences of the text in /tmp/x.ts.";
+	const hint = hintForFailedEdit(err, [{ oldText: "k", newText: "b" }], many, many.length);
+	assert.equal(hint, "oldText starts at lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, …; add nearby lines so it matches once.");
+	const fuzzy = "a \nb\na\nb\n";
+	assert.equal(hintForFailedEdit("Found 2 occurrences of the text in /tmp/x.ts.", [{ oldText: "a\nb", newText: "c" }], fuzzy, fuzzy.length), undefined);
+});
+
+test("overlap error shows the line range of both edits", () => {
+	const file = "one\ntwo\nthree\nfour\n";
+	const err = "edits[0] and edits[1] overlap in /tmp/x.ts. Merge them into one edit or target disjoint regions.";
+	const edits = [{ oldText: "one\ntwo\nthree", newText: "a" }, { oldText: "three\nfour", newText: "b" }];
+	assert.equal(hintForFailedEdit(err, edits, file, file.length), "edits[0] covers lines 1-3 and edits[1] covers lines 3-4; merge them into one edit.");
+	assert.equal(hintForFailedEdit(err, [edits[0]], file, file.length), undefined);
+});
+
+test("no-change error names the edits whose newText equals oldText", () => {
+	const single = "No changes made to /tmp/x.ts. The replacement produced identical content.";
+	assert.equal(hintForFailedEdit(single, [{ oldText: "a", newText: "a" }], "a\n", 2), "newText is identical to oldText.");
+	const multi = "No changes made to /tmp/x.ts. The replacements produced identical content.";
+	const edits = [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "c" }];
+	assert.equal(hintForFailedEdit(multi, edits, "a\nc\n", 4), "newText is identical to oldText in edits[1].");
+	assert.equal(hintForFailedEdit(single, [{ oldText: "a’", newText: "a'" }], "a'\n", 3), undefined);
+});

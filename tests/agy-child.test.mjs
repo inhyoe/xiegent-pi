@@ -241,7 +241,7 @@ test("2-4 자식 env는 빈 맵에서 허용 키만 받는다: CLOUD_CODE_URL·�
 	const rec = fake.readLog();
 	const keys = Object.keys(rec.env).map((k) => k.toUpperCase());
 	const allowed = new Set(["PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "PI_TASK_DEPTH", "AGY_CLI_DISABLE_AUTO_UPDATE"]);
-	const RUNTIME_ADDED_ENV = new Set(["NODE_V8_COVERAGE", ...(process.platform === "win32" ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"] : [])]);
+	const RUNTIME_ADDED_ENV = new Set(["NODE_V8_COVERAGE", ...(process.platform === "win32" ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"] : process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])]);
 	const builtKeys = Object.keys(agyChildEnv({ ...process.env, ...leaked, PI_TASK_ROLE: "backend" }, 1)).map((k) => k.toUpperCase());
 	assert.deepEqual(builtKeys.filter((k) => !allowed.has(k)), [], "no runtime exceptions in xiegent's own env object");
 	assert.deepEqual(keys.filter((k) => !allowed.has(k) && !RUNTIME_ADDED_ENV.has(k)), [], "only the allow-list and runtime additions reach the actual process");

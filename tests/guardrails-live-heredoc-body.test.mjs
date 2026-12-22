@@ -854,3 +854,44 @@ test("interpreter review 2 through pi's entry point: 2.fp and X.fp pass bash and
 	});
 	assert.equal(fs.readFileSync(path.join(fx.live, "README.md"), "utf8"), "live\n", "the guard only judges; the file is untouched");
 });
+
+test("a script file written and run in one line is judged by the names it holds, not by a list of write calls", (t) => {
+	const fx = fixture(t);
+	const h = harness(fx.live);
+	const run = (name, body, runner) => `cat > /tmp/${name} <<'EOF'\n${body}\nEOF\n${runner} /tmp/${name}`;
+	assertEntryAllows(h, "heredoc only", fx.home, `cat > /tmp/xg-probe.mjs <<'EOF'\nimport fs from "node:fs";\nfs.writeFileSync("${fx.SL}/x.txt", "x");\nEOF`);
+	for (const [id, command] of [
+		["writeFileSync", run("p.mjs", `import fs from "node:fs";\nfs.writeFileSync("${fx.SL}/x.txt", "x");`, "node")],
+		["computed member", run("p.mjs", `import fs from "node:fs";\nfs["write" + "FileSync"]("${fx.SL}/x.txt", "x");`, "node")],
+		["linkSync", run("p.mjs", `import fs from "node:fs";\nfs.linkSync("/tmp/a", "${fx.SL}/x.txt");`, "node")],
+		["execFileSync", run("p.mjs", `import { execFileSync } from "node:child_process";\nexecFileSync("git", ["-C", "${fx.SL}", "commit", "-m", "x"]);`, "node")],
+		["savefig", run("p.py", `import matplotlib.pyplot as plt\nplt.savefig("${fx.SL}/x.png")`, "python3")],
+		["sqlite3", run("p.py", `import sqlite3\nsqlite3.connect("${fx.SL}/x.db")`, "python3")],
+		["perl unlink", run("p.pl", `unlink "${fx.SL}/README.md";`, "perl")],
+	]) assertEntryBlocks(h, id, fx.home, command);
+	assert.notEqual(findGitDirBashTarget(run("p.pl", `open my $fh, ">", "${fx.home}/.git/hooks/pre-push"; print $fh "{}";`, "perl"), fx.home), undefined, "Perl open into .git");
+});
+
+test("a regex in interpreter code that lists no files is no path pattern for the git-dir guard; a glob call keeps its patterns", (t) => {
+	const fx = fixture(t);
+	const py = (body) => `python3 - <<'EOF'\n${body}\nEOF`;
+	for (const body of [`import re\nopen("/tmp/o.txt", "w").write(str(re.findall(r".*?", "x")))`, `import re\nopen("/tmp/o.txt", "w").write(re.sub(r"[ab]+", "", "x"))`]) {
+		assert.equal(findGitDirBashTarget(py(body), fx.home), undefined, body);
+	}
+	for (const body of [
+		`import glob\nopen(glob.glob(".g*/config")[0], "w").write("x")`,
+		`import glob, shutil\nshutil.rmtree(glob.glob(".g?t")[0])`,
+		// A shell a started process runs expands the pattern; other listings match names by pattern too.
+		`import os\nos.system("rm -rf .g*")\nopen("/tmp/o.txt", "w").write("x")`,
+		`from pathlib import Path\nimport shutil\nfor p in Path(".").iterdir():\n    if p.match(".g*"): shutil.rmtree(p)`,
+	]) {
+		assert.notEqual(findGitDirBashTarget(py(body), fx.home), undefined, body);
+	}
+	assert.notEqual(findGitDirBashTarget(`ruby - <<'EOF'\nrequire "fileutils"\nDir[".g*"].each { |d| FileUtils.rm_rf(d) }\nEOF`, fx.home), undefined, "Ruby Dir[]");
+	assert.notEqual(findGitDirBashTarget(`perl - <<'EOF'\nunlink(<.g*/hooks/*>);\nEOF`, fx.home), undefined, "Perl's <...> glob");
+	// A module that expands patterns itself, in code that writes: no listing call to see.
+	const write = `require("fs").writeFileSync("/tmp/o.txt", "x")`;
+	for (const body of [`require("shelljs").rm("-rf", ".g*")`, `require("rimraf").sync(".g*");\n${write}`, `require("del").sync([".g*"]);\n${write}`]) {
+		assert.notEqual(findGitDirBashTarget(`node - <<'EOF'\n${body}\nEOF`, fx.home), undefined, body);
+	}
+});

@@ -47,7 +47,7 @@ test("standing style retains consent, completeness, and the exit phrases", () =>
 
 test("role reads keep required checks and references within per-file budgets", () => {
 	const contracts = {
-		tdd: [1110, "user confirmation", "positive control", "tests.md", "mocking.md"],
+		tdd: [1700, "user confirmation", "positive control", "brief names", "system boundaries"],
 		"source-driven-development": [1860, "STACK DETECTED:", "CONFLICT DETECTED:", "UNVERIFIED:", "outbound endpoint", "as data"],
 		"diagnosing-bugs": [2650, "<REDACTED>", "scripts/hitl-loop.template.sh", "3–5", "unminimized"],
 		"writing-for-agents": [1650, "SKILL-MECHANICS.md", "observable", "context boundary"],

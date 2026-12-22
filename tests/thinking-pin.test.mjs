@@ -395,27 +395,3 @@ test("10: pi-ai가 실제로 붙이는 진단(appendAssistantMessageDiagnostic)�
 	await messageEnd({ type: "message_end", message }, c);
 	assert.deepEqual(sigsOf(await before({ type: "before_provider_request", payload }, c)), ["sig-b"]);
 });
-
-test("11: /reload 전 모양의 상태(payload 통째 보관)가 남아 있어도 배운 서명은 이어 쓰고 payload는 놓는다", async () => {
-	const { before, messageEnd } = makeHarness();
-	const c = ctx("s11");
-	const payload = anthropicPayload([
-		assistant(thinking("sig-a"), text("a")),
-		user("u1"),
-		assistant(thinking("sig-b"), text("b")),
-		user("u2"),
-		assistant(thinking("sig-c"), text("c")),
-	]);
-	const old = { dropped: new Set(["sig-a"]), lastPayload: payload, disabled: false, warned: false };
-	globalThis[STATE_KEY] = { sessions: new Map([["s11", old]]) };
-
-	assert.deepEqual(
-		sigsOf(await before({ type: "before_provider_request", payload }, c)),
-		["sig-b", "sig-c"],
-		"이전에 배운 서명은 계속 뺀다",
-	);
-	assert.equal("lastPayload" in old, false, "보관하던 payload를 놓는다");
-
-	await messageEnd({ type: "message_end", message: droppedMessage(["messages.2.content.0"]) }, c);
-	assert.deepEqual(sigsOf(await before({ type: "before_provider_request", payload }, c)), ["sig-c"], "이어서 배운다");
-});

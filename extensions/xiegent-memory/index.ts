@@ -28,7 +28,7 @@ import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { isChild } from "../shared/task-env.ts";
 import { getUiLanguage } from "../shared/ui-language.ts";
-import { rank } from "./bm25.ts";
+import { rankInSlices } from "./bm25.ts";
 import { resolveMemoryModelCandidates, runWithModelFallback } from "./model-fallback.ts";
 import { CHANGE_FILE, flushMemoryChanges, lastChangeLine, readHead, recordBatch, takeMemoryNotice } from "./change-notice.ts";
 import {
@@ -48,7 +48,7 @@ import {
 	unseenFailureEntries,
 } from "./failure-notice.ts";
 import { type Append, handleEffectiveness, recordDeferral } from "./effectiveness.ts";
-import { createRecaller } from "./recall.ts";
+import { createRecaller, type RecallNote } from "./recall.ts";
 import { clearRecall, latestRecallUnrecorded, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
 import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
@@ -320,6 +320,39 @@ function loadConfig(): MemoryConfig {
 
 const bullet = (item: string) => (item.startsWith("- ") ? item : `- ${item}`);
 
+/**
+ * HEAD of the repo whose `.git` is directly in `home`, read with fs: a git spawn costs 0.1-1.6 s on Windows, and
+ * this runs at every lead and child start. Follows a `.git` file (a worktree) and its commondir, a symbolic HEAD
+ * through the loose ref or packed-refs, and a detached HEAD. "" when none resolves (no repo, unborn branch).
+ */
+function readHeadSha(home: string): string {
+	const sha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+	const read = (file: string): string | undefined => {
+		try {
+			return fs.readFileSync(file, "utf8").trim();
+		} catch {
+			return undefined;
+		}
+	};
+	let gitDir = path.join(home, ".git");
+	const link = /^gitdir:\s*(.+)$/.exec(read(gitDir) ?? "")?.[1];
+	if (link) gitDir = path.resolve(home, link);
+	const commonLink = read(path.join(gitDir, "commondir"));
+	const commonDir = commonLink ? path.resolve(gitDir, commonLink) : gitDir;
+	const head = read(path.join(gitDir, "HEAD")) ?? "";
+	const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
+	if (!ref) return sha.test(head) ? head : "";
+	for (const dir of [gitDir, commonDir]) {
+		const loose = read(path.join(dir, ref));
+		if (loose && sha.test(loose)) return loose;
+	}
+	for (const line of (read(path.join(commonDir, "packed-refs")) ?? "").split("\n")) {
+		const [id, name] = line.trim().split(" ");
+		if (name === ref && sha.test(id)) return id;
+	}
+	return "";
+}
+
 export interface XiegentMemoryOptions {
 	colabBus?: ColabOnlineBus;
 	csearchRunner?: CsearchRunner;
@@ -473,10 +506,10 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 
 	/**
 	 * The memory repo's HEAD (7 chars); "" unless `home` itself is a git repo (a parent repo's HEAD must not stand in).
-	 * `known` is a HEAD the caller already has (a write's commit): it is used as is, so the write path spawns no sync git.
+	 * `known` is a HEAD the caller already has (a write's commit): it is used as is. Neither path spawns git.
 	 */
 	const memoryVersion = (known?: string): string =>
-		fs.existsSync(path.join(home, ".git")) ? (known ?? headCommit(home)).slice(0, 7) : "";
+		fs.existsSync(path.join(home, ".git")) ? (known ?? readHeadSha(home)).slice(0, 7) : "";
 
 	/** The masked global+project rules of `cwd`, split by role section. Runs `git rev-parse` (projectId). */
 	function roleSections(cwd: string, project?: ProjectIdentity): { c: RoleSections; gItems: string[]; pItems: string[] } {
@@ -822,34 +855,45 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			? undefined
 			: createRecaller(
 					{
-						listNotes: () => {
+						// One scope and kind per event-loop turn, and note bodies at most 10 ms at a time: the whole listing of a
+						// large store blocks for tens of ms warm and hundreds on the first read of a process.
+						listNotes: async () => {
 							const cwd = cwdNow();
-							const noteItems = (["global", "project"] as Scope[]).flatMap((scope) => {
+							const items: RecallNote[] = [];
+							for (const scope of ["global", "project"] as Scope[]) {
 								const dir = notesDir(home, scope, cwd);
-								return listNotes(home, scope, cwd).map((n) => {
+								let start = performance.now();
+								for (const n of listNotes(home, scope, cwd)) {
 									let body = "";
 									try {
 										body = noteBodyCache.get(path.join(dir, n.name)).replace(FRONT_MATTER, "");
 									} catch {
 										/* unreadable note: rank by its description only */
 									}
-									return { scope, name: n.name, description: n.description, body, kind: "note" as const };
-								});
-							});
-							const wikiItems = (["global", "project"] as Scope[]).flatMap((scope) =>
-								listWikiPages(home, scope, cwd).map((p) => ({
-									scope,
-									name: `${p.folder}/${p.slug}.md`,
-									description: p.title,
-									summary: p.summary,
-									body: p.body,
-									kind: "wiki" as const,
-									external: p.trust === "external",
-								})),
-							);
-							return [...noteItems, ...wikiItems];
+									items.push({ scope, name: n.name, description: n.description, body, kind: "note" });
+									if (performance.now() - start < 10) continue;
+									await new Promise<void>((resolve) => setImmediate(resolve));
+									start = performance.now();
+								}
+								await new Promise<void>((resolve) => setImmediate(resolve));
+							}
+							for (const scope of ["global", "project"] as Scope[]) {
+								for (const p of listWikiPages(home, scope, cwd)) {
+									items.push({
+										scope,
+										name: `${p.folder}/${p.slug}.md`,
+										description: p.title,
+										summary: p.summary,
+										body: p.body,
+										kind: "wiki",
+										external: p.trust === "external",
+									});
+								}
+								await new Promise<void>((resolve) => setImmediate(resolve));
+							}
+							return items;
 						},
-						rank,
+						rank: rankInSlices,
 						judge: async (note, context, signal) => {
 							if (!registry) return undefined;
 							const started = Date.now();
@@ -925,7 +969,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		// Same lock, other direction: skip the automatic Reflection trigger while tidy is
 		// anywhere in its execute span. Ingest receives the event directly and waits for
 		// both Reflection and tidy before running (R3).
-		if (isOrcaWorker(env)) return;
+		// Without a UI (print, json) the process exits right after this event and would kill the child mid-run.
+		if (isOrcaWorker(env) || ctx.hasUI === false) return;
 		// Capture only when due, but in this turn: both consumers must see the same
 		// masked branch even if ingest has to wait and the session moves on.
 		let messages: ReturnType<typeof toConversation> | undefined;

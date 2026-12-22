@@ -107,22 +107,24 @@ test("R2 a memory home that is not a git repo shows no mem: and does not throw",
 	assert.doesNotMatch(lineFor(s, "backend"), /mem:/);
 });
 
-test("R3 three children after the first read spawn no git at all", () => {
+test("R3 reading the version for a role, first or later, spawns no git at all", () => {
 	const { cwd } = freshStore();
 	const trace = path.join(tmpDir("xmem-ver-trace-"), "git-trace.log");
 	fs.writeFileSync(trace, "");
 	process.env.GIT_TRACE = trace;
 	const s = session(cwd);
+	const runs = () => fs.readFileSync(trace, "utf8").split("\n").filter(Boolean).length;
 	try {
+		gitIn(cwd, "--version");
+		const probe = runs();
+		assert.ok(probe > 0, "the trace sees git runs (probe works)");
 		assert.notEqual(s.version("backend"), "");
-		const warm = fs.readFileSync(trace, "utf8").split("\n").filter(Boolean).length;
-		assert.ok(warm > 0, "the trace sees git runs (probe works)");
 		for (const role of ["backend", "reviewer", "frontend"]) {
 			s.forRole(role);
 			s.version(role);
 			lineFor(s, role);
 		}
-		assert.equal(fs.readFileSync(trace, "utf8").split("\n").filter(Boolean).length, warm);
+		assert.equal(runs(), probe);
 	} finally {
 		delete process.env.GIT_TRACE;
 	}

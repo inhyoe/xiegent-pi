@@ -48,17 +48,7 @@ CRITICAL (2)
    Remediation: Move to environment variables, rotate key immediately
    Reference: OWASP A02:2021 – Cryptographic Failures
 
-HIGH (5)
---------
-...
-
-MEDIUM (8)
-----------
-...
-
-LOW (12)
---------
-...
+HIGH (5), MEDIUM (8), LOW (12): same shape
 
 DEPENDENCY VULNERABILITIES
 --------------------------

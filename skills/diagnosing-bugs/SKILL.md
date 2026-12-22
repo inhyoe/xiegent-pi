@@ -14,7 +14,7 @@ Use only permitted commands and existing fixtures. Show a redacted repro attempt
 
 ## Implementer only
 
-1. **Loop before hypotheses.** Run and show a redacted command and output for the exact symptom. Aim for seconds, unattended, stable verdict or high measured repro rate. Try in order: boundary test, dev HTTP request, CLI vs snapshot, browser assertion, isolated trace, fake service, property loop, bisection, old/new diff on identical input. Manual last resort: `scripts/hitl-loop.template.sh`. Pin time, RNG, files and network. Stress flakes and record rate. No loop? Stop, list attempts and request access, redacted capture or permission to instrument.
+1. **Loop before hypotheses.** Run and show a redacted command and output for the exact symptom. Aim for seconds, unattended, stable verdict or high measured repro rate. Try in order: boundary test, dev HTTP request, CLI vs snapshot, browser assertion, isolated trace, fake service, property loop, bisection, old/new diff on identical input. Manual last resort: copy and edit `scripts/hitl-loop.template.sh`; the user runs it in their terminal (bash here has no interactive stdin) and pastes back its KEY=VALUE lines. Pin time, RNG, files and network. Stress flakes and record rate. No loop? Stop, list attempts and request access, redacted capture or permission to instrument.
 2. **Minimise.** Repeat; record exact error, output or timing. Reject unrelated failures. Remove one input, caller, setting, datum or step per run.
 3. **Predict.** Show 3–5 ranked falsifiable hypotheses; proceed without waiting.
 4. **Test** one prediction and variable at a time. Prefer debugger/REPL, then uniquely prefixed boundary logs. Baseline slowdowns and bisect.
