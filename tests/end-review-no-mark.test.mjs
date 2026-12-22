@@ -18,7 +18,7 @@ function repo() {
 	return cwd;
 }
 
-function reviewer(t, cwd) {
+function reviewer(t, cwd, { hasUI = true } = {}) {
 	const saved = process.env.XIEGENT_END_REVIEW;
 	process.env.XIEGENT_END_REVIEW = "on";
 	const handlers = {};
@@ -26,7 +26,7 @@ function reviewer(t, cwd) {
 	const prompts = [];
 	let tool;
 	const ctx = {
-		cwd, hasUI: true, mode: "tui", model: { provider: "p", id: "m" },
+		cwd, hasUI, mode: hasUI ? "tui" : "print", model: { provider: "p", id: "m" },
 		ui: { notify() {}, setWidget() {} },
 	};
 	taskExtension({
@@ -127,6 +127,24 @@ test("final_review still binds a real pending mark to an attested snapshot and c
 	assert.match(notice, /Reviewed change snapshot: [0-9a-f]{64}/);
 	assert.doesNotMatch(notice, /nothing to clear|still pending/);
 	assert.equal(pendingFor(id), undefined);
+});
+
+test("without an end review in the session, final_review is an ordinary change review with a note", async (t) => {
+	const cwd = repo();
+	const runs = [];
+	const noUi = reviewer(t, cwd, { hasUI: false });
+	runs.push([noUi, noUi.item], [noUi, { tasks: [noUi.item, { ...noUi.item, description: "second part", final_review: undefined, review_mode: "spec" }] }]);
+	for (const [task, params] of runs) {
+		task.prompts.length = 0;
+		const { content } = await task.run(params);
+		assert.equal(content[0].text.split('"review changes": final_review dropped').length, 2, content[0].text);
+		assert.match(task.prompts.find((p) => !p.includes("<spec_review>")), /<change_review>/);
+		assert.ok(task.prompts.every((p) => !p.includes("<end_review_scope>")));
+	}
+	const off = reviewer(t, cwd);
+	process.env.XIEGENT_END_REVIEW = "off";
+	assert.match((await off.run()).content[0].text, /final_review dropped/);
+	process.env.XIEGENT_END_REVIEW = "on";
 });
 
 test("final_review shape errors identify the violated field or batch condition", async (t) => {

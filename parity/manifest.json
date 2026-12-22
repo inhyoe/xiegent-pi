@@ -289,7 +289,7 @@
       "kind": "same",
       "pi": "extensions/xiegent-review/replycheck/replycheck.ts",
       "agy": "core/review/replycheck/replycheck.ts",
-      "sha256": "a00a3628af1849f251058f03806c675db5200f1f74e44e64dd1856c7f8acf7f5"
+      "sha256": "c33d84d578aa03627fbef30eebf82f5fbd114109caf95f2651502f8311636cd0"
     },
     {
       "id": "core-review-warden-rules",
@@ -353,6 +353,13 @@
       "pi": "extensions/shared/invisible.ts",
       "agy": "core/shared/invisible.ts",
       "sha256": "581b1cda921d017ad8e8fea2283b3ed2b8f98b7221989cf66c1baf58bb3f0be0"
+    },
+    {
+      "id": "core-shared-nested-calls",
+      "kind": "same",
+      "pi": "extensions/shared/nested-calls.ts",
+      "agy": "core/shared/nested-calls.ts",
+      "sha256": "b7e6a3c9f938d52eaceb89eb09d8723d5f0e28ed2707c61e92d26a577910c9f3"
     },
     {
       "id": "core-shared-jev-fallback",

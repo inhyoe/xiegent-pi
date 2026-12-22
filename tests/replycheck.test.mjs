@@ -350,6 +350,18 @@ test("pure: short single-line artifacts are not judged as non-Korean prose", () 
 	assert.equal(decideFollowup(ENGLISH, "테스트 결과를 요약해줘"), LANG_FOLLOWUP, "real case still triggers");
 });
 
+test("pure: strip finds every path and file name, and stays fast on 50,000 characters without a separator", () => {
+	for (const [text, left] of [
+		["src/a.ts", " "], ["보라 a/b//c/d 끝", "보라  //  끝"], ["a.ts-foo.js", "  "], ["x a.ts~b.json-c.md y", "x     y"],
+		["a.b.c", " .c"], ["-a.ts", " "], ["a.abcdef", "a.abcdef"], ["../lib/x", " "], ["a/", "a/"], ["é.ts é/b", "é.ts é/b"],
+	]) assert.equal(stripForLangCheck(text), left, text);
+	for (const unit of ["A", "a-", "eyJ-", "a.", "1.", "~a", "."]) {
+		const started = performance.now();
+		stripForLangCheck(unit.repeat(50_000 / unit.length));
+		assert.ok(performance.now() - started < 1_000, unit);
+	}
+});
+
 test("pure: strip removes blockquotes, indented code, and log/stack lines", () => {
 	const stripped = stripForLangCheck(
 		[

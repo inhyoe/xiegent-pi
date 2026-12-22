@@ -665,7 +665,7 @@ test("R3-task-range: Jev levels clamp to [min, max], failures/off default to max
 		["low", "xhigh", "medium"],
 	);
 
-	// 4) Invalid range (min > max) on backend is ignored -> backend's level comes from the role config (xhigh), which Jev's low does not replace
+	// 4) Invalid range (min > max) on backend is ignored -> backend's level comes from the role config (xhigh), which Jev may lower
 	const badRangeTable = makeTable({
 		backend: { effort: { rule: "range", min: "xhigh", max: "high" } },
 	});
@@ -680,7 +680,7 @@ test("R3-task-range: Jev levels clamp to [min, max], failures/off default to max
 		await waitSpawns(1);
 		return spawnsSince();
 	});
-	assert.equal(resBad[0].thinking, "xhigh");
+	assert.equal(resBad[0].thinking, "low");
 });
 
 test("R2-task-batch-dry-resume-verifier: batched reviewers each advance one slot; dry (schedule), resume, and verifier do not advance", async () => {

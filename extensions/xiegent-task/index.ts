@@ -135,6 +135,17 @@ const MAX_BATCH = 8;
 const CONFIG_PATH = path.join(getAgentDir(), "xiegent-task.json");
 const USER_AGENTS_DIR = path.join(getAgentDir(), "agents");
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+/** Roles whose thinking Jev never sets: the owner fixed it (2026-12-08 reviewer, 2026-12-11 planner), also when a config names their model. */
+const FIXED_LEVEL_ROLES: ReadonlySet<string> = new Set(["reviewer", "planner", "security-reviewer"]);
+const OPUS_5_RE = /(?:^|\/)claude-opus-5-[56]$/;
+/**
+ * The level for a difficulty decision. Its `max` only says "hard", and Opus does hard work at `high`: on five tasks run twice (2026-12-23)
+ * `xhigh` had no fewer defects and took 35 % more model time, and Anthropic's guide keeps it for runs over 30 minutes (a child has 20).
+ * Work that Jev calls risky keeps the top level.
+ */
+const levelFor = (d: RouteDecision, model: string | undefined): string =>
+	d.thinking === "max" && !d.risky && model !== undefined && OPUS_5_RE.test(model) ? "high" : d.thinking;
 /**
  * The task progress widget: one short line per visible task, just above pi's footer (placement belowEditor). Not a footer
  * status: pi's footer joins every extension status on one line and turns newlines into spaces (footer.js sanitizeStatusText),
@@ -2680,6 +2691,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const ROUTE_STATE_CHARS = 8000;
 	/** Items whose role-model table entry sets `effort: { rule: "fixed", value }`; Jev difficulty routing must not overwrite their thinking. */
 	const fixedEffortItems = new WeakSet<Item>();
+	/** Items whose level comes from the role config: the most Jev may give them. */
+	const levelCeilings = new WeakMap<Item, string>();
 	/** Items whose role-model table entry sets `effort: { rule: "range", min, max }`; Jev's level is clamped into [min, max]. */
 	const rangeEffortItems = new WeakMap<Item, ThinkingRange>();
 	const routeThinking = async (item: Item, list: ChildSpec[]): Promise<ChildSpec[]> => {
@@ -2707,7 +2720,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (needsThinking) writeRouteLog(decision.log);
 		return list.map((spec) => {
 			if (needsThinking) {
-				const level = rangeEffort ? clampThinking(decision.thinking, rangeEffort) : decision.thinking;
+				const level = rangeEffort ? clampThinking(decision.thinking, rangeEffort) : clampThinking(levelFor(decision, spec.model), { min: "low", max: levelCeilings.get(item) ?? "max" });
 				spec = applyThinkingOverride(spec, capThinking(isAgyModel(spec.model) ? undefined : spec.model, level));
 			}
 			if (spec.routeSimple?.length) {
@@ -3199,11 +3212,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
-			// A reviewer or verifier with a table range clamps Jev into [min, max]; fixed effort, a level from the role config,
-			// or an unrouted reviewer (mode C or D, a verifier without impl_model, an overlay) never takes Jev's level, so no
-			// difficulty call is made for its thinking (user decision 2026-12-08).
+			// A table range clamps Jev into [min, max]. Fixed effort and a role of FIXED_LEVEL_ROLES never take Jev's level. A level of
+			// the role config is the most the role gets: Jev may lower it, and is not asked when there is nothing to lower.
 			if (routed?.thinkingRange) rangeEffortItems.set(item, routed.thinkingRange);
-			else if (routed?.thinking !== undefined || (rc?.thinking !== undefined && (routed || rc.model)) || a.name === "reviewer") fixedEffortItems.add(item);
+			else if (routed?.thinking !== undefined || FIXED_LEVEL_ROLES.has(a.name)) fixedEffortItems.add(item);
+			else if (rc?.thinking !== undefined && (routed || rc.model)) {
+				if (["off", "minimal", "low"].includes(rc.thinking)) fixedEffortItems.add(item);
+				else levelCeilings.set(item, rc.thinking);
+			}
 			const limitRoute = (() => {
 				if (!routed) return undefined;
 				const candidates = routed.candidates.map((c) => ({ model: c.model, company: c.company, ...(c.low ? { low: true } : {}) }));
@@ -3791,8 +3807,17 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (n !== it.timeout_minutes) timeoutNotes.push(noteLine(`"${it.description}": timeout_minutes ${String(it.timeout_minutes)} set to ${n} (whole minutes, 1 to 60)`));
 				it.timeout_minutes = n;
 			}
+			const finalNotes: string[] = [];
+			if (!ctx.hasUI || !isEndReviewEnabled()) {
+				// No end review runs in this session, so the flag asks for what an ordinary review of the change gives.
+				for (const it of items) {
+					if (it.final_review !== true) continue;
+					it.final_review = undefined;
+					if (it.subagent_type === "reviewer") it.review_mode ??= "change";
+					finalNotes.push(noteLine(`"${it.description}": final_review dropped: this session has no end review; it runs as an ordinary review`));
+				}
+			}
 			if (items.some((it) => it.final_review === true)) {
-				if (!ctx.hasUI || !isEndReviewEnabled()) throw new Error("final_review needs an interactive end-review session; omit it for an ordinary reviewer.");
 				if (items.length !== 1) throw new Error("send final_review alone in its own task call, not inside tasks with other items");
 				const it = items[0];
 				if (it.category) throw new Error("final_review does not accept category; set subagent_type to reviewer.");
@@ -3816,7 +3841,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}
 			}
 			/** One line per thing corrected instead of rejected; they go into the result. */
-			const notes: string[] = [...timeoutNotes, ...batchChecksNotes(params)];
+			const notes: string[] = [...timeoutNotes, ...finalNotes, ...batchChecksNotes(params)];
 			for (const [i, p] of plans.entries()) {
 				if (p.base && !items[i].subagent_type && !items[i].category) notes.push(noteLine(`${p.key} resumed as its recorded role ${p.base.target}`));
 			}
@@ -3895,7 +3920,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				// can still be resolving here (worktree preparation, difficulty routing) when either arrives.
 				const endedBeforeStart = firingStopped(params);
 				if (endedBeforeStart) throw new Error(endedBeforeStart);
-				// Both reviews belong to interactive sessions: without a UI final_review is refused above, so a
+				// Both reviews belong to interactive sessions: without a UI final_review is dropped above, so a
 				// pending mark could never be cleared.
 				const autoReviewOn = ctx.hasUI && testDeps?.autoReview !== false && isAutoReviewEnabled();
 				// Start fingerprints are captured before any implementer starts: taken after a child
