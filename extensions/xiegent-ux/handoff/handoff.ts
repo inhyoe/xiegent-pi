@@ -847,35 +847,58 @@ function finiteNumber(v: unknown): number | undefined {
 	return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/** The token lines `compaction` in settings.json draws for the model; undefined when auto-compaction is off or the window unknown. */
+function compactionLines(
+	settings: unknown,
+	model: ThresholdModel | undefined,
+): { contextWindow: number; byPercent: number | undefined; byReserve: number; reserveExplicit: boolean; keepRecentTokens: number } | undefined {
+	const contextWindow = finiteNumber(model?.contextWindow);
+	if (!model || contextWindow === undefined || contextWindow <= 0) return undefined;
+	const root: Record<string, unknown> = isRecord(settings) ? settings : {};
+	const globalCompaction = isRecord(root.compaction) ? root.compaction : undefined;
+	if (globalCompaction?.enabled === false) return undefined;
+	const overrides = isRecord(globalCompaction?.modelOverrides) ? globalCompaction.modelOverrides : undefined;
+	const fullId = model.provider && model.id ? `${model.provider}/${model.id}` : undefined;
+	const found = fullId && overrides ? overrides[fullId] : undefined;
+	const override = isRecord(found) ? found : undefined;
+	const value = (field: string): number | undefined => finiteNumber(override?.[field]) ?? finiteNumber(globalCompaction?.[field]);
+	const reserve = value("reserveTokens");
+	const percent = value("thresholdPercent");
+	return {
+		contextWindow,
+		byPercent: percent !== undefined && percent >= 1 && percent <= 100 ? Math.floor((contextWindow * percent) / 100) : undefined,
+		byReserve: contextWindow - (reserve ?? 16_384),
+		reserveExplicit: reserve !== undefined,
+		keepRecentTokens: value("keepRecentTokens") ?? 20_000,
+	};
+}
+
 export function computeCompactionThreshold(
 	settings: unknown,
 	model: ThresholdModel | undefined,
 ): number | undefined {
 	try {
-		if (!model || typeof model.contextWindow !== "number" || !Number.isFinite(model.contextWindow) || model.contextWindow <= 0) {
-			return undefined;
-		}
-		const root: Record<string, unknown> = isRecord(settings) ? settings : {};
-		const globalCompaction = isRecord(root.compaction) ? root.compaction : undefined;
-		if (globalCompaction?.enabled === false) return undefined;
-		const overrides = isRecord(globalCompaction?.modelOverrides) ? globalCompaction.modelOverrides : undefined;
-		const fullId = model.provider && model.id ? `${model.provider}/${model.id}` : undefined;
-		const found = fullId && overrides ? overrides[fullId] : undefined;
-		const override = isRecord(found) ? found : undefined;
-		const reserveExplicit =
-			finiteNumber(override?.reserveTokens) ??
-			finiteNumber(globalCompaction?.reserveTokens);
-		const percentRaw =
-			finiteNumber(override?.thresholdPercent) ??
-			finiteNumber(globalCompaction?.thresholdPercent);
-		const percent = percentRaw !== undefined && percentRaw >= 1 && percentRaw <= 100 ? percentRaw : undefined;
-		const byPercent = percent !== undefined ? Math.floor((model.contextWindow * percent) / 100) : undefined;
-		const byReserve = model.contextWindow - (reserveExplicit ?? 16_384);
-		if (reserveExplicit !== undefined && byPercent !== undefined) return Math.min(byReserve, byPercent);
-		if (reserveExplicit === undefined && byPercent !== undefined) return byPercent;
-		if (reserveExplicit === undefined) return Math.min(byReserve, Math.floor(model.contextWindow * 0.9));
+		const lines = compactionLines(settings, model);
+		if (!lines) return undefined;
+		const { byPercent, byReserve, reserveExplicit } = lines;
+		if (reserveExplicit && byPercent !== undefined) return Math.min(byReserve, byPercent);
+		if (!reserveExplicit && byPercent !== undefined) return byPercent;
+		if (!reserveExplicit) return Math.min(byReserve, Math.floor(lines.contextWindow * 0.9));
 		return byReserve;
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Where a running session has to be compacted for compaction.thresholdPercent to hold. Pi reads only reserveTokens, by exact
+ * provider/model name; undefined when no percentage is set or Pi's own line comes first.
+ */
+export function percentCompaction(
+	settings: unknown,
+	model: ThresholdModel | undefined,
+): { above: number; keepRecentTokens: number } | undefined {
+	const lines = compactionLines(settings, model);
+	if (lines?.byPercent === undefined || lines.byPercent >= lines.byReserve) return undefined;
+	return { above: lines.byPercent, keepRecentTokens: lines.keepRecentTokens };
 }

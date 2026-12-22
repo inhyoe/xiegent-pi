@@ -357,11 +357,12 @@ export interface XiegentMemoryOptions {
 const LEAD_PIN = Symbol.for("xiegent.memory.leadPin.v1");
 const leadPinSlot = globalThis as typeof globalThis & { [LEAD_PIN]?: { key: string; text: string } };
 
-/** Pin key (session id, cwd); undefined when the session id is unavailable. */
-function leadPinKey(ctx: { cwd: string; sessionManager?: { getSessionId?: () => unknown } }): string | undefined {
+/** Pin key (session id, cwd, latest compaction: one made between turns sends no session_compact); undefined when the session id is unavailable. */
+function leadPinKey(ctx: { cwd: string; sessionManager?: { getSessionId?: () => unknown; getBranch?: () => Array<{ type: string; id: string }> } }): string | undefined {
 	try {
 		const id = ctx.sessionManager?.getSessionId?.();
-		return typeof id === "string" && id ? JSON.stringify([id, ctx.cwd]) : undefined;
+		const compaction = ctx.sessionManager?.getBranch?.().filter((entry) => entry.type === "compaction").pop()?.id;
+		return typeof id === "string" && id ? JSON.stringify([id, ctx.cwd, compaction]) : undefined;
 	} catch {
 		return undefined;
 	}

@@ -25,6 +25,7 @@ export interface ApplyPublicDefaultsResult {
 }
 
 const DEFAULT_THINKING_LEVEL = "high";
+// Pi reads only reserveTokens, an absolute number that fits one window size; xiegent-ux/handoff applies this percentage.
 const DEFAULT_COMPACTION_THRESHOLD_PERCENT = 60;
 // pi's default agent-level retry is 3 attempts with 2 s exponential backoff (2+4+8 = 14 s total),
 // too short for a brief network outage (e.g. getaddrinfo ENOTFOUND) and the lead stops mid-task.
