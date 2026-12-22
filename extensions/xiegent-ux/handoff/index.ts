@@ -8,16 +8,16 @@
  *   and the lead is fully idle, path B runs `ctx.compact()` so the same
  *   structured summary lands in place (OD-1: `newSession` exists only on
  *   ExtensionCommandContext, types.d.ts:311 / runner.js:737).
+ * - `turn_end`: compacts a run that passes compaction.thresholdPercent, which
+ *   Pi does not read, between its turns with the same summary.
  * - `session_start`: warns once when the model's pi auto-compaction
  *   threshold is at or below HANDOFF_AT. Settings are read-only.
  *
  * Lead only (PI_TASK_DEPTH 0); `XIEGENT_HANDOFF=off` disables everything.
  * Pure logic is in handoff.ts.
  */
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ExtensionAPI, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
 import { readSharedSnapshots, readUserPrompts, recordUserInput } from "../../shared/handoff-state.ts";
@@ -32,6 +32,7 @@ import {
 	formatThresholdWarn,
 	MIN_HANDOFF_AT,
 	parseHandoffAt,
+	percentCompaction,
 	shouldHandoffAtSettle,
 	type BuildInput,
 	type BuildResult,
@@ -42,6 +43,9 @@ export interface HandoffDeps {
 	settingsPath?: string;
 	handoffAt?: number;
 }
+
+type SettingsContext = { cwd: string; isProjectTrusted(): boolean; model?: Parameters<typeof computeCompactionThreshold>[1] };
+type ProjectedEntry = { sourceEntry: { type: string; id: string }; messages: Array<{ role: string }> };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -82,11 +86,21 @@ function notifyWarn(ctx: unknown, text: string): void {
 	}
 }
 
-function defaultSettingsPath(): string {
-	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	return agentDir
-		? path.join(agentDir, "settings.json")
-		: path.join(os.homedir(), ".pi", "agent", "settings.json");
+/**
+ * Where Pi's own compaction would cut `entries`, what the model still gets: context edits applied, and of an earlier compaction
+ * only what it kept. Undefined while that frees too little: the kept part is sent uncached after each compaction.
+ */
+function firstKeptId(entries: ProjectedEntry[], keepRecentTokens: number): string | undefined {
+	const start = entries.findIndex(({ sourceEntry, messages }) => sourceEntry.type === "compaction" && messages.length > 0) + 1;
+	const shown = entries.map(({ sourceEntry, messages: [message] }) => {
+		if (message) return { type: "message", message };
+		// The entry of a still older compaction is empty, but Pi does not move the cut back over it.
+		return sourceEntry.type === "compaction" ? { type: "compaction", summary: "" } : { type: "custom" };
+	});
+	const cut = findCutPoint(shown, start, shown.length, keepRecentTokens).firstKeptEntryIndex;
+	// The system message is no part of that: a compaction carries it over.
+	const freed = entries.slice(start, cut).flatMap(({ messages }) => messages).filter((message) => message.role !== "system");
+	return freed.reduce((sum, message) => sum + estimateTokens(message), 0) > keepRecentTokens / 2 ? entries[cut].sourceEntry.id : undefined;
 }
 
 export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {}): void {
@@ -98,17 +112,14 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	let warnedAtStart = false;
 	let armed = true;
 
-	const piThresholdOf = (ctx: unknown): number | undefined => {
-		let settings: unknown;
-		try {
-			settings = JSON.parse(fs.readFileSync(deps.settingsPath ?? defaultSettingsPath(), "utf8")) as unknown;
-		} catch {
-			settings = undefined;
-		}
-		const model = isRecord(ctx) && isRecord(ctx.model) ? ctx.model : undefined;
-		return computeCompactionThreshold(settings, model);
+	/** The settings Pi works with: those of a trusted project over the global ones. None while a file is broken or locked, since Pi goes on with what it read before. */
+	const readSettings = (ctx: SettingsContext): unknown => {
+		const agentDir = deps.settingsPath === undefined ? undefined : path.dirname(deps.settingsPath);
+		const manager = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
+		return manager.drainErrors().length > 0 ? undefined : manager.getSettings();
 	};
-	const appliedAt = (ctx: unknown): number => {
+	const piThresholdOf = (ctx: SettingsContext): number | undefined => computeCompactionThreshold(readSettings(ctx), ctx.model);
+	const appliedAt = (ctx: SettingsContext): number => {
 		try {
 			return effectiveHandoffAt(handoffAt, piThresholdOf(ctx));
 		} catch {
@@ -185,6 +196,37 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
 			return undefined;
 		}
+	});
+
+	// Between the turns of a run, where Pi checks its own line too; ctx.compact() would abort the run.
+	let leftToPi = false;
+	pi.on("session_compact", () => {
+		leftToPi = false;
+	});
+	pi.on("turn_end", (event, ctx) => {
+		// Without tool results the run is about to settle, which agent_settled handles.
+		if (leftToPi || event.outcome !== "completed" || event.toolResults.length === 0) return undefined;
+		if (event.entries.some((entry: { type: string }) => entry.type === "compaction")) return undefined;
+		// Pi's own count (what the last response reported and the results behind it) and the window it counts against: a routed model has none of its own.
+		const usage = ctx.getContextUsage();
+		if (!usage?.tokens) return undefined;
+		const line = percentCompaction(readSettings(ctx), { ...ctx.model, contextWindow: usage.contextWindow });
+		if (!line || usage.tokens <= line.above) return undefined;
+		try {
+			const branch = ctx.sessionManager.getBranch();
+			const keptId = firstKeptId(event.context.contextEntries, line.keepRecentTokens);
+			// Too little to free, or the cut is at a message another handler only proposed so far: that has no lasting id yet.
+			if (!branch.some((entry: { id: string }) => entry.id === keptId)) return undefined;
+			const result = build(collectInput(branch, ctx));
+			if (!result.overflow && result.summary !== undefined) {
+				return { entries: [...event.entries, { type: "compaction", summary: result.summary, firstKeptEntryId: keptId, details: result.details }] };
+			}
+			notifyWarn(ctx, handoffMessages[getUiLanguage()].overflow);
+		} catch {
+			notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
+		}
+		leftToPi = true;
+		return undefined;
 	});
 
 	pi.on("session_compact_failed", (event, ctx) => {

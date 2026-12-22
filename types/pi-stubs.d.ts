@@ -25,8 +25,11 @@ declare module "@earendil-works/pi-coding-agent" {
 		sendUserMessage(message: string, options?: { expandPromptTemplates?: boolean; deliverAs?: "steer" | "followUp" }): any;
 	}
 
+	export function estimateTokens(message: any): number;
+	export function findCutPoint(entries: any[], startIndex: number, endIndex: number, keepRecentTokens: number): { firstKeptEntryIndex: number };
 	export function getAgentDir(): string;
 	export function getMarkdownTheme(): any;
+	export const SettingsManager: { create(cwd: string, agentDir?: string, options?: { projectTrusted?: boolean }): { getSettings(): unknown; drainErrors(): unknown[] } };
 }
 
 declare module "@earendil-works/pi-tui" {
