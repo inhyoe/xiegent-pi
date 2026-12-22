@@ -47,6 +47,7 @@ import { prepareEndReview, reportsWholeChange, sameEndReviewSnapshot, type EndRe
 import { annotateQaOutput } from "./qa-evidence.ts";
 import { formatOverrides, loadTaskConfigRaw } from "../shared/config-overlay.ts";
 import { isOff } from "../shared/flags.ts";
+import { getUiLanguage } from "../shared/ui-language.ts";
 import { OAUTH_REQUIRED_PROVIDERS } from "../setup-flow/recommend.ts";
 import { classifyExecutionMode, isOrcaWorkerDelegationBlocked, isOrcaWorkerEnvOn, ORCA_WORKER_DELEGATION_BLOCK_REASON, orcaWorkerState, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { SessionPlacements, applySession, createMapping } from "./role-mapping.ts";
@@ -814,6 +815,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	// Model rests shared by all tasks; the SAME map object is handed to the next instance on /reload.
 	let rests = new Map<string, number>();
 	let unknownModelWarned = false;
+	const loginEndedNotified = new Set<string>();
 	/**
 	 * Balanced spec R2 (W5b-2): an agy attempt of a role child that may edit runs as a write child in a fresh clone pi owns
 	 * (agy-write-task.ts), only after the host pass-list admits its model again at this spawn (agy-write-route.ts). A refusal
@@ -915,6 +917,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			headOf: gitHeadOf,
 			hasNewCommits: gitHasNewCommits,
 			note: (line) => logRoute(line),
+			onProviderLogin: (provider, event) => {
+				if (event === "completed") {
+					loginEndedNotified.delete(provider);
+					return;
+				}
+				if (!ui || loginEndedNotified.has(provider)) return;
+				loginEndedNotified.add(provider);
+				const name = provider === "google-ai-ultra" ? "Google AI Ultra" : provider;
+				const message = getUiLanguage() === "ko"
+					? `로그인이 풀렸습니다: ${name}. 다시 로그인하기: /login ${provider}`
+					: `Signed out: ${name}. Sign in again with /login ${provider}`;
+				ui.notify(message, "warning");
+			},
 			// Same model on another subscription account of its company: a non-limit failure moves there without using a retry.
 			accountGroup: (model) => (isOff(FOLLOW_SUBS_ENV, baseEnv) ? undefined : accountGroupOf(model, readAccounts())),
 			now: nowFn,
