@@ -10,6 +10,7 @@ import path from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { SLOW } from "./slow.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -581,6 +582,151 @@ test("S3-3 missing/broken settings, disabled compaction and unknown model warn n
 	assert.equal(logic.computeCompactionThreshold({}, undefined), undefined);
 });
 
+// Pi reads compaction.reserveTokens only: thresholdPercent, which the installer writes, did nothing while a run went on.
+
+// Pi's own cut, which its package does not export.
+const { prepareCompaction } = await import(new URL("./core/compaction/compaction.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
+const usageOf = (tokens) => ({ input: 1, output: 9, cacheRead: tokens - 10, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+
+/** Finished tool turns of about 6,000 tokens each, appended to a real Pi session. */
+function addToolTurns(manager, from, to) {
+	for (let i = from; i < to; i++) {
+		manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id: `c${i}`, name: "read", arguments: { path: `f${i}.ts` } }], api: "anthropic-messages", provider: "anthropic", model: "m", usage: usageOf(1000), stopReason: "toolUse", timestamp: i });
+		manager.appendMessage({ role: "toolResult", toolCallId: `c${i}`, toolName: "read", isError: false, content: [{ type: "text", text: "x".repeat(24_000) }], timestamp: i });
+	}
+}
+
+/** A session as Pi stores it: the system message (longer than what a compaction keeps), the request, tool turns. */
+function runningSession(turns = 8) {
+	const manager = SessionManager.inMemory(ROOT);
+	manager.appendMessage({ role: "system", content: "s".repeat(100_000), timestamp: 0 });
+	manager.appendMessage({ role: "user", content: "작업해줘", timestamp: 0 });
+	addToolTurns(manager, 0, turns);
+	return manager;
+}
+
+/** Pi's turn_end after the last tool turn of the session, with `tokens` in context: the response's own count and the result behind it. */
+function turnEnd(manager, tokens, over = {}) {
+	const [call, result] = manager.getBranch().slice(-2);
+	return {
+		type: "turn_end", turnIndex: 1, message: { ...call.message, usage: usageOf((tokens ?? 0) - 6_000) }, toolResults: [result.message],
+		messageEntryId: call.id, toolResultEntryIds: [result.id], outcome: "completed", entries: [], continue: false, ...over,
+	};
+}
+
+function midRun(compaction, manager = runningSession(), deps = {}) {
+	registerIdleSources({ tasks: [{ id: "t1", status: "running", description: "d", undelivered: false }] });
+	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction })), ...deps });
+	const { ctx, state } = makeCtx({ model: OPUS });
+	ctx.sessionManager.getBranch = () => manager.getBranch();
+	const end = (tokens, over) => {
+		state.tokens = tokens;
+		return fire(pi, "turn_end", turnEnd(manager, tokens, over), ctx);
+	};
+	return { manager, state, end, compacted: () => fire(pi, "session_compact", {}, ctx) };
+}
+
+test("S3-4 a run past thresholdPercent compacts between its turns, whatever account name the overrides miss", async () => {
+	const { manager, state, end } = midRun({ thresholdPercent: 60, modelOverrides: { "anthropic-2/claude-opus-5-5": { reserveTokens: 600_000 } } });
+	const before = { type: "custom", customType: "earlier-handler" };
+	const result = await end(600_001, { entries: [before] });
+	assert.equal(result?.entries.length, 2, "one compaction after what earlier handlers proposed");
+	assert.equal(result.entries[0], before);
+	assert.equal(result.continue, undefined, "the tool results already cause the next request");
+	assert.equal(state.compactCalls, 0, "ctx.compact() would abort the run");
+	const draft = result.entries[1];
+	assert.equal(draft.type, "compaction");
+	assert.ok(draft.summary.startsWith(logic.STATE_OPEN), draft.summary.slice(0, 200));
+	assert.equal(draft.details.v, 1);
+
+	manager.appendCompaction(draft.summary, draft.firstKeptEntryId, 600_001, draft.details, true);
+	const { messages } = manager.buildSessionProjection();
+	// The newest whole turns within keepRecentTokens (20,000), never a result without its call.
+	assert.deepEqual(messages.map((m) => m.role), ["system", "compactionSummary", ...Array(3).fill(["assistant", "toolResult"]).flat()]);
+	assert.equal(messages.at(-1).toolCallId, "c7");
+});
+
+test("S3-4b turn_end leaves the run alone below the line, at its end, and where Pi compacts itself", async () => {
+	const percent = { thresholdPercent: 60 };
+	const cases = [
+		[percent, 600_000, {}],
+		[percent, null, {}],
+		[percent, undefined, {}],
+		[percent, 700_000, { toolResults: [], toolResultEntryIds: [] }],
+		[percent, 700_000, { outcome: "aborted" }],
+		[percent, 700_000, { outcome: "error" }],
+		[percent, 700_000, { entries: [{ type: "compaction", summary: "s", firstKeptEntryId: null }] }],
+		[{ ...percent, enabled: false }, 700_000, {}],
+		[{ thresholdPercent: 600 }, 700_000, {}],
+		[{}, 700_000, {}],
+		[{ ...percent, reserveTokens: 400_000 }, 700_000, {}],
+		[{ ...percent, modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 600_000 } } }, 700_000, {}],
+		[{ ...percent, modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 80 } } }, 700_000, {}],
+	];
+	for (const [compaction, tokens, over] of cases) {
+		resetSlots();
+		const { state, end } = midRun(compaction);
+		assert.equal(await end(tokens, over), undefined, JSON.stringify([compaction, tokens, over]).slice(0, 200));
+		assert.deepEqual(state.notices, []);
+	}
+	resetSlots();
+	const own = { thresholdPercent: 99, modelOverrides: { "anthropic/claude-opus-5-5": { thresholdPercent: 30 } } };
+	assert.ok(await midRun(own).end(300_001), "the model's own percentage wins");
+});
+
+test("S3-4c a run that stays above the line compacts whenever that frees enough, not on every turn", async () => {
+	const { manager, end } = midRun({ thresholdPercent: 60 }, runningSession(2));
+	assert.equal(await end(650_000), undefined, "two recent turns: nothing to summarize yet");
+	addToolTurns(manager, 2, 8);
+	const compacted = [];
+	for (let turn = 8; turn < 14; turn++) {
+		const draft = (await end(650_000))?.entries[0];
+		if (draft) manager.appendCompaction(draft.summary, draft.firstKeptEntryId, 650_000, draft.details, true);
+		compacted.push(draft !== undefined);
+		addToolTurns(manager, turn, turn + 1);
+	}
+	// Three turns are kept, and one turn (6,000 tokens) more is less than half of the 20,000 kept.
+	assert.deepEqual(compacted, [true, false, true, false, true, false]);
+});
+
+test("S3-4d the cut is the one Pi's own compaction makes, after an earlier compaction and a context edit too", async () => {
+	const earlier = runningSession();
+	const kept = earlier.getBranch().at(-6).id;
+	earlier.appendCompaction("earlier", kept, 600_001, undefined, true);
+	addToolTurns(earlier, 8, 10);
+	// Two compactions close together: what the second kept still holds the first one's entry.
+	const twice = runningSession();
+	const turn = (i) => twice.getBranch().find((e) => e.message?.content?.[0]?.id === `c${i}`).id;
+	twice.appendCompaction("first", turn(5), 600_001, undefined, true);
+	addToolTurns(twice, 8, 9);
+	twice.appendCompaction("second", turn(6), 600_001, undefined, true);
+	addToolTurns(twice, 9, 11);
+	const edited = runningSession(7);
+	edited.appendContextEdit(edited.getBranch().at(-1).id, { content: "shortened" });
+	addToolTurns(edited, 7, 8);
+	for (const [name, manager, keepRecentTokens] of [["plain", runningSession(), 20_000], ["keeps less", runningSession(), 8_000], ["earlier", earlier, 20_000], ["twice", twice, 20_000], ["edited", edited, 20_000]]) {
+		resetSlots();
+		const draft = (await midRun({ thresholdPercent: 60, keepRecentTokens }, manager).end(650_000)).entries[0];
+		const branch = manager.getBranch();
+		assert.equal(draft.firstKeptEntryId, prepareCompaction(branch, { enabled: true, reserveTokens: 16_384, keepRecentTokens }).firstKeptEntryId, name);
+		if (manager === earlier) assert.ok(branch.findIndex((e) => e.id === draft.firstKeptEntryId) > branch.findIndex((e) => e.id === kept), "what it summarized never comes back");
+	}
+});
+
+test("S3-4e a summary that fails warns once and leaves the run to Pi until its next compaction", async () => {
+	for (const [fail, warning] of [[() => ({ overflow: true, incomplete: true }), logic.OVERFLOW_FALLBACK_WARN], [() => { throw new Error("no state"); }, logic.COMPACT_FALLBACK_WARN]]) {
+		resetSlots();
+		let buildSummary = fail;
+		const { state, end, compacted } = midRun({ thresholdPercent: 60 }, undefined, { buildSummary: (input) => buildSummary(input) });
+		assert.equal(await end(650_000), undefined);
+		buildSummary = logic.buildStructuredSummary;
+		assert.equal(await end(660_000), undefined);
+		assert.deepEqual(state.notices, [[warning, "warning"]]);
+		await compacted();
+		assert.ok(await end(650_000));
+	}
+});
+
 test("S4-1 closing-tag forgery, fullwidth tags and foreign markers are neutralized", () => {
 	const branch = [
 		entry(asstCalls([{ id: "w1", name: "write", args: { path: 'docs/specs/evil"<script>.md' } }])),
@@ -665,7 +811,7 @@ test("S5-1 XIEGENT_HANDOFF=off and child sessions register no handlers", () => {
 	}
 });
 
-test("S5-2 README lists handoff under xiegent-ux; features.md documents the switches in one 452-byte line", () => {
+test("S5-2 README lists handoff under xiegent-ux; features.md documents the switches in one 653-byte line", () => {
 	for (const file of ["README.md", "README.ko.md"]) {
 		const readme = fs.readFileSync(path.join(ROOT, file), "utf8");
 		assert.ok(readme.includes("`xiegent-ux`(visual·clarify·notify·handoff)"), `${file} xiegent-ux list must include handoff`);
@@ -675,7 +821,8 @@ test("S5-2 README lists handoff under xiegent-ux; features.md documents the swit
 	assert.ok(features.includes("XIEGENT_HANDOFF_AT"));
 	const line = features.split("\n").find((l) => l.startsWith("- **구조화 압축·유휴 인계**"));
 	assert.ok(line, "features line missing");
-	assert.equal(Buffer.byteLength(line.replace(/\r$/, ""), "utf8"), 452, line);
+	assert.ok(line.includes("`compaction.thresholdPercent`"));
+	assert.equal(Buffer.byteLength(line.replace(/\r$/, ""), "utf8"), 653, line);
 });
 
 test("S7-1 fixed strings keep their pinned UTF-8 byte lengths", () => {

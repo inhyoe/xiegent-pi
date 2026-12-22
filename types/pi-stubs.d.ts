@@ -25,6 +25,9 @@ declare module "@earendil-works/pi-coding-agent" {
 		sendUserMessage(message: string, options?: { expandPromptTemplates?: boolean; deliverAs?: "steer" | "followUp" }): any;
 	}
 
+	export function buildSessionProjection(entries: any[]): { entries: Array<{ sourceEntry: any; messages: any[] }> };
+	export function estimateTokens(message: any): number;
+	export function findCutPoint(entries: any[], startIndex: number, endIndex: number, keepRecentTokens: number): { firstKeptEntryIndex: number };
 	export function getAgentDir(): string;
 	export function getMarkdownTheme(): any;
 }
