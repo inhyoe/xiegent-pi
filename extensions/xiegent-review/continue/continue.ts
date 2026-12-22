@@ -4,6 +4,7 @@
  * at agent_settled. Wiring lives in index.ts.
  */
 import { createHash } from "node:crypto";
+import { nestedCallsOf } from "../../shared/nested-calls.ts";
 import { redactText } from "../../shared/redact.ts";
 import {
 	REPLYCHECK_MARKER,
@@ -15,6 +16,8 @@ import {
 } from "../replycheck/replycheck.ts";
 
 export const TODO_TOOL_NAME = "todo";
+/** rpiv-todo writes this entry for every change of the list, also for one made inside codemode, which leaves no todo result. */
+export const TODO_STATE_ENTRY = "rpiv-todo-state";
 export type TodoStatus = "pending" | "in_progress" | "completed" | "deleted";
 export interface TodoItem {
 	id: number;
@@ -98,13 +101,9 @@ interface RawTask {
 	status: TodoStatus;
 }
 
-function parseSnapshot(message: unknown): RawTask[] | undefined {
+/** The list that a todo result or a state entry carries. */
+function parseSnapshot(details: unknown): RawTask[] | undefined {
 	try {
-		if (!isRecord(message)) return undefined;
-		if (message.role !== "toolResult") return undefined;
-		if (message.toolName !== TODO_TOOL_NAME) return undefined;
-		if (message.isError === true) return undefined;
-		const details = message.details;
 		if (!isRecord(details)) return undefined;
 		if (details.error !== undefined) return undefined;
 		const tasks = details.tasks;
@@ -131,13 +130,23 @@ function parseSnapshot(message: unknown): RawTask[] | undefined {
 	}
 }
 
+/**
+ * The last list at or before `end`. A state entry wins over every todo result, as in rpiv-todo's own replay: a result can
+ * only repeat it, or predate it (a todo call that ran beside a codemode call is written to the branch after both).
+ */
 function lastSnapshotAtOrBefore(messages: unknown[], end: number): RawTask[] | undefined {
-	const start = Math.min(end, messages.length - 1);
-	for (let i = start; i >= 0; i--) {
-		const snap = parseSnapshot(messages[i]);
-		if (snap !== undefined) return snap;
+	let fromResult: RawTask[] | undefined;
+	for (let i = Math.min(end, messages.length - 1); i >= 0; i--) {
+		const m = messages[i];
+		if (!isRecord(m)) continue;
+		if (m.type === "custom" && m.customType === TODO_STATE_ENTRY) {
+			const snap = parseSnapshot(m.data);
+			if (snap !== undefined) return snap;
+		} else if (fromResult === undefined && m.role === "toolResult" && m.toolName === TODO_TOOL_NAME && m.isError !== true) {
+			fromResult = parseSnapshot(m.details);
+		}
 	}
-	return undefined;
+	return fromResult;
 }
 
 export function readTodoState(messages: unknown[], sinceIndex: number): TodoState {
@@ -354,6 +363,9 @@ export function worklogDue(messages: unknown[]): boolean {
 	}
 }
 
+const writesWorklog = (name: unknown, args: unknown): boolean =>
+	name === "memory" && isRecord(args) && args.action === "add" && args.target === "worklog";
+
 /** R2.2: a successful `memory add target=worklog` call after the anchor. */
 export function hasWorklogWriteAfter(messages: unknown[], anchorIndex: number): boolean {
 	try {
@@ -364,11 +376,10 @@ export function hasWorklogWriteAfter(messages: unknown[], anchorIndex: number): 
 		}
 		for (let i = anchorIndex + 1; i < messages.length; i++) {
 			const m = messages[i];
+			if (nestedCallsOf(m).some((c) => writesWorklog(c.name, c.args))) return true;
 			if (!isRecord(m) || m.role !== "assistant" || !Array.isArray(m.content)) continue;
 			for (const block of m.content) {
-				if (!isRecord(block) || block.type !== "toolCall" || block.name !== "memory") continue;
-				const args = block.arguments;
-				if (!isRecord(args) || args.action !== "add" || args.target !== "worklog") continue;
+				if (!isRecord(block) || block.type !== "toolCall" || !writesWorklog(block.name, block.arguments)) continue;
 				if (block.id !== undefined && okResults.has(block.id)) return true;
 			}
 		}
