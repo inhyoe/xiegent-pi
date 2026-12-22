@@ -405,6 +405,11 @@ test("R1: the task tool's prompt description points at the delegation-brief fiel
 	assert.match(JSON.stringify(t.tools.task.parameters), /skills\/delegation-brief\/SKILL\.md/);
 });
 
+test("the task tool tells the lead that a reviewer fixes the blocking defects it finds", async () => {
+	const t = await instance();
+	assert.match(t.tools.task.description, /^- reviewer: .*\bfix the blocking defects it finds\.$/m);
+});
+
 test("R7-1: a resume item whose prompt is only 이어서 해 starts with a note", async () => {
 	const t = await instance();
 	const res = await t.run({ description: "첫 작업", prompt: filledPrompt("devops"), subagent_type: "devops", single_reason: reason });
