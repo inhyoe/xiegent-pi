@@ -19,7 +19,8 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { MAX_HTML_CHARS, buildPreviewWrapper, colorSchemeFlag, findA11yIssues, findNetworkRefs, formatShotLine, mapWithConcurrency, networkRefusal, pageFileName, pickBrowser, preparePage, previewWindowWidth, resolvePreviewSize, truncationRefusal, win32Browsers } from "./page.ts";
+import { killCheckTree } from "../../shared/kill-tree.ts";
+import { MAX_HTML_CHARS, buildPreviewWrapper, colorSchemeFlag, darwinBrowsers, findA11yIssues, findNetworkRefs, formatShotLine, mapWithConcurrency, networkRefusal, pageFileName, pickBrowser, preparePage, previewWindowWidth, resolvePreviewSize, truncationRefusal, win32Browsers } from "./page.ts";
 import type { Theme } from "./page.ts";
 
 const SHOT_TIMEOUT_MS = 30_000;
@@ -121,7 +122,7 @@ function resolveBrowser(): string | undefined {
 		isWsl: isWsl(),
 		onPath: findOneOnPath,
 		exists: (p) => fs.existsSync(p),
-		win32List: process.platform === "win32" ? win32Browsers(process.env) : undefined,
+		installed: process.platform === "win32" ? win32Browsers(process.env) : process.platform === "darwin" ? darwinBrowsers(os.homedir()) : undefined,
 	});
 }
 
@@ -179,14 +180,32 @@ function windowsTempDir(): string | undefined {
 	return winTempCache;
 }
 
-/** Run the browser to exit. Never rejects: spawn, timeout, and abort failures come back as error. */
-function runBrowser(browser: string, args: string[], signal: AbortSignal | undefined): Promise<{ error?: string }> {
+/** The last bytes of every whole PNG file: the end of its IEND chunk. */
+const PNG_END = Buffer.from("49454e44ae426082", "hex");
+
+function isWholePng(file: string): boolean {
+	try {
+		const data = fs.readFileSync(file);
+		return data.length > PNG_END.length && data.subarray(-PNG_END.length).equals(PNG_END);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Run the browser until it exits or, given `png`, until that file is whole, then end everything it started: Chrome on macOS hangs in
+ * its shutdown for 11 s more and leaves about five helper processes behind for good, also when it exits by itself (2026-12-23).
+ * Never rejects: spawn, timeout, and abort failures come back as error.
+ */
+function runBrowser(browser: string, args: string[], signal: AbortSignal | undefined, png?: string): Promise<{ error?: string }> {
 	return new Promise((resolve) => {
 		let settled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let poll: ReturnType<typeof setInterval> | undefined;
 		let child: ReturnType<typeof spawn> | undefined;
 		const cleanup = () => {
 			if (timer !== undefined) clearTimeout(timer);
+			if (poll !== undefined) clearInterval(poll);
 			signal?.removeEventListener("abort", onAbort);
 		};
 		const done = (error?: string) => {
@@ -195,30 +214,24 @@ function runBrowser(browser: string, args: string[], signal: AbortSignal | undef
 			cleanup();
 			resolve({ error });
 		};
+		const stop = (error?: string): void => {
+			if (child) void killCheckTree(child);
+			done(error);
+		};
 		function onAbort(): void {
-			try {
-				child?.kill("SIGKILL");
-			} catch {
-				// already gone
-			}
-			done("aborted");
+			stop("aborted");
 		}
 		try {
-			child = spawn(browser, args, { shell: false, stdio: "ignore" });
+			// A process group of its own (not on Windows, where it would get a console window), so that killCheckTree reaches the helpers.
+			child = spawn(browser, args, { shell: false, stdio: "ignore", detached: process.platform !== "win32" });
 		} catch (e) {
 			done(errText(e));
 			return;
 		}
 		child.on("error", (e) => done(errText(e)));
-		child.on("exit", () => done());
-		timer = setTimeout(() => {
-			try {
-				child?.kill("SIGKILL");
-			} catch {
-				// already gone
-			}
-			done("timed out after 30 s");
-		}, SHOT_TIMEOUT_MS);
+		child.on("exit", () => stop());
+		timer = setTimeout(() => stop("timed out after 30 s"), SHOT_TIMEOUT_MS);
+		if (png !== undefined) poll = setInterval(() => { if (isWholePng(png)) stop(); }, 100);
 		if (signal?.aborted) onAbort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
 	});
@@ -292,6 +305,8 @@ async function captureShot(
 			shotUrl,
 		],
 		signal,
+		// Killing the WSL side of a Windows browser does not end the browser.
+		needsWslPathMapping(env) ? undefined : pngPath,
 	);
 	if (run.error) return { ok: false, error: run.error };
 	// Chrome's stderr noise is not an error: success is a non-empty png.
