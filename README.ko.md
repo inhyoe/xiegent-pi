@@ -154,6 +154,8 @@ macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소>
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, 그리고 frontend·designer를 뺀 아홉 역할의 대체(Sonnet 5.6·Opus 5.6) | pi에서 `/login` |
 | `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast), 기억 반성·정리, Jev 분류(작업 난이도·가벼운 요청 판정) | pi에서 `/login`. 없으면 역할은 `fallback`(Sonnet 5.6)으로, Jev는 OpenCode Zen 무료 모델, Vercel AI Gateway 순서로 넘어갑니다 |
 
+표의 역할은 `config/xiegent-task.json`의 기본값입니다. 로그인한 구독에 따라 각 역할이 실제로 쓰는 모델은 '역할별 모델' 절에 있습니다.
+
 구독이 적을 때는 두 가지 길이 있습니다.
 - 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
 - 로그인한 구독으로 역할을 맞춥니다. `/xiegent-setup`의 모델 추천 단계(로그인을 바꾼 뒤에는 `/xiegent-recommend-models`)가 로그인한 모델을 고릅니다. 손으로 정할 때는 차이만 `~/.pi/agent/role-model-table.json`(필요하면 `~/.pi/agent/xiegent-task.json`)에 둡니다. 설치가 `xiegent-task.json`을 배포 파일의 링크로 걸기 때문에, 링크를 따라 `config/xiegent-task.json`을 고치면 업데이트가 멈춥니다. 링크는 지우고 바꿀 키만 담은 새 파일로 바꾼 뒤 고칩니다([자세히](skills/xiegent-setup/SKILL.md)). 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
@@ -199,7 +201,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 - 일을 나눠 하위 에이전트(설계, 구현, 리뷰, 조사)에게 맡기고, 실패하면 다른 모델로 다시 시도합니다.
 - 구현 작업에 검사 명령(`checks`)을 붙이면, 자식이 끝날 때 하네스가 허용 목록 안의 명령을 직접 실행해 완료 알림에 `checks: PASS/FAIL`을 넣습니다.
-- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘이 편집 없이 동시에 검토하고(B가 없으면 A 단독. 기본 표의 리뷰어는 Opus·Astra·Neon이고, 그중 한 회사에만 로그인했으면 A 단독입니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
+- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘(A·B)이 편집 없이 동시에 검토하고(기본 표의 리뷰어는 Opus·Astra·Neon이고, 구현한 모델은 빠지며, B는 구현한 모델과도 다른 회사여야 합니다. B가 없으면 A 단독이고, 한 명도 없으면 리뷰하지 못했다고 리드에게 알립니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
 - 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
 - 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
 - 기억 저장소에 비공개 원격이 있으면 세션 시작 때 받아 오고 Pi-Bolt·패키지 버전을 다른 PC와 맞추며, 기억을 저장한 뒤 올립니다. 공개 저장소나 비공개로 확인되지 않은 원격으로는 올리지 않고, 로그인 정보는 PC마다 `/login`합니다.
@@ -216,7 +218,15 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 ## 역할별 모델
 
-역할별 모델은 `config/role-model-table.json`이 정하고, 표가 정하지 못하는 역할은 `config/xiegent-task.json`의 기본값을 씁니다. 아래 점수는 모델을 고른 근거이며, 열마다 한 기관이 발표한 값입니다(2026-11-12 확인). Vals 열은 모든 모델을 같은 하네스로 재고, AA 열은 모델마다 에이전트와 effort가 다릅니다.
+역할별 모델은 `config/role-model-table.json`이 로그인한 모델 중에서 정합니다.
+
+- planner·backend·debugger·devops: GPT-6.2 Sol과 Gemini 4 Neon이 번갈아 맡고, 둘 다 쓸 수 없으면 Claude Sonnet 5.6
+- frontend·designer: Claude Sonnet 5.6 (대체 Gemini 4 Neon)
+- reviewer: Claude Opus 5.6·GPT-6.3 Astra·Gemini 4 Neon이 번갈아 맡고, 구현한 모델과 다른 회사가 먼저입니다
+- security-reviewer: Claude Fable 5.2 (대체 Claude Opus 5.6)
+- explore·librarian·qa: DeepSeek V4.1 Flash Fast (어려운 작업은 GPT-6.1 Terra)
+
+`~/.pi/agent/xiegent-task.json`에서 다른 모델을 정한 역할은 그 설정을 따릅니다. Orca 워커와 봇, 표가 정하지 못하는 역할은 아래 기본값(`config/xiegent-task.json`)을 씁니다. 점수는 기본값을 고른 근거이며, 열마다 한 기관이 발표한 값입니다(2026-11-12 확인). Vals 열은 모든 모델을 같은 하네스로 재고, AA 열은 모델마다 에이전트와 effort가 다릅니다.
 
 | 모델 | 맡는 역할 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|

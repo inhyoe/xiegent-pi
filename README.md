@@ -170,6 +170,8 @@ CI runs an isolated install smoke check on Linux, macOS and Windows.
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, and fallback for the nine roles other than frontend·designer (Sonnet 5.6·Opus 5.6) | `/login` in pi |
 | `commandcode` | explore·librarian·devops·qa (DeepSeek V4.1 Flash Fast), memory reflection and tidying, Jev classification (task difficulty and light-request detection) | `/login` in pi. Without it, roles use `fallback` (Sonnet 5.6) and Jev moves to OpenCode Zen free models, then Vercel AI Gateway |
 
+The roles in this table are the defaults of `config/xiegent-task.json`. Which model each role gets with your logins is under "Models by role".
+
 With fewer subscriptions you have two options.
 - Leave it as is. If a model from a provider you are not logged in to fails, the next model in that role's `fallback` list takes over.
 - Match the roles to what you are logged in to. The model recommendation step of `/xiegent-setup` (or `/xiegent-recommend-models` after you change logins) picks logged-in models. To set it by hand, put only the differences in `~/.pi/agent/role-model-table.json` (and `~/.pi/agent/xiegent-task.json` if needed). Install links `xiegent-task.json` to the shipped file, so editing `config/xiegent-task.json` through the link stops updates. Remove the link, replace it with a new file holding only the keys you change, then edit ([details](skills/xiegent-setup/SKILL.md)). An empty `model` inherits the current session's model and thinking.
@@ -214,7 +216,7 @@ Set environment variables before starting pi. On macOS and Linux put `export XIE
 
 - Splits the work and hands it to sub-agents (design, implementation, review, research), and retries with another model if one fails.
 - When you attach a check command (`checks`) to an implementation task, the harness itself runs allow-listed commands when the child finishes and puts `checks: PASS/FAIL` in the completion notice.
-- Only when `XIEGENT_AUTO_REVIEW=on` (off by default), `backend`/`frontend` work (after the deterministic `checks` pass) and `planner` work (design documents) is reviewed in parallel, without edits, by two reviewers from different companies (with no B, A reviews alone; the default table's reviewers are Opus, Astra and Neon, so A reviews alone when you are logged in to only one of their companies). `[Nit]` findings (minor, not blocking) stay in the completion notice only. Only the merged `[막음]` findings (the marker for a blocking finding; the label stays in Korean) are fixed by A, then go through `checks` and B's re-check of the relevant findings and changed lines at most twice, and the lead gets `PASS` or the remaining blocking reasons (a first line of `BLOCKED` is passed on at once; interim reports are not). By default it is off, and once all implementation is done one reviewer reviews the whole change. Commit, merge, cherry-pick and devops delegation without a review are blocked; turn that off with `XIEGENT_END_REVIEW=off`. For a review from a different model family use the reviewer task's `impl_model` argument.
+- Only when `XIEGENT_AUTO_REVIEW=on` (off by default), `backend`/`frontend` work (after the deterministic `checks` pass) and `planner` work (design documents) is reviewed in parallel, without edits, by two reviewers from different companies, A and B (the default table's reviewers are Opus, Astra and Neon, without the model that did the work, and B is never from that model's company; with no B, A reviews alone, and if none is left the lead is told that no review ran). `[Nit]` findings (minor, not blocking) stay in the completion notice only. Only the merged `[막음]` findings (the marker for a blocking finding; the label stays in Korean) are fixed by A, then go through `checks` and B's re-check of the relevant findings and changed lines at most twice, and the lead gets `PASS` or the remaining blocking reasons (a first line of `BLOCKED` is passed on at once; interim reports are not). By default it is off, and once all implementation is done one reviewer reviews the whole change. Commit, merge, cherry-pick and devops delegation without a review are blocked; turn that off with `XIEGENT_END_REVIEW=off`. For a review from a different model family use the reviewer task's `impl_model` argument.
 - Blocks risky commands (force push, editing the installed copy directly, and so on).
 - Saves what it learned and what you corrected into memory, and recalls it when a similar situation comes up.
 - If the memory store has a private remote, pulls it at session start, syncs Pi-Bolt and package versions with your other PCs, and pushes after saving memory. It never pushes to a public repository or a remote not confirmed private, and you run `/login` on each PC for credentials.
@@ -231,7 +233,15 @@ Per-feature behavior, settings and how to turn each off are in [docs/features.md
 
 ## Models by role
 
-`config/role-model-table.json` decides the model of each role; a role the table cannot decide uses the default in `config/xiegent-task.json`. The scores below are why each model was chosen; each column is one publisher's figure (checked 2026-11-12). The Vals column measures every model with the same harness, while in the AA column the agent and effort differ per model.
+`config/role-model-table.json` picks the model of each role from the models you are logged in to.
+
+- planner, backend, debugger, devops: GPT-6.2 Sol and Gemini 4 Neon take turns; Claude Sonnet 5.6 when neither can run
+- frontend, designer: Claude Sonnet 5.6 (fallback Gemini 4 Neon)
+- reviewer: Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon take turns; a company other than the implementation's goes first
+- security-reviewer: Claude Fable 5.2 (fallback Claude Opus 5.6)
+- explore, librarian, qa: DeepSeek V4.1 Flash Fast (GPT-6.1 Terra for hard tasks)
+
+A role you gave another model in `~/.pi/agent/xiegent-task.json` keeps your setting. Orca workers, bots and roles the table cannot decide use the defaults below (`config/xiegent-task.json`). The scores are why those defaults were chosen; each column is one publisher's figure (checked 2026-11-12). The Vals column measures every model with the same harness, while in the AA column the agent and effort differ per model.
 
 | Model | Roles | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|

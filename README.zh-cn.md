@@ -172,6 +172,8 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer，以及除 frontend·designer 以外九个角色的后备（Sonnet 5.6·Opus 5.6） | 在 pi 中运行 `/login` |
 | `commandcode` | explore·librarian·devops·qa（DeepSeek V4.1 Flash Fast）、记忆的反思与整理、Jev 分类（任务难度和轻量请求检测） | 在 pi 中运行 `/login`。没有它时，各角色使用 `fallback`（Sonnet 5.6），Jev 改用 OpenCode Zen 免费模型，再之后是 Vercel AI Gateway |
 
+表中的角色是 `config/xiegent-task.json` 的默认值。按你已登录的订阅，各角色实际使用的模型见“按角色分配的模型”。
+
 订阅较少时有两种做法。
 - 保持原样。如果某个你没有登录的提供商的模型失败了，该角色 `fallback` 列表中的下一个模型会接手。
 - 让角色匹配你已登录的提供商。`/xiegent-setup` 的模型推荐步骤（或更改登录后运行 `/xiegent-recommend-models`）会挑选已登录的模型。要手动设置，只需把差异部分写入 `~/.pi/agent/role-model-table.json`（需要时还有 `~/.pi/agent/xiegent-task.json`）。安装时会把 `xiegent-task.json` 链接到随附的文件，所以通过链接编辑 `config/xiegent-task.json` 会导致更新停止。请删除该链接，换成只包含你要修改的键的新文件，然后再编辑（[详情](skills/xiegent-setup/SKILL.md)）。`model` 为空时，继承当前会话的模型和思考设置。
@@ -216,7 +218,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 - 把工作拆分后交给子智能体（设计、实现、审查、调研），某个模型失败时换另一个模型重试。
 - 给实现任务附上检查命令（`checks`）后，子智能体结束时由 harness 自己运行白名单内的命令，并把 `checks: PASS/FAIL` 写进完成通知。
-- 只有在 `XIEGENT_AUTO_REVIEW=on`（默认关闭）时，`backend`/`frontend` 的工作（在确定性的 `checks` 通过之后）和 `planner` 的工作（设计文档）才会由来自不同公司的两名审查者并行审查，审查者不修改文件（没有 B 时由 A 单独审查；默认表里的审查者是 Opus、Astra 和 Neon，如果只登录了其中一家公司，就由 A 单独审查）。`[Nit]` 发现（轻微，不阻塞）只保留在完成通知里。只有合并后的 `[막음]` 发现（阻塞性发现的标记；标签保持韩文）会由 A 修复，然后经过 `checks` 和 B 对相关发现及改动行的复查，最多两轮，主智能体会收到 `PASS` 或剩余的阻塞原因（以 `BLOCKED` 开头的第一行会立即转达；中途报告不会）。默认关闭，此时全部实现完成后由一名审查者审查整个变更。没有审查就 commit、merge、cherry-pick 和 devops 委派会被阻止；用 `XIEGENT_END_REVIEW=off` 可以关闭。想要来自不同模型家族的审查，请使用 reviewer 任务的 `impl_model` 参数。
+- 只有在 `XIEGENT_AUTO_REVIEW=on`（默认关闭）时，`backend`/`frontend` 的工作（在确定性的 `checks` 通过之后）和 `planner` 的工作（设计文档）才会由来自不同公司的两名审查者（A 和 B）并行审查，审查者不修改文件（默认表里的审查者是 Opus、Astra 和 Neon，完成实现的模型除外，B 也不能与该模型同属一家公司；没有 B 时由 A 单独审查，一名都不剩时会告知主智能体没有进行审查）。`[Nit]` 发现（轻微，不阻塞）只保留在完成通知里。只有合并后的 `[막음]` 发现（阻塞性发现的标记；标签保持韩文）会由 A 修复，然后经过 `checks` 和 B 对相关发现及改动行的复查，最多两轮，主智能体会收到 `PASS` 或剩余的阻塞原因（以 `BLOCKED` 开头的第一行会立即转达；中途报告不会）。默认关闭，此时全部实现完成后由一名审查者审查整个变更。没有审查就 commit、merge、cherry-pick 和 devops 委派会被阻止；用 `XIEGENT_END_REVIEW=off` 可以关闭。想要来自不同模型家族的审查，请使用 reviewer 任务的 `impl_model` 参数。
 - 阻止高风险命令（force push、直接编辑已安装的副本等）。
 - 把学到的内容和你的纠正存入记忆，遇到类似情况时调出。
 - 如果记忆库有私有远程仓库，会在会话开始时拉取，与你其他电脑同步 Pi-Bolt 和包的版本，并在保存记忆后推送。它绝不会推送到公开仓库或未确认为私有的远程仓库，凭据需要你在每台电脑上运行 `/login`。
@@ -233,7 +235,15 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 ## 按角色分配的模型
 
-各角色的模型由 `config/role-model-table.json` 决定；表里无法决定的角色使用 `config/xiegent-task.json` 的默认值。下面的分数说明了为什么选这些模型；每一列都是一家发布方给出的数字（2026-11-12 核对）。Vals 列用同一个 harness 测量所有模型，而 AA 列中每个模型使用的智能体和 effort 各不相同。
+各角色的模型由 `config/role-model-table.json` 从你已登录的模型中选出。
+
+- planner·backend·debugger·devops：GPT-6.2 Sol 和 Gemini 4 Neon 轮流担任，两者都不可用时使用 Claude Sonnet 5.6
+- frontend·designer：Claude Sonnet 5.6（后备为 Gemini 4 Neon）
+- reviewer：Claude Opus 5.6、GPT-6.3 Astra 和 Gemini 4 Neon 轮流担任，优先选择与实现模型不同公司的模型
+- security-reviewer：Claude Fable 5.2（后备为 Claude Opus 5.6）
+- explore·librarian·qa：DeepSeek V4.1 Flash Fast（困难任务使用 GPT-6.1 Terra）
+
+在 `~/.pi/agent/xiegent-task.json` 中指定了其他模型的角色，以你的设置为准。Orca worker、机器人，以及表里无法决定的角色，使用下面的默认值（`config/xiegent-task.json`）。分数说明了为什么选这些默认值；每一列都是一家发布方给出的数字（2026-11-12 核对）。Vals 列用同一个 harness 测量所有模型，而 AA 列中每个模型使用的智能体和 effort 各不相同。
 
 | 模型 | 角色 | Terminal-Bench 4.0（Vals） | Coding Agent Index（AA） |
 |---|---|---|---|

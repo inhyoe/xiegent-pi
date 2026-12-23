@@ -172,6 +172,8 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer、および frontend·designer 以外の9個の役割のフォールバック(Sonnet 5.6·Opus 5.6) | pi で `/login` |
 | `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast)、メモリの振り返りと整理、Jev の分類(作業の難易度と軽い依頼の検出) | pi で `/login`。ない場合、役割は `fallback`(Sonnet 5.6)を使い、Jev は OpenCode Zen の無料モデル、その次に Vercel AI Gateway へ移ります |
 
+この表の役割は `config/xiegent-task.json` の既定値です。ログイン済みのサブスクリプションで各役割が実際に使うモデルは、「役割ごとのモデル」にあります。
+
 サブスクリプションが少ない場合は、次の2つから選べます。
 - そのままにする。ログインしていないプロバイダーのモデルが失敗すると、その役割の `fallback` リストの次のモデルが引き継ぎます。
 - 役割をログイン済みのものに合わせる。`/xiegent-setup` のモデル推薦の手順(ログインを変えた後は `/xiegent-recommend-models`)が、ログイン済みのモデルを選びます。手で設定するなら、差分だけを `~/.pi/agent/role-model-table.json` に(必要なら `~/.pi/agent/xiegent-task.json` にも)入れます。インストールは `xiegent-task.json` を同梱のファイルにリンクするため、リンク先の `config/xiegent-task.json` を直接編集するとアップデートが止まります。リンクを外し、変えるキーだけを持つ新しいファイルに置き換えてから編集します([詳細](skills/xiegent-setup/SKILL.md))。`model` を空にすると、現在のセッションのモデルと思考設定を引き継ぎます。
@@ -216,7 +218,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 - 作業を分けてサブエージェント(設計、実装、レビュー、調査)に渡し、失敗したら別のモデルでやり直します。
 - 実装タスクに確認コマンド(`checks`)を付けると、子が終わったときにハーネス自身が許可リストにあるコマンドを実行し、完了通知に `checks: PASS/FAIL` を入れます。
-- `XIEGENT_AUTO_REVIEW=on` のときだけ(既定はオフ)、`backend`/`frontend` の作業(決定的な `checks` に通った後)と `planner` の作業(設計文書)を、別の会社の2人のレビュアーが編集なしで並列にレビューします(B がいない場合は A だけでレビューします。既定の表のレビュアーは Opus、Astra、Neon で、そのうち1社にしかログインしていなければ A だけでレビューします)。`[Nit]`(軽微でブロックしない指摘)の指摘は完了通知にだけ残ります。統合した `[막음]` の指摘(ブロックする指摘を示す印で、表記は韓国語のままです)だけを A が直し、`checks` と、該当する指摘と変更行についての B の再確認を最大 2 回通し、リードは `PASS` か残ったブロック理由を受け取ります(先頭行が `BLOCKED` の報告はすぐに伝えられ、途中の報告は伝えられません)。既定ではオフで、実装がすべて終わったところでレビュアー1人が変更全体をレビューします。レビューなしのコミット、マージ、チェリーピック、devops への委任はブロックされ、`XIEGENT_END_REVIEW=off` でオフにできます。別のモデルファミリーにレビューを頼むには、reviewer タスクの `impl_model` 引数を使います。
+- `XIEGENT_AUTO_REVIEW=on` のときだけ(既定はオフ)、`backend`/`frontend` の作業(決定的な `checks` に通った後)と `planner` の作業(設計文書)を、別の会社の2人のレビュアー(A と B)が編集なしで並列にレビューします(既定の表のレビュアーは Opus、Astra、Neon で、実装したモデルは外れ、B は実装したモデルとも別の会社に限ります。B がいなければ A だけでレビューし、1人も残らなければレビューできなかったことをリードに知らせます)。`[Nit]`(軽微でブロックしない指摘)の指摘は完了通知にだけ残ります。統合した `[막음]` の指摘(ブロックする指摘を示す印で、表記は韓国語のままです)だけを A が直し、`checks` と、該当する指摘と変更行についての B の再確認を最大 2 回通し、リードは `PASS` か残ったブロック理由を受け取ります(先頭行が `BLOCKED` の報告はすぐに伝えられ、途中の報告は伝えられません)。既定ではオフで、実装がすべて終わったところでレビュアー1人が変更全体をレビューします。レビューなしのコミット、マージ、チェリーピック、devops への委任はブロックされ、`XIEGENT_END_REVIEW=off` でオフにできます。別のモデルファミリーにレビューを頼むには、reviewer タスクの `impl_model` 引数を使います。
 - 危険なコマンド(force push、インストール済みのコピーの直接編集など)を止めます。
 - 学んだこととあなたが訂正したことをメモリに保存し、似た状況になったら思い出します。
 - メモリストアにプライベートのリモートがある場合、セッション開始時にそれを pull し、Pi-Bolt とパッケージのバージョンをほかの PC とそろえ、メモリを保存した後に push します。公開リポジトリや、プライベートと確認できていないリモートには push しません。認証情報は各 PC で `/login` を実行します。
@@ -233,7 +235,15 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 ## 役割ごとのモデル
 
-役割ごとのモデルは `config/role-model-table.json` が決め、表で決まらない役割は `config/xiegent-task.json` の既定値を使います。下のスコアは各モデルを選んだ理由です。各列は1つの発表元の数値です(2026-11-12 確認)。Vals の列はすべてのモデルを同じハーネスで測っています。AA の列では、モデルごとにエージェントと effort が違います。
+役割ごとのモデルは、`config/role-model-table.json` がログイン済みのモデルの中から決めます。
+
+- planner·backend·debugger·devops: GPT-6.2 Sol と Gemini 4 Neon が交代で担当し、どちらも使えなければ Claude Sonnet 5.6
+- frontend·designer: Claude Sonnet 5.6(フォールバックは Gemini 4 Neon)
+- reviewer: Claude Opus 5.6、GPT-6.3 Astra、Gemini 4 Neon が交代で担当し、実装したモデルと別の会社を優先します
+- security-reviewer: Claude Fable 5.2(フォールバックは Claude Opus 5.6)
+- explore·librarian·qa: DeepSeek V4.1 Flash Fast(難しい作業は GPT-6.1 Terra)
+
+`~/.pi/agent/xiegent-task.json` で別のモデルを指定した役割は、その設定に従います。Orca ワーカー、ボット、表で決まらない役割は、下の既定値(`config/xiegent-task.json`)を使います。スコアは既定値を選んだ理由です。各列は1つの発表元の数値です(2026-11-12 確認)。Vals の列はすべてのモデルを同じハーネスで測っています。AA の列では、モデルごとにエージェントと effort が違います。
 
 | モデル | 役割 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
