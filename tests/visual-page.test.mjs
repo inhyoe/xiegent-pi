@@ -423,10 +423,12 @@ const png = process.argv.find((a) => a.startsWith("--screenshot=")).slice("--scr
 const whole = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 fs.appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n" + helper.pid + "\\n");
 fs.writeFileSync(png, whole.subarray(0, 40));
-setTimeout(() => fs.writeFileSync(png, whole), 300);
-// One of the two ends by itself, as Chrome does; its helper stays.
-if (png.includes("-light-")) setTimeout(() => process.exit(0), 350);
-else setInterval(() => {}, 1000);
+// One of the two ends by itself as soon as its picture is written, before the tool looks for it; its helper stays.
+setTimeout(() => {
+	fs.writeFileSync(png, whole);
+	if (png.includes("-light-")) process.exit(0);
+}, 300);
+setInterval(() => {}, 1000);
 `,
 		{ mode: 0o755 },
 	);
