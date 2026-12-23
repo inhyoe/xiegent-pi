@@ -56,6 +56,8 @@ export interface BgTask {
 	checksCollected?: number;
 	/** Repository roots captured at call time; revalidation never re-reads the git worktree list. */
 	checksRoots?: string[];
+	/** Original trusted project, not the generated worktree. Survives reopen and adoption. */
+	checksProject?: string;
 	checksExtraRoots?: string[];
 	/** Abort handle of the in-flight check stage (also registered in the globalThis semaphore state). */
 	checksAbort?: AbortController;
@@ -175,7 +177,7 @@ export interface TaskRegistry {
 	 */
 	nextId(): string;
 	/** Registers one started background child: assigns the id (or keeps a reserved one), stamps state.id, and tracks it. */
-	register(parts: { state: ChildState; controller: AbortController; done: Promise<void>; finish: () => void; id?: string; timeoutMs?: number; bash?: boolean; checks?: string[]; checksRoots?: string[]; checksExtraRoots?: string[]; hidden?: boolean; sessionId?: string }): BgTask;
+	register(parts: { state: ChildState; controller: AbortController; done: Promise<void>; finish: () => void; id?: string; timeoutMs?: number; bash?: boolean; checks?: string[]; checksRoots?: string[]; checksProject?: string; checksExtraRoots?: string[]; hidden?: boolean; sessionId?: string }): BgTask;
 	/** Settles a finished task here, or in the instance that adopted it after /reload. */
 	settle(t: BgTask): void;
 	/**
@@ -497,6 +499,8 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 				else result = await runTaskChecks({
 					checks: [...t.checks], cwd: t.state.cwd, taskId: t.id, run,
 					roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [],
+					// Without a session hook there is no way to revalidate project trust.
+					isAuthorized: t.checksProject === undefined ? undefined : () => false,
 					isStale: () => (t.run ?? 0) !== run,
 				});
 			} catch {

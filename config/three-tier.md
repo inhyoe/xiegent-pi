@@ -7,6 +7,6 @@ Only this lead delegates; Orca workers run solo.
 - T2 Orca `claude` worker: long work in its own worktree, parallel PR-sized slices, or a large frontend/design job, with a role file listed below.
 - T3 Orca `antigravity` worker (Gemini): PDF, image or video input, or a broad multi-file sweep.
 
-Before starting, messaging or releasing an Orca worker, read {{WORKERS_FILE}} for the spec file format, length limits, commands and account switching. With `.pi/design-gate.json`, get design approval here first, because Orca bypasses that gate.
+Before creating or changing Orca automations or starting, messaging or releasing workers, read {{WORKERS_FILE}} for commands and checks. With `.pi/design-gate.json`, get design approval here first, because Orca bypasses that gate.
 
 Before commit, one fresh T1 `reviewer` task covers the whole diff (set `impl_model`; `final_review: true` when an end review is pending). A change to guards, security, concurrency, process control or prompt boundaries also gets one T1 `security-reviewer`.

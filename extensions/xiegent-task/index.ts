@@ -97,6 +97,7 @@ import {
 	maybeIndexCsearchWorkspace,
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
+import { projectChecks, stillTrusted } from "./project-checks.ts";
 import { CHECK_COMMANDS, CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkDropNote, checksPromptBlock, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
@@ -785,8 +786,11 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (sessionEnded) return "The session ended before this batch started: no task was started.";
 		return undefined;
 	};
-	const runChecksFor = (args: RunTaskChecksArgs & { signal?: AbortSignal }): Promise<ChecksResult> =>
-		testDeps?.runTaskChecks ? testDeps.runTaskChecks(args) : runTaskChecks(args);
+	const runChecksFor = (args: RunTaskChecksArgs, project?: string, ctx = callCtx): Promise<ChecksResult> =>
+		(testDeps?.runTaskChecks ?? runTaskChecks)({
+			...args,
+			isAuthorized: project === undefined ? undefined : () => !sessionEnded && stillTrusted(ctx, project),
+		});
 	let ui: any; // ctx.ui of the live TUI session, set on session_start
 	let registry: any; // ctx.modelRegistry, for the reviewer Jev check; may stay undefined (fail-open)
 	/** The lead's current model provider (session_start, model_select, each task call): account hooks may move children onto its account. */
@@ -1248,7 +1252,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			await recordEndReview(t);
 			void markReviewerVerdict(t);
 		},
-		runChecks: (t, run, signal) => runChecksFor({ checks: [...(t.checks ?? [])], cwd: t.state.cwd, taskId: t.id, run, roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [], isStale: () => (t.run ?? 0) !== run, signal }),
+		runChecks: (t, run, signal) => runChecksFor({ checks: [...(t.checks ?? [])], cwd: t.state.cwd, taskId: t.id, run, roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [], isStale: () => (t.run ?? 0) !== run, signal }, t.checksProject),
 		gitStatus: testDeps?.gitStatus ?? runGitStatus,
 		// End of a worktree task: report it (path, branch, counts, removal command). Nothing is removed.
 		worktreeReport: inspectWorktree,
@@ -2435,6 +2439,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (warnings.length) ctx.ui.notify(`Xiegent task config warning: ${warnings.join("; ")}`, "warning");
 		// Capture the retiring instance's session handoff BEFORE adopt: adopt deletes the global key.
 		const handoff = (globalThis as any)[HANDOFF_KEY] as SessionHandoff | undefined;
+		callCtx = ctx; // Adopted tasks must use the new session’s trust decision.
 		const adopted = tasks.adopt(event.reason);
 		// Records of an earlier session would attach to this registry's same-numbered tasks: drop them with their timers.
 		dropLoopsWithoutTask(
@@ -3360,13 +3365,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		}
 	};
 
-	const startBackground = (spec: ChildSpec, id: string | undefined, worktree: WorktreeSetup | undefined, planned: PlannedSession | undefined, checksInfo?: { checks: string[]; checksRoots: string[] }): BgTask => {
+	const startBackground = (spec: ChildSpec, id: string | undefined, worktree: WorktreeSetup | undefined, planned: PlannedSession | undefined, checksInfo?: { checks: string[]; checksRoots: string[]; checksProject?: string }): BgTask => {
 		let finish!: () => void;
 		const done = new Promise<void>((r) => {
 			finish = r;
 		});
 		const state = worktree ? worktreeState(spec, worktree) : newState(spec);
-		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, bash: spec.tools.includes("bash"), checks: checksInfo?.checks, checksRoots: checksInfo?.checksRoots, sessionId: planned?.sessionId });
+		const t = tasks.register({ state, controller: new AbortController(), done, finish, id, timeoutMs: spec.timeoutMs, bash: spec.tools.includes("bash"), ...checksInfo, sessionId: planned?.sessionId });
 		rememberTask(t.id, { target: state.target, cwd: state.cwd });
 		if (planned && sessionStore && spec.session) {
 			state.resumeKey = freeKey(t.id, planned.sessionId);
@@ -3887,8 +3892,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
-			const checksRoots = await validateChecksCall(runItems, params.cwd, ctx.cwd, notes);
-			checkCall(runItems, params.cwd, notes, plans);
+			checkCall(runItems, params.cwd, notes, plans); // Finish resume scope expansion before selecting checks.
+			const { roots: checksRoots, projects } = await validateChecksCall(runItems, params.cwd, ctx, notes);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			notes.push(...parallelNotes(runItems, built));
 			const prepared = await prepareWorktrees(runItems, built);
@@ -3937,7 +3942,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						const contractPrompt = attached.spec.prompt;
 						const spec = includeRoleReads(attached.spec, skills, item.checks, plans[i].base?.mustRead);
 						const roots = checksRoots[i];
-						const checksInfo = item.checks?.length && roots ? { checks: [...item.checks], checksRoots: roots } : undefined;
+						const checksInfo = item.checks?.length && roots ? { checks: [...item.checks], checksRoots: roots, checksProject: projects[i] } : undefined;
 						return { skillSource: runItems[i], spec, baseSpec: attached.spec, contractPrompt, scope: item.scope, planned: attached.planned, worktree: prepared[i], id: j === 0 ? prepared[i]?.id : undefined, checksInfo, leaseEntries: resumeLeaseEntries.get(i) };
 					}),
 				)
@@ -4136,7 +4141,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				const forwardAbort = (): void => ctl.abort();
 				if (signal?.aborted) ctl.abort();
 				else signal?.addEventListener?.("abort", forwardAbort, { once: true });
-				try { return await runChecksFor({ checks: [...info.checks], cwd: s.cwd, taskId: s.id ?? `noui-${i + 1}`, run: 0, roots: info.checksRoots, signal: ctl.signal }); }
+				try { return await runChecksFor({ checks: [...info.checks], cwd: s.cwd, taskId: s.id ?? `noui-${i + 1}`, run: 0, roots: info.checksRoots, signal: ctl.signal }, info.checksProject, ctx); }
 				catch { return { status: "fail" as const, commands: [], reason: "harness error" }; }
 				finally { unregister(); signal?.removeEventListener?.("abort", forwardAbort); }
 			}));
@@ -4258,13 +4263,19 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return undefined;
 	};
 	/** Whole-batch validation before any worktree or child starts: an entry that cannot run is dropped with a note; each item's repository roots are pinned. */
-	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctxCwd: string, notes: string[]): Promise<(string[] | undefined)[]> => {
+	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctx: Parameters<typeof projectChecks>[0], notes: string[]) => {
 		const roots: (string[] | undefined)[] = [];
+		const projects: (string | undefined)[] = [];
 		for (const [i, it] of items.entries()) {
-			const raw: unknown = it.checks;
+			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
+			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
+			const defaults = it.checks === undefined && it.subagent_type && CHECK_ROLES.has(it.subagent_type)
+				? projectChecks(ctx, plannedCwd, it.files ?? []) : undefined;
+			if (defaults === "invalid") { note("invalid taskChecks in .xiegent/verify.json; verify independently"); continue; }
+			if (defaults === "unapproved") { note("taskChecks skipped: no saved trust for this project; verify independently"); continue; }
+			const raw: unknown = it.checks ?? defaults;
 			it.checks = undefined;
 			if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) continue;
-			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
 			if (!it.subagent_type || !CHECK_ROLES.has(it.subagent_type)) { note("checks dropped: only backend/frontend/devops items take checks"); continue; }
 			if (!Array.isArray(raw)) { note("checks dropped: not a list of commands"); continue; }
 			const valid = raw.filter((entry): entry is string => {
@@ -4274,7 +4285,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			});
 			if (valid.length > 5) note(`checks cut to the first 5 of ${valid.length}`);
 			if (!valid.length) continue;
-			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctxCwd);
 			roots[i] = await pinCheckRoots(it, plannedCwd, notes);
 			if (!roots[i]) continue;
 			const fullSuiteGuard = !isOff("XIEGENT_FULL_TEST_GUARD") && (it.subagent_type === "backend" || it.subagent_type === "frontend") && repoRunsTestsInCi(plannedCwd);
@@ -4287,9 +4297,16 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (why) note(checkDropNote(entry, why));
 				return !why;
 			});
-			if (runnable.length) it.checks = runnable;
+			if (defaults && runnable.length !== defaults.length) {
+				note("incomplete taskChecks; verify independently");
+				continue;
+			}
+			if (runnable.length) {
+				it.checks = runnable;
+				if (defaults) projects[i] = plannedCwd;
+			}
 		}
-		return roots;
+		return { roots, projects };
 	};
 	/** Re-check and pin the actual worktree's repository roots before any child starts. */
 	const recheckWorktreeChecks = async (items: Item[], prepared: (WorktreeSetup | undefined)[], roots: (string[] | undefined)[], notes: string[]): Promise<void> => {
@@ -4335,8 +4352,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Checks are validated at registration too (roles, format, cwd boundary, resolution), exactly
 		// like a direct call; the firing re-enters execute and drops the bad ones again there.
 		const notes: string[] = batchChecksNotes(call);
-		await validateChecksCall(items, call.cwd, callCtx.cwd, notes);
 		checkCall(items, call.cwd, notes);
+		await validateChecksCall(items, call.cwd, callCtx, notes);
 		// The items are built the same way too, so an empty prompt, an
 		// unknown role, both role and category, or an unknown thinking level is refused now instead of at
 		// fire time. Nothing is spawned and no worktree is made: only the validation half of the call runs.
