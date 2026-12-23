@@ -1,8 +1,8 @@
 /**
  * Xiegent completion gate for the pi lead (docs/specs/2026-11-29-agy-pi-split.md P1, U3, D10).
  *
- * `completion-gate.ts` and `config/completion-gate.md` are byte copies of Xiegent-Agy's
- * `core/review/completion-gate/completion-gate.ts` and `config/completion-gate.md` (parity `same`):
+ * `completion-gate.ts` and `config/completion-gate.md` were copied from Xiegent-Agy's
+ * `core/review/completion-gate/completion-gate.ts` and `config/completion-gate.md`:
  * the verdict, the `[xiegent-completion-gate]` header and the rewind text all come from them. This file
  * only wires them into pi, as agy's `hooks/ux.mjs` Stop handler does there:
  *
