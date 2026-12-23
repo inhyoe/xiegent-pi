@@ -50,7 +50,9 @@ fs.writeFileSync(
 		'import cp from "node:child_process";',
 		'const plan = (process.env.XG_PLAN && fs.existsSync(process.env.XG_PLAN) ? JSON.parse(fs.readFileSync(process.env.XG_PLAN, "utf8")) : {})[at("--model")] ?? {};',
 		'if (plan.commit) cp.execFileSync("git", ["commit", "--allow-empty", "-q", "-m", "child work"], { cwd: process.cwd() });',
-		'const message = plan.error ? { role: "assistant", content: [], stopReason: "error", errorMessage: plan.error, provider: "p", model: "m", usage: { input: 1, output: 1 } } : { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };',
+		// A real child reports the provider and model it ran on; `reportModel` in the plan makes this one do so too.
+		'const [provider, ...id] = (plan.reportModel ? at("--model") : "p/m").split("/"); const ran = { provider, model: id.join("/") };',
+		'const message = plan.error ? { role: "assistant", content: [], stopReason: "error", errorMessage: plan.error, ...ran, usage: { input: 1, output: 1 } } : { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", ...ran, usage: { input: 1, output: 1 } };',
 		'process.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");',
 		'process.stdout.write(JSON.stringify({ type: "agent_settled" }) + "\\n");',
 		"",
@@ -350,6 +352,45 @@ test("Y3: no impl_model: the reviewer routes Opus (Max, then agy) -> Astra -> Fa
 	assert.deepEqual(unknown.spawned, [], "unknown implementation model, no Max login: the Opus slot's second path (agy Opus) comes before Astra");
 	assert.deepEqual(unknown.agySpawned.map((s) => s.model), ["claude-opus-5-5-high"]);
 	assert.match(unknown.logs.join("\n"), /implementation model unknown: implementation model mystery\/model-1 is not in the table/);
+});
+
+test("Y3a: no impl_model: the lead's model is the assumed implementation, so another company reviews; an explicit impl_model wins", async () => {
+	const lead = { provider: "anthropic", id: "claude-opus-5-5" };
+	const r = await run({ jobs: [review({})], providers: WITH_OPENAI, lead });
+	assert.deepEqual(models(r), [ASTRA], "an Anthropic lead wrote it: OpenAI reviews");
+	assert.match(r.logs.join("\n"), /implementation anthropic -> reviewer openai.*; impl_model not given: assumed anthropic\/claude-opus-5-5 \(the lead\)/);
+	assert.match(r.results[0].details.children[0].route ?? "", /impl_model not given: assumed anthropic\/claude-opus-5-5 \(the lead\)/);
+	const explicit = await run({ jobs: [review({ impl_model: "agy/gemini-4-neon-xhigh" })], providers: WITH_OPENAI, lead });
+	assert.doesNotMatch(explicit.logs.join("\n"), /impl_model not given/);
+	const unknown = await run({ jobs: [review({ impl_model: "mystery/model-1" })], providers: WITH_OPENAI, lead });
+	assert.match(unknown.logs.join("\n"), /implementation model mystery\/model-1 is not in the table/, "a given but unknown model is not replaced by the lead");
+});
+
+test("Y3b: no impl_model after an implementer child in the same folder: that child's model, not the lead's, is the assumed implementation", async () => {
+	const lead = { provider: "anthropic", id: "claude-opus-5-5" };
+	const r = await run({ jobs: [{ role: "backend", hard: true }, review({})], providers: WITH_OPENAI, lead, plan: { [ASTRA]: { reportModel: true } } });
+	assert.deepEqual(models(r), [ASTRA], "Astra implemented and no OpenAI model reviews it (assuming the lead would pick Astra again)");
+	assert.deepEqual(r.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"]);
+	assert.match(r.logs.join("\n"), /implementation openai -> reviewer google.*; impl_model not given: assumed openai\/gpt-6\.2-astra \(t\d+ agent:backend\)/);
+	const failed = await run({ jobs: [{ role: "frontend", waitSettleMs: 1200 }, review({})], providers: WITH_OPENAI, lead: { provider: "openai", id: "gpt-6.2-astra" }, plan: { [SONNET]: { error: E429, reportModel: true } } });
+	assert.equal(failed.results[0].details.children[0].status, "error");
+	assert.equal(failed.results[0].details.children[0].model, SONNET);
+	assert.deepEqual(failed.agySpawned.map((s) => s.model), ["gemini-4-neon-xhigh"], "a child that failed is not the assumed implementer");
+	assert.doesNotMatch(failed.logs.join("\n"), /assumed .*agent:frontend/, "a child that failed is not the assumed implementer");
+	assert.match(failed.logs.join("\n"), /assumed openai\/gpt-6\.2-astra \(the lead\)/);
+});
+
+test("Y3c: no impl_model and no other company to review: the pick stays the one without the assumption", async () => {
+	const lead = { provider: "anthropic", id: "claude-opus-5-5" };
+	// Only Anthropic is logged in and agy is not in the table's reviewer list: assuming the lead would leave the last resort only.
+	const table = JSON.parse(fs.readFileSync(TABLE_PATH, "utf8"));
+	for (const k of ["hard", "other"]) table.roles.reviewer[k] = ["claude-opus-5-5", "gpt-6.2-astra", "deepseek-v4.1-flash-fast"];
+	const tablePath = path.join(tmp, "table-no-google-reviewer.json");
+	fs.writeFileSync(tablePath, JSON.stringify(table));
+	const r = await run({ jobs: [review({})], providers: NO_OPENAI, tablePath, lead });
+	assert.deepEqual(models(r), [OPUS]);
+	assert.match(r.logs.join("\n"), /implementation model unknown: implementation model not given/);
+	assert.doesNotMatch(r.logs.join("\n"), /assumed/);
 });
 
 test("Y4: no OpenAI login: reviewer takes the other independent company; the verifier is flagged 독립성 낮음 with the reason", async () => {

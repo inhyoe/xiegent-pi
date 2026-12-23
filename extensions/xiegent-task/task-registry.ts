@@ -237,7 +237,7 @@ export {
 } from "./task-notify.ts";
 export type { GraceFiredStore, GraceScheduler, GraceTimer, GraceTimerStore } from "./task-notify.ts";
 /** Roles whose completion notification carries the real working-tree state: the ones that change files. */
-const IMPLEMENTER_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:devops", "agent:planner"]);
+export const IMPLEMENTER_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:devops", "agent:planner"]);
 
 /** Tasks that will still wake the lead: queued/running, or finished (not cancelled) with their completion undelivered. */
 export function pendingWakeCount(tasks: readonly BgTask[]): number {
