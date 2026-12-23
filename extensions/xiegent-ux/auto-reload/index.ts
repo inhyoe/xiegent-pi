@@ -87,6 +87,8 @@ export interface AutoReloadDeps {
 	/** 공유 상태(기본: globalThis 칸). */
 	state?: AutoReloadState;
 	env?: NodeJS.ProcessEnv;
+	/** Default MODELS_READ_MS. */
+	modelsReadMs?: number;
 }
 
 /** 손상된 칸(다른 판·이상한 값)도 제자리에서 고쳐 쓴다. */
@@ -166,6 +168,7 @@ function resolveDeps(deps: AutoReloadDeps): Required<Omit<AutoReloadDeps, "state
 				}
 			}),
 		env: deps.env ?? process.env,
+		modelsReadMs: deps.modelsReadMs ?? MODELS_READ_MS,
 		state: deps.state,
 	};
 }
@@ -248,9 +251,12 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 			get description() { return RELOAD_TEXT[getUiLanguage(resolved.agentDir)].description; },
 			handler: async (_args: string, ctx: any) => {
 				// A reload picks the session's model again before pi has re-read models.json, so an edit there would
-				// reach this session only with the next reload. Read the file first.
+				// reach this session only with the next reload. Read the file first. The signal does not stop pi's read
+				// of the file itself, so the wait ends with it separately.
+				const signal = AbortSignal.timeout(resolved.modelsReadMs);
+				const limit = new Promise((done) => signal.addEventListener("abort", done, { once: true }));
 				try {
-					await ctx.modelRegistry.refresh({ allowNetwork: false, signal: AbortSignal.timeout(MODELS_READ_MS) });
+					await Promise.race([ctx.modelRegistry.refresh({ allowNetwork: false, signal }), limit]);
 				} catch {
 					/* the reload itself still runs */
 				}

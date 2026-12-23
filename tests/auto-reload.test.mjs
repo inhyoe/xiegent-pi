@@ -568,6 +568,25 @@ test("S33 the reload still runs when the models cannot be read again", async () 
 	assert.deepEqual(calls, ["models", "reload"]);
 });
 
+test("S34 a models.json that never finishes reading holds the reload no longer than the limit", async () => {
+	const { codeDir, agentDir } = tree();
+	const pi = fakePi();
+	createAutoReload({ codeDir, agentDir, env: env(), state: newState(), modelsReadMs: 20 })(pi.api);
+	let reloads = 0;
+	const running = pi.commands.get("xiegent-reload").handler("", {
+		modelRegistry: { refresh: () => new Promise(() => {}) },
+		reload: async () => void reloads++,
+	});
+	const late = new Promise((done) => setTimeout(done, 5_000, "still waiting").unref());
+	const alive = setInterval(() => {}, 1_000); // The limit's own timer does not keep this process running.
+	try {
+		assert.notEqual(await Promise.race([running, late]), "still waiting");
+	} finally {
+		clearInterval(alive);
+	}
+	assert.equal(reloads, 1);
+});
+
 // ------------------------------------------- (d) requests from another sub
 
 /** The message a request turns into. */
