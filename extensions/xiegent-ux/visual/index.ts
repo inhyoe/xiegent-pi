@@ -306,8 +306,8 @@ async function captureShot(
 			shotUrl,
 		],
 		signal,
-		// Killing the WSL side of a Windows browser does not end the browser.
-		needsWslPathMapping(env) ? undefined : pngPath,
+		// The hang was seen on macOS only. For a Windows browser the tool waits for the exit; from WSL a kill would not even reach it.
+		process.platform === "win32" || needsWslPathMapping(env) ? undefined : pngPath,
 	);
 	if (run.error) return { ok: false, error: run.error };
 	// Chrome's stderr noise is not an error: success is a whole png. A browser that crashes while it writes leaves a cut one.

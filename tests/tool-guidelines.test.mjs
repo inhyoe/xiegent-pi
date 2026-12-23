@@ -46,18 +46,19 @@ const kept = (tool) => LINES[tool].filter(([, own]) => own).map(([line]) => line
 test("lines that repeat the tool's own texts go, the rules only the line states stay, also under the mcp__ name of the same tool", () => {
 	const names = Object.keys(LINES);
 	const toolGuidelinesOption = Object.fromEntries(names.flatMap((n) => [[n, all(n)], [`mcp__x__${n}`, all(n)]]));
-	const event = { systemPromptOptions: { toolGuidelines: toolGuidelinesOption, promptGuidelines: ["Task status is a 4-state machine"] } };
+	const event = { systemPromptOptions: { toolGuidelines: toolGuidelinesOption, promptGuidelines: all("webfetch") } };
 	handler()(event);
 	for (const n of names) {
 		assert.deepEqual(toolGuidelinesOption[n], kept(n), n);
 		assert.deepEqual(toolGuidelinesOption[`mcp__x__${n}`], kept(n), `${n}, second name`);
 	}
-	assert.deepEqual(event.systemPromptOptions.promptGuidelines, ["Task status is a 4-state machine"], "only tool guidelines are touched");
+	assert.deepEqual(event.systemPromptOptions.promptGuidelines, all("webfetch"), "only tool guidelines are touched");
 });
 
 test("a line that a new version adds or rewords stays, and so do the rules of pi's own tools", () => {
 	const toolGuidelinesOption = {
 		todo: ["A task status is one of five states.", "Archive finished tasks."],
+		webfetch: ["Use webfetch when a specific URL must be retrieved. Ask before you download a large file."],
 		read: ["Use read to examine files instead of cat or sed."],
 		edit: ["Each edits[].oldText must exactly and uniquely match the original file."],
 	};
