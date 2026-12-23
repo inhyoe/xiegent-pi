@@ -4270,11 +4270,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const projects: (string | undefined)[] = [];
 		for (const [i, it] of items.entries()) {
 			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
-			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
+			let plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
 			const defaults = it.checks === undefined && it.subagent_type && CHECK_ROLES.has(it.subagent_type)
 				? projectChecks(ctx, plannedCwd, it.files ?? []) : undefined;
 			if (defaults === "invalid") { note("invalid taskChecks in .xiegent/verify.json; verify independently"); continue; }
 			if (defaults === "unapproved") { note("taskChecks skipped: no saved trust for this project; verify independently"); continue; }
+			// The real folder from here on: a link re-pointed later must not move the task or its checks to another checkout.
+			if (defaults) plannedCwd = defaults.project;
 			const raw: unknown = it.checks ?? defaults?.checks;
 			it.checks = undefined;
 			if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) continue;
@@ -4305,11 +4307,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			}
 			if (runnable.length) {
 				it.checks = runnable;
-				if (defaults) {
-					projects[i] = defaults.project;
-					// The real folder from here on: a link re-pointed while the child runs must not move its checks to another worktree.
-					if (!it.worktree) it.cwd = defaults.project;
-				}
+				if (defaults) it.cwd = projects[i] = defaults.project;
 			}
 		}
 		return { roots, projects };

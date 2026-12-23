@@ -217,6 +217,24 @@ test("inferred checks of a task without its own cwd run in the lead's folder, th
 	assert.ok(fs.existsSync(path.join(cwd, "ran")));
 });
 
+test("a worktree task whose link moves to another repository after the checks were selected still gets a worktree of the selected one", async (t) => {
+	const [cwd, other] = [repo(), repo()].map((dir) => fs.realpathSync.native(dir));
+	profile(cwd, item(cwd).checks);
+	const link = path.join(tmpDir("xg-check-moved-worktree-"), "link");
+	if (!pointAt(t, cwd, link)) return;
+	const session = task(t, cwd, {
+		autoReview: false,
+		loadCheckRoots: async (dir) => {
+			const roots = await loadCheckRoots(dir);
+			if (fs.realpathSync.native(link) === cwd) { unlink(link); pointAt(t, other, link); }
+			return roots;
+		},
+	}, true);
+	const result = await session.run({ ...item(link), checks: undefined, files: ["special.ts"], worktree: true });
+	assert.match(result.content[0].text, /checks: PASS \(1\/1\)/);
+	assert.equal(path.dirname(fs.realpathSync.native(session.started[0])), path.join(path.dirname(cwd), ".xiegent-worktrees", path.basename(cwd)));
+});
+
 test("a config reached through a link to another project stays refused, by the real path and through a link", (t) => {
 	const cwd = repo();
 	const other = repo();
