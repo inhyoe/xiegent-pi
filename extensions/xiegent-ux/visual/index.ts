@@ -183,12 +183,13 @@ function windowsTempDir(): string | undefined {
 /** The last bytes of every whole PNG file: the end of its IEND chunk. */
 const PNG_END = Buffer.from("49454e44ae426082", "hex");
 
-function isWholePng(file: string): boolean {
+/** The PNG file, or undefined while it is missing or not written to its end. */
+function readWholePng(file: string): Buffer | undefined {
 	try {
 		const data = fs.readFileSync(file);
-		return data.length > PNG_END.length && data.subarray(-PNG_END.length).equals(PNG_END);
+		return data.length > PNG_END.length && data.subarray(-PNG_END.length).equals(PNG_END) ? data : undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
@@ -231,7 +232,7 @@ function runBrowser(browser: string, args: string[], signal: AbortSignal | undef
 		child.on("error", (e) => done(errText(e)));
 		child.on("exit", () => stop());
 		timer = setTimeout(() => stop("timed out after 30 s"), SHOT_TIMEOUT_MS);
-		if (png !== undefined) poll = setInterval(() => { if (isWholePng(png)) stop(); }, 100);
+		if (png !== undefined) poll = setInterval(() => { if (readWholePng(png)) stop(); }, 100);
 		if (signal?.aborted) onAbort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
 	});
@@ -309,14 +310,9 @@ async function captureShot(
 		needsWslPathMapping(env) ? undefined : pngPath,
 	);
 	if (run.error) return { ok: false, error: run.error };
-	// Chrome's stderr noise is not an error: success is a non-empty png.
-	try {
-		const st = fs.statSync(pngPath);
-		if (st.size <= 0) return { ok: false, error: "browser exited without writing a screenshot" };
-		return { ok: true, data: fs.readFileSync(pngPath).toString("base64") };
-	} catch {
-		return { ok: false, error: "browser exited without writing a screenshot" };
-	}
+	// Chrome's stderr noise is not an error: success is a whole png. A browser that crashes while it writes leaves a cut one.
+	const data = readWholePng(pngPath);
+	return data ? { ok: true, data: data.toString("base64") } : { ok: false, error: "browser exited without writing a whole screenshot" };
 }
 
 export default function xiegentVisual(pi: ExtensionAPI): void {
