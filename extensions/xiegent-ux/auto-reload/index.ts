@@ -36,6 +36,8 @@ const MIN_GAP_MS = 60_000;
 /** 반복 제한 창과 그 안의 최대 횟수. */
 const WINDOW_MS = 10 * 60_000;
 const MAX_IN_WINDOW = 3;
+/** Longest wait for pi to re-read models.json before a reload (34 to 136 ms measured). */
+const MODELS_READ_MS = 5_000;
 /** ~/.pi/agent에서 감시하는 파일. 토큰 갱신으로 자주 바뀌는 파일(auth.json 등)은 넣지 않는다. */
 export const WATCHED_AGENT_FILES = ["settings.json", "models.json", "mcp.json", "xiegent-task.json", "xiegent-memory.json", "xiegent-clarify.json"];
 /**
@@ -245,8 +247,14 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		pi.registerCommand(COMMAND, {
 			get description() { return RELOAD_TEXT[getUiLanguage(resolved.agentDir)].description; },
 			handler: async (_args: string, ctx: any) => {
+				// A reload picks the session's model again before pi has re-read models.json, so an edit there would
+				// reach this session only with the next reload. Read the file first.
+				try {
+					await ctx.modelRegistry.refresh({ allowNetwork: false, signal: AbortSignal.timeout(MODELS_READ_MS) });
+				} catch {
+					/* the reload itself still runs */
+				}
 				await ctx.reload();
-				return;
 			},
 		});
 

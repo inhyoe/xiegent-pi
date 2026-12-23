@@ -60,7 +60,7 @@ function recordingUi() {
  * - `systemPrompt`: overrides the short test system prompt.
  * - `hasUI`: when `false`, `bindExtensions` omits `uiContext` so `ctx.hasUI` is `false` (headless `pi -p`); default `true`.
  * - `mode`: the extension mode passed to `bindExtensions`; defaults to `"tui"` when `hasUI` is `true` and `"print"` otherwise.
- * Returns `{ session, faux, cwd, ui, errors, prompt, reload, toolResultTexts, customMessages, callCount, lastAssistantText, dispose }`.
+ * Returns `{ session, faux, cwd, agentDir, ui, errors, prompt, reload, toolResultTexts, customMessages, callCount, lastAssistantText, dispose }`.
  * `ui.notifies`, `ui.statuses`, `ui.widgets` record the UI calls; `errors` collects extension runner errors (bindExtensions onError).
  */
 export async function createScenario(options = {}) {
@@ -131,6 +131,7 @@ export async function createScenario(options = {}) {
 			session,
 			faux,
 			cwd,
+			agentDir,
 			ui,
 			errors,
 			/** Sends one user request and waits until the run ends. */

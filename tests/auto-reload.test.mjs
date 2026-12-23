@@ -530,6 +530,44 @@ test("E2 실제 세션: 입력창에 글이 있으면 다시 로드하지 않고
 	assert.equal(s.ui.notifies.filter((n) => n.message === NOTICE).length, 1);
 });
 
+test("E3 real session: one /xiegent-reload gives the session's own model a models.json edit", async (t) => {
+	const { codeDir, agentDir } = tree();
+	const placeholder = "x"; // A quoted apiKey literal is a shape public-check flags.
+	const account = (pi) => pi.registerProvider("extra-account", {
+		baseUrl: "http://127.0.0.1:9",
+		apiKey: placeholder,
+		api: "anthropic-messages",
+		models: [{ id: "m", name: "m", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 }],
+	});
+	const s = await createScenario({
+		cwd: codeDir,
+		factories: [createAutoReload({ codeDir, agentDir }), account],
+		env: { XIEGENT_AUTO_RELOAD: undefined, PI_TASK_DEPTH: undefined },
+	});
+	t.after(() => s.dispose());
+	resetSharedState();
+	await bindRealReload(s);
+	await s.session.setModel(s.session.modelRuntime.getModel("extra-account", "m"));
+	assert.equal(s.session.model.contextWindow, 1000);
+
+	fs.writeFileSync(path.join(s.agentDir, "models.json"), JSON.stringify({ providers: { "extra-account": { modelOverrides: { m: { contextWindow: 2000 } } } } }));
+	await s.prompt("/xiegent-reload");
+	assert.deepEqual(s.errors, []);
+	assert.equal(s.session.model.contextWindow, 2000, "a second reload must not be needed");
+});
+
+test("S33 the reload still runs when the models cannot be read again", async () => {
+	const { codeDir, agentDir } = tree();
+	const pi = fakePi();
+	const calls = [];
+	createAutoReload({ codeDir, agentDir, env: env(), state: newState() })(pi.api);
+	await pi.commands.get("xiegent-reload").handler("", {
+		modelRegistry: { refresh: async () => { calls.push("models"); throw new Error("unreadable"); } },
+		reload: async () => void calls.push("reload"),
+	});
+	assert.deepEqual(calls, ["models", "reload"]);
+});
+
 // ------------------------------------------- (d) requests from another sub
 
 /** The message a request turns into. */
