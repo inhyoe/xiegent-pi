@@ -24,6 +24,7 @@ import type { UiLanguage } from "../../shared/ui-language.ts";
 import { redactText } from "../../shared/redact.ts";
 import { isLegitimateWait, readTodoState } from "../../xiegent-review/continue/continue.ts";
 import { messageText } from "../../xiegent-review/replycheck/replycheck.ts";
+import { parseAskUserInput } from "../question-hub/question-hub.ts";
 
 export { OVERLONG_PLACEHOLDER };
 
@@ -367,11 +368,13 @@ function askRationale(args: Record<string, unknown>, details: unknown): Rational
 		if (typeof q.context === "string" && q.context.trim() !== "") out.push(rationaleItem("asked", q.context.trim(), q.question));
 		const { selections } = answer.response;
 		if (!Array.isArray(selections) || !Array.isArray(q.options)) return;
+		const [normalized] = parseAskUserInput({ question: q.question, options: q.options });
+		if (!normalized) return;
 		for (const picked of selections) {
-			const options = q.options.filter((o) => isRecord(o) && typeof o.title === "string" && o.title.trim() === picked);
-			// Two options with one title: which of them was picked is unknown.
-			if (options.length !== 1 || typeof options[0].description !== "string" || options[0].description.trim() === "") continue;
-			out.push(rationaleItem("chosen", `${picked}: ${options[0].description.trim()}`, q.question));
+			// A displayed label may match more than one option, including one without a description.
+			const [match, duplicate] = normalized.options.filter(({ label }) => label === picked);
+			if (!match?.description || duplicate) continue;
+			out.push(rationaleItem("chosen", `${match.label}: ${match.description}`, q.question));
 		}
 	});
 	return out;

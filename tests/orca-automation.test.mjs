@@ -60,6 +60,13 @@ test("the scheduled precheck sees its own dispatching run, not a second worker",
 		assert.deepEqual(run([bad], [own, { status }]), { called: ["orca"], exit: 2, reason: "unknown-run-state" });
 	}
 });
+test("a manual rehearsal has no self row and skips for any active run", () => {
+	for (const status of ["dispatching", "pending", "dispatched"]) {
+		assert.deepEqual(run([bad], [{ status, trigger: "scheduled" }], "pr-rehearse"), { called: ["orca"], exit: 1, reason: "busy" });
+	}
+	assert.deepEqual(run([bad], [], "pr-rehearse"), { called: ["orca", "gh"], exit: 0, reason: "actionable", numbers: [5] });
+	assert.deepEqual(run([good], [], "pr-rehearse"), { called: ["orca", "gh"], exit: 1, reason: "nothing-to-do" });
+});
 test("precheck and actual report are independent live queries; output is only PR numbers", () => {
 	const rows = [good, bad, { ...good, number: 9, reviewDecision: "CHANGES_REQUESTED", title: "private content" },
 		{ ...good, number: 11, statusCheckRollup: [{ conclusion: "TIMED_OUT" }] }];
@@ -68,16 +75,18 @@ test("precheck and actual report are independent live queries; output is only PR
 	assert.deepEqual(run([], [], "pr-report"), { called: ["gh"], exit: 0, reason: "nothing-to-do" });
 });
 test("invalid targets, network failures, malformed or truncated data are errors, not clean skips", () => {
-	for (const value of [new Error("private content"), {}, [null], [false], [{ ...good, statusCheckRollup: null }],
-		[{ ...good, statusCheckRollup: [{}] }], Array(101).fill(good)]) {
-		const result = run(value);
-		assert.equal(result.exit, 2);
-		assert.doesNotMatch(JSON.stringify(result), /private content/);
+	for (const mode of ["pr-check", "pr-rehearse"]) {
+		for (const value of [new Error("private content"), {}, [null], [false], [{ ...good, statusCheckRollup: null }],
+			[{ ...good, statusCheckRollup: [{}] }], Array(101).fill(good)]) {
+			const result = run(value, [], mode);
+			assert.equal(result.exit, 2);
+			assert.doesNotMatch(JSON.stringify(result), /private content/);
+		}
+		for (const response of [{ ok: false }, { ok: true, result: { runs: [], nextCursor: "more" } }, {}]) {
+			assert.equal(monitor(mode, repo, id, () => response).exit, 2);
+		}
 	}
-	for (const response of [{ ok: false }, { ok: true, result: { runs: [], nextCursor: "more" } }, {}]) {
-		assert.equal(monitor("pr-check", repo, id, () => response).exit, 2);
-	}
-	for (const args of [["pr-check", repo, ""], ["pr-check", "-r/p", id], ["pr-report", "a/b;cmd", ""], ["run", repo, id]]) {
+	for (const args of [["pr-check", repo, ""], ["pr-rehearse", repo, ""], ["pr-check", "-r/p", id], ["pr-report", "a/b;cmd", ""], ["run", repo, id]]) {
 		let calls = 0;
 		assert.equal(monitor(...args, () => calls++).exit, 2);
 		assert.equal(calls, 0);
@@ -85,7 +94,7 @@ test("invalid targets, network failures, malformed or truncated data are errors,
 });
 test("a PR whose check list may be cut at gh's 100 is an error, unless a problem is already visible", () => {
 	const checks = (n, last = "SUCCESS") => [...Array(n - 1).fill({ conclusion: "SUCCESS" }), { conclusion: last }];
-	for (const mode of ["pr-check", "pr-report"]) {
+	for (const mode of ["pr-check", "pr-rehearse", "pr-report"]) {
 		assert.equal(run([{ ...good, statusCheckRollup: checks(99) }], [], mode).reason, "nothing-to-do");
 		const cut = run([{ ...good, statusCheckRollup: checks(100) }], [], mode);
 		assert.deepEqual([cut.exit, cut.reason], [2, "incomplete-pr"]);
@@ -109,5 +118,5 @@ test("lead is routed to an on-demand disabled-first rehearsal instead of run-now
 	const rule = fs.readFileSync(new URL("../config/three-tier.md", import.meta.url), "utf8");
 	const guide = fs.readFileSync(new URL("../config/three-tier-workers.md", import.meta.url), "utf8");
 	assert.match(rule, /automation/);
-	for (const token of ["--disabled", "pr-check", "pr-report", "orca-automation.mjs", "bypass", "--runs-in"]) assert.ok(guide.includes(token), token);
+	for (const token of ["--disabled", "pr-check", "pr-rehearse", "pr-report", "orca-automation.mjs", "bypass", "--runs-in"]) assert.ok(guide.includes(token), token);
 });

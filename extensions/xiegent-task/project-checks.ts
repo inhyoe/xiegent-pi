@@ -19,6 +19,15 @@ function approved(cwd: string): boolean {
 	}
 }
 
+/** Re-read both trust decisions for each process, not the child-editable command list. */
+export function stillTrusted(ctx: Parameters<typeof projectChecks>[0] | undefined, project: string): boolean {
+	try {
+		return ctx?.isProjectTrusted?.() === true && path.resolve(ctx.cwd) === project && approved(project);
+	} catch {
+		return false;
+	}
+}
+
 // Paths in .xiegent/verify.json are repository-relative filenames or directory prefixes ending in /.
 // Never inherit trust from a sibling checkout, or follow links to another project's config.
 export function projectChecks(ctx: { cwd: string; isProjectTrusted?(): boolean }, cwd: string, files: string[]): Profile {

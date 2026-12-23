@@ -48,16 +48,16 @@ function failed(check) {
 }
 
 export function monitor(mode, repo, id, read = query) {
-	const precheck = mode === "pr-check";
+	const scheduled = mode === "pr-check";
+	const precheck = scheduled || mode === "pr-rehearse";
 	if ((!precheck && mode !== "pr-report") || !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repo) ||
 		(precheck && (!id || !/^[a-z0-9][a-z0-9_-]*$/i.test(id)))) return { exit: 2, reason: "invalid-target" };
 	if (precheck) {
 		try {
 			const history = summarize(read("orca", ["automations", "runs", "--id", id, "--json"]));
 			if (history.other) return { exit: 2, reason: "unknown-run-state" };
-			// Orca records this scheduled run as dispatching before invoking its precheck.
-			// A manual rehearsal has no such row. A pending or dispatched row is never ours.
-			if (history.running || history.pending || history.dispatching > 1) return { exit: 1, reason: "busy" };
+			// Only the scheduled precheck has its own dispatching row in Orca's history.
+			if (history.running || history.pending || history.dispatching > (scheduled ? 1 : 0)) return { exit: 1, reason: "busy" };
 		} catch { return { exit: 2, reason: "history-unavailable" }; }
 	}
 	try {

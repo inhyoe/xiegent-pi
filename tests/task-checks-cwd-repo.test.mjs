@@ -21,25 +21,37 @@ function repo() {
 	return cwd;
 }
 
-function task(t, cwd, deps = {}, trusted = false) {
+function task(t, cwd, deps = {}, trusted = false, { hasUI = false, onSpawn, followUp = false } = {}) {
+	let done = Promise.withResolvers();
+	let send;
 	const handlers = {};
 	let tool;
 	const started = [];
-	const ctx = { cwd, isProjectTrusted: () => trusted, hasUI: false, mode: "print", model: { provider: "p", id: "m" } };
+	const ctx = { cwd, isProjectTrusted: typeof trusted === "function" ? trusted : () => trusted, hasUI, mode: hasUI ? "tui" : "print", model: { provider: "p", id: "m" } };
 	taskExtension({
 		on: (name, callback) => { (handlers[name] ??= []).push(callback); },
-		registerTool: (entry) => { if (entry.name === "task") tool = entry; },
+		registerTool: (entry) => {
+			if (entry.name === "task") tool = entry;
+			if (entry.name === "task_send") send = entry;
+		},
 		registerCommand() {},
 		registerMessageRenderer() {},
-		sendMessage() {},
+		sendMessage(msg) { if (msg.customType === "xiegent-task:completion") done.resolve(msg.content); },
 	}, {
 		codegraphOpts: { pathDirs: [], log() {} },
-		spawnFn: (_command, _args, opts) => {
+		sessionRoot: tmpDir("xg-check-sessions-"),
+		spawnFn: (_command, args, opts) => {
+			onSpawn?.();
+			if (args.includes("--session-id")) {
+				const dir = args[args.indexOf("--session-dir") + 1];
+				fs.mkdirSync(dir, { recursive: true });
+				fs.writeFileSync(path.join(dir, args[args.indexOf("--session-id") + 1] + ".jsonl"), "{}\n");
+			}
 			started.push(opts.cwd);
 			const code = `
-				process.stdin.once("data", () => {
+				process.stdin.${followUp ? "on" : "once"}("data", () => {
 					for (const type of ["turn_start", "message_end", "agent_end", "agent_settled"]) {
-						const message = { role: "assistant", content: [{ type: "text", text: "Done: ok" }], stopReason: "stop" };
+						const message = { role: "assistant", content: [{ type: "text", text: "Done: ok\\nVerified: fixture\\nOpen: none" }], stopReason: "stop" };
 						console.log(JSON.stringify({ type, message }));
 					}
 				});
@@ -52,7 +64,14 @@ function task(t, cwd, deps = {}, trusted = false) {
 	t.after(async () => {
 		for (const callback of handlers.session_shutdown ?? []) await callback({ reason: "exit" }, ctx);
 	});
-	return { started, run: (params) => tool.execute("call", params, undefined, undefined, ctx) };
+	return {
+		started, get completion() { return done.promise; },
+		run: (params) => tool.execute("call", params, undefined, undefined, ctx),
+		send: (task_id) => {
+			done = Promise.withResolvers();
+			return send.execute("send", { task_id, message: "Check again" }, undefined, undefined, ctx);
+		},
+	};
 }
 
 const item = (cwd, description = "check fixture") => ({
@@ -84,6 +103,78 @@ test("trusted project defaults run scoped checks once, separately from implement
 	const fail = await session.run({ ...params, files: ["special.ts"] });
 	assert.equal(fail.details.children[0].status, "completed");
 	assert.match(fail.content[0].text, /checks: FAIL/);
+});
+
+test("resume selects defaults after extending either the given or recorded files", async (t) => {
+	const cwd = repo();
+	const session = task(t, cwd, {}, true);
+	const first = await session.run({ ...item(cwd), files: ["src/a.ts"], checks: [] });
+	const resume = first.details.children[0].resumeKey;
+	assert.ok(resume);
+	profile(cwd, item(cwd).checks);
+	fs.copyFileSync(path.join(cwd, "proof.test.mjs"), path.join(cwd, "second.test.mjs"));
+	fs.writeFileSync(path.join(cwd, ".xiegent", "verify.json"), JSON.stringify({ taskChecks: [
+		{ paths: ["src/a.ts"], checks: item(cwd).checks },
+		{ paths: ["src/b.ts"], checks: ["node --test ./second.test.mjs"] },
+	] }));
+	const params = { ...item(cwd), resume, checks: undefined, prompt: "[Scope] Edit src/b.ts" };
+	for (const files of [["src/a.ts"], undefined]) {
+		const result = await session.run({ ...params, files });
+		assert.match(result.content[0].text, /added to the files .*src\/b\.ts/);
+		assert.match(result.content[0].text, /checks: PASS \(2\/2\)/);
+	}
+	assert.match((await session.run({ ...params, checks: item(cwd).checks })).content[0].text, /checks: PASS \(1\/1\)/);
+	assert.match((await session.run({ ...params, checks: [] })).content[0].text, /checks: none/);
+});
+
+test("revoking trust during the child cancels only inferred checks, including in the background", async (t) => {
+	for (const hasUI of [false, true]) {
+		const cwd = repo();
+		profile(cwd, item(cwd).checks);
+		const marker = path.join(cwd, "ran");
+		fs.writeFileSync(path.join(cwd, "proof.test.mjs"), 'import fs from "node:fs"; fs.writeFileSync("ran", "yes");');
+		const session = task(t, cwd, { autoReview: false }, true, { hasUI, onSpawn: () => trust.set(cwd, false) });
+		const params = { ...item(cwd), checks: undefined, files: ["special.ts"] };
+		const result = await session.run(params);
+		const report = hasUI ? await session.completion : result.content[0].text;
+		assert.equal(fs.existsSync(marker), false, report);
+		assert.match(report, /checks: FAIL/);
+		assert.match(report, /trust/i);
+		if (!hasUI) {
+			assert.match((await session.run({ ...params, checks: item(cwd).checks })).content[0].text, /checks: PASS/);
+			assert.ok(fs.existsSync(marker));
+		}
+	}
+});
+
+test("task_send cannot reuse saved approval after trust was revoked", { timeout: 30_000 }, async (t) => {
+	const cwd = repo();
+	profile(cwd, item(cwd).checks);
+	fs.writeFileSync(path.join(cwd, "proof.test.mjs"), 'import fs from "node:fs"; fs.appendFileSync("runs", "1");');
+	const session = task(t, cwd, { autoReview: false }, true, { hasUI: true, followUp: true });
+	const initial = await session.run({ ...item(cwd), checks: undefined, files: ["special.ts"] });
+	assert.match(await session.completion, /checks: PASS/);
+	trust.set(cwd, false);
+	const next = await session.send(initial.details.children[0].id);
+	assert.match(next.content[0].text, /Follow-up started/);
+	const report = await session.completion;
+	assert.match(report, /checks: FAIL/);
+	assert.match(report, /trust/i);
+	assert.equal(fs.readFileSync(path.join(cwd, "runs"), "utf8"), "1");
+});
+
+test("each inferred check rechecks session trust, even after a passing command", async (t) => {
+	const cwd = repo();
+	const trusted = () => !fs.existsSync(path.join(cwd, "revoked"));
+	const session = task(t, cwd, {}, trusted);
+	profile(cwd, [...item(cwd).checks, "node --test ./second.test.mjs"]);
+	fs.writeFileSync(path.join(cwd, "proof.test.mjs"), 'import fs from "node:fs"; fs.writeFileSync("revoked", "yes");');
+	fs.writeFileSync(path.join(cwd, "second.test.mjs"), 'import fs from "node:fs"; fs.writeFileSync("second", "yes");');
+	const result = await session.run({ ...item(cwd), checks: undefined, files: ["special.ts"] });
+	assert.equal(trusted(), false);
+	assert.equal(fs.existsSync(path.join(cwd, "second")), false);
+	assert.match(result.content[0].text, /checks: FAIL/);
+	assert.match(result.content[0].text, /trust/i);
 });
 
 test("implicit Pi trust alone cannot authorize a new project's automatic checks", async (t) => {

@@ -704,6 +704,8 @@ export interface RunTaskChecksArgs {
 	roots?: string[];
 	extraRoots?: string[];
 	isStale?: () => boolean;
+	/** Only inferred commands depend on the project's continued approval. */
+	isAuthorized?: () => boolean;
 	resolveDeps?: ResolveDeps;
 	env?: NodeJS.ProcessEnv;
 	spawnFn?: typeof spawn;
@@ -890,6 +892,12 @@ async function executeCommands(args: RunTaskChecksArgs, signal: AbortSignal): Pr
 		if (!res.ok) { commands.push({ command: raw, ok: false, reason: res.reason }); continue; }
 		const remaining = deadline - now();
 		if (remaining <= 0) { totalExceeded = true; commands.push({ command: raw, ok: false, reason: "not run (total time limit)" }); continue; }
+		// Includes time spent waiting for a permit or a previous check. A cancellation is
+		// terminal for auto-review: it must not ask the child to fix a permissions decision.
+		if (args.isAuthorized && !args.isAuthorized()) {
+			commands.push({ command: raw, ok: false, reason: "not run (project trust revoked)" });
+			return { status: "fail", commands, reason: "cancelled" };
+		}
 		const one = await runOne(res.exe, res.args, cwdReal, Math.min(perCommand, remaining), args, signal, res.filteredPathDirs);
 		if (signal.aborted || args.isStale?.()) {
 			commands.push({ command: raw, ok: false, reason: one.reason === "cancelled" ? "cancelled" : one.reason, output: one.output, code: one.code, headDropped: one.headDropped, streams: one.streams });
