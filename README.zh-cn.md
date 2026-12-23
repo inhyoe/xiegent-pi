@@ -86,12 +86,12 @@ token 统计：输出 token 是主智能体与子智能体会话相加的值（x
 
 ## 为什么选择 xiegent
 
-- **先计划，再修改。** 只要工作会改动文件，它会先做计划。
+- **需要时先写计划。** 你要求计划时，会先给出计划再修改；较大的设计由 `planner` 角色负责。
 - **按角色委派。** 把工作分给负责设计、实现、审查和调研的子智能体，每个子智能体使用分配给该角色的模型；某个模型失败时，换另一个模型重试。
 - **审查后才提交。** 在审查者检查变更之前，commit、merge 和 cherry-pick 都会被阻止；审查还可以来自不同的模型家族（`impl_model`）。
 - **拦截高风险命令。** force push 和直接编辑已安装的副本都会被阻止。
 - **记住你的纠正。** 它学到的内容和你的纠正会写入记忆，遇到类似情况时再调出来。
-- **先问再做，隐藏密钥。** 请求含糊时先问再动手，工具输出中的密钥会被遮蔽。
+- **用 `/clarify` 先问清楚，隐藏密钥。** `/clarify <请求>` 会先读仓库，只询问难以撤销或会改变结果的选择。工具输出中的密钥会被遮蔽。
 
 ## 环境要求
 
@@ -187,8 +187,8 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 像平时一样和 pi 对话。例如：`Summarize this repository's structure in one paragraph`
 
-- 请求含糊时，它会先提问并给出选项。
-- 如果工作会改动文件，它会先做计划。
+- 想先把问题定下来，就在请求前加上 `/clarify`。它只询问难以撤销或会改变结果的选择。
+- 想在修改之前看到计划，就先要求一份计划。
 - 子智能体运行期间，输入框下方会为每个子智能体显示一行进度。在空的输入框中按 `↓` 可打开智能体列表。
 - 工作完成时，你会收到系统通知。
 
@@ -216,11 +216,11 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 - 把工作拆分后交给子智能体（设计、实现、审查、调研），某个模型失败时换另一个模型重试。
 - 给实现任务附上检查命令（`checks`）后，子智能体结束时由 harness 自己运行白名单内的命令，并把 `checks: PASS/FAIL` 写进完成通知。
-- 只有在 `XIEGENT_AUTO_REVIEW=on`（默认关闭）时，`backend`/`frontend` 的工作（在确定性的 `checks` 通过之后）和 `planner` 的工作（设计文档）才会由来自不同公司的两名审查者并行审查，审查者不修改文件（没有 B 时由 A 单独审查；自 2026-12-09 起默认表里的审查者只有 Opus 和 Fable，都是 Anthropic，所以默认表选不出 B，由 A 单独审查）。`[Nit]` 发现（轻微，不阻塞）只保留在完成通知里。只有合并后的 `[막음]` 发现（阻塞性发现的标记；标签保持韩文）会由 A 修复，然后经过 `checks` 和 B 对相关发现及改动行的复查，最多两轮，主智能体会收到 `PASS` 或剩余的阻塞原因（以 `BLOCKED` 开头的第一行会立即转达；中途报告不会）。默认关闭，此时全部实现完成后由一名审查者审查整个变更。没有审查就 commit、merge、cherry-pick 和 devops 委派会被阻止；用 `XIEGENT_END_REVIEW=off` 可以关闭。想要来自不同模型家族的审查，请使用 reviewer 任务的 `impl_model` 参数。
-- 改动文件前先做计划，并阻止高风险命令（force push、直接编辑已安装的副本等）。
+- 只有在 `XIEGENT_AUTO_REVIEW=on`（默认关闭）时，`backend`/`frontend` 的工作（在确定性的 `checks` 通过之后）和 `planner` 的工作（设计文档）才会由来自不同公司的两名审查者并行审查，审查者不修改文件（没有 B 时由 A 单独审查；默认表里的审查者是 Opus、Astra 和 Neon，如果只登录了其中一家公司，就由 A 单独审查）。`[Nit]` 发现（轻微，不阻塞）只保留在完成通知里。只有合并后的 `[막음]` 发现（阻塞性发现的标记；标签保持韩文）会由 A 修复，然后经过 `checks` 和 B 对相关发现及改动行的复查，最多两轮，主智能体会收到 `PASS` 或剩余的阻塞原因（以 `BLOCKED` 开头的第一行会立即转达；中途报告不会）。默认关闭，此时全部实现完成后由一名审查者审查整个变更。没有审查就 commit、merge、cherry-pick 和 devops 委派会被阻止；用 `XIEGENT_END_REVIEW=off` 可以关闭。想要来自不同模型家族的审查，请使用 reviewer 任务的 `impl_model` 参数。
+- 阻止高风险命令（force push、直接编辑已安装的副本等）。
 - 把学到的内容和你的纠正存入记忆，遇到类似情况时调出。
 - 如果记忆库有私有远程仓库，会在会话开始时拉取，与你其他电脑同步 Pi-Bolt 和包的版本，并在保存记忆后推送。它绝不会推送到公开仓库或未确认为私有的远程仓库，凭据需要你在每台电脑上运行 `/login`。
-- 请求含糊时先提问，并遮蔽工具输出中的密钥。
+- 遮蔽工具输出中的密钥。
 - 如果主智能体的提问（`ask_user`）没有时间限制，会加上10分钟。没有回答时，只按推荐选项推进可以撤销的工作；部署、删除、合并这类难以撤销的工作，则保留为待决策的请求。
 - 备份每一轮改动的文件，工作完成时发送系统通知。
 - 搜索文档和代码（context7、grep.app）。查询内容、你的 IP 地址以及客户端名称和版本会发送到这些外部服务。
@@ -233,7 +233,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 ## 按角色分配的模型
 
-权威来源是 `config/xiegent-task.json`。下面的分数说明了为什么选这些模型；每一列都是一家发布方给出的数字（2026-11-12 核对）。Vals 列用同一个 harness 测量所有模型，而 AA 列中每个模型使用的智能体和 effort 各不相同。
+各角色的模型由 `config/role-model-table.json` 决定；表里无法决定的角色使用 `config/xiegent-task.json` 的默认值。下面的分数说明了为什么选这些模型；每一列都是一家发布方给出的数字（2026-11-12 核对）。Vals 列用同一个 harness 测量所有模型，而 AA 列中每个模型使用的智能体和 effort 各不相同。
 
 | 模型 | 角色 | Terminal-Bench 4.0（Vals） | Coding Agent Index（AA） |
 |---|---|---|---|
@@ -291,7 +291,7 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 | `skills/writing-for-agents/` | 编写供智能体阅读的技能和指令文档的原则（mattpocock/skills） |
 | `skills/xiegent-setup/` | 新安装的诊断、安装和首次使用指南（`/xiegent-setup` 命令负责私有仓库、模型推荐和额外技能的提问），带有 check.mjs 检查 |
 | `config/` | 模型映射、始终生效的输出规则（i-have-adhd）、models.json 示例 |
-| `docs/`, `plans/` | 提示词标准、评估、设计记录 |
+| `docs/` | 提示词标准、评估、设计记录 |
 
 共附带 33 个技能。`package.json` 的 `pi.skills` 默认注册了 24 个技能，其中只有 5 个（`code-review`、`pr`、`worklog`、`writing-for-agents`、`xiegent-setup`）出现在模型的技能说明列表里，其余 19 个技能用 `/<名称>` 直接调用，或在角色需要时读取。另外 9 个技能由 `/xiegent-setup` 选择性注册。默认列表之外的技能，当角色指令直接指向其文件时，仍然可以被读取。
 
@@ -318,6 +318,6 @@ CI 会在 Linux、macOS 和 Windows 上运行隔离的安装冒烟检查。
 
 取自其他项目的材料保留其原有许可证，没有改为本仓库的 Apache-2.0。逐文件的清单在 [NOTICE.md](NOTICE.md) 中。完整的 MIT 文本在 NOTICE.md 中（ponytail、mattpocock/skills）以及部分技能文件夹的 `LICENSE.md` 里；其余的遵循各原仓库的许可证。
 
-- **SUL-1.0**：取自 [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) 的智能体提示词（`explore`、`librarian`）、`plans/retired/*`，以及 `xiegent-task` 和 `visualize` 的设计。SUL-1.0 把再分发限制在免费、非商业的使用范围内。
+- **SUL-1.0**：取自 [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) 的智能体提示词（`explore`、`librarian`），以及 `xiegent-task` 和 `visualize` 的设计。SUL-1.0 把再分发限制在免费、非商业的使用范围内。
 - **Apache-2.0**：[anthropics/skills](https://github.com/anthropics/skills)、[google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)、[JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
 - **MIT**：pi `examples/extensions/subagent`、[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)（worktree 隔离）、pi-warden（Ryan Gapac）、[ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)、[obra/superpowers](https://github.com/obra/superpowers)、[github/spec-kit](https://github.com/github/spec-kit)、[Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec)、[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)、[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills)、[addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills)、[mattpocock/skills](https://github.com/mattpocock/skills)

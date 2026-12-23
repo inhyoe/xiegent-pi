@@ -1,5 +1,7 @@
 # 역할별 모델 표 (`config/role-model-table.json`)
 
+> 이 문서가 가리키는 `docs/specs/`와 `plans/`의 파일은 공개 저장소에 없는 비공개 설계 문서입니다.
+
 orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 둔 데이터 파일입니다. pi 단독 모드(모드 A)와 Orca 워커(모드 B)가 같은 파일을 읽게 하려는 것입니다(사양서 1절, 4절).
 
 **pi 단독 모드(모드 A)와 Orca 창 리드(모드 B)에서 이 표로 역할 자식의 모델을 고릅니다**(`extensions/xiegent-task/role-routing.ts`, 아래 "읽는 쪽이 지킬 것"; 모드 B는 `docs/specs/2026-12-05-quality-first-model-mapping-design.md` Requirement 3). 모드 C(Orca 워커)·D(봇)와 표가 라우팅하지 못하는 역할은 지금처럼 `config/xiegent-task.json`의 `agents`를 읽습니다. 사용자 덮어쓰기(`overlayDecidesRole`)가 역할을 정하면 모드 A·B 모두 그것이 이깁니다. 역할별 순서는 같은 사양서 Requirement 1의 표입니다(성능 우선, `taskTypes` 행은 고치지 않음). 모드 A 연결 PR은 모드 B·C·D의 자식 시작 인자(command, argv, cwd, env)를 바꾸지 않았고 main과 같음을 보였습니다.
@@ -80,7 +82,7 @@ orca-xiegent 사양서(2026-12-04, 소유자 승인) 1절의 표를 한 곳에 �
 ## 형식과 이유
 
 - **JSON입니다.** 읽는 쪽이 `JSON.parse` 하나로 읽습니다. orca-xiegent의 `pick`은 xiegent-pi의 고정 커밋에서 이 파일을 `git show <커밋>:config/role-model-table.json`으로 가져올 수 있고, 파서나 TypeScript 실행이 필요 없습니다. `config/xiegent-task.json`과 같은 형식이라 pi의 다른 설정 파일과 어긋나지 않습니다. 사람이 읽을 설명은 파일 맨 위 `_comment`와 이 문서에 있습니다.
-- **이름이 `role-models.json`이 아닌 이유.** xiegent-agy에 이미 `config/role-models.json`(역할→등급 pro/flash)이 있고 `parity/manifest.json`의 `config-role-models` 항목이 그 파일을 가리킵니다. 내용이 다른 같은 이름을 두면 두 저장소를 대조할 때와 이식할 때 헷갈립니다.
+- **이름이 `role-models.json`이 아닌 이유.** xiegent-agy에 이미 `config/role-models.json`(역할→등급 pro/flash)이 있습니다. 내용이 다른 같은 이름을 두면 두 저장소를 대조할 때와 이식할 때 헷갈립니다.
 - **`version`** 은 형식이 바뀔 때만 올립니다(지금 1). `pick`은 모르는 버전을 거부해야 합니다.
 - **순서 있는 역할과 회사 짝 역할.** `selection`이 없으면 `hard`/`other`는 기본 순서입니다. 유효한 `rotation`이 있으면 사용 가능한 슬롯 중 이번 모델(Neon이면 agy Neon도 바로 뒤에 함께)만 맨 앞으로 옮기고 나머지는 표 순서를 따릅니다. 429 인계 목록도 같은 순서입니다. `reviewer`와 `verifier`는 `selection: "company-pair"`: 목록은 후보 모음이고 순서가 아닙니다. 구현 모델의 회사를 보고 사양서 2절이 정합니다. 2절의 회사 짝은 아래 "실행 중 한도(429)와 회사 짝"에서 `role-routing.ts`가 읽습니다.
 - **`effort`.** `{ "rule": "fixed", "value": "xhigh" }`는 고정(planner·security-reviewer), `{ "rule": "range", "min": "high", "max": "xhigh" }`는 Jev 값을 `[min, max]` 범위로 자름(reviewer·verifier), `{ "rule": "jev" }`는 Jev가 작업마다 정합니다. `byModel`은 고른 모델의 thinking을 따로 정합니다(위 "2026-12-11 소유자 결정"). max는 Sol·Sonnet·Terra·DeepSeek·Neon 같은 낮은 모델에만 쓰고 Opus·Astra에는 쓰지 않습니다(2026-12-11 소유자 결정).
