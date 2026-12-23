@@ -21,8 +21,14 @@ const PREFIXES: string[][] = [
 	["python", "-m", "pytest"],
 	["python3", "-m", "pytest"],
 	["pytest"],
+	// Only discovery: unittest imports any other word as a module, from the standard library too, and calls what it names.
+	["python", "-m", "unittest", "discover", "-s"],
+	["python3", "-m", "unittest", "discover", "-s"],
 ];
 const PYTEST_FLAGS = new Set(["-q", "-x", "-v", "-vv"]);
+const UNITTEST_FLAGS = new Set(["-v", "-q", "-f", "-b"]);
+/** A file-name pattern for unittest discovery, which imports every file it matches: no folder part, and `test` in the name. */
+export const UNITTEST_PATTERN = /^(?=.{1,100}$)(?!-)[A-Za-z0-9_*?.-]*test[A-Za-z0-9_*?.-]*$/;
 const ENTRY_RE = /^[A-Za-z0-9 ._/-]+$/;
 /**
  * A word that can only be read as a path: it holds a `/` or ends in a file extension. node reads its
@@ -37,7 +43,7 @@ export function formatCheckEntry(entry: unknown): string {
 	return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 80);
 }
 /** The commands PREFIXES accepts, named in the `checks` help and in the note about a command that is not one of them. */
-export const CHECK_COMMANDS = "npm test, npm run typecheck, node --test <files>, pytest <files>";
+export const CHECK_COMMANDS = "npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR";
 /** The reason a checks entry was dropped, for the lead's note line. Masked before the entry is cut to its shown length. */
 export function checkDropNote(entry: unknown, reason: string): string {
 	const why = reason === "not allowed" ? `not allowed; accepted: ${CHECK_COMMANDS}` : reason;
@@ -59,6 +65,8 @@ export function validateCheck(entry: unknown): ValidateResult {
 	const rest = tokens.slice(prefix.length);
 	const pathsOnly = prefix[0] === "node" || prefix[0] === "npm";
 	const isPytest = prefix.at(-1) === "pytest";
+	const isUnittest = prefix[2] === "unittest";
+	if (isUnittest && rest.length === 0) return { ok: false, reason: "argument" };
 	let dashes = 0;
 	let imports = 0;
 	for (let i = 0; i < rest.length; i++) {
@@ -74,6 +82,11 @@ export function validateCheck(entry: unknown): ValidateResult {
 		if (tok === "--") {
 			if (prefix[0] !== "npm" || ++dashes > 1) return { ok: false, reason: "argument" };
 			continue;
+		}
+		// The word after `-s` is the folder, judged as a path below; after it come only the flags and `-p <file name>`.
+		if (isUnittest && i > 0) {
+			if (UNITTEST_FLAGS.has(tok) || (tok === "-p" && UNITTEST_PATTERN.test(rest[++i] ?? ""))) continue;
+			return { ok: false, reason: "argument" };
 		}
 		if (isPytest && PYTEST_FLAGS.has(tok)) continue;
 		if (tok.startsWith("-") || tok.startsWith("/")) return { ok: false, reason: "argument" };
@@ -844,7 +857,7 @@ function runOne(exe: string, argv: string[], cwd: string, timeoutMs: number, arg
 }
 
 function manifestOk(argv0: string, argv: string[], cwd: string): boolean {
-	const isPytest = argv0 === "pytest" || ((argv0 === "python" || argv0 === "python3") && argv[1] === "-m");
+	const isPytest = argv0 === "pytest" || ((argv0 === "python" || argv0 === "python3") && argv[1] === "-m" && argv[2] === "pytest");
 	if (argv0 === "npm") return fs.existsSync(path.join(cwd, "package.json"));
 	if (isPytest) return ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"].some((f) => fs.existsSync(path.join(cwd, f)));
 	return true;
@@ -887,6 +900,14 @@ async function executeCommands(args: RunTaskChecksArgs, signal: AbortSignal): Pr
 		if (!manifestOk(v.argv[0], v.argv, cwdReal)) {
 			commands.push({ command: raw, ok: false, reason: "no manifest in cwd" });
 			continue;
+		}
+		if (v.argv[1] === "-m" && v.argv[2] === "unittest") {
+			// unittest reads a missing folder as the name of a module to import.
+			const folder = tryReal(realFn, path.join(cwdReal, v.argv[5]));
+			if (folder === undefined || !isInsidePath(folder, cwdReal, args.resolveDeps?.platform) || fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true) {
+				commands.push({ command: raw, ok: false, reason: "test folder not found in cwd" });
+				continue;
+			}
 		}
 		const res = resolveCheckCommand(v.argv, cwdReal, args.resolveDeps ?? {});
 		if (!res.ok) { commands.push({ command: raw, ok: false, reason: res.reason }); continue; }
