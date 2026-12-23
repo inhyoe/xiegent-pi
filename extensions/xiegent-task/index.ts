@@ -69,7 +69,7 @@ import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildSta
 import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
-import { HANDOFF_KEY, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
+import { HANDOFF_KEY, IMPLEMENTER_TARGETS, type BgTask, type GraceFiredStore, type GraceTimerStore, createGraceScheduler, createTaskRegistry, pendingWakeCount } from "./task-registry.ts";
 import { appendTaskUsage } from "./task-usage.ts";
 import { runClockLine } from "./task-notify.ts";
 import { registerTaskSnapshot } from "../shared/handoff-state.ts";
@@ -791,9 +791,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	let registry: any; // ctx.modelRegistry, for the reviewer Jev check; may stay undefined (fail-open)
 	/** The lead's current model provider (session_start, model_select, each task call): account hooks may move children onto its account. */
 	let leadProvider: string | undefined;
-	const noteLeadModel = (model: { provider?: unknown } | undefined | null, clearWhenMissing = false): void => {
-		if (model && typeof model.provider === "string" && model.provider) leadProvider = model.provider;
-		else if (clearWhenMissing) leadProvider = undefined;
+	/** The lead's current model (`provider/id`), noted with leadProvider: assumedImplementer reads it. */
+	let leadModel: string | undefined;
+	const noteLeadModel = (model: { provider?: unknown; id?: unknown } | undefined | null, clearWhenMissing = false): void => {
+		if (model && typeof model.provider === "string" && model.provider) {
+			leadProvider = model.provider;
+			leadModel = typeof model.id === "string" && model.id ? `${model.provider}/${model.id}` : undefined;
+		} else if (clearWhenMissing) leadProvider = leadModel = undefined;
 	};
 	/** Last full hour of child wall time already noticed in a start message; the time notice fires once per hour. */
 	let lastNoticedHours = 0;
@@ -3083,16 +3087,26 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (write.reason && (scoped || r.skipped.some(s => s.reason === "agy-no-write-scope"))) logAgyWriteDisabled(write.reason, logRoute);
 		return r.ok ? r : undefined;
 	};
+	/** Who most likely wrote what a reviewer without `impl_model` reads: the last completed implementer child in its folder, else the lead. */
+	const assumedImplementer = (cwd: string): { model: string; source: string } | undefined => {
+		let last: BgTask | undefined;
+		for (const t of tasks.list()) {
+			if (!IMPLEMENTER_TARGETS.has(t.state.target) || t.state.status !== "completed" || !t.state.model || !t.state.cwd || !sameCwd(t.state.cwd, cwd)) continue;
+			if (!last || (t.state.endedAt ?? 0) >= (last.state.endedAt ?? 0)) last = t;
+		}
+		if (last) return { model: last.state.model!, source: `${last.id} ${last.state.target}` };
+		return leadModel ? { model: leadModel, source: "the lead" } : undefined;
+	};
 	/**
-	 * Mode A reviewer or verifier child whose implementation model is known (`impl_model`): a model of another company than
+	 * Mode A reviewer or verifier child whose implementation model is known (`impl_model`) or assumed (assumedImplementer): a model of another company than
 	 * the implementation's and, for a verifier (`reviewer_model` given), than the reviewer's (spec 2-1, role-routing.ts
 	 * pickReviewModel). Same "no" cases as routeRole (not mode A, no registry auth API, bad table, owner overlay). An agy model
 	 * is a read-only headless child here, so it only has to be out of its rest; every other model also needs a login.
 	 */
 	/** null: a reviewer the table routes found no usable model, or a verifier with no candidate left (Requirement 4: never the configured Sonnet); undefined: the table does not route it. */
-	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
+	const routeReview = (item: Item, opts?: { agySkip?: ReadonlyMap<string, string>; dry?: boolean; lastResort?: boolean; independentPeer?: boolean; cwd?: string }): { route: Extract<RoleRoute, { ok: true }>; implCompany: string | undefined; reviewerCompany: string | undefined; companyOf: (ref: string) => string | undefined } | null | undefined => {
 		const stage = typeof item.reviewer_model === "string" && item.reviewer_model.trim() ? "verifier" : "reviewer";
-		// A reviewer without impl_model still routes (Requirement 4: Opus -> Astra -> Fable, "구현 모델 모름"); a verifier needs it.
+		// A reviewer without impl_model still routes (assumedImplementer below, else "구현 모델 모름"); a verifier needs it.
 		if (stage === "verifier" && (typeof item.impl_model !== "string" || !item.impl_model.trim())) return undefined;
 		if (!routesByTable() || !hasRegistryAuthApi()) return undefined;
 		const t = loadTable();
@@ -3117,14 +3131,29 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			return isAgyModel(ref) ? opts?.agySkip?.get(ref) : login(ref);
 		};
 		const advanceTurn = !opts?.dry && hardTurnHold === 0 && !item.resume;
-		const r = pickReviewModel({ table: t.table, role: stage, implModel: item.impl_model, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, advanceTurn, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		const pick = (implModel: string | undefined): RoleRoute => pickReviewModel({ table: t.table, role: stage, implModel, reviewerModel: item.reviewer_model, hard: item.hard === true, accounts, check, advanceTurn, ...(opts?.lastResort ? { lastResort: true } : {}) });
+		// The assumption only steers to another company. With none usable (one login) the pick is the one without it, so it never
+		// refuses a review or hands it to the last resort. A failed or `low` pick took no rotation turn.
+		let implModel = item.impl_model;
+		let r: RoleRoute | undefined;
+		if (stage === "reviewer" && !item.resume && !implModel?.trim() && opts?.cwd) {
+			const assumed = assumedImplementer(opts.cwd);
+			if (assumed && companyOfRef(t.table, assumed.model, accounts)) {
+				const picked = pick(assumed.model);
+				if (picked.ok && !picked.candidates[0].low) {
+					implModel = assumed.model;
+					r = { ...picked, line: `${picked.line}; impl_model not given: assumed ${maskModel(assumed.model)} (${assumed.source})` };
+				}
+			}
+		}
+		r ??= pick(implModel);
 		if (opts?.independentPeer && (!r.ok || r.candidates[0].low)) return null;
 		if (!opts?.dry || !r.ok) logRoute(r.line);
 		// A verifier with no candidate left (the implementation's and the reviewer's models are excluded) is refused like a reviewer with
 		// none: the mapping would run the reviewer's own model. Its other failures keep the mapping.
 		if (!r.ok) return stage === "reviewer" || r.noCandidate ? null : undefined;
 		const reviewerCompany = stage === "verifier" ? companyOfRef(t.table, item.reviewer_model, accounts) : undefined;
-		return { route: r, implCompany: companyOfRef(t.table, item.impl_model, accounts), reviewerCompany, companyOf: (ref) => companyOfRef(t.table, ref, accounts) };
+		return { route: r, implCompany: companyOfRef(t.table, implModel, accounts), reviewerCompany, companyOf: (ref) => companyOfRef(t.table, ref, accounts) };
 	};
 	/** True when the role table decides `role`'s model now: mode A or B, a registry auth API, a readable table, no user overlay. */
 	const tableDecides = (role: string): boolean => {
@@ -3210,7 +3239,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			if (panel?.length) {
 				return panel.map((m) => withTimeout(applyThinkingOverride({ ...role, label: `${role.label} [${redactText(m.model!).split("/").pop()}]`, retries: 0, ...pick(m), fallback: undefined }, item.thinking), rc?.timeoutMinutes));
 			}
-			const review = a.name === "reviewer" ? routeReview(item, opts) : undefined;
+			const review = a.name === "reviewer" ? routeReview(item, { ...opts, cwd: base.cwd }) : undefined;
 			if (review === null) throw new Error(`${NO_REVIEWER} for implementation model ${maskModel(item.impl_model) ?? "(unknown)"}: no upper model of the role table can run it (Sonnet, Sol and Terra are never reviewers). Log in to another company's account or wait for a limit to reset.`);
 			const routed = review?.route ?? routeRole(a.name, item.hard === true, !item.resume, tools.includes("write") || tools.includes("edit") ? item.files : undefined, role.cwd);
 			// A table range clamps Jev into [min, max]. Fixed effort and a role of FIXED_LEVEL_ROLES never take Jev's level. A level of
@@ -3243,8 +3272,8 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			})();
 			// A reviewer or verifier moves along its pair candidates only (independent companies first, then the 독립성 낮음 ones).
 			const reviewFallback = review ? review.route.candidates.slice(1).map((c) => c.model) : undefined;
-			// Only a decision that left the usual order is shown: a skipped candidate, 독립성 낮음, or 구현 모델 모름.
-			const modelRoute = routed && (routed.skipped.length > 0 || /low independence|implementation model unknown/.test(routed.line)) ? redactText(routed.line) : undefined;
+			// Only a decision that left the usual order is shown: a skipped candidate, 독립성 낮음, 구현 모델 모름, or an assumed implementer.
+			const modelRoute = routed && (routed.skipped.length > 0 || /low independence|implementation model unknown|impl_model not given/.test(routed.line)) ? redactText(routed.line) : undefined;
 			const chosen = routed
 				? {
 						...(modelRoute ? { modelRoute } : {}),

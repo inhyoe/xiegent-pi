@@ -20,6 +20,10 @@ Probe three areas:
 /* Allow wrapping */
 .wrap { word-wrap: break-word; overflow-wrap: break-word; hyphens: auto; }
 
+/* Korean (needs lang="ko"): break at spaces, never inside a word. Japanese and Chinese have no spaces, so a whole phrase would count as one word: reset them, or they inherit the rule inside a Korean page */
+:lang(ko) { word-break: keep-all; overflow-wrap: break-word; }
+:lang(ja), :lang(zh) { word-break: normal; }
+
 /* Flex/grid items must be able to shrink */
 .flex-item { min-width: 0; overflow: hidden; }
 .grid-item { min-width: 0; min-height: 0; }
