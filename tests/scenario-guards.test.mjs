@@ -1,11 +1,10 @@
-// Use-case scenarios R1, R2, R3 (docs/specs/2026-11-22-usecase-scenario-tests-design.md 4).
+// Use-case scenarios R1, R2 (docs/specs/2026-11-22-usecase-scenario-tests-design.md 4).
 // Each scenario runs a REAL pi session with the REAL extension factory and a scripted faux model, and
 // judges the result by what the user sees: the tool result text, the custom messages in the session,
 // and the files on disk.
 //
 // R1 (#201, e77f950): 하위가 400줄 파일을 통째로 읽으면 막히고, 범위를 주거나 예외 파일이면 읽힌다.
 // R2 (#207, 9a4762c): 다른 확장이 하위의 편집을 막아도 같은 파일의 다음 편집이 잠금 대기 없이 실행된다.
-// R3 (#252, 1ede4be): 사용자가 보낸 요청마다 게이트 안내 메시지가 하나씩 붙고, 시스템 메시지·빈 요청에는 안 붙는다.
 //
 // Revert proof (design 3.2-4), run by the lead/devops with the product code reverted:
 //   R1: revert extensions/xiegent-guard/reads/index.ts:252-259 (e77f950) -> R1-1 fails
@@ -13,9 +12,6 @@
 //   R2: revert the two tool_execution_end handlers 9a4762c added (child-guards.ts,:493-496 limited-edit,
 //       :535-538 scope) -> R2-1 fails "no edit lock may be left behind" / "the second edit must not wait
 //       on the lock".
-//   R3: revert 1ede4be (gate/index.ts) -> R3-1 fails "one gate hint per user request" (actual 0, expected 2).
-// Extension-wide off switches (XIEGENT_READS=off, XIEGENT_PARALLEL_GATE=off) give the same R1/R3 failures,
-// which is what this file was checked with locally (the worker scope forbids editing extensions/**).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -26,14 +22,9 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 import xiegentReads from "../extensions/xiegent-guard/reads/index.ts";
-import xiegentGate from "../extensions/xiegent-guard/gate/index.ts";
 import { registerChildGuards } from "../extensions/xiegent-task/child-guards.ts";
 import { createScenario } from "./helpers/scenario-session.mjs";
 import { tmpDir } from "./tmp.mjs";
-
-// Written literally, not imported: 1ede4be added the GATE_HINT_CUSTOM_TYPE export, so importing it would turn a
-// revert of that commit into an import error instead of the failed assertion R3 must show.
-const GATE_HINT_CUSTOM_TYPE = "xiegent-gate-hint";
 
 const BLOCKED_LINES = 400;
 const BLOCK_MESSAGE = `This file has ${BLOCKED_LINES} lines`;
@@ -225,61 +216,6 @@ test("R2-2 (대조) 뒤 확장이 막지 않으면 첫 edit가 실행되고 잠�
 		assert.doesNotMatch(result, /timed out waiting for the edit lock/, `the edit must not wait on the lock: ${result}`);
 		assert.match(fs.readFileSync(target, "utf8"), /\/\/ marker two/, "the edit must change the file");
 		assert.equal(fs.existsSync(editLockEntry(target)), false, "no edit lock may be left behind");
-	} finally {
-		s.dispose();
-	}
-});
-
-test("R3-1 사용자 요청 2번이면 게이트 안내 메시지가 2개다", async () => {
-	const s = await createScenario({
-		env: { PI_TASK_DEPTH: undefined },
-		factories: [xiegentGate],
-		tools: [],
-		responses: [fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")],
-	});
-	try {
-		await s.prompt("첫 번째 요청");
-		await s.prompt("두 번째 요청");
-		assert.equal(s.lastAssistantText(), "second answer");
-		assert.equal(s.customMessages(GATE_HINT_CUSTOM_TYPE).length, 2, "one gate hint per user request");
-	} finally {
-		s.dispose();
-	}
-});
-
-test("R3-2 <task-notification>으로 시작하는 요청에는 게이트 안내가 붙지 않는다", async () => {
-	const s = await createScenario({
-		env: { PI_TASK_DEPTH: undefined },
-		factories: [xiegentGate],
-		tools: [],
-		responses: [fauxAssistantMessage("user request answer"), fauxAssistantMessage("notification answer")],
-	});
-	try {
-		await s.prompt("첫 번째 요청");
-		assert.equal(s.customMessages(GATE_HINT_CUSTOM_TYPE).length, 1);
-		await s.prompt('<task-notification task_id="t1">done: the build is green</task-notification>');
-		assert.equal(s.lastAssistantText(), "notification answer");
-		assert.equal(s.customMessages(GATE_HINT_CUSTOM_TYPE).length, 1, "an injected system message must not add a gate hint");
-	} finally {
-		s.dispose();
-	}
-});
-
-test("R3-3 공백만 있는 요청에는 게이트 안내가 붙지 않는다", async () => {
-	const s = await createScenario({
-		env: { PI_TASK_DEPTH: undefined },
-		factories: [xiegentGate],
-		tools: [],
-		responses: [fauxAssistantMessage("user request answer"), fauxAssistantMessage("blank answer")],
-	});
-	try {
-		await s.prompt("첫 번째 요청");
-		assert.equal(s.customMessages(GATE_HINT_CUSTOM_TYPE).length, 1);
-		// The SDK accepts a blank prompt (it starts a run like any other), so the gate has to decide.
-		await s.prompt("   ");
-		assert.equal(s.lastAssistantText(), "blank answer", "the blank request must have run the script to its end");
-		assert.equal(s.callCount(), 2, "the blank request costs one model request, like any other run");
-		assert.equal(s.customMessages(GATE_HINT_CUSTOM_TYPE).length, 1, "a blank request must not add a gate hint");
 	} finally {
 		s.dispose();
 	}

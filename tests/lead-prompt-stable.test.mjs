@@ -18,11 +18,10 @@ const BRIDGE_KEY = Symbol.for("xiegent.memory");
 const savedHomeEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
 tmpHome("xmem-stable-home-");
 const { default: xiegentMemory } = await import("../extensions/xiegent-memory/index.ts");
-const { default: xiegentClarify } = await import("../extensions/xiegent-ux/clarify/index.ts");
 const { default: xiegentRetro } = await import("../extensions/xiegent-memory/retro/index.ts");
 const { applyWrite, ensureRepo, legacySha8, projectId, serializeRules } = await import("../extensions/xiegent-memory/store.ts");
 
-const ENV_KEYS = ["PI_TASK_DEPTH", "PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME", "XIEGENT_CLARIFY", "XIEGENT_CLARIFY_GATE", "XIEGENT_RETRO"];
+const ENV_KEYS = ["PI_TASK_DEPTH", "PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME", "XIEGENT_RETRO"];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 const savedBridge = globalThis[BRIDGE_KEY];
 
@@ -58,9 +57,7 @@ function freshStore() {
 	process.env.XIEGENT_MEMORY_HOME = home;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.PI_TASK_DEPTH = "0";
-	delete process.env.XIEGENT_CLARIFY;
-	delete process.env.XIEGENT_CLARIFY_GATE;
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	return home;
 }
 
@@ -184,28 +181,27 @@ test("R4-S1: the failureNotice is a first-turn message only, and the section nev
 	assert.equal(h.notes.length, 1, "still exactly one user notify");
 });
 
-// --------------------------------------------------------------- R4-S2 clarify + retro
+// --------------------------------------------------------------- R4-S2 retro
 
-test("R4-S2: clarify and retro return messages only (no systemPrompt key), sections equal", async () => {
+test("R4-S2: retro returns messages only (no systemPrompt key), sections equal", async () => {
 	const home = freshStore();
 	const cwd = tmpDir("xmem-stable-work-");
 	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "STABLE_BASE_LINE", cwd });
 
-	const h = harness(cwd, [xiegentMemory, xiegentClarify, xiegentRetro]);
+	const h = harness(cwd, [xiegentMemory, xiegentRetro]);
 	await h.sessionStart();
-	// Turn 1: clarify-eligible and retro-pointed. Turn 2: eligible for neither (short answer).
+	// Turn 1: retro-pointed. Turn 2: short answer.
 	const t1 = await h.turn("또 실패했어. 이 문제를 제대로 고쳐줘");
 	const t2 = await h.turn("네");
 
 	for (const [label, turn] of [["turn 1", t1], ["turn 2", t2]]) {
-		// results[0] is memory; [1] clarify and [2] retro must never carry a systemPrompt key.
-		for (const r of [...turn.results[1], ...turn.results[2]]) {
+		// results[0] is memory; [1] retro must never carry a systemPrompt key.
+		for (const r of turn.results[1]) {
 			if (r === undefined) continue;
 			assert.ok(!("systemPrompt" in r), `${label}: no systemPrompt key in ${JSON.stringify(Object.keys(r))}`);
 		}
 	}
 	const kinds1 = t1.results.flat().map((r) => r?.message?.customType).filter(Boolean);
-	assert.ok(kinds1.includes("xiegent-clarify"), `turn 1 has the clarify message: ${kinds1}`);
 	assert.ok(kinds1.includes("xiegent-retro"), `turn 1 has the retro message: ${kinds1}`);
 	const kinds2 = t2.results.flat().map((r) => r?.message?.customType).filter(Boolean);
 	assert.deepEqual(kinds2, [], "turn 2 has no injected messages");
@@ -315,6 +311,18 @@ test("pin: session_compact, another session id, another cwd and /memory reload t
 	assert.equal(globalThis[PIN_KEY].text, sectionOf((await h.turn("y")).event), "reload re-pins the new text");
 });
 
+test("pin: a compaction between turns, which sends no session_compact, takes the new text once", async () => {
+	const { cwd, first } = await pinSetup();
+	const branch = () => [{ type: "compaction", id: "c1", summary: "s", firstKeptEntryId: "c1" }];
+	first.ctx.sessionManager.getBranch = branch;
+	const text = sectionOf((await first.turn("x")).event);
+	assert.match(text, /PIN_NEW_LINE/);
+	await applyWrite(process.env.XIEGENT_MEMORY_HOME, { scope: "global", target: "rules:all", action: "add", text: "PIN_LATER_LINE", cwd });
+	const reloaded = pinned(cwd, "s1");
+	reloaded.ctx.sessionManager.getBranch = branch;
+	assert.equal(sectionOf((await reloaded.turn("y")).event), text, "the same compaction keeps its text across a reload");
+});
+
 test("pin: changing only the session id in a running extension reads the new rules", async () => {
 	const { first } = await pinSetup();
 	first.ctx.sessionManager.getSessionId = () => "s2";
@@ -329,4 +337,45 @@ test("pin: without a usable session id nothing is pinned", async () => {
 		assert.match(sectionOf(t.event), /PIN_NEW_LINE/);
 		assert.equal(globalThis[PIN_KEY], undefined);
 	}
+});
+
+// --------------------------------------------------------------- memory version without git
+
+test("start: the children's memory version is HEAD read from .git without `git rev-parse HEAD`: loose, packed, detached, worktree", async (t) => {
+	const home = freshStore();
+	const cwd = tmpDir("xmem-ver-work-");
+	await applyWrite(home, { scope: "global", target: "rules:coding", action: "add", text: "VERSION_LINE", cwd });
+	const trace = path.join(tmpDir("xmem-ver-trace-"), "git-trace.log");
+	t.after(() => delete process.env.GIT_TRACE);
+	/** A new session's first turn, as the lead and an Orca worker both run it; then the version a child gets. */
+	const versionAtStart = async () => {
+		fs.writeFileSync(trace, "");
+		process.env.GIT_TRACE = trace;
+		const h = harness(cwd, [xiegentMemory]);
+		await h.sessionStart();
+		const { event } = await h.turn("첫 요청");
+		const version = globalThis[BRIDGE_KEY].versionForRole("backend");
+		delete process.env.GIT_TRACE;
+		assert.match(sectionOf(event), /VERSION_LINE/);
+		const headSpawns = fs.readFileSync(trace, "utf8").split("\n").filter((l) => /\brev-parse\b.*\bHEAD\b/.test(l));
+		assert.deepEqual(headSpawns, [], "no git rev-parse HEAD at start");
+		return version;
+	};
+	const head = () => git(process.env.XIEGENT_MEMORY_HOME, "rev-parse", "HEAD").slice(0, 7);
+
+	assert.equal(await versionAtStart(), head(), "loose ref");
+	git(home, "pack-refs", "--all");
+	assert.equal(fs.existsSync(path.join(home, ".git", git(home, "symbolic-ref", "HEAD"))), false, "the branch ref is only in packed-refs");
+	assert.equal(await versionAtStart(), head(), "packed ref");
+	git(home, "checkout", "-q", "--detach");
+	git(home, "commit", "-q", "--allow-empty", "-m", "detached");
+	assert.equal(await versionAtStart(), head(), "detached HEAD");
+
+	const worktree = path.join(tmpDir("xmem-ver-wt-"), "memory");
+	git(home, "worktree", "add", "-q", "-b", "wt", worktree);
+	git(worktree, "commit", "-q", "--allow-empty", "-m", "in the worktree");
+	process.env.XIEGENT_MEMORY_HOME = worktree;
+	assert.equal(fs.statSync(path.join(worktree, ".git")).isFile(), true);
+	assert.notEqual(head(), git(home, "rev-parse", "HEAD").slice(0, 7));
+	assert.equal(await versionAtStart(), head(), "worktree");
 });

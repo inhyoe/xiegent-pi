@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { SLOW } from "./slow.mjs";
 import { maskMemory, normalizeForScreen, screenMemory } from "../extensions/xiegent-memory/screen.ts";
 import {
@@ -16,6 +18,7 @@ import {
 	createNoteBodyCache,
 	ensureRepo,
 	listNotes,
+	listWikiPages,
 	LOCK_WAIT_MS,
 	lockPath,
 	memoryForRole,
@@ -513,8 +516,8 @@ test("the lock file does not disturb git status", async () => {
 	assert.equal(fs.existsSync(lockPath(home)), false);
 });
 
-test("the default lock wait is 5000ms", () => {
-	assert.equal(LOCK_WAIT_MS, 5000);
+test("the default lock wait is 15000ms", () => {
+	assert.equal(LOCK_WAIT_MS, 15_000);
 });
 
 test("a foreign live lock is never reclaimed; writes refuse after the lock wait timeout", async () => {
@@ -547,7 +550,7 @@ test("W3-b: an empty or truncated lock is never reclaimed; the write is refused 
 	}
 });
 
-test("a dead owner's lock names the rm recovery command and is still kept", async () => {
+test("a lock without a platform names the rm recovery command and is still kept, though its pid is gone", async () => {
 	const home = freshHome();
 	const cwd = freshWork();
 	let pid = 1 << 22;
@@ -624,14 +627,14 @@ test("S1: a lock whose owner is proven dead is reclaimed and the write lands", a
 	assert.deepEqual(reclaimMarkers(home), [], "a reclaim marker was left behind");
 });
 
-test("S1-t: a dead owner's lock is reclaimed only once the wait has run out", async () => {
+test("S1-t: a dead owner's lock is taken over at once, without waiting out the lock wait", async () => {
 	const home = freshHome();
 	writeLock(home);
 	const t0 = Date.now();
-	const lock = await acquireLock(home, 200);
+	const lock = await acquireLock(home, 5_000);
 	const elapsed = Date.now() - t0;
 	assert.equal(releaseLock(home, lock.token), true);
-	assert.ok(elapsed >= 150, `reclaimed after only ${elapsed}ms`);
+	assert.ok(elapsed < 4500, `took over after ${elapsed}ms: the lock wait ran out first`);
 });
 
 test("S3: a live owner's lock in the current format is refused after one wait, not two", async () => {
@@ -674,7 +677,7 @@ test("S7: a reclaim marker already there keeps the dead lock, and the refusal na
 		(err) => err.message.includes("rm ") && err.message.includes(lockPath(home)),
 	);
 	const elapsed = Date.now() - t0;
-	assert.ok(elapsed >= 350, `refused after only ${elapsed}ms: the wait was not started over once`);
+	assert.ok(elapsed >= 150, `refused after only ${elapsed}ms: the lock wait did not run`);
 	assert.equal(readLock(home)?.token, lock.token);
 	assert.ok(fs.existsSync(marker), "someone else's marker was removed");
 	fs.rmSync(marker);
@@ -785,6 +788,45 @@ test("uncommitted changes are committed first and the write then succeeds, keepi
 	assert.match(rules, /- hand edit/);
 	assert.match(rules, /- other/);
 	assert.equal(git(home, "status", "--porcelain"), "");
+});
+
+test("a write during a merge, or over unmerged paths a merge left behind, is refused before anything is written", async () => {
+	const home = freshHome();
+	const cwd = freshWork();
+	await applyWrite(home, { scope: "global", target: "notes/conflict.md", action: "add", text: "Conflict note\nbase line", cwd });
+	// A .gitignore without the .trash line: a write that got past the refusal would rewrite it.
+	const gitignore = path.join(home, ".gitignore");
+	fs.writeFileSync(gitignore, ".obsidian/\n");
+	git(home, "commit", "-qam", "drop the trash line");
+	const noteFile = path.join(home, "global", "notes", "conflict.md");
+	git(home, "checkout", "-q", "-b", "side");
+	fs.writeFileSync(noteFile, fs.readFileSync(noteFile, "utf8").replace("base line", "side line"));
+	git(home, "commit", "-qam", "side");
+	git(home, "checkout", "-q", "main");
+	fs.writeFileSync(noteFile, fs.readFileSync(noteFile, "utf8").replace("base line", "main line"));
+	git(home, "commit", "-qam", "main");
+	assert.throws(() => git(home, "merge", "side")); // conflicts on global/notes/conflict.md
+	const h0 = head(home);
+	const assertRefused = async () => {
+		await assert.rejects(
+			applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "during merge", cwd }),
+			/uncommitted changes:\nUU global\/notes\/conflict\.md\n/,
+		);
+		assert.equal(head(home), h0);
+		assert.equal(fs.readFileSync(gitignore, "utf8"), ".obsidian/\n");
+		assert.doesNotMatch(readRules(home, "global", cwd), /during merge/);
+	};
+	await assertRefused();
+	// Unmerged paths left without MERGE_HEAD (as a conflicted stash pop leaves them) still refuse.
+	fs.rmSync(path.join(home, ".git", "MERGE_HEAD"));
+	assert.notEqual(git(home, "ls-files", "-u"), "");
+	await assertRefused();
+	// Resolved: the write lands, after the pending-changes commit that puts the .trash line back.
+	git(home, "checkout", "-q", "HEAD", "--", "global/notes/conflict.md");
+	await applyWrite(home, { scope: "global", target: "rules:all", action: "add", text: "after the merge", cwd });
+	assert.match(readRules(home, "global", cwd), /- after the merge/);
+	assert.match(fs.readFileSync(gitignore, "utf8"), /^\.trash\/$/m);
+	assert.equal(status(home), "");
 });
 
 test("memoryForRole selects sections per role", () => {
@@ -1049,4 +1091,38 @@ test("note body cache: missing file throws", () => {
 	const d = fs.mkdtempSync(path.join(os.tmpdir(), "notecache-"));
 	const c = createNoteBodyCache();
 	assert.throws(() => c.get(path.join(d, "none.md")));
+});
+
+test("a module copy loaded by /reload serves the wiki pages the first copy read, without opening them again", async () => {
+	const home = tmpDir("xmem-wiki-reload-");
+	const topics = path.join(home, "global", "wiki", "topics");
+	fs.mkdirSync(topics, { recursive: true });
+	fs.writeFileSync(path.join(topics, "alpha.md"), "alpha body");
+	fs.writeFileSync(path.join(topics, "beta.md"), "beta body");
+	await sleep(2300); // a page is kept only once its last change is 2 s old (RACY_MS)
+	const opensUnder = (fn) => {
+		const opened = [];
+		const real = fs.openSync;
+		const spy = mock.method(fs, "openSync", (p, ...rest) => {
+			if (String(p).startsWith(home)) opened.push(path.basename(String(p)));
+			return real(p, ...rest);
+		});
+		try {
+			syncBuiltinESMExports();
+			fn();
+		} finally {
+			spy.mock.restore();
+			syncBuiltinESMExports();
+		}
+		return opened.sort();
+	};
+	let first;
+	assert.deepEqual(opensUnder(() => (first = listWikiPages(home, "global", home))), ["alpha.md", "beta.md"]);
+	const copy = await import(`../extensions/xiegent-memory/store.ts?reload=${Date.now()}`);
+	let second;
+	assert.deepEqual(opensUnder(() => (second = copy.listWikiPages(home, "global", home))), []);
+	assert.deepEqual(
+		second.map((p) => `${p.slug}=${p.body}=${p.sha256}`),
+		first.map((p) => `${p.slug}=${p.body}=${p.sha256}`),
+	);
 });

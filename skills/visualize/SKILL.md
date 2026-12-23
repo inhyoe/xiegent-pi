@@ -1,5 +1,6 @@
 ---
 name: visualize
+disable-model-invocation: true
 description: Show comparisons, trends, distributions, flows or architecture as one HTML page when clearer than prose. Not for app UI or brief answers.
 ---
 

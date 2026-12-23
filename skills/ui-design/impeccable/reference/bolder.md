@@ -4,7 +4,7 @@ While a direction decision is open, "bolder" is the Bolder hand register steer (
 
 ## Scope is sovereign
 
-"Everything else stays" is literal. Touch only the named target: no restyled neighbors, no new idea migrated across the page, no new colors, fonts, radii, shadows, or system primitives. If the existing system cannot express the direction, STOP and call the AskUserQuestion tool, naming the exact addition and its job.
+"Everything else stays" is literal. Touch only the named target: no restyled neighbors, no new idea migrated across the page, no new colors, fonts, radii, shadows, or system primitives. If the existing system cannot express the direction, STOP and call the `ask_user` tool, naming the exact addition and its job.
 
 ## Why it reads flat
 

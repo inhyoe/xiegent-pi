@@ -93,5 +93,4 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --legacy-peer-deps --ignore-scripts
-      - run: npm run parity:check -- --strict-coverage
       - run: npm run public:check -- --ci

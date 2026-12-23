@@ -1,9 +1,9 @@
 /**
  * Wiki ingest child prompt builder, answer parser, and runner (R4, R5).
- * Reuses `runReflection` so Pi-Bolt invocation, stdin transport, PI_TASK_DEPTH=1,
- * timeout, and abort handling stay identical to Reflection.
+ * Runs through `runModelChild` like Reflection, so Pi-Bolt invocation, stdin
+ * transport, PI_TASK_DEPTH=1, timeout, and abort handling stay identical.
  */
-import { runReflection, type RunReflectionOpts } from "./reflect-run.ts";
+import { runModelChild, type ModelChildOpts } from "./model-child-run.ts";
 import type { Scope, WikiProposal } from "./store.ts";
 import { escapeXmlTags, parseWikiTarget, repairOversizedWikiField, sanitizeSingleLine } from "./wiki.ts";
 
@@ -32,9 +32,9 @@ export interface IngestInput {
 	raw?: IngestRawInput;
 	/** Related existing pages (<= 40 KB total). */
 	pages: IngestPageInput[];
-	/** BM25-ranked index lines (<= 150). */
+	/** BM25-ranked index lines (<= 150 lines and 16 KB). */
 	indexLines: string[];
-	/** Count of omitted index lines past the 150-line cap. */
+	/** Count of omitted index lines past the 150-line or 16 KB cap. */
 	omittedIndexCount: number;
 	/** Previous lint findings (<= 20). */
 	lintFindings: string[];
@@ -204,9 +204,9 @@ export function parseIngestProposals(text: string): WikiProposal[] {
 	});
 }
 
-export type RunIngestOpts = RunReflectionOpts;
+export type RunIngestOpts = ModelChildOpts;
 
-/** Runs the tool-less ingest child reusing reflect-run's piInvocation & timeout/abort harness. */
+/** Runs one tool-less wiki ingest child; its errors name the wiki ingest (model-fallback's safe-error pattern expects that). */
 export function runIngest(prompt: string, opts: RunIngestOpts): Promise<string> {
-	return runReflection(prompt, opts);
+	return runModelChild("wiki ingest", prompt, opts);
 }

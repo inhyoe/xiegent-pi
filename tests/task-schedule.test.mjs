@@ -578,13 +578,13 @@ test("factory: task with schedule +1m returns a job id, starts nothing, then sta
 	}
 });
 
-test("factory: a scheduled call validates its items at schedule time (parallel guard)", async () => {
+test("factory: a scheduled call rejects an invalid task before creating a job", async () => {
 	const t = await instance();
 	try {
 		await assert.rejects(
-			() => t.run({ description: "lonely job", prompt: "p", subagent_type: "backend", schedule: "+5m" }),
-			/Parallel guard/,
-			"the same pre-guard rejects a scheduled call",
+			() => t.run({ description: "unknown role", prompt: "p", subagent_type: "not-an-agent", schedule: "+5m" }),
+			/Unknown subagent_type "not-an-agent"/,
+			"the same task validation rejects a scheduled call",
 		);
 		await assert.rejects(() => t.tools.task_output.execute("call", { task_id: "j1" }, undefined, undefined, t.ctx), /No schedule job j1/, "no job was created");
 	} finally {
@@ -763,7 +763,7 @@ test("factory: XIEGENT_TASK_SCHEDULE=off rejects schedule and drops it from the 
 				() => t.run({ description: "nope", prompt: "p", subagent_type: "backend", single_reason: SINGLE_REASON, schedule: "+1m" }),
 				/Scheduling is off \(XIEGENT_TASK_SCHEDULE=off\)/,
 			);
-			assert.ok(!t.tools.task.description.includes("`schedule` delays the batch"), "the off switch hides the schedule line");
+			assert.ok(!t.tools.task.description.includes("`schedule`:"), "the off switch hides the schedule line");
 		} finally {
 			await t.fire("session_shutdown", { reason: "quit" });
 		}

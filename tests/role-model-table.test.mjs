@@ -20,8 +20,11 @@ const readTable = () => JSON.parse(fs.readFileSync(TABLE_FILE, "utf8"));
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 // The real model ids (spec 1-1 and 1-2). A typo in the table must not pass: every id is compared with this list.
-const OPUS = "claude-opus-5-5";
-const SONNET = "claude-sonnet-5-5";
+const OPUS = "claude-opus-5-6";
+const SONNET = "claude-sonnet-5-6";
+// The 5.5 entries stay for explicit legacy tables and implementation refs; the agy paths still run 5.5.
+const OPUS_55 = "claude-opus-5-5";
+const SONNET_55 = "claude-sonnet-5-5";
 const FABLE = "claude-fable-5-2";
 const NEON = "gemini-4-neon";
 const HYDROGEN = "gemini-4-hydrogen";
@@ -33,7 +36,9 @@ const DEEPSEEK = "deepseek-v4.1-flash-fast";
 // Balanced spec 2026-12-06, Requirement 1: the agy paths of Opus and Sonnet are their own keys (one key, one pi.ref).
 const AGY_OPUS = "agy-claude-opus-5-5";
 const AGY_SONNET = "agy-claude-sonnet-5-5";
-const KNOWN_MODEL_IDS = [OPUS, SONNET, FABLE, NEON, HYDROGEN, HYDROGEN_NATIVE, ASTRA, SOL, TERRA, DEEPSEEK, AGY_OPUS, AGY_SONNET];
+// Owner request 2026-12-22: the agy path of native Neon.
+const AGY_NEON = "agy-gemini-4-neon";
+const KNOWN_MODEL_IDS = [OPUS, SONNET, OPUS_55, SONNET_55, FABLE, NEON, AGY_NEON, HYDROGEN, HYDROGEN_NATIVE, ASTRA, SOL, TERRA, DEEPSEEK, AGY_OPUS, AGY_SONNET];
 
 const CLIS = ["claude", "codex", "agy", "pi"];
 const COMPANIES = ["anthropic", "openai", "google", "deepseek"];
@@ -45,9 +50,9 @@ const STAGES = ["hard", "other"];
 // Spec 1-1 (table) with the 2026-12-11 role-mapping orders filled in. effort: Jev = chosen per task, fixed = owner's value, range = Jev clamped to [min, max].
 const xhigh = { rule: "fixed", value: "xhigh" };
 // Owner decision 2026-12-11: each picked model gets its own thinking (effort.byModel).
-const CODING = { rule: "jev", byModel: { [SOL]: { min: "high", max: "max" }, [NEON]: { min: "high", max: "xhigh" }, [SONNET]: { value: "max" } } };
-const UI = { rule: "jev", byModel: { [SONNET]: { value: "max" }, [NEON]: { min: "high", max: "xhigh" } } };
-const REVIEW = { rule: "range", min: "high", max: "xhigh", byModel: { [OPUS]: { min: "high", max: "high" }, [ASTRA]: { min: "xhigh", max: "xhigh" }, [NEON]: { min: "xhigh", max: "xhigh" } } };
+const CODING = { rule: "jev", byModel: { [SOL]: { min: "high", max: "max" }, [NEON]: { min: "high", max: "xhigh" }, [SONNET]: { value: "max" }, [SONNET_55]: { value: "max" } } };
+const UI = { rule: "jev", byModel: { [SONNET]: { value: "max" }, [SONNET_55]: { value: "max" }, [NEON]: { min: "high", max: "xhigh" } } };
+const REVIEW = { rule: "range", min: "high", max: "xhigh", byModel: { [OPUS]: { min: "high", max: "high" }, [OPUS_55]: { min: "high", max: "high" }, [ASTRA]: { min: "xhigh", max: "xhigh" }, [NEON]: { min: "xhigh", max: "xhigh" } } };
 const maxFixed = { rule: "fixed", value: "max" };
 const SPEC_1_1 = {
 	planner: { cli: ["claude", "pi", "codex"], hard: [SOL, NEON, SONNET], other: [SOL, NEON, SONNET], rotation: { [SOL]: 1, [NEON]: 1 }, effort: xhigh },
@@ -186,26 +191,29 @@ test("R1.2 coding orders are exact: Sol and Neon rotate, then Sonnet; no Opus, A
 	for (const role of ["planner", "backend", "debugger", "devops", "frontend", "designer", "explore", "librarian", "qa"]) {
 		for (const stage of STAGES) {
 			const order = lookup(table, role, stage).order;
-			for (const forbidden of [OPUS, ASTRA, AGY_OPUS, AGY_SONNET]) {
+			for (const forbidden of [OPUS, ASTRA, AGY_OPUS, AGY_SONNET, AGY_NEON]) {
 				assert.ok(!order.includes(forbidden), `${role} ${stage} must not include ${forbidden}`);
 			}
 		}
 	}
 });
 
-test("R1.2b balanced spec R1 model contract: canonicalModel and pi.effortByUse (write, review, default) of agy Opus, agy Sonnet and Neon", () => {
+test("R1.2b balanced spec R1 model contract: canonicalModel and pi.effortByUse (write, review, default) of agy Opus, agy Sonnet, agy Neon and Neon", () => {
 	const { models } = readTable();
 	assert.deepEqual(
-		[AGY_OPUS, AGY_SONNET, NEON].map((id) => [id, models[id].label, models[id].cli, models[id].company, models[id].canonicalModel, models[id].pi.ref, models[id].pi.canEdit, models[id].pi.effortByUse]),
+		[AGY_OPUS, AGY_SONNET, AGY_NEON, NEON].map((id) => [id, models[id].label, models[id].cli, models[id].company, models[id].canonicalModel, models[id].pi.ref, models[id].pi.canEdit, models[id].pi.effortByUse]),
 		[
-			[AGY_OPUS, "Opus 5.5 (agy)", "agy", "anthropic", OPUS, "agy/claude-opus-5-5", true, { write: "high", review: "high", default: "high" }],
-			[AGY_SONNET, "Sonnet 5.5 (agy)", "agy", "anthropic", SONNET, "agy/claude-sonnet-5-5", true, { write: "high", review: "high", default: "high" }],
+			[AGY_OPUS, "Opus 5.5 (agy)", "agy", "anthropic", OPUS_55, "agy/claude-opus-5-5", true, { write: "high", review: "high", default: "high" }],
+			[AGY_SONNET, "Sonnet 5.5 (agy)", "agy", "anthropic", SONNET_55, "agy/claude-sonnet-5-5", true, { write: "high", review: "high", default: "high" }],
+			[AGY_NEON, "Neon (agy)", "agy", "google", NEON, "agy/gemini-4-neon", true, { write: "medium", review: "xhigh", default: "xhigh" }],
 			[NEON, "Neon", "pi", "google", NEON, "google-ai-ultra/gemini-4-neon", true, undefined],
 		],
 	);
 	// The Max entries keep their refs: the agy paths are added, not swapped in.
-	assert.equal(models[OPUS].pi.ref, "anthropic/claude-opus-5-5");
-	assert.equal(models[SONNET].pi.ref, "anthropic/claude-sonnet-5-5");
+	assert.equal(models[OPUS].pi.ref, "anthropic/claude-opus-5-6");
+	assert.equal(models[SONNET].pi.ref, "anthropic/claude-sonnet-5-6");
+	assert.equal(models[OPUS_55].pi.ref, "anthropic/claude-opus-5-5");
+	assert.equal(models[SONNET_55].pi.ref, "anthropic/claude-sonnet-5-5");
 });
 
 test("R1.3 spec 1-3: ten task types, each with the spec's first candidate and an avoid note", () => {
@@ -335,10 +343,10 @@ test("R3.1 the table's models are exactly the known real ids (a typo fails here)
 	// the 2026-12-11 coding orders leave out (Astra, Opus, Hydrogen); nothing else is wrong.
 	assert.deepEqual(validateTable(table), [
 		"task type cli-ops-failure-modes: first gpt-6.3-astra is not in backend hard",
-		"task type guard-security-long-session: first claude-opus-5-5 is not in backend hard",
+		"task type guard-security-long-session: first claude-opus-5-6 is not in backend hard",
 		"task type strict-short-format: first gemini-4-hydrogen is not in backend other",
 		"task type intermittent-bug: first gpt-6.3-astra is not in debugger hard",
-		"task type failure-network-concurrency-cause: first claude-opus-5-5 is not in debugger hard",
+		"task type failure-network-concurrency-cause: first claude-opus-5-6 is not in debugger hard",
 	]);
 });
 
@@ -355,10 +363,12 @@ test("R3.2 pi refs match xiegent-task.json (Anthropic/DeepSeek/agy), official Co
 			assert.equal(model.pi.canEdit, true, `${id}: a pi child on OpenAI Codex can edit`);
 			continue;
 		}
-		if (ref.startsWith("anthropic/") || ref.startsWith("commandcode/")) assert.ok(configured.has(ref), `${id}: ${ref} is not a model id in config/xiegent-task.json`);
+		// The 5.5 entries are legacy identities only: no shipped role or fallback names them any more.
+		if ([OPUS_55, SONNET_55].includes(id)) assert.ok(!configured.has(ref), `${id}: ${ref} is legacy, not a shipped default`);
+		else if (ref.startsWith("anthropic/") || ref.startsWith("commandcode/")) assert.ok(configured.has(ref), `${id}: ${ref} is not a model id in config/xiegent-task.json`);
 		if (ref.startsWith("agy/") && model.canonicalModel !== undefined && model.canonicalModel !== id) {
-			// agy Claude: not in the shipped categories (writing is a personal overlay only); its ref is agy/<canonical model>.
-			assert.equal(ref, `agy/${model.canonicalModel}`, `${id}: agy Claude ref`);
+			// agy Claude and agy Neon: no shipped category's model (agy Neon is only the cross-review fallback); the ref is agy/<canonical model>.
+			assert.equal(ref, `agy/${model.canonicalModel}`, `${id}: agy twin ref`);
 			assert.equal(model.pi.canEdit, true, `${id}: an R2 write path`);
 		} else if (ref.startsWith("agy/")) {
 			assert.ok(agyConfigured.some((m) => m.startsWith(`${ref}-`)), `${id}: no agy/ category in config/xiegent-task.json starts with ${ref}-`);
@@ -377,6 +387,8 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1, config/xi
 	assert.deepEqual(clis, {
 		[OPUS]: "claude",
 		[SONNET]: "claude",
+		[OPUS_55]: "claude",
+		[SONNET_55]: "claude",
 		[FABLE]: "claude",
 		[NEON]: "pi",
 		[HYDROGEN]: "agy",
@@ -387,12 +399,15 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1, config/xi
 		[DEEPSEEK]: "pi",
 		[AGY_OPUS]: "agy",
 		[AGY_SONNET]: "agy",
+		[AGY_NEON]: "agy",
 	});
 	// Exact pi.ref per model: pin every entry so swapping two valid ids fails.
 	const piRefs = Object.fromEntries(Object.entries(table.models).map(([id, m]) => [id, m.pi?.ref]));
 	assert.deepEqual(piRefs, {
-		[OPUS]: "anthropic/claude-opus-5-5",
-		[SONNET]: "anthropic/claude-sonnet-5-5",
+		[OPUS]: "anthropic/claude-opus-5-6",
+		[SONNET]: "anthropic/claude-sonnet-5-6",
+		[OPUS_55]: "anthropic/claude-opus-5-5",
+		[SONNET_55]: "anthropic/claude-sonnet-5-5",
 		[FABLE]: "anthropic/claude-fable-5-2",
 		[NEON]: "google-ai-ultra/gemini-4-neon",
 		[HYDROGEN]: "agy/gemini-4-hydrogen",
@@ -403,6 +418,7 @@ test("R3.3 every model pins its exact worker CLI and pi.ref (spec 1-1, config/xi
 		[DEEPSEEK]: "commandcode/deepseek/deepseek-v4.1-flash-fast",
 		[AGY_OPUS]: "agy/claude-opus-5-5",
 		[AGY_SONNET]: "agy/claude-sonnet-5-5",
+		[AGY_NEON]: "agy/gemini-4-neon",
 	});
 });
 
@@ -489,7 +505,7 @@ test("B5 other broken tables: a dropped role, an extra role, a model on the wron
 
 	const badModelCli = readTable();
 	badModelCli.models[OPUS].cli = "gemini";
-	assert.ok(validateTable(badModelCli).some((p) => /model claude-opus-5-5 has an unknown cli/.test(p)));
+	assert.ok(validateTable(badModelCli).some((p) => /model claude-opus-5-6 has an unknown cli/.test(p)));
 
 	const badCompany = readTable();
 	badCompany.models[SOL].company = "open-ai";
@@ -497,7 +513,7 @@ test("B5 other broken tables: a dropped role, an extra role, a model on the wron
 
 	// The company of each model is what spec section 2 pairs on: pin it.
 	const companies = Object.fromEntries(Object.entries(readTable().models).map(([id, m]) => [id, m.company]));
-	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [HYDROGEN_NATIVE]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek", [AGY_OPUS]: "anthropic", [AGY_SONNET]: "anthropic" });
+	assert.deepEqual(companies, { [OPUS]: "anthropic", [SONNET]: "anthropic", [OPUS_55]: "anthropic", [SONNET_55]: "anthropic", [FABLE]: "anthropic", [NEON]: "google", [HYDROGEN]: "google", [HYDROGEN_NATIVE]: "google", [ASTRA]: "openai", [SOL]: "openai", [TERRA]: "openai", [DEEPSEEK]: "deepseek", [AGY_OPUS]: "anthropic", [AGY_SONNET]: "anthropic", [AGY_NEON]: "google" });
 });
 
 // --- Requirement 4: the 11-19 "no GPT" decision text is gone (spec 4: the table, not a ban, decides) ---

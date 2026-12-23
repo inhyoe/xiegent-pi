@@ -14,7 +14,6 @@
     "typecheck": "tsc --noEmit --incremental",
     "lint": "oxlint",
     "deadcode": "knip",
-    "parity:check": "node scripts/parity-check.mjs --platform pi",
     "public:check": "node scripts/public-check.mjs"
   },
   "pi": {

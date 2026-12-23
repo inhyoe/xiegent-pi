@@ -22,9 +22,12 @@ import { pullAndMerge as pullAndMergeReal, pullMemory as pullMemoryReal, type Pu
 import { createCommitOverlayPath as createCommitOverlayPathReal, pushMemory as pushMemoryReal } from "../../xiegent-memory/sync-push.ts";
 import {
 	type CommitOverlayPath,
+	type EffectiveManifest,
 	type PackageEntry,
+	type PlatformCondition,
 	type PlatformContext,
 	beginStartup,
+	evalWhen,
 	existingOverlayDir,
 	getPortableEnvState,
 	noteOnce,
@@ -115,6 +118,35 @@ function oneLine(s: string): string {
 	return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
+function listedPackages(file: string): unknown[] {
+	try {
+		const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+		const packages = parsed && typeof parsed === "object" ? (parsed as { packages?: unknown }).packages : undefined;
+		return Array.isArray(packages) ? packages : [];
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Package ids the effective manifest leaves out on this PC: a `-` entry or a `when` that does not hold here,
+ * unless another entry keeps the id. Mirrors resolveEffectiveManifest, which applies neither without overlay/.
+ */
+function excludedPackageIds(manifest: EffectiveManifest, repoDir: string, privateDir: string, platform: PlatformContext): Set<string> {
+	const excluded = new Set<string>();
+	const overlayDir = existingOverlayDir(privateDir);
+	if (overlayDir === undefined) return excluded;
+	const layers = [...listedPackages(path.join(repoDir, "config", "packages.json")), ...listedPackages(path.join(overlayDir, "settings.overlay.json"))];
+	for (const entry of layers) {
+		const spec = typeof entry === "string" ? entry : (entry as { source?: unknown } | null)?.source;
+		if (typeof spec !== "string") continue;
+		const holds = typeof entry === "string" || evalWhen((entry as { when?: PlatformCondition }).when, platform);
+		if (spec.startsWith("-") ? holds : !holds) excluded.add(packageId(spec));
+	}
+	for (const entry of manifest.packages) excluded.delete(packageId(packageEntrySpec(entry)));
+	return excluded;
+}
+
 export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 	return (pi: ExtensionAPI): void => {
 		const env = opts.env ?? process.env;
@@ -197,22 +229,25 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 				return [...new Set(reasons)];
 			});
 
+		const effectiveManifest = (): EffectiveManifest =>
+			resolveEffectiveManifest({
+				publicManifestPath: path.join(repoDir, "config", "packages.json"),
+				privateDir,
+				platform,
+			});
+
 		const applyPackagesFn =
 			opts.applyPackages ??
 			(async (versions: Record<string, string>): Promise<number> => {
-				const base = resolveEffectiveManifest({
-					publicManifestPath: path.join(repoDir, "config", "packages.json"),
-					privateDir,
-					platform,
-				});
-				// Only the versions runLockSync chose may be applied: `when`-skipped ids stay out
-				// (R4.2), and packages omitted from `versions` (S4/S5 holds) keep their local pin
-				// even though the layered manifest carries the remote lock pin for them.
-				const skippedIds = new Set(base.skipped.map((s) => s.id));
+				const base = effectiveManifest();
+				// Only the versions runLockSync chose may be applied: ids the effective manifest leaves out
+				// (`when` not met, overlay `-`) stay out (R4.2), and packages omitted from `versions` (S4/S5
+				// holds) keep their local pin even though the layered manifest carries the remote lock pin for them.
+				const excludedIds = excludedPackageIds(base, repoDir, privateDir, platform);
 				const baseById = new Map(base.packages.map((entry) => [packageId(packageEntrySpec(entry)), entry] as const));
 				const packages: PackageEntry[] = [];
 				for (const [id, version] of Object.entries(versions)) {
-					if (skippedIds.has(id)) continue;
+					if (excludedIds.has(id)) continue;
 					const entry = baseById.get(id);
 					const pinned = `${id}@${version}`;
 					packages.push(entry !== undefined && typeof entry !== "string" ? { ...entry, source: pinned } : pinned);
@@ -314,6 +349,7 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 					let finishStartup: (() => void) | undefined;
 					let pullFailed = false;
 					let pullStatus: string | undefined;
+					let overlayFailed = false;
 					let packagesChanged = 0;
 					try {
 						if (sid !== undefined) finishStartup = beginStartup(sid);
@@ -324,6 +360,8 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 								pullStatus = res.status;
 								if (res.status === "blocked" || res.status === "offline") pullFailed = true;
 								notifyOnceLine(ctx, sessionKey, res.notice);
+								// Commits an earlier session could not push (offline, a held lock) do not wait for the next memory write.
+								if (res.ahead) schedulePush(home);
 							}
 						} catch {
 							pullFailed = true;
@@ -341,17 +379,22 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 								}
 							}
 						} catch (err) {
+							overlayFailed = true;
 							const msg = err instanceof Error ? err.message : "";
 							if (msg.startsWith("overlay preflight blocked:")) {
 								notifyOnceLine(ctx, sessionKey, `xiegent: ${oneLine(msg)}`, "warning", "notify:overlay-preflight");
 							} else if (msg.startsWith("Refusing symlink escaping private directory")) {
 								notifyOnceLine(ctx, sessionKey, "xiegent: overlay blocked (symlink-escape)", "warning", "notify:overlay-preflight");
+							} else {
+								// Fixed text: a JSON parse error message can quote file content.
+								notifyOnceLine(ctx, sessionKey, startupMessages[language].overlayFailed, "warning", "notify:overlay-failed");
 							}
 						}
 
 						// Public-only / local-only (R1, Scenario 2-6): no remote and no overlay/ means
 						// there is no lock to align - bootstrapping one would write into the local repo.
-						const skipLock = pullStatus === "local-only" && existingOverlayDir(privateDir) === undefined;
+						// A failed overlay leaves settings the overlay never filtered, so the lock must not read them.
+						const skipLock = overlayFailed || (pullStatus === "local-only" && existingOverlayDir(privateDir) === undefined);
 						try {
 							const res = skipLock
 								? undefined
@@ -363,6 +406,7 @@ export function portableEnvExtension(opts: PortableEnvExtensionOptions = {}) {
 								pullFailed,
 								piBoltTxtPaths: opts.piBoltTxtPaths,
 								now: opts.now ? () => opts.now!().toISOString() : undefined,
+								excludedIds: excludedPackageIds(effectiveManifest(), repoDir, privateDir, platform),
 								commitOverlayPath: commitOverlayPathFor(sessionKey),
 								applyPackages: async (versions: Record<string, string>): Promise<void> => {
 									const changed = await applyPackagesFn(versions);

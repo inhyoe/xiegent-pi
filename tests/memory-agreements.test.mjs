@@ -59,7 +59,7 @@ function freshStore() {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.PI_TASK_DEPTH = "0";
 	delete process.env.XIEGENT_MEMORY_CONSENT;
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	delete globalThis[CONSENT_STATE_KEY];
 	return { root, home, cwd: tmpDir("xagree-work-"), logFile: path.join(root, "consent-log.jsonl") };
 }

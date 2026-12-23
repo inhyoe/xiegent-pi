@@ -273,7 +273,7 @@ function sha256Hex(text: string): string {
 	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function hasGitRepoOverrideEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+export function hasGitRepoOverrideEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 	for (const key of Object.keys(env)) {
 		if (GIT_REPO_ENV_RE.test(key) && env[key] !== undefined) return true;
 	}
@@ -895,14 +895,22 @@ type AliasKind = "push" | "not-push" | "unknown";
  * cannot read - is (fail closed). Read-only: one `git config --get` per
  * chain step.
  */
-export function gitAliasResolvesToPush(dir: string, alias: string, target: RepoTarget = {}, opts?: ExecGitOptions): boolean {
+export function gitAliasResolvesToPush(
+	dir: string,
+	alias: string,
+	target: RepoTarget = {},
+	opts?: ExecGitOptions,
+	/** Reads `alias.<name>` in `dir` (a reader shared within one tool call); used only when `target` sets no git dir or work tree. */
+	readAlias?: (name: string, dir: string) => { value: string | undefined; failed: boolean },
+): boolean {
 	const gitArgs = targetGitArgs(target);
 	const seen = new Set<string>();
 	const resolve = (name: string, depth: number): AliasKind => {
 		const key = name.toLowerCase();
 		if (depth > 8 || seen.has(key)) return "unknown";
 		seen.add(key);
-		const { value, failed } = readGitConfigValue([...gitArgs, "config", "--get", `alias.${key}`], dir, opts);
+		const { value, failed } =
+			readAlias !== undefined && gitArgs.length === 0 ? readAlias(key, dir) : readGitConfigValue([...gitArgs, "config", "--get", `alias.${key}`], dir, opts);
 		if (failed) return "unknown";
 		if (value === undefined) return "not-push";
 		const classified = classifyGitAliasValue(value);
@@ -1004,7 +1012,17 @@ export function resolveRepo(dir: string, target: RepoTarget = {}, opts: GitCache
 	};
 
 	const gitArgs = targetGitArgs(target);
-	const out = runGit([...gitArgs, "rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD"], absDir);
+	const combined = [...gitArgs, "rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD"];
+	let out: string | undefined;
+	let notARepo = false;
+	if (opts.execGitFn !== undefined) out = runGit(combined, absDir);
+	else {
+		// stderr is read only to learn that this is no repository: the three single runs below would say the same.
+		const res = defaultGitProbe(combined, absDir, GIT_TIMEOUT_MS);
+		if (res.errorCode === undefined && res.status === 0) out = res.stdout.trim();
+		notARepo = res.status === 128 && GIT_NOT_A_REPO_RE.test(res.stderr);
+	}
+	if (notARepo) return undefined;
 	if (out !== undefined) {
 		const lines = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
 		if (lines.length >= 3 && /^[0-9a-f]{7,64}$/i.test(lines[2])) {

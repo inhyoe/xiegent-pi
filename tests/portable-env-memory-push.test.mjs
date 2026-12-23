@@ -8,9 +8,12 @@ import { test } from "node:test";
 import { getPortableEnvState, readEnvLocalState, updateEnvLocalState } from "../extensions/shared/portable-env.ts";
 import { checkRemote } from "../extensions/xiegent-memory/remote-guard.ts";
 import { createCommitOverlayPath, pushMemory } from "../extensions/xiegent-memory/sync-push.ts";
+import { pullAndMerge } from "../extensions/xiegent-memory/sync-pull.ts";
 import {
+	acquireLock,
 	applyBatch,
 	ensureRepo,
+	releaseLock,
 	mergeLegacyProjectByName,
 	migrateProvenLegacyProjects,
 	projectId,
@@ -603,6 +606,190 @@ test("pushMemory handles non-fast-forward via one pullAndMerge call and one retr
 	assert.equal(pullCalls, 1);
 	assert.equal(resA.status, "pushed");
 	assert.equal(bareHead(bare), git(homeA, "rev-parse", "HEAD"));
+});
+
+test("a push whose commits the remote already has reports no failure when the pull cannot merge; an unpushed commit still fails", async () => {
+	const bare = makeBareRemote();
+	const home = makeLocalStore(bare);
+	const other = makeLocalStore(bare);
+	const agent = tmpDir("xmem-agent-d2-");
+	const cwd = tmpDir("xmem-cwd-");
+	await pushMemory(home, { agentDir: agent, sessionKey: "s-d2-init", ghIsPrivate: async () => true });
+	// The note reaches the remote by a URL push (origin/main stays behind), then another machine builds on it.
+	await applyBatch(home, [{ scope: "global", target: "notes/one.md", action: "add", text: "one\nbody", cwd }]);
+	git(home, "push", "-q", "--", bare, "HEAD:main");
+	git(home, "update-ref", "refs/remotes/origin/main", "HEAD~1");
+	git(other, "fetch", "-q", "--", "origin");
+	git(other, "reset", "-q", "--hard", "origin/main");
+	await applyBatch(other, [{ scope: "global", target: "notes/two.md", action: "add", text: "two\nbody", cwd }]);
+	git(other, "push", "-q", "origin", "HEAD:main");
+
+	// Another session of this home holds the store lock, so the pull fetches but cannot merge.
+	const lock = await acquireLock(home, 0);
+	try {
+		const pull = (h) => pullAndMerge(h, { sessionKey: "s-d2-pull", checkRemote: async () => ({ ok: true }) });
+		const res = await pushMemory(home, { agentDir: agent, sessionKey: "s-d2", ghIsPrivate: async () => true, pullAndMerge: pull });
+		assert.deepEqual(res, { status: "up-to-date" });
+
+		git(home, "commit", "-q", "--allow-empty", "-m", "local only");
+		const kept = await pushMemory(home, { agentDir: agent, sessionKey: "s-d2-local", ghIsPrivate: async () => true, pullAndMerge: pull });
+		assert.equal(kept.status, "failed");
+		assert.match(kept.notice ?? "", /local commits kept/);
+	} finally {
+		releaseLock(home, lock.token);
+	}
+});
+
+test("a first push of 150 files keeps the event loop running; an oversized or binary secret object is still refused", async (t) => {
+	const bare = makeBareRemote();
+	const home = makeLocalStore(bare);
+	const agent = tmpDir("xmem-agent-loop-");
+	fs.mkdirSync(path.join(home, "global", "notes"), { recursive: true });
+	for (let i = 0; i < 150; i++) fs.writeFileSync(path.join(home, "global", "notes", `n${i}.md`), `note ${i}\nbody ${i}\n`);
+	git(home, "add", "-A");
+	git(home, "commit", "-qm", "many notes");
+	let longest = 0;
+	let last = performance.now();
+	const iv = setInterval(() => {
+		const now = performance.now();
+		longest = Math.max(longest, now - last);
+		last = now;
+	}, 2);
+	let res;
+	try {
+		res = await pushMemory(home, { agentDir: agent, sessionKey: "s-loop", ghIsPrivate: async () => true });
+	} finally {
+		clearInterval(iv);
+	}
+	t.diagnostic(`longest event-loop block: ${longest.toFixed(1)} ms`);
+	assert.equal(res.status, "pushed");
+	assert.ok(longest < 100, `the event loop was blocked for ${longest.toFixed(1)} ms`);
+
+	const blockedHome = makeLocalStore(makeBareRemote());
+	const blockedAgent = tmpDir("xmem-agent-big-");
+	fs.writeFileSync(path.join(blockedHome, "big.bin"), Buffer.alloc(10 * 1024 * 1024 + 1, 0x61));
+	git(blockedHome, "add", "big.bin");
+	git(blockedHome, "commit", "-qm", "big");
+	fs.rmSync(path.join(blockedHome, "big.bin"));
+	const big = await pushMemory(blockedHome, { agentDir: blockedAgent, sessionKey: "s-big", ghIsPrivate: async () => true });
+	assert.equal(big.status, "blocked");
+	assert.match(big.notice ?? "", /big\.bin: too-large/);
+
+	git(blockedHome, "rm", "-q", "--cached", "big.bin");
+	const key = "s" + "k-" + "Z".repeat(30);
+	fs.writeFileSync(path.join(blockedHome, "blob.bin"), Buffer.concat([Buffer.from([0, 255, 254, 0]), Buffer.from(key), Buffer.from([0, 1])]));
+	git(blockedHome, "add", "blob.bin");
+	git(blockedHome, "commit", "-qm", "binary");
+	fs.rmSync(path.join(blockedHome, "blob.bin"));
+	const bin = await pushMemory(blockedHome, { agentDir: blockedAgent, sessionKey: "s-bin", ghIsPrivate: async () => true });
+	assert.equal(bin.status, "blocked");
+	assert.match(bin.notice ?? "", /blob\.bin: api-key/);
+});
+
+test("a commit landing while the push scan runs stays local; only the scanned commit reaches the remote", { skip: process.platform === "win32" ? "the git wrapper is a POSIX shell script" : false }, async () => {
+	const bare = makeBareRemote();
+	const home = makeLocalStore(bare);
+	const agent = tmpDir("xmem-agent-race-");
+	fs.mkdirSync(path.join(home, "global", "notes"), { recursive: true });
+	for (let i = 0; i < 50; i++) fs.writeFileSync(path.join(home, "global", "notes", `n${i}.md`), `note ${i}\n`);
+	git(home, "add", "-A");
+	git(home, "commit", "-qm", "notes");
+	const scanned = git(home, "rev-parse", "HEAD");
+
+	// A `git` first on PATH that commits a secret file the first time the scan reads objects (`cat-file --batch`):
+	// HEAD is resolved by then, and the commit lands before the push, as a memory write of this process can.
+	const realGit = (process.env.PATH ?? "").split(path.delimiter).map((d) => path.join(d, "git")).find((p) => fs.existsSync(p));
+	assert.ok(realGit);
+	const binDir = tmpDir("xmem-git-wrap-");
+	const mark = path.join(binDir, "fired");
+	const key = "s" + "k-" + "Q".repeat(30);
+	const real = `"${realGit}" -c user.name=t -c user.email=t@t -c commit.gpgsign=false`;
+	fs.writeFileSync(
+		path.join(binDir, "git"),
+		[
+			"#!/bin/sh",
+			'case " $* " in',
+			`*" cat-file --batch "*) if [ ! -e '${mark}' ]; then : > '${mark}'; printf '%s\\n' '${key}' > leak.md; ${real} add -- leak.md; ${real} commit -qm leak; fi < /dev/null > /dev/null 2>&1 ;;`,
+			"esac",
+			`exec "${realGit}" "$@"`,
+			"",
+		].join("\n"),
+		{ mode: 0o755 },
+	);
+	const savedPath = process.env.PATH;
+	process.env.PATH = `${binDir}${path.delimiter}${savedPath}`;
+	let res;
+	try {
+		// A fresh module instance: sync-push.ts captures the environment (PATH) of its cat-file runs at load.
+		const fresh = await import("../extensions/xiegent-memory/sync-push.ts?scan-race");
+		res = await fresh.pushMemory(home, { agentDir: agent, sessionKey: "s-race", ghIsPrivate: async () => true });
+	} finally {
+		process.env.PATH = savedPath;
+	}
+	assert.ok(fs.existsSync(mark), "the wrapper committed during the scan");
+	const landed = git(home, "rev-parse", "HEAD");
+	assert.notEqual(landed, scanned);
+	assert.equal(res.status, "pushed");
+	assert.equal(bareHead(bare), scanned);
+	assert.throws(() => git(bare, "cat-file", "-e", landed));
+	assert.equal(git(home, "rev-parse", "refs/remotes/origin/main"), scanned);
+
+	// The push that commit schedules scans it and refuses it.
+	const next = await pushMemory(home, { agentDir: agent, sessionKey: "s-race-2", ghIsPrivate: async () => true });
+	assert.equal(next.status, "blocked");
+	assert.match(next.notice ?? "", /leak\.md: api-key/);
+	assert.equal(bareHead(bare), scanned);
+});
+
+test("git ending before it has read the list of objects fails the push, not the process", { skip: process.platform === "win32" ? "the git wrapper is a POSIX shell script" : false }, async () => {
+	const bare = makeBareRemote();
+	const home = makeLocalStore(bare);
+	// 6,000 object ids are 240 KB, more than a pipe holds.
+	const files = Array.from({ length: 6000 }, (_, i) => `M 100644 inline n${i}.md\ndata <<E\nnote ${i}\nE\n`).join("");
+	execFileSync("git", ["-C", home, "fast-import", "--quiet"], { input: `commit refs/heads/main\ncommitter t <t@localhost> 1700000000 +0000\ndata 4\nmany\nfrom refs/heads/main^0\n${files}` });
+	const binDir = tmpDir("xmem-git-dies-");
+	const savedPath = process.env.PATH;
+	fs.writeFileSync(path.join(binDir, "git"), `#!/bin/sh\ncase " $* " in *" cat-file "*) exit 3 ;; esac\nPATH='${savedPath}' exec git "$@"\n`, { mode: 0o755 });
+	process.env.PATH = `${binDir}${path.delimiter}${savedPath}`;
+	let res;
+	try {
+		const fresh = await import("../extensions/xiegent-memory/sync-push.ts?git-dies");
+		res = await fresh.pushMemory(home, { agentDir: tmpDir("xmem-agent-dies-"), sessionKey: "s-dies", ghIsPrivate: async () => true });
+	} finally {
+		process.env.PATH = savedPath;
+	}
+	assert.notEqual(res.status, "pushed");
+	assert.equal(bareHead(bare), null, "nothing reached the remote");
+});
+
+test("git replace refs do not hide a secret from the push scan: the push sends the original objects", async () => {
+	const key = "s" + "k-" + "R".repeat(30);
+	const agentDir = tmpDir("xmem-agent-replace-");
+	const setup = () => {
+		const bare = makeBareRemote();
+		const home = makeLocalStore(bare);
+		git(home, "push", "-q", "origin", "HEAD:main");
+		git(home, "fetch", "-q", "origin");
+		const base = bareHead(bare);
+		fs.writeFileSync(path.join(home, "leak.md"), `${key}\n`);
+		git(home, "add", "leak.md");
+		git(home, "commit", "-qm", "leak");
+		return { bare, home, base };
+	};
+	const push = (home, sessionKey) => pushMemory(home, { agentDir, sessionKey, ghIsPrivate: async () => true });
+
+	// The commit is replaced by a clean one.
+	const a = setup();
+	git(a.home, "replace", "HEAD", git(a.home, "commit-tree", "HEAD~1^{tree}", "-p", "HEAD~1", "-m", "clean"));
+	assert.equal((await push(a.home, "s-replace-commit")).status, "blocked");
+	assert.equal(bareHead(a.bare), a.base);
+
+	// The blob is replaced, and the working copy is clean.
+	const b = setup();
+	fs.writeFileSync(path.join(b.home, "leak.md"), "clean\n");
+	git(b.home, "replace", "HEAD:leak.md", git(b.home, "hash-object", "-w", "leak.md"));
+	assert.equal((await push(b.home, "s-replace-blob")).status, "blocked");
+	assert.equal(bareHead(b.bare), b.base);
 });
 
 test("createCommitOverlayPath & Scenario 8-4: validates path, checks mcp.json/secrets/symlinks, commits only target path, and blocks public remote push", async () => {

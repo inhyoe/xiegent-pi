@@ -49,9 +49,6 @@ const ENV_KEYS = [
 	"ORCA_STRUCTURED_SESSION",
 	"XIEGENT_ORCA_WORKER",
 	"XIEGENT_ORCA_WORKER_ALLOW_DELEGATION",
-	"XIEGENT_PARALLEL_GATE",
-	"XIEGENT_CLARIFY",
-	"XIEGENT_CLARIFY_GATE",
 	"XIEGENT_RETRO",
 	"XIEGENT_REPLYCHECK",
 	"XIEGENT_CONTINUE",
@@ -280,7 +277,7 @@ const orcaMail = ({ subject = "review done", body }) => {
 	].join("\n");
 };
 
-test("a worker prompt or report pasted into a lead's message does not flip the lead (worker mode bypasses the plan gate)", () => {
+test("a worker prompt or report pasted into a lead's message does not flip the lead", () => {
 	const real = orcaPreamble({ spec: `${ORCA_WORKER_MARKER} review` });
 	const reworded = orcaPreamble({ header: "Orca worker session.", spec: `${ORCA_WORKER_MARKER} review` });
 	const leads = [
@@ -391,12 +388,12 @@ test("prompt detection stays linear on hostile input (no scan with \\s* across l
 	assert.ok(ms < 2000, `hostile prompts took ${Math.round(ms)} ms`);
 });
 
-test("integration: xiegentGate bypasses plan/3-file/assignment in worker mode, keeps FORCED_GIT_REASON, and blocks delegation tools", async () => {
+test("integration: xiegentGate allows writes in worker mode, keeps FORCED_GIT_REASON, and blocks delegation tools", async () => {
 	const { pi, handlers } = fakePi();
-	xiegentGate(pi, { assignment: true });
+	xiegentGate(pi);
 
 	const ctx = { cwd: process.cwd() };
-	// Turn 1 starts with Orca preamble -> skips GATE_HINT_MESSAGE and guidelines.
+	// The Orca preamble skips lead guidelines.
 	const options = { promptGuidelines: [] };
 	const beforeRes = await handlers.before_agent_start[0](
 		{ prompt: `${ORCA_WORKER_MARKER}\nTask ID: t1\nDispatch ID: d1\nImplement everything.`, systemPromptOptions: options },
@@ -405,7 +402,6 @@ test("integration: xiegentGate bypasses plan/3-file/assignment in worker mode, k
 	assert.equal(beforeRes, undefined);
 	assert.equal(options.promptGuidelines.length, 0);
 
-	// Writing 4 non-.md files without parallel_plan is allowed in worker mode.
 	for (const file of ["a.ts", "b.ts", "c.ts", "d.ts"]) {
 		assert.equal(await handlers.tool_call[0]({ toolName: "write", input: { path: file } }, ctx), undefined);
 	}
@@ -443,9 +439,10 @@ test("integration: xiegentTask blocks direct execute in Orca worker mode and ski
 	);
 });
 
-test("integration: clarify, retro, replycheck, and continue are bypassed cleanly in Orca worker mode, and session_start resets state", async () => {
+test("integration: clarify syncs and resets Orca state, and retro, replycheck, and continue bypass workers", async () => {
 	const clarifyPi = fakePi();
 	xiegentClarify(clarifyPi.pi);
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	const retroPi = fakePi();
 	xiegentRetro(retroPi.pi);
 	const replyPi = fakePi();
@@ -457,13 +454,13 @@ test("integration: clarify, retro, replycheck, and continue are bypassed cleanly
 	for (const h of clarifyPi.handlers.before_agent_start) {
 		assert.equal(await h({ prompt: "Task ID: task_2\nDispatch ID: disp_2\nAction 거의다 실패했는데?", messageType: "user" }), undefined);
 	}
+	assert.equal(isOrcaWorker(), true, "clarify syncs Orca state before the other hooks");
 	assert.equal(
 		await retroPi.handlers.before_agent_start[0]({ prompt: "Task ID: task_2\nDispatch ID: disp_2\nAction 거의다 실패했는데?", messageType: "user" }, { cwd: process.cwd() }),
 		undefined,
 	);
 
-	// Neither clarify-gate nor retro-gate blocks edits in worker mode.
-	assert.equal(await clarifyPi.handlers.tool_call[0]({ toolName: "edit", input: { path: "x.ts" } }, {}), undefined);
+	// The retro gate does not block edits in worker mode.
 	assert.equal(await retroPi.handlers.tool_call[0]({ toolName: "edit", input: { path: "x.ts" } }, { cwd: process.cwd() }), undefined);
 
 	// 2. Replycheck & Continue suppress notices and auto-followups at agent_settled.

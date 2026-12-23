@@ -67,12 +67,16 @@ import { getUiLanguage, type UiLanguage } from "../../shared/ui-language.ts";
 
 export const COLAB_STATUS_INTERVAL_MS = 30_000;
 export const COLAB_UP_WIDGET_KEY = "colab-gpu-up";
-export const COLAB_UP_TIMEOUT_MS = 600_000;
+// Longer than every step limit of `csearch up --web-fallback` added up (about 75 min: one CLI try, the web step, three
+// more CLI tries, the server start). Killing uv at the limit leaves the real `up` running, so it must have ended by then.
+const COLAB_UP_TIMEOUT_MS = 4_800_000;
+/** A start from this UI asks for L4 first (the user's decision, 2026-12-22), with browser fallback before the other CLI GPU types. */
+const COLAB_UP_FIRST_GPU = "L4";
 const COLAB_UI = {
 	ko: {
 		start: "▶ GPU 켜기 (클릭)", log: "로그",
 		failed: "GPU 켜기 실패", retry: "다시 클릭", canceled: "GPU를 켜지 않았습니다",
-		confirmTitle: "GPU 켜기", confirmBody: "Colab GPU를 켤까요? (Colab CU 사용)",
+		confirmTitle: "GPU 켜기", confirmBody: "Colab GPU를 켤까요? 거절되면 브라우저에서 이어서 켭니다. (Colab CU 사용)",
 		usage: "사용법: /colab-gpu (상태 확인, 꺼져 있으면 켤지 물음) · /colab-gpu status (상태만)",
 		description: "Colab GPU 상태 확인, 꺼져 있으면 확인 뒤 켜기 (status: 상태만)",
 		unconfigured: (file: string) => `Colab 미설정 (${file} 없음) · Colab GPU를 쓸 수 없습니다`,
@@ -81,7 +85,7 @@ const COLAB_UI = {
 	en: {
 		start: "▶ Start GPU (click)", log: "Log",
 		failed: "GPU start failed", retry: "click to retry", canceled: "GPU was not started",
-		confirmTitle: "Start GPU", confirmBody: "Start the Colab GPU? This uses Colab compute units (CU).",
+		confirmTitle: "Start GPU", confirmBody: "Start the Colab GPU? If Colab refuses, it continues in your browser. This uses Colab compute units (CU).",
 		usage: "Usage: /colab-gpu (check and ask before starting) · /colab-gpu status (check only)",
 		description: "Check the Colab GPU and ask before starting it (status: check only)",
 		unconfigured: (file: string) => `Colab is not configured (missing ${file}) · Colab GPU unavailable`,
@@ -108,7 +112,7 @@ export function colabUnconfiguredNotice(csearchHome?: string, home?: string, lan
 	return COLAB_UI[language].unconfigured(colabSessionDisplayPath(csearchHome, home));
 }
 export const COLAB_GPU_USAGE = COLAB_UI.ko.usage;
-export type ColabUpSpawn = (cmd: string, args: string[], opts: Record<string, unknown>) => ChildProcess;
+type ColabUpSpawn = (cmd: string, args: string[], opts: Record<string, unknown>) => ChildProcess;
 
 export interface ColabStatusOptions {
 	csearchHome?: string;
@@ -268,7 +272,7 @@ export function colabStatusExtension(opts: ColabStatusOptions = {}) {
 				fs.mkdirSync(path.dirname(logPath), { recursive: true });
 				const fd = fs.openSync(logPath, "a");
 				const script = resolveCsearchScriptPath({ csearchScript: opts.csearchScript, csearchHome: opts.csearchHome, env });
-				child = spawnUp("uv", ["run", "--script", script, "up"], { shell: false, windowsHide: true, stdio: ["ignore", fd, fd] });
+				child = spawnUp("uv", ["run", "--script", script, "up", "--gpu-first", COLAB_UP_FIRST_GPU, "--web-fallback"], { shell: false, windowsHide: true, stdio: ["ignore", fd, fd] });
 				try {
 					fs.closeSync(fd);
 				} catch {}

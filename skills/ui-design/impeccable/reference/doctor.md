@@ -4,7 +4,7 @@ Maintenance, not design: redesign nothing, open no files outside those the repor
 
 ## Three kinds of drift
 
-- **Tool version**: installed skill older than published. `impeccable context` reports `UPDATE_AVAILABLE` at boot; `npx impeccable update` fixes it. Not this command's job.
+- **Tool version**: installed skill older than published. `impeccable context` reports `UPDATE_AVAILABLE` at boot; the xiegent package pins the skill files, so tell the user; never update. Not this command's job.
 - **Schema drift**: an artifact written by an older Impeccable (fields nothing reads, newly expected fields, files in retired locations). Mechanical; this command repairs most of it.
 - **Truth drift**: code moved on, the document no longer describes it. No file comparison settles it. `document` owns DESIGN.md, `init` owns PRODUCT.md; hand them a specific gap, not a vague suspicion.
 

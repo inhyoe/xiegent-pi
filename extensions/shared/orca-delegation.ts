@@ -555,10 +555,17 @@ function stdinCode(seg: BashSegment, ctx: Ctx, primary: boolean): OrcaDelegation
 /**
  * Code that is, or contains, a `$(...)` of this command (`eval "$(echo ...)"`, `sh -c "$(printf ...)"`): what those substitutions print is
  * the code. Code with an ANSI-C quote (`$'..'`) inside was already unquoted once by the shared tokenizer, which drops the backslashes of
- * `"...\x2d..."`; such code that names Orca's orchestration group cannot be read faithfully and is refused.
+ * `"...\x2d..."`, so it cannot be read faithfully: it is refused when, decoded, it names Orca, its orchestration group or a delegating
+ * subcommand, or when an escape whose backslash may be gone (`x6f`, `u6f`, `157`) could still spell a letter of those names.
  */
 function codeFrom(code: string, ctx: Ctx): OrcaDelegation | undefined {
-	if (/\$['"]/.test(code) && exhausted(code)) return { kind: "unresolved" };
+	const quoteAt = code.search(/\$['"]/);
+	if (quoteAt !== -1) {
+		// Bash ends an ANSI-C quote at a NUL (`or$'\\0'ca` is `orca`), whatever is left of its escape here.
+		const whole = code.replace(/\$'\\*(?:0{1,3}|x0{1,2}|u0{1,4}|U0{1,8}|c@)[^']*'/g, "");
+		const names = /orca|orchestration|worker|dispatch|handoff/i;
+		if ([code, whole].some((c) => names.test(unquoted(decodeAnsiCEscapes(c)))) || /[xu]0*[4-7][0-9a-f]|1[0-7]{2}/i.test(code.slice(quoteAt))) return { kind: "unresolved" };
+	}
 	const direct = scanText(code, ctx.depth + 1, ctx.scan, ctx.vars);
 	if (direct) return direct;
 	if (!code.includes("$__S__")) return undefined;

@@ -29,7 +29,7 @@ function hermeticRoot() {
 
 function collectHandlers() {
 	const saved = { XIEGENT_RETRO: process.env.XIEGENT_RETRO, PI_TASK_DEPTH: process.env.PI_TASK_DEPTH };
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on";
 	delete process.env.PI_TASK_DEPTH;
 	try {
 		const handlers = {};

@@ -525,6 +525,14 @@ function matchesSessionFile(sessionId: string): (name: string) => boolean {
 	return (name) => name.endsWith(`_${sessionId}.jsonl`) || name === `${sessionId}.jsonl`;
 }
 
+/** Every session id matchesSessionFile accepts for a `.jsonl` name: the stem, and what follows each underscore (an id may hold one). */
+function sessionIdsOf(name: string): string[] {
+	const stem = name.slice(0, -".jsonl".length);
+	const ids = [stem];
+	for (let i = stem.indexOf("_"); i >= 0; i = stem.indexOf("_", i + 1)) ids.push(stem.slice(i + 1));
+	return ids;
+}
+
 const createdAtOf = (record: TaskSessionRecord | undefined): number => {
 	const at = Number(record?.createdAt);
 	return Number.isFinite(at) ? at : Number.NaN;
@@ -659,13 +667,14 @@ export function createSessionStore(opts: { dir: string; now?: () => number; warn
 						return;
 					}
 					names = names.filter((name) => name.endsWith(".jsonl"));
+					const filesOf = new Map<string, string[]>();
+					for (const name of names) for (const id of sessionIdsOf(name)) filesOf.set(id, [...(filesOf.get(id) ?? []), name]);
 					const kept: SessionIndex = Object.create(null);
 					let dropped = 0;
 					for (const [key, record] of Object.entries(index)) {
 						const lastUsed = lastUsedOf(record);
-						const matches = matchesSessionFile(record.sessionId);
 						if ((!Number.isFinite(lastUsed) || at - lastUsed > RETENTION_MS)
-							&& !names.some((name) => matches(name) && !expiredFile(path.join(dir, name)))) {
+							&& !filesOf.get(record.sessionId)?.some((name) => !expiredFile(path.join(dir, name)))) {
 							dropped++;
 						} else {
 							kept[key] = record;
@@ -674,9 +683,9 @@ export function createSessionStore(opts: { dir: string; now?: () => number; warn
 					// Already inside guard.commit. If the rename fails, delete no file.
 					if (dropped && !write(kept)) return;
 					result.entries = dropped;
-					const live = [...new Set(Object.values(kept).map((r) => r.sessionId))].map(matchesSessionFile);
+					const live = new Set(Object.values(kept).flatMap((r) => filesOf.get(r.sessionId) ?? []));
 					for (const name of names) {
-						if (live.some((isLive) => isLive(name))) continue;
+						if (live.has(name)) continue;
 						const p = path.join(dir, name);
 						// A child writes its JSONL outside the index lock, so re-check age at unlink.
 						if (!expiredFile(p)) continue;

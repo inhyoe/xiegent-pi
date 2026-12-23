@@ -160,10 +160,33 @@ export function findNetworkRefs(html: string): NetworkRef[] {
   return out.map((e) => ({ kind: e.kind, url: e.url }));
 }
 
+/** The page without comments and closed script/style blocks, in one linear scan. A block that is never closed stays. */
+function markupOf(html: string): string {
+  const reOpen = /<!--|<(script|style)\b/gi;
+  const unclosed = new Set<string>();
+  let out = "";
+  let from = 0;
+  let m: RegExpExecArray | null;
+  while ((m = reOpen.exec(html)) !== null) {
+    const kind = m[1]?.toLowerCase() ?? "comment";
+    if (unclosed.has(kind)) continue;
+    // A browser ends a comment at `--!>` too.
+    const reClose = kind === "comment" ? /--!?>/g : kind === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+    reClose.lastIndex = reOpen.lastIndex;
+    if (!reClose.exec(html)) {
+      unclosed.add(kind);
+      continue;
+    }
+    out += html.slice(from, m.index);
+    from = reOpen.lastIndex = reClose.lastIndex;
+  }
+  return out + html.slice(from);
+}
+
 /** Light accessibility lint for a page source. Regex based and conservative: when unsure it stays silent. */
 export function findA11yIssues(html: string): string[] {
   const issues: string[] = [];
-  const src = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "");
+  const src = markupOf(html);
   const htmlM = /<html\b[^>]*>/i.exec(src);
   const hasHead = /<head\b/i.test(src);
   if (htmlM && !/\blang\s*=/i.test(htmlM[0])) issues.push("missing-lang");
@@ -365,6 +388,13 @@ export function win32Browsers(env: Record<string, string | undefined>): string[]
   return list;
 }
 
+/** The program inside each browser app of macOS, in /Applications and in the user's own Applications folder: none of them is on PATH. */
+export function darwinBrowsers(home: string): string[] {
+  return ["/Applications", path.posix.join(home, "Applications")].flatMap((dir) =>
+    ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"].map((name) => path.posix.join(dir, `${name}.app`, "Contents", "MacOS", name)),
+  );
+}
+
 export function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return fallback;
@@ -410,7 +440,9 @@ export function truncationRefusal(html: string) {
       break;
     }
   }
-  if (!reason && /<html\b/i.test(html) && !/<\/html\s*>/i.test(html)) reason = "<html> is opened but </html> is missing";
+  // Text inside a script may name <html>; a page cut off inside its script has no closing tag there and is still judged.
+  const markup = reason ? "" : markupOf(html);
+  if (/<html\b/i.test(markup) && !/<\/html\s*>/i.test(markup)) reason = "<html> is opened but </html> is missing";
   if (!reason) return undefined;
   return {
     content: [{ type: "text" as const, text: `Refusing to open a truncated HTML page: ${reason}. Regenerate the page shorter and pass the whole file.` }],
@@ -419,13 +451,13 @@ export function truncationRefusal(html: string) {
   };
 }
 
-/** Browser lookup order: XIEGENT_BROWSER, then each PATH name in list order, then the WSL list only when isWsl, then the win32 list when given. */
+/** Browser lookup order: XIEGENT_BROWSER, then each PATH name in list order, then the WSL list only when isWsl, then the places where this system installs browsers when given (win32Browsers, darwinBrowsers). */
 export function pickBrowser(opts: {
   env: string | undefined;
   isWsl: boolean;
   onPath: (name: string) => string | undefined;
   exists: (path: string) => boolean;
-  win32List?: string[];
+  installed?: string[];
 }): string | undefined {
   if (opts.env) return opts.env;
   for (const name of PATH_BROWSERS) {
@@ -437,12 +469,7 @@ export function pickBrowser(opts: {
       if (opts.exists(p)) return p;
     }
   }
-  if (opts.win32List) {
-    for (const p of opts.win32List) {
-      if (opts.exists(p)) return p;
-    }
-  }
-  return undefined;
+  return opts.installed?.find((p) => opts.exists(p));
 }
 
 export interface ShotResult {

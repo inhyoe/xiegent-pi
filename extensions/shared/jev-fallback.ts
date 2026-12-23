@@ -256,13 +256,14 @@ export async function classifyJev(registry: ClassifierRegistry, context: unknown
 	const mode = resolveColabJudgeMode(opts?.colabMode);
 	const now = opts?.now ?? Date.now;
 	const client = resolveClient(opts, mode);
-	const available = client.isAvailable ? client.isAvailable() : true;
+	// Asked only in the modes that call Colab: the default probe reads the session file.
+	const available = (): boolean => (client.isAvailable ? client.isAvailable() : true);
 
 	if (mode === "primary") {
 		if (opts?.signal?.aborted) {
 			return { answers: {}, stopReason: "aborted", errorMessage: "aborted" };
 		}
-		if (available) {
+		if (available()) {
 			// Half of the caller's budget, so a stalled Colab still leaves time for the Jev fallback.
 			const timeoutMs =
 				typeof opts?.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
@@ -286,7 +287,7 @@ export async function classifyJev(registry: ClassifierRegistry, context: unknown
 		return runJevChain(registry, context, options);
 	}
 
-	if (mode === "shadow" && available && !opts?.signal?.aborted) {
+	if (mode === "shadow" && !opts?.signal?.aborted && available()) {
 		const startMs = now();
 		const logFile = opts?.shadowLogFile ?? defaultShadowLogFile();
 		const caller =

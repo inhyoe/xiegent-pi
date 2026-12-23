@@ -24,7 +24,7 @@ First install only, with the user's confirmation (gh is needed to clone):
 gh repo clone inhyoe/xiegent-pi ~/xiegent-pi && ~/xiegent-pi/install.sh
 ```
 - On a new interactive install, let the user choose English or Korean. For a requested noninteractive language use `XIEGENT_LANGUAGE=en` or `XIEGENT_LANGUAGE=ko`. To change it later, use `/xiegent-language en` or `/xiegent-language ko` and start a new session.
-- `install.sh` links xiegent-task.json, APPEND_SYSTEM.md, xiegent-memory.json and xiegent-clarify.json under the Pi agent directory (default `~/.pi/agent`). Local edits are kept unless explicitly backed up as `<name>.bak.<timestamp>` and replaced. Copy config/models.example.json only if models.json is absent.
+- `install.sh` links xiegent-task.json, APPEND_SYSTEM.md, xiegent-memory.json and xiegent-clarify.json under the Pi agent directory (default `~/.pi/agent`). A differing local copy is kept unless `XIEGENT_FORCE_LINK=1` moves it to `<name>.bak.<timestamp>` and links the repo file. Copy config/models.example.json only if models.json is absent.
 - `scripts/public-defaults-apply.mjs` fills only missing defaults: home CLAUDE.md, context-mode in mcp.json, defaultThinkingLevel and compaction.thresholdPercent in settings.json.
 - Register this checkout with Pi, sync the companion packages in config/packages.json and the context-mode options, and warn if Pi is below minPiVersion.
 
@@ -34,7 +34,7 @@ The providers used by `config/xiegent-task.json` are: `anthropic`, `commandcode`
 
 ## 5. Personal settings
 Inspect, then let the user choose.
-- To specify a private repository at install time use `XIEGENT_PRIVATE_REPO=<owner>/<repo>`. Compare the existing agent models.json with the example and check for mode 600.
+- With `scripts/get.sh`, `XIEGENT_PRIVATE_REPO=<owner>/<repo>` clones a private repository into `~/.xiegent/memory` when that folder is missing. Compare the existing agent models.json with the example and check for mode 600.
 - After login changes, rerun `/xiegent-recommend-models`. Store only candidate differences in the private role-model-table.json and role differences in xiegent-task.json. Each `agents.<role>` replaces the whole entry. An empty model inherits the parent model and thinking.
 - Editing shipped config/*.json prevents get.sh updates. Never write through a user settings symlink. With consent, unlink only the symlink and write a regular file with changed keys only. The user runs `/reload` after configuration changes.
 
@@ -48,4 +48,4 @@ Repeat step 1 and check for PASS. After `/reload`, have the user inspect `/memor
 - Update with `git -C ~/xiegent-pi pull`, then `/reload`. To uninstall with approval, remove only package registration and the step 3 links, and restore needed backups. Decide on `~/.xiegent` separately.
 
 ## 8. Troubleshoot
-For duplicate warnings compare extensions and skills and activate one copy. On 404 revisit step 5 or use a fallback. Remove a memory lock only if unowned, using the suggested command. `XIEGENT_CLARIFY=off` disables clarify injection. For models.json warnings verify mode 600.
+For duplicate warnings compare extensions and skills and activate one copy. On 404 revisit step 5 or use a fallback. Remove a memory lock only if unowned, using the suggested command. For models.json warnings verify mode 600.

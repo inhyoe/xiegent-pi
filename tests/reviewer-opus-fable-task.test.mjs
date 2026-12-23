@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { tmpDir, tmpHome } from "./tmp.mjs";
-import { usageStart, USAGE_END } from "./fake-agy-usage.mjs";
+import { usageJson, usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 
 process.env.XIEGENT_DIFFICULTY = "off";
 process.env.XIEGENT_BRIEF_GUARD = "off";
@@ -100,8 +100,8 @@ const OWNER_TABLE = JSON.stringify({
 	},
 });
 
-const OPUS = "anthropic/claude-opus-5-5";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const OPUS = "anthropic/claude-opus-5-6";
+const SONNET = "anthropic/claude-sonnet-5-6";
 const ASTRA = "openai/gpt-6.3-astra";
 const NEON = "google-ai-ultra/gemini-4-neon";
 const LIMIT = "429 usage_limit_reached: usage limit";
@@ -196,21 +196,39 @@ async function run({ jobs, plan = {}, providers = ALL, sessionId, turn = 0, owne
 	}
 }
 
+/** `run` while the Gemini group of agy is low, so Neon's agy twin is skipped by its /usage check. */
+const runGeminiLow = async (args) => {
+	const usage = path.join(tmp, "usage.json");
+	fs.writeFileSync(usage, usageJson([0.1, 0.9]));
+	try {
+		return await run(args);
+	} finally {
+		fs.rmSync(usage);
+	}
+};
+const AGY_NEON = [{ model: "gemini-4-neon-xhigh" }];
+
 // ---------------------------------------------------------------- criteria 1-3: the reviewer
 
-test("BT1: a Sonnet implementation starts on Astra (turn 0); Astra at its limit hands over to Neon, then low-independence Opus", async () => {
+test("BT1: a Sonnet implementation starts on Astra (turn 0); Astra at its limit hands over to Neon, then agy Neon, then low-independence Opus", async () => {
 	const plain = await run({ jobs: [{ impl_model: SONNET }] });
 	assert.deepEqual(plain.spawned, [ASTRA]);
 	const limited = await run({ jobs: [{ impl_model: SONNET, expect: 2 }], plan: { [ASTRA]: { error: LIMIT } } });
 	assert.deepEqual(limited.spawned, [ASTRA, NEON]);
-	const bothIndepLimited = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
-	assert.deepEqual(bothIndepLimited.spawned, [ASTRA, NEON, OPUS]);
+	const plan = { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } };
+	const agy = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan });
+	assert.deepEqual([agy.spawned, agy.agySpawned], [[ASTRA, NEON], AGY_NEON]);
+	const bothIndepLimited = await runGeminiLow({ jobs: [{ impl_model: SONNET, expect: 3 }], plan });
+	assert.deepEqual([bothIndepLimited.spawned, bothIndepLimited.agySpawned], [[ASTRA, NEON, OPUS], []]);
 });
 
-test("BT2: an Opus implementation is reviewed by Astra then Neon, and both at their limit leave no other reviewer", async () => {
+test("BT2: an Opus implementation is reviewed by Astra then Neon, and both at their limit leave only agy Neon", async () => {
 	const plain = await run({ jobs: [{ impl_model: OPUS }] });
 	assert.deepEqual(plain.spawned, [ASTRA]);
-	const limited = await run({ jobs: [{ impl_model: OPUS, expect: 2 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
+	const scene = (expect) => ({ jobs: [{ impl_model: OPUS, expect }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT } } });
+	const agy = await run(scene(3));
+	assert.deepEqual([agy.spawned, agy.agySpawned], [[ASTRA, NEON], AGY_NEON]);
+	const limited = await runGeminiLow(scene(2));
 	assert.deepEqual(limited.spawned, [ASTRA, NEON], "no Opus itself, Sonnet, Fable or DeepSeek takes over");
 	assert.deepEqual(limited.agySpawned, []);
 });
@@ -237,8 +255,8 @@ test("BT4: Opus, Neon and Astra all unusable is a NO_REVIEWER error, with no Son
 	}
 });
 
-test("BT4b: all three reviewer models ending on a usage limit stop the review there: three children, none of another model", async () => {
-	const r = await run({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT }, [OPUS]: { error: LIMIT } } });
+test("BT4b: all three reviewer models ending on a usage limit, with agy Neon low too, stop the review there: three children, none of another model", async () => {
+	const r = await runGeminiLow({ jobs: [{ impl_model: SONNET, expect: 3 }], plan: { [NEON]: { error: LIMIT }, [ASTRA]: { error: LIMIT }, [OPUS]: { error: LIMIT } } });
 	assert.deepEqual(r.spawned, [ASTRA, NEON, OPUS]);
 	assert.deepEqual(r.agySpawned, []);
 });

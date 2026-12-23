@@ -5,11 +5,10 @@
  *   <dir>/questions/<id>.json  { id, question, at }
  *   <dir>/answers/<id>.json    { id, answer, at }
  *   <dir>/reports/<seq>.json   { text, at }
- *   <dir>/inbox/<seq>.json     { message, at }  (lead instructions not tied to a question)
+ *   <dir>/time-up              empty; the run hit its time limit, the child only writes its report now
  *
- * Consumers track what they already saw with an in-memory cursor (no seen/ dir): the child
- * drains lead instructions with takeInstructions, the parent drains questions/reports with
- * drainNew. Sequence names are a zero-padded counter plus a random suffix, so concurrent
+ * The parent tracks what it already saw with an in-memory cursor (no seen/ dir) and drains
+ * questions/reports with drainNew. Sequence names are a zero-padded counter plus a random suffix, so concurrent
  * writers in different processes never collide and sort order is stable.
  *
  * No pi imports: only node:fs/path/crypto. Readers never throw on a missing or corrupt
@@ -64,20 +63,30 @@ export interface WaitForAnswerOptions {
 const QUESTIONS = "questions";
 const ANSWERS = "answers";
 const REPORTS = "reports";
-const INBOX = "inbox";
 const EXPIRED = "expired";
+const TIME_UP = "time-up";
 
 /** A fresh cursor that has seen nothing yet. */
 export function emptyCursor(): MailboxCursor {
 	return { questions: [], reports: [] };
 }
 
-/** Creates the mailbox dir and its questions/answers/reports/inbox/expired subdirs. */
+/** Creates the mailbox dir and its questions/answers/reports/expired subdirs. */
 export function createMailbox(dir: string): void {
 	fs.mkdirSync(dir, { recursive: true });
-	for (const sub of [QUESTIONS, ANSWERS, REPORTS, INBOX, EXPIRED]) {
+	for (const sub of [QUESTIONS, ANSWERS, REPORTS, EXPIRED]) {
 		fs.mkdirSync(path.join(dir, sub), { recursive: true });
 	}
+}
+
+/** Lead side: the run hit its time limit. From here on the child's guard blocks every tool call. */
+export function markTimeUp(dir: string): void {
+	fs.writeFileSync(path.join(dir, TIME_UP), "");
+}
+
+/** Child side: true once the lead marked the run's time as up. */
+export function isTimeUp(dir: string): boolean {
+	return fs.existsSync(path.join(dir, TIME_UP));
 }
 
 /** Writes content to file atomically: temp file (dot-prefixed, non-.json) in the same dir, then rename. */
@@ -148,12 +157,6 @@ function asAnswer(v: unknown): string | undefined {
 	if (!v || typeof v !== "object") return undefined;
 	const a = (v as Record<string, unknown>).answer;
 	return typeof a === "string" ? a : undefined;
-}
-
-function asInstruction(v: unknown): string | undefined {
-	if (!v || typeof v !== "object") return undefined;
-	const m = (v as Record<string, unknown>).message;
-	return typeof m === "string" ? m : undefined;
 }
 
 /** Next sequence name for a subdir: zero-padded counter above the existing max, plus a random suffix. */
@@ -243,22 +246,6 @@ export function postReport(dir: string, text: string): string {
 	return name;
 }
 
-/** Child side: returns pending lead instructions in order and consumes them (deletes their files). */
-export function takeInstructions(dir: string): string[] {
-	const out: string[] = [];
-	for (const name of listJson(path.join(dir, INBOX))) {
-		const file = path.join(dir, INBOX, name);
-		const message = asInstruction(readJsonFile(file));
-		if (message === undefined) continue;
-		out.push(message);
-		try {
-			fs.unlinkSync(file);
-		} catch {
-			/* already consumed elsewhere */
-		}
-	}
-	return out;
-}
 
 /**
  * Parent side: returns the questions and reports that appeared since cursor (ordered:
@@ -336,11 +323,4 @@ export function answerQuestion(dir: string, id: string, answer: string): boolean
 		JSON.stringify({ id, answer, at: Date.now() }),
 	);
 	return true;
-}
-
-/** Parent side: sends a lead instruction not tied to a question. Returns the inbox file name. */
-export function sendInstruction(dir: string, message: string): string {
-	const name = nextSeqFile(path.join(dir, INBOX));
-	writeAtomic(path.join(dir, INBOX, name), JSON.stringify({ message, at: Date.now() }));
-	return name;
 }

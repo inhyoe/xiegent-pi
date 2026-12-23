@@ -24,7 +24,9 @@ const WINDOWS_ROOT = String.raw`C:\Program Files\Xiegent\SharedDeps`;
 const WINDOWS_NODE = String.raw`C:\Program Files\nodejs\node.exe`;
 const WINDOWS_GIT = String.raw`C:\Program Files\Git\cmd\git.exe`;
 const systemEnv = { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" };
-// main 447eb9b, approved full CRLF checkout (disk bytes, never normalized).
+// The manifests of the one reviewed Windows publication under WINDOWS_ROOT: main 447eb9b, approved full CRLF checkout
+// (disk bytes, never normalized). They are not meant to follow this repository's current files: after a dependency
+// update a Windows link gives 10 and the ordinary lookup is used until a new publication is reviewed and pinned here.
 const WINDOWS_JSON = "483b342aa0e817d3991be5b85f38a35ef91ac906a8245b9d374c73154a4a14dc";
 const WINDOWS_LOCK = "8088647eae44eabc71abbd7ae39bdb61c3293b6c966acd6b8c87d51b089c895f";
 
@@ -291,7 +293,7 @@ function link(worktree, replaceLegacy, deps, out) {
 		return FAILED;
 	}
 	const pair = deps.publication
-		? ctx.hash === WINDOWS_LOCK && sha256(ctx.pair[0]) === WINDOWS_JSON && ctx.pair
+		? ctx.hash === deps.approved.lock && sha256(ctx.pair[0]) === deps.approved.json && ctx.pair
 		: matchingPair(ctx.pair, deps);
 	const valid = !!pair && entryValid(ctx.root, ctx.hash, pair, deps) && ctx.current();
 	if (!st) {
@@ -702,10 +704,11 @@ function verifyWindowsTree(root) {
 		}) === "verified";
 }
 
-/** The administrator's receipt attests the entire published archive, not just its lock. */
-export function windowsPublication(root, verifyTree = verifyWindowsTree) {
+/** The administrator's receipt attests the entire published archive, not just its lock. Only tests hand in `approved`; main() never does. */
+export function windowsPublication(root, verifyTree = verifyWindowsTree, approved = { json: WINDOWS_JSON, lock: WINDOWS_LOCK }) {
 	return {
 		publication: root,
+		approved,
 		protection: {
 			verifyRoot: (p) => p === root && verifyTree(root) === true,
 			verifyEntry: (entry) => {

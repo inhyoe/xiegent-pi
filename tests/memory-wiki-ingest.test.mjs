@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, test } from "node:test";
 import xiegentMemory from "../extensions/xiegent-memory/index.ts";
 import { createIngester } from "../extensions/xiegent-memory/ingest.ts";
-import { buildIngestPrompt, parseIngestProposals } from "../extensions/xiegent-memory/ingest-run.ts";
+import { buildIngestPrompt, parseIngestProposals, runIngest } from "../extensions/xiegent-memory/ingest-run.ts";
 import {
 	applyWrite,
 	commitRawFailed,
@@ -1078,4 +1078,103 @@ test("wiki-only settle takes a snapshot even when Reflection is below threshold"
 	assert.match(h.wikiPrompts[0], /wiki-only/);
 	assert.equal(h.reflPrompts.length, 0);
 	await h.fire("session_shutdown");
+});
+
+/** One manual conversation attempt on fake pages and index lines; returns the prompt input and every masked text. */
+async function selectOnce({ pages = [], indexLines = [], conversation }) {
+	const inputs = [];
+	const masked = [];
+	const ing = createIngester(
+		{
+			buildPrompt: (input) => {
+				inputs.push(input);
+				return buildIngestPrompt(input);
+			},
+			run: async () => "[]",
+			parse: parseIngestProposals,
+			mask: (t) => {
+				masked.push(t);
+				return t;
+			},
+			listPages: () => pages,
+			listIndexLines: () => indexLines,
+			listPendingRaw: () => [],
+			applyWikiBatch: async () => {
+				throw new Error("no proposals expected");
+			},
+			commitRawFailed: async () => {
+				throw new Error("no raw expected");
+			},
+			waitBeforeRun: async () => {},
+			notify: () => {},
+			now: () => Date.UTC(2026, 11, 6, 10, 0, 0),
+			home: "/tmp/wiki-select",
+		},
+		{ everyToolCalls: 1 },
+	);
+	await ing.ingestNow([{ role: "user", text: conversation }], "s.jsonl");
+	assert.equal(inputs.length, 1);
+	return { input: inputs[0], prompt: buildIngestPrompt(inputs[0]), masked };
+}
+
+test("index lines stop at 16 KB, best matches first, and the prompt counts the rest as omitted", async () => {
+	// 100 lines of about 1 KB; lines 90-99 match the query and rank first (equal scores, ids ascending).
+	const indexLines = Array.from({ length: 100 }, (_, i) => ({
+		id: `i${String(i).padStart(3, "0")}`,
+		scope: "project",
+		line: `- [[topics/p${i}|P${i}]] — ${i >= 90 ? "zebra" : "plain"} ${"x".repeat(1000)}`,
+	}));
+	const ranked = [...indexLines.slice(90), ...indexLines.slice(0, 90)];
+	const expected = [];
+	let used = 0;
+	for (const l of ranked) {
+		used += Buffer.byteLength(l.line, "utf8") + 1;
+		if (used > 16 * 1024) break;
+		expected.push(l.line);
+	}
+	const { input, prompt } = await selectOnce({ indexLines, conversation: "zebra" });
+	assert.equal(expected.length, 15);
+	assert.deepEqual(input.indexLines, expected);
+	assert.equal(input.omittedIndexCount, 100 - expected.length);
+	assert.ok(prompt.includes(`(${100 - expected.length} more index lines omitted)`));
+});
+
+test("short index lines still stop at the 150-line cap", async () => {
+	const indexLines = Array.from({ length: 200 }, (_, i) => ({ id: `i${String(i).padStart(3, "0")}`, scope: "project", line: `- [[topics/p${i}|P${i}]] — s` }));
+	const { input, prompt } = await selectOnce({ indexLines, conversation: "nothing matches" });
+	assert.equal(input.indexLines.length, 150);
+	assert.equal(input.omittedIndexCount, 50);
+	assert.ok(prompt.includes("(50 more index lines omitted)"));
+});
+
+test("related pages stop at the first page that does not fit the budget; later pages are not masked", async () => {
+	const page = (slug, rawText) => ({
+		scope: "project",
+		folder: "topics",
+		slug,
+		target: `wiki/topics/${slug}.md`,
+		relPath: `projects/p/wiki/topics/${slug}.md`,
+		title: "",
+		updated: "2026-12-06",
+		summary: "",
+		sources: ["session:s"],
+		trust: "session",
+		body: rawText,
+		rawText,
+		sha256: slug,
+	});
+	// BM25 order kiwi-a, kiwi-b, kiwi-c: a (25 KB) fits, b (20 KB) does not fit after it, c is lower-ranked.
+	const a = page("kiwi-a", "kiwi ".repeat(5000));
+	const b = page("kiwi-b", "kiwi ".repeat(4000));
+	const c = page("kiwi-c", "kiwi lime");
+	const { input, masked } = await selectOnce({ pages: [c, b, a], conversation: "kiwi" });
+	assert.deepEqual(input.pages.map((p) => p.target), ["wiki/topics/kiwi-a.md"]);
+	assert.ok(masked.includes(b.rawText), "the page that ends the list is measured");
+	assert.ok(!masked.includes(c.rawText), "pages after the budget is full are not masked");
+});
+
+test("wiki ingest child errors name the wiki ingest", async () => {
+	const ac = new AbortController();
+	ac.abort();
+	await assert.rejects(runIngest("p", { model: "x/y", signal: ac.signal }), { message: "wiki ingest child aborted" });
 });

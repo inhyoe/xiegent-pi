@@ -315,3 +315,54 @@ test("#177: after a folder change the reader cannot follow, an absolute path is 
 	expectAllowed([`cd "$X" && echo 'Get-Content ${WT}/notes.txt' | pwsh`, `cd "$X" && echo 'gh pr list --repo owner/xiegent-agy' | pwsh`], [out]);
 	expectDenied([`cd "$X" && echo 'Remove-Item ${SL}/README.md' | pwsh`, `cd "$X" && echo 'Remove-Item xiegent-agy/README.md' | pwsh`], [out]);
 });
+
+test("an absolute path to another folder of the same name does not count by a `..` written elsewhere in the code", (t) => {
+	const { out, SL, expectDenied, expectAllowed } = fixture(t);
+	const py = (body) => `python3 - <<'EOF'\n${body}\nEOF`;
+	const UP = 'x = "../notes"';
+	expectAllowed(
+		[
+			py(`${UP}\nopen("/srv/orca/workspaces/xiegent-agy/a/f.txt", "w").write(x)`),
+			`node -e 'const x = "../notes"; require("fs").writeFileSync("/srv/orca/workspaces/xiegent-agy/a/f.txt", x)'`,
+		],
+		[out],
+	);
+	const parent = SL.split("/").at(-2);
+	expectDenied(
+		[
+			// The name reached through a `..`, by a relative path, right at the start of a literal, or after a variable part.
+			py(`open("/srv/orca/../xiegent-agy/f.txt", "w").write("x")`),
+			py(`open("../xiegent-agy/f.txt", "w").write("x")`),
+			py(`${UP}\nopen(D + "/xiegent-agy/f.txt", "w").write(x)`),
+			py(`${UP}\nopen(f"{D}/workspaces/xiegent-agy/f.txt", "w").write(x)`),
+			py(`${UP}\nopen("workspaces/xiegent-agy/f.txt", "w").write(x)`),
+			// The folder before the name is called like the live folder's parent: another part may stand in front.
+			py(`${UP}\nopen(D + "/up/${parent}/xiegent-agy/f.txt", "w").write(x)`),
+			`true || cd /tmp; node -e 'require("fs").writeFileSync("../xiegent-agy/a.ts","x")'`,
+		],
+		[out],
+	);
+});
+
+test("an absolute path of the same name stops counting as another folder when a `..` follows it or a relative name stands beside it", (t) => {
+	const { out, WT, expectDenied, expectAllowed } = fixture(t);
+	const py = (body) => `python3 - <<'EOF'\n${body}\nEOF`;
+	// WT is <base>/orca/workspaces/xiegent-agy/fix-1: four climbs reach <base>, where the live checkout <base>/xiegent-agy lives.
+	const WS = WT.split("/").slice(0, -1).join("/");
+	expectDenied(
+		[
+			py(`import os\nopen(os.path.join("${WS}/../../..", "xiegent-agy/f.txt"), "w").write("x")`),
+			py(`import os\nos.chdir("${WS}/../../..")\nopen("xiegent-agy/f.txt", "w").write("x")`),
+			py(`import os\nos.chdir("${WT}")\nos.chdir("../../../..")\nopen("xiegent-agy/f.txt", "w").write("x")`),
+		],
+		[out],
+	);
+	// The worktree path with a `..` that only reaches a sibling worktree stays allowed.
+	expectAllowed([py(`x = "../notes"\nopen("${WT}/f.txt", "w").write(x)`)], [out]);
+});
+
+test("a variable set earlier in the line that holds the live path is a write target", (t) => {
+	const { out, SL, expectDenied, expectAllowed } = fixture(t);
+	expectDenied([`LIVE=${SL}; echo x > "$LIVE/a.txt"`, `D=${SL}; touch "$D/a"`], [out]);
+	expectAllowed([`LIVE=${SL}; ls "$LIVE"`, `D=${SL}; cat "$D/README.md"`], [out]);
+});

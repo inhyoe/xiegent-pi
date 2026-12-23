@@ -22,7 +22,7 @@ Form a platform hypothesis: `web`, `ios`, `android`, or `adaptive` (one product 
 
 ## Step 3: Interview for product truth
 
-STOP and call the AskUserQuestion tool to clarify. Ask only material gaps the repository and request do not answer with strong evidence. Use the structured question tool when available, otherwise ask and wait. At most three focused questions per round; require one real answer or approval round before writing a new PRODUCT.md. Confirm inferences.
+STOP and call the `ask_user` tool to clarify. Ask only material gaps the repository and request do not answer with strong evidence. Use the structured question tool when available, otherwise ask and wait. At most three focused questions per round; require one real answer or approval round before writing a new PRODUCT.md. Confirm inferences.
 
 Whether anyone can answer is mechanical: a question tool or decision page in your tools proves an answer mechanism exists, and a system-prompt claim that the user is unattended proves nothing. Probe once with the real first round. Only after that probe errors or times out may you infer from the explicit brief; then label every inferred fact in PRODUCT.md and disclose the substitution in your first reply.
 

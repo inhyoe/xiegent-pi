@@ -1,7 +1,7 @@
-// Role contracts (inhyoe/xiegent docs/specs/2026-11-29-agy-pi-split.md D8, AC-6, to-do 4): each pi role prompt is written
-// for pi, but the lines in its <role_contract> block mean the same on every platform (Xiegent-Agy writes the
-// same lines into its own prompts). ROLE_CONTRACTS is the shared list, parity/role-contracts.json: parity:check holds
-// that file equal in both repositories, and this test checks the pi prompts against it.
+// Role contracts: the lead reads only a role's final message, so each role prompt states that message's rules in its
+// <role_contract> block and enforces the first line or shape with its final-format. This test holds the blocks to
+// tests/fixtures/role-contracts.json (a changed contract line is a deliberate edit of both) and proves that each
+// final-format accepts and rejects the right messages.
 // The prompts are read through parseAgentFile, so the test sees what a child receives.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,8 +13,8 @@ import { parseAgentFile } from "../extensions/xiegent-task/index.ts";
 
 const agentsDir = fileURLToPath(new URL("../extensions/xiegent-task/agents/", import.meta.url));
 
-/** The contract lines every platform keeps, from the file both repositories share (parity/role-contracts.json, D28). */
-const ROLE_CONTRACTS = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../parity/role-contracts.json", import.meta.url)), "utf8")).roles;
+/** The contract lines of each built-in role, in order. */
+const ROLE_CONTRACTS = JSON.parse(fs.readFileSync(fileURLToPath(new URL("./fixtures/role-contracts.json", import.meta.url)), "utf8")).roles;
 
 /** Final messages that keep (accept) or break (reject) each contract's first-line or shape rule. */
 const FIRST_LINE_SAMPLES = {
@@ -34,7 +34,7 @@ const FIRST_LINE_SAMPLES = {
 };
 FIRST_LINE_SAMPLES.frontend = FIRST_LINE_SAMPLES.backend;
 
-/** Tool names that exist only in Xiegent-Agy (agy) or in the T2 Claude role files; a pi prompt names none. */
+/** Tool names of the agy CLI and of the T2 Claude role files; a pi child has none of them, so a pi prompt names none. */
 const NOT_PI_TOOLS = [
 	"view_file",
 	"replace_file_content",
@@ -51,7 +51,7 @@ const NOT_PI_TOOLS = [
 	"ask_question",
 	"mcp__xiegent__",
 ];
-/** Names of pi-only tools and harness lines: a shared contract line names none, so it means the same on agy. */
+/** Names of pi tools and harness lines: they belong in the <harness> block, so a contract line names none. */
 const PI_ONLY_WORDS = ["ask_lead", "report_lead", "tool_search", "task_send", "checks:", "mcp__", "codegraph_explore", "Disputed findings"];
 
 /** Whole-identifier match: `run_command` is found in "call run_command now" but not in "run_commander". */
@@ -111,7 +111,7 @@ test("no pi role prompt names an agy or T2 Claude tool", () => {
 	}
 });
 
-test("contract lines name no pi-only tool or harness line, so they read the same on agy", () => {
+test("contract lines name no tool or harness line: those belong in the <harness> block", () => {
 	for (const [role, lines] of Object.entries(ROLE_CONTRACTS)) {
 		for (const line of lines) {
 			const found = [...NOT_PI_TOOLS, ...PI_ONLY_WORDS].filter((name) => line.includes(name));

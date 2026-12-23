@@ -281,8 +281,8 @@ describe("gateTurn and the handlers on wrong input", () => {
 	test("tool names: unknown, empty, unannotated MCP and delegation calls are work; exact read-only names and annotated MCP reads are not", () => {
 		const annotated = new Set(["mcp__context7__query-docs", "mcp__grep_app__searchGitHub"]);
 		const work = (calls, readOnlyMcp = annotated) => gateTurn([user("q"), assistant("x", calls), assistant("답")], readOnlyMcp).didWork;
-		for (const calls of [["edit"], ["write"], ["task"], ["parallel_plan"], ["mcp__memory__save_note"], ["something_new"], [""], [undefined]]) assert.equal(work(calls), true, JSON.stringify(calls));
-		for (const calls of [["read"], ["mcp__context7__query-docs"], ["mcp__grep_app__searchGitHub"], ["keenable_search", "exa_search"], ["ask_user"], []]) assert.equal(work(calls), false, JSON.stringify(calls));
+		for (const calls of [["edit"], ["write"], ["task"], ["mcp__memory__save_note"], ["clarify_verdict"], ["something_new"], [""], [undefined]]) assert.equal(work(calls), true, JSON.stringify(calls));
+		for (const calls of [["read"], ["mcp__context7__query-docs"], ["mcp__grep_app__searchGitHub"], ["keenable_search", "exa_search"], ["ask_user"], ["codegraph_explore"], []]) assert.equal(work(calls), false, JSON.stringify(calls));
 		for (const name of annotated) assert.equal(work([name], new Set()), true, `${name} without its annotation`);
 		assert.equal(gateTurn([user("q"), assistant("x", ["mcp__context7__query-docs"]), assistant("답")]).didWork, true, "default: no annotations");
 	});
@@ -539,6 +539,8 @@ describe("before_agent_start: the rule section", () => {
 		assert.equal(a[COMPLETION_GATE_SECTION], rule);
 		assert.equal(b[COMPLETION_GATE_SECTION], a[COMPLETION_GATE_SECTION]);
 		assert.ok(rule.includes(COMPLETION_GATE_MARKER) && rule.includes("Real path") && rule.includes("Status: Unverified"));
+		assert.ok(rule.includes("A feature that calls an external model or CLI needs one real call."));
+		assert.ok(rule.includes("`Proxy` = everything else, including unit tests, fake inputs"));
 	});
 
 	test("the default rule file is the repo's config/completion-gate.md", () => {

@@ -93,7 +93,11 @@ export class CapError extends Error {
 export function isCapError(e: unknown): e is CapError {
 	return typeof e === "object" && e !== null && (e as Record<symbol, unknown>)[CAP_ERROR_BRAND] === true;
 }
-export const LOCK_WAIT_MS = 5000;
+/**
+ * How long a write waits for a live owner's lock: one whole write of another process on a slow machine (up to 9 git
+ * starts at up to 1.6 s each on Git for Windows). A proven-dead owner's lock is taken over at once and costs no wait.
+ */
+export const LOCK_WAIT_MS = 15_000;
 /**
  * A rules line carrying this marker records a user instruction or decision.
  * Automatic batches (Reflection, tidy) may not remove or change such a line;
@@ -203,6 +207,8 @@ interface StoreCaches {
 	origin: Map<string, { stamp: string; url: string }>;
 	system: { path?: string | null };
 	description: Map<string, { stamp: string; description: string; trusted: boolean }>;
+	ignoreCase: Map<string, { stamp: string; value: boolean }>;
+	wikiPages: Map<string, Map<string, CachedWikiPage>>;
 }
 const STORE_CACHES_KEY = Symbol.for("xiegent.memory.storeCaches.v1");
 
@@ -215,12 +221,22 @@ function storeCaches(): StoreCaches {
 		cur.notCheckout instanceof Set &&
 		cur.origin instanceof Map &&
 		cur.description instanceof Map &&
+		cur.ignoreCase instanceof Map &&
+		cur.wikiPages instanceof Map &&
 		typeof cur.system === "object" &&
 		cur.system !== null
 	) {
 		return cur as StoreCaches;
 	}
-	const fresh: StoreCaches = { checkout: new Map(), notCheckout: new Set(), origin: new Map(), system: {}, description: new Map() };
+	const fresh: StoreCaches = {
+		checkout: new Map(),
+		notCheckout: new Set(),
+		origin: new Map(),
+		system: {},
+		description: new Map(),
+		ignoreCase: new Map(),
+		wikiPages: new Map(),
+	};
 	g[STORE_CACHES_KEY] = fresh;
 	return fresh;
 }
@@ -1302,32 +1318,53 @@ function needsEolMigration(home: string): boolean {
 	}
 }
 
+/**
+ * core.ignorecase by store, reused while every config file git reads keeps its text: originStamp pins the same files
+ * this answer comes from, and gives no stamp (no reuse) when it cannot. Every write asks, so git runs once per process.
+ */
+const ignoreCaseCache = caches.ignoreCase;
+
+function cachedIgnoreCase(home: string, stamp: string | undefined): boolean | undefined {
+	if (stamp === undefined) return undefined;
+	const hit = ignoreCaseCache.get(path.resolve(home));
+	return hit && hit.stamp === stamp ? hit.value : undefined;
+}
+
 /** True when this repo's filesystem treats notes/CASE.md and notes/case.md as one file (Windows, macOS defaults). */
 function ignoresCase(home: string): boolean {
+	const stamp = originStamp(home, ".git");
+	const hit = cachedIgnoreCase(home, stamp);
+	if (hit !== undefined) return hit;
 	let cfg = "";
 	try {
 		cfg = git(home, ["config", "--get", "core.ignorecase"]);
 	} catch {
 		cfg = "";
 	}
-	return ignoresCaseFrom(home, cfg);
+	return ignoresCaseFrom(home, cfg, stamp);
 }
 
 /** ignoresCase() without blocking the event loop. */
 async function ignoresCaseAsync(home: string): Promise<boolean> {
+	const stamp = originStamp(home, ".git");
+	const hit = cachedIgnoreCase(home, stamp);
+	if (hit !== undefined) return hit;
 	let cfg = "";
 	try {
 		cfg = await gitAsync(home, ["config", "--get", "core.ignorecase"]);
 	} catch {
 		cfg = "";
 	}
-	return ignoresCaseFrom(home, cfg);
+	return ignoresCaseFrom(home, cfg, stamp);
 }
 
-function ignoresCaseFrom(home: string, cfg: string): boolean {
-	if (cfg === "true") return true;
-	if (cfg === "false") return false;
-	return fs.existsSync(path.join(home, ".GIT"));
+function ignoresCaseFrom(home: string, cfg: string, stamp: string | undefined): boolean {
+	const value = cfg === "true" ? true : cfg === "false" ? false : fs.existsSync(path.join(home, ".GIT"));
+	if (stamp !== undefined) {
+		if (ignoreCaseCache.size >= 256) ignoreCaseCache.clear();
+		ignoreCaseCache.set(path.resolve(home), { stamp, value });
+	}
+	return value;
 }
 
 /** Pure key for one note in `dir`, folding case only when the repo ignores case. */
@@ -1347,7 +1384,13 @@ export function noteKey(home: string, scope: Scope, cwd: string, name: string): 
 async function trackedSpellings(home: string, rels: string[]): Promise<string[]> {
 	if (rels.length === 0 || !(await ignoresCaseAsync(home))) return rels;
 	const byLower = new Map<string, string>();
-	for (const rel of (await gitAsync(home, ["ls-files", "-z"])).split("\0").filter(Boolean)) {
+	// Only the index entries that match a path case-insensitively; :(icase,literal) keeps every other character literal.
+	// Git folds ASCII letters only, so a name with another cased letter (É) is looked up in the whole index.
+	const otherCase = rels.some((rel) => /[^\0-\x7f]/.test(rel) && [...rel].some((c) => c > "\x7f" && c.toLowerCase() !== c.toUpperCase()));
+	const listed = otherCase
+		? await gitPathspecRawAsync(home, ["ls-files", "-z"])
+		: await gitPathspecRawAsync(home, ["ls-files", "-z", "--", ...rels.map((rel) => `:(icase,literal)${rel}`)]);
+	for (const rel of listed.split("\0").filter(Boolean)) {
 		if (!byLower.has(rel.toLowerCase())) byLower.set(rel.toLowerCase(), rel);
 	}
 	return rels.map((rel) => byLower.get(rel.toLowerCase()) ?? rel);
@@ -1801,13 +1844,20 @@ function sameSlugLegacyProjects(home: string, identity: ProjectIdentity): Legacy
  * `/memory-merge`.
  */
 function classifyLegacyProjects(home: string, identity: ProjectIdentity, cwd: string): { proven: LegacyProject[]; unproven: LegacyProject[] } {
-	return classifyLegacyProjectsBy(home, identity, provenLegacyHashes(cwd));
+	// The readdir is cheap; provenLegacyHashes spawns git, so it runs only when a same-slug dir exists.
+	const legacies = sameSlugLegacyProjects(home, identity);
+	if (legacies.length === 0) return { proven: [], unproven: [] };
+	return classifyLegacyProjectsBy(legacies, identity, provenLegacyHashes(cwd));
 }
 
-function classifyLegacyProjectsBy(home: string, identity: ProjectIdentity, hashes: Set<string>): { proven: LegacyProject[]; unproven: LegacyProject[] } {
+function classifyLegacyProjectsBy(
+	legacies: LegacyProject[],
+	identity: ProjectIdentity,
+	hashes: Set<string>,
+): { proven: LegacyProject[]; unproven: LegacyProject[] } {
 	const proven: LegacyProject[] = [];
 	const unproven: LegacyProject[] = [];
-	for (const legacy of sameSlugLegacyProjects(home, identity)) {
+	for (const legacy of legacies) {
 		const metaRemote = legacy.meta ? normalizeRemote(legacy.meta.remote) : null;
 		if (metaRemote && identity.remote && metaRemote !== identity.remote) continue;
 		const byMeta = metaRemote !== null && metaRemote === identity.remote;
@@ -2219,7 +2269,9 @@ function mergeLegacyProjectsSync(
 
 /** Auto-migration merges only legacy dirs proven to be this repo; unproven ones stay for `/memory-merge`. */
 async function migrateLegacyProjectsAsync(home: string, identity: ProjectIdentity, cwd: string): Promise<boolean> {
-	return mergeLegacyProjectsAsync(home, identity, classifyLegacyProjectsBy(home, identity, await provenLegacyHashesAsync(cwd)).proven);
+	const legacies = sameSlugLegacyProjects(home, identity);
+	if (legacies.length === 0) return false;
+	return mergeLegacyProjectsAsync(home, identity, classifyLegacyProjectsBy(legacies, identity, await provenLegacyHashesAsync(cwd)).proven);
 }
 
 function migrateLegacyProjectsSync(
@@ -2667,8 +2719,6 @@ async function copyRenamedProject(
 export function migrateProvenLegacyProjects(home: string, cwd: string): boolean {
 	try {
 		const identity = projectIdentity(cwd);
-		// The readdir is cheap; provenLegacyHashes below spawns git, so skip it when nothing matches.
-		if (sameSlugLegacyProjects(home, identity).length === 0) return false;
 		if (classifyLegacyProjects(home, identity, cwd).proven.length === 0) return false;
 		if (!fs.existsSync(path.join(home, ".git"))) return false; // no store to migrate into yet
 		// A pre-eol=lf repo must not migrate here: migrateLineEndings rewrites the whole tree and,
@@ -2742,20 +2792,9 @@ function uncommittedRefusal(home: string, dirty: string): Error {
 	);
 }
 
-async function writeInProgress(home: string): Promise<boolean> {
-	let gitDir = path.join(home, ".git");
-	try {
-		const out = await gitAsync(home, ["rev-parse", "--git-dir"]);
-		if (out) gitDir = path.resolve(home, out);
-	} catch {
-		/* fall back to <home>/.git */
-	}
-	if (["MERGE_HEAD", "rebase-merge", "rebase-apply"].some((f) => fs.existsSync(path.join(gitDir, f)))) return true;
-	try {
-		return (await gitAsync(home, ["ls-files", "-u"])) !== "";
-	} catch {
-		return false;
-	}
+/** A merge or rebase is under way. The git dir is `<home>/.git`: every write holds the lock file inside that folder. */
+function mergeOrRebaseInProgress(home: string): boolean {
+	return ["MERGE_HEAD", "rebase-merge", "rebase-apply"].some((f) => fs.existsSync(path.join(home, ".git", f)));
 }
 
 /**
@@ -2771,6 +2810,12 @@ interface PorcelainEntry {
 	rel: string;
 	origRel?: string;
 }
+
+/** The status codes of an unmerged path: DD, AU, UD, UA, DU, AA, UU. */
+const isUnmerged = (e: PorcelainEntry): boolean => e.x === "U" || e.y === "U" || (e.x === e.y && (e.x === "A" || e.x === "D"));
+
+const describePorcelain = (entries: PorcelainEntry[]): string =>
+	entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
 
 function parsePorcelainZ(raw: string): PorcelainEntry[] {
 	const out: PorcelainEntry[] = [];
@@ -2790,10 +2835,10 @@ function parsePorcelainZ(raw: string): PorcelainEntry[] {
 const OBSIDIAN_IGNORE_LINES = [".obsidian/", ".trash/"] as const;
 
 /**
- * Ensures `.gitignore` ignores `.obsidian/` and `.trash/`.
- * Caller must hold the store lock (called as the first step of commitPendingChanges).
+ * Ensures `.gitignore` ignores `.obsidian/` and `.trash/`; true when it rewrote the file.
+ * Caller must hold the store lock (called by commitPendingChanges once no merge or rebase is under way).
  */
-function ensureMemoryGitignore(home: string): void {
+function ensureMemoryGitignore(home: string): boolean {
 	assertSafeScopeRel(home, ".gitignore");
 	const gitignoreAbs = path.join(home, ".gitignore");
 	const existing = readRegularFile(gitignoreAbs);
@@ -2808,31 +2853,29 @@ function ensureMemoryGitignore(home: string): void {
 		const sep = normalized.length === 0 || normalized.endsWith("\n") ? "" : "\n";
 		const next = `${normalized}${sep}${missing.join("\n")}\n`;
 		writeAtomicRegularFile(home, gitignoreAbs, Buffer.from(next, "utf8"));
+		return true;
 	}
+	return false;
 }
 
-async function commitPendingChanges(home: string): Promise<void> {
-	if (await writeInProgress(home)) {
-		const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
-		const entries = parsePorcelainZ(dirtyRaw);
-		const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
-		throw uncommittedRefusal(home, dirty);
-	}
-	if (needsEolMigration(home)) {
-		const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
-		const entries = parsePorcelainZ(dirtyRaw);
-		if (entries.length > 0) {
-			const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
-			throw uncommittedRefusal(home, dirty);
-		}
-	}
-	ensureMemoryGitignore(home);
-	const dirtyRaw = await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]);
-	const entries = parsePorcelainZ(dirtyRaw);
-	const dirty = entries.map((e) => `${e.x}${e.y} ${e.rel}${e.origRel ? ` -> ${e.origRel}` : ""}`).join("\n");
-	if (await writeInProgress(home)) throw uncommittedRefusal(home, dirty);
-	if (entries.length === 0) return;
-	if (needsEolMigration(home)) throw uncommittedRefusal(home, dirty);
+/** True when it made the pending-changes commit. */
+async function commitPendingChanges(home: string): Promise<boolean> {
+	const scopeStatus = async (): Promise<PorcelainEntry[]> =>
+		parsePorcelainZ(await gitPathspecRawAsync(home, ["status", "--porcelain", "-z", "-uall", ...MEMORY_SCOPE_PATHSPEC]));
+	// One status serves the refusals, the secret-path screen and the staging. Every refusal comes before
+	// ensureMemoryGitignore, so a merge, a rebase or a pending line-ending migration finds the tree as it was.
+	// The scope status leaves out overlay/, .obsidian/ and .trash/; an unmerged path there (MERGE_HEAD gone) still
+	// refuses, because `git commit -- <paths>` only warns "needs merge" and commits. Run alongside the status.
+	const [scoped, unmergedAnywhere] = await Promise.all([
+		scopeStatus(),
+		gitAsync(home, ["ls-files", "-u"]).then((out) => out !== "", () => false),
+	]);
+	let entries = scoped;
+	if (mergeOrRebaseInProgress(home) || unmergedAnywhere || entries.some(isUnmerged)) throw uncommittedRefusal(home, describePorcelain(entries));
+	if (entries.length > 0 && needsEolMigration(home)) throw uncommittedRefusal(home, describePorcelain(entries));
+	if (ensureMemoryGitignore(home)) entries = await scopeStatus();
+	if (entries.length === 0) return false;
+	if (needsEolMigration(home)) throw uncommittedRefusal(home, describePorcelain(entries));
 
 	const blocked: Array<{ rel: string; rule: string }> = [];
 	const stagedBlocked: string[] = [];
@@ -2878,7 +2921,9 @@ async function commitPendingChanges(home: string): Promise<void> {
 	}
 	if (await gitPathspecAsync(home, ["status", "--porcelain", ...MEMORY_SCOPE_PATHSPEC])) {
 		await gitPathspecAsync(home, ["commit", "-qm", "xiegent-memory: commit pending changes before write", ...MEMORY_SCOPE_PATHSPEC]);
+		return true;
 	}
+	return false;
 }
 
 // ---------------------------------------------------------------- lock
@@ -2887,8 +2932,10 @@ export interface LockInfo {
 	pid: number;
 	hostname: string;
 	token: string;
-	/** The owner's process.platform. A lock without it (written by older code) is never reclaimed. */
+	/** The owner's process.platform. A lock without it (written by older code) is never proven dead. */
 	platform?: string;
+	/** os.uptime() when the lock was written; absent in locks of older code. */
+	uptime?: number;
 }
 
 /** Test seam for the reclaim path; nothing outside tests passes it. */
@@ -2911,26 +2958,18 @@ export function readLock(home: string): LockInfo | undefined {
 	}
 }
 
-function ownerAlive(info: LockInfo): boolean {
-	if (info.hostname !== os.hostname()) return true; // another host: assume alive, so no rm hint
-	try {
-		process.kill(info.pid, 0);
-		return true;
-	} catch (e: unknown) {
-		return (e as { code?: string }).code !== "ESRCH";
-	}
-}
-
 function lockRefused(home: string): Error {
 	const file = lockPath(home);
 	const info = readLock(home);
 	let msg = "xiegent-memory: the memory store is locked";
 	if (info) msg += ` by pid ${info.pid} on ${info.hostname}`;
 	msg += "; refusing to write (a lock is never reclaimed automatically unless its owner is proven dead)";
-	if (info && !ownerAlive(info)) {
+	if (info && ownerProvenDead(info)) {
 		msg += `. The owner process is gone; remove the stale lock with: rm ${file}`;
+	} else if (info && info.hostname === os.hostname() && info.platform === process.platform) {
+		msg += `. Pid ${info.pid} is running: try again later. Only when that process is not pi (its pid was reused), remove the lock with: rm ${file}`;
 	} else {
-		msg += ".";
+		msg += `. If no memory write is still running${info ? ` on ${info.hostname}` : ""}, remove the lock with: rm ${file}`;
 	}
 	return new Error(msg);
 }
@@ -2947,20 +2986,27 @@ function writeLockFile(home: string): LockInfo {
 		hostname: os.hostname(),
 		token: `${process.pid}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}`,
 		platform: process.platform,
+		uptime: os.uptime(),
 	};
 	fs.writeFileSync(lockPath(home), JSON.stringify(info), { flag: "wx", mode: 0o600 });
 	return info;
 }
 
 /**
- * True only when the lock's owner is proven gone: same host, same platform (a pid means nothing
- * across WSL and Windows), a positive integer pid, and signal 0 answered ESRCH. Everything else
- * (the signal went through, EPERM, any other error, a lock without a platform) is not proof.
+ * True only when the lock's owner is proven gone: same host, same platform (a pid means nothing across WSL and
+ * Windows), a positive integer pid, and then either this machine was started again after the lock was written
+ * (whoever holds that pid now, it is not the writer) or signal 0 answered ESRCH. Everything else (the signal went
+ * through, EPERM, any other error, a lock without a platform) is not proof.
+ * shortcut: a pid reused within one boot still holds the lock until the next boot or the rm in lockRefused; telling
+ * it apart needs the owner's process start time, which no portable call gives without spawning.
  */
 function ownerProvenDead(info: LockInfo): boolean {
 	if (info.hostname !== os.hostname()) return false;
 	if (typeof info.platform !== "string" || info.platform !== process.platform) return false;
 	if (!Number.isInteger(info.pid) || info.pid <= 0) return false;
+	// The machine's uptime only falls when it starts again, whatever happens to the wall clock. The minute of room is for
+	// systems that compute it from a boot time in whole seconds.
+	if (typeof info.uptime === "number" && os.uptime() + 60 < info.uptime) return true;
 	try {
 		process.kill(info.pid, 0);
 		return false;
@@ -3028,30 +3074,29 @@ async function clearGitIndexLeftovers(home: string): Promise<void> {
 	}
 }
 
+/** A git the dead owner had just spawned holds no index.lock yet; starting one takes up to 1.6 s on Windows. */
+const DEAD_OWNER_SETTLE_MS = process.platform === "win32" ? 2_000 : 200;
+
 /** A dead host may leave a live commit hook. Keep the dead owner's memory lock in
  * place until the index is available, so concurrent reclaimers all wait before writing.
  * If there is no live Git, the ordinary orphan check can reclaim an aged index. */
 async function waitForSurvivingCommit(home: string, dead: LockInfo): Promise<void> {
+	await sleep(DEAD_OWNER_SETTLE_MS);
 	const index = memoryIndexLock(home);
-	const deadline = Date.now() + SURVIVING_COMMIT_WAIT_MS;
+	const deadline = performance.now() + SURVIVING_COMMIT_WAIT_MS;
 	let nextOrphanCheck = 0;
 	while (fs.existsSync(index) && readLock(home)?.token === dead.token) {
-		if (Date.now() >= nextOrphanCheck) {
+		if (performance.now() >= nextOrphanCheck) {
 			if (await clearStaleIndexLock(index)) return;
-			nextOrphanCheck = Date.now() + 5_000;
+			nextOrphanCheck = performance.now() + 5_000;
 		}
-		if (Date.now() >= deadline) {
+		if (performance.now() >= deadline) {
 			throw new Error("xiegent-memory: the previous Git transaction still holds the index; retry after it finishes");
 		}
 		await sleep(100);
 	}
 }
 
-/**
- * Exclusive create; waits up to waitMs. A live or unjudgeable owner's lock is never reclaimed.
- * Only at the deadline, and once per call, a lock whose owner is proven dead is reclaimed and the
- * wait starts over. Reclaim waits separately for a surviving commit before relinquishing its memory lock.
- */
 /**
  * Pulls this process runs while holding the store lock, by real home path. The pull's network fetch no longer
  * blocks the event loop, so a write of this process could start during it and spend its whole lock wait on that
@@ -3097,6 +3142,12 @@ export function markPullHoldingLock(home: string, done: Promise<unknown>): void 
 	});
 }
 
+/**
+ * Exclusive create; waits up to waitMs on the monotonic clock, so a wall-clock jump neither cuts the wait short nor
+ * stretches it. A live or unjudgeable owner's lock is never reclaimed. A lock whose owner is proven dead is reclaimed
+ * without waiting waitMs out, in one attempt per lock token: the whole wait stays within waitMs plus that attempt
+ * (the wait for the dead owner's last git), and a failed attempt (a marker left behind) adds nothing to the deadline.
+ */
 export async function acquireLock(home: string, waitMs: number = LOCK_WAIT_MS, hooks?: LockHooks): Promise<LockInfo> {
 	// A waiting caller lets this process's pull finish first, once, for at most pullWaitMs (a pull whose fetch has
 	// no timeout must not hold a write forever); then it waits for the lock with its whole lock wait.
@@ -3115,8 +3166,8 @@ export async function acquireLock(home: string, waitMs: number = LOCK_WAIT_MS, h
 	};
 	await waitForPull();
 	if (waitMs > 0 && pendingGitCleanups.size > 0) await settleGitTimeoutCleanups();
-	let deadline = Date.now() + waitMs;
-	let extended = false;
+	let deadline = performance.now() + waitMs;
+	const attempted = new Set<string>();
 	for (;;) {
 		try {
 			const info = writeLockFile(home);
@@ -3126,20 +3177,21 @@ export async function acquireLock(home: string, waitMs: number = LOCK_WAIT_MS, h
 			if ((e as { code?: string }).code !== "EEXIST") throw e;
 			// The lock may be a pull of this process that registered after the check above.
 			if (await waitForPull()) {
-				deadline = Date.now() + waitMs;
+				deadline = performance.now() + waitMs;
 				continue;
 			}
-			if (Date.now() < deadline) {
+			const seen = readLock(home);
+			if (seen && !attempted.has(seen.token) && ownerProvenDead(seen)) {
+				attempted.add(seen.token);
+				await waitForSurvivingCommit(home, seen);
+				// False when another waiter removed it first, it changed hands, or a marker is left: the wait goes on.
+				if (reclaimDeadLock(home, seen, hooks)) continue;
+			}
+			if (performance.now() < deadline) {
 				await sleep(50);
 				continue;
 			}
-			const seen = extended ? undefined : readLock(home);
-			if (!seen || !ownerProvenDead(seen)) throw lockRefused(home);
-			extended = true;
-			await waitForSurvivingCommit(home, seen);
-			// The result is not used: another waiter may have reclaimed it first, and the create below tells.
-			reclaimDeadLock(home, seen, hooks);
-			deadline = Date.now() + waitMs;
+			throw lockRefused(home);
 		}
 	}
 }
@@ -3265,11 +3317,6 @@ export function releaseLock(home: string, token: string): boolean {
 }
 
 // ---------------------------------------------------------------- transactions
-
-export function archiveRelPath(scope: Scope, name: string, cwd: string): string {
-	if (scope === "global") return `global/notes/archive/${name}`;
-	return `projects/${projectId(cwd)}/notes/archive/${name}`;
-}
 
 export interface WriteRequest {
 	scope: Scope;
@@ -3570,11 +3617,14 @@ export async function applyBatch(
 	const wholeText = screenBatchTexts(reqs.map((r) => r.text ?? ""));
 	if (!wholeText.ok) throw new Error(`xiegent-memory: refusing to write; text rejected by the secret screen (${wholeText.reason})`);
 	const { lock, endTurn } = await acquireWriteLock(home, opts?.lockWaitMs);
-	let headBefore = "";
 	let committedHead: string | undefined;
 	let committed = false;
+	// The push hook runs only when this write made a commit. The pending-changes commit and the batch commit say so
+	// themselves; a line-ending migration or a legacy merge commits on its own and rarely runs, so HEAD is read
+	// before them only when one can run.
+	let pendingCommitted = false;
+	let headBefore: string | undefined;
 	try {
-		headBefore = await gitAsync(home, ["rev-parse", "HEAD"]);
 		// Filled asynchronously by preCheckTargets' first pass, the first place a project identity is needed.
 		const identityByCwd = new Map<string, ProjectIdentity>();
 		const identityFor = (cwd: string): ProjectIdentity => {
@@ -3628,8 +3678,11 @@ export async function applyBatch(
 			}
 		};
 		await preCheckTargets();
+		if (needsEolMigration(home) || reqs.some((r) => r.scope === "project" && sameSlugLegacyProjects(home, identityFor(r.cwd)).length > 0)) {
+			headBefore = await gitAsync(home, ["rev-parse", "HEAD"]);
+		}
 		await runMigration(migrateLineEndings(home));
-		await commitPendingChanges(home);
+		pendingCommitted = await commitPendingChanges(home);
 		await preCheckTargets();
 		// On a case-insensitive filesystem notes/CASE.md names the tracked notes/case.md, so the
 		// whole batch (reads, writes, git add/rm, archive, rollback) plans on the tracked spelling.
@@ -4033,7 +4086,9 @@ export async function applyBatch(
 		await settleGitTimeoutCleanups();
 		releaseLock(home, lock.token);
 		endTurn();
-		if (committedHead !== undefined && committedHead !== headBefore) notifyAfterCommit(home);
+		if (committedHead !== undefined && (committed || pendingCommitted || (headBefore !== undefined && committedHead !== headBefore))) {
+			notifyAfterCommit(home);
+		}
 	}
 }
 
@@ -4062,11 +4117,6 @@ export async function applyWrite(home: string, req: WriteRequest, lockWaitMs?: n
 	if ((target.kind === "worklog" || target.kind === "worklog-month") && req.scope !== "project") throw new Error(WORKLOG_TARGET_ERROR);
 	const result = await applyBatch(home, [req], { message: req.message ?? `memory: ${req.action} ${req.scope} ${req.target}`, lockWaitMs, consent });
 	return { file: result.files[0], commit: result.commit };
-}
-
-/** Memory-repo-relative path of a scope's agreements ledger (next to its rules.md). */
-export function agreementsRelPath(scope: Scope, cwd: string): string {
-	return scope === "global" ? "global/agreements.json" : `projects/${projectId(cwd)}/agreements.json`;
 }
 
 /** Full HEAD commit of the memory repo, or "" when there is none yet. */
@@ -4470,10 +4520,18 @@ function readRegularUtf8(abs: string): string | undefined {
  * about a second at 800 pages. Every listing still lstats each file, so a link or a non-file is
  * skipped as before. A page changed less than RACY_MS before it was read is not kept (see RACY_MS):
  * the later of mtime and ctime counts, so a writer that restores the mtime cannot make it look settled.
+ * Kept in storeCaches() so it survives /reload. A copy loaded by /reload brings its own wiki parser, so a page
+ * parsed by another copy's parser is parsed again from its kept text: the file is not read again.
  */
 const WIKI_CACHE_DIRS_MAX = 64;
-type CachedWikiPage = { id: string; rawText: string; sha256: string; parsed: ReturnType<typeof parseWikiPageLoose> };
-const wikiPageCache = new Map<string, Map<string, CachedWikiPage>>();
+type CachedWikiPage = {
+	id: string;
+	rawText: string;
+	sha256: string;
+	parse: typeof parseWikiPageLoose;
+	parsed: ReturnType<typeof parseWikiPageLoose>;
+};
+const wikiPageCache = caches.wikiPages;
 const wikiStatId = (st: fs.BigIntStats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 
 /** Lists all regular wiki pages in `scope`, skipping symlinks (R1, 10절 Note 1). */
@@ -4505,6 +4563,9 @@ export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWi
 			const id = wikiStatId(st);
 			let page = cached?.get(file);
 			if (page?.id === id) {
+				if (page.parse !== parseWikiPageLoose) {
+					page = { ...page, parse: parseWikiPageLoose, parsed: parseWikiPageLoose(page.rawText, parsedTarget.slug) };
+				}
 				kept.set(file, page);
 			} else {
 				const readAt = Date.now();
@@ -4516,7 +4577,7 @@ export function listWikiPages(home: string, scope: Scope, cwd: string): StoredWi
 				}
 				if (read.kind !== "file") continue;
 				const text = read.bytes.toString("utf8");
-				page = { id, rawText: text, sha256: sha256Hex(read.bytes), parsed: parseWikiPageLoose(text, parsedTarget.slug) };
+				page = { id, rawText: text, sha256: sha256Hex(read.bytes), parse: parseWikiPageLoose, parsed: parseWikiPageLoose(text, parsedTarget.slug) };
 				if (readAt - Number(st.mtimeMs > st.ctimeMs ? st.mtimeMs : st.ctimeMs) >= RACY_MS) kept.set(file, page);
 			}
 			const { parsed, rawText } = page;
@@ -4666,6 +4727,8 @@ export interface WikiSearchHit {
 	scope: Scope;
 	relPath: string;
 	title: string;
+	/** The page's one-line description; empty for a raw file. */
+	summary: string;
 	excerpt: string;
 	external: boolean;
 }
@@ -4691,6 +4754,7 @@ export function searchWikiAndRaw(home: string, query: string, cwd?: string, scop
 				scope,
 				relPath: p.relPath,
 				title: maskedTitle,
+				summary: maskedSummary,
 				excerpt: line.trim().slice(0, 200),
 				external: p.trust === "external",
 			});
@@ -4724,6 +4788,7 @@ export function searchWikiAndRaw(home: string, query: string, cwd?: string, scop
 				scope,
 				relPath: `${prefix}/raw/${file}`,
 				title: file,
+				summary: "",
 				excerpt: line.trim().slice(0, 200),
 				external: true,
 			});

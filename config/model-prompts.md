@@ -7,6 +7,7 @@ The xiegent-ux extension injects the current session model's block into the `<mo
 - Write the fragment for the version whose evidence was verified. When the model version changes, re-verify the evidence before updating the heading.
 - Inject nothing for a model with no block (items omitted for insufficient evidence are at the end of the evidence doc). Set `XIEGENT_MODEL_NOTES=off` to disable.
 - Delete blocks for models removed from the role mapping (2026-11-29: Gemini 3.8 Flash). Keep their evidence entries in the evidence doc.
+- Claude Opus 5.6 and Sonnet 5.6 (role mapping since the 5.6 release) have no verified evidence of their own yet, so until a `claude-opus-5-6` or `claude-sonnet-5-6` block exists they get the 5.5 block below (`NOTE_PREDECESSOR` in `extensions/xiegent-ux/model-notes/index.ts`; no other model borrows a block). Add a 5.6 block only with 5.6 evidence.
 
 ## claude-opus-5-5 Claude Opus 5.5 (lead·planner·backend·reviewer·debugger)
 - Do not end a turn with a summary that only announces or offers the next step while work you can do remains; make the next tool call in the same message. <!-- E-O1 -->

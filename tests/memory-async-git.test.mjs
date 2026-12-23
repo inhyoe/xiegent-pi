@@ -211,7 +211,7 @@ test("scenario 3 / breaking input 3: a lock another process holds makes the writ
 		assert.ok(err instanceof Error);
 		assert.equal(
 			err.message,
-			`xiegent-memory: the memory store is locked by pid ${holder.pid} on ${os.hostname()}; refusing to write (a lock is never reclaimed automatically unless its owner is proven dead).`,
+			`xiegent-memory: the memory store is locked by pid ${holder.pid} on ${os.hostname()}; refusing to write (a lock is never reclaimed automatically unless its owner is proven dead). Pid ${holder.pid} is running: try again later. Only when that process is not pi (its pid was reused), remove the lock with: rm ${lockPath(home)}`,
 		);
 		assert.ok(waited >= 300, `waited ${waited} ms for the lock`);
 		assert.deepEqual(calls, [], "no git runs without the lock");
@@ -228,6 +228,20 @@ test("scenario 3 / breaking input 3: a lock another process holds makes the writ
 	} finally {
 		holder.kill();
 	}
+});
+
+// 7 and 10: the whole-repo `ls-files -u` refusal of b6380d5 (an unmerged overlay path) runs alongside the status.
+test("one write starts at most 7 git processes on a clean store, and 10 when it commits pending changes first", async () => {
+	const { home, cwd } = await seeded("spawns");
+	const fake = fakeGit({});
+	const listed = (calls) => calls.map((c) => c.argv.filter((a) => !a.startsWith("user.") && a !== "-c" && a !== "commit.gpgsign=false").join(" ")).join(" | ");
+	const clean = await withFakeGit(fake, () => applyWrite(home, note("clean.md", "note clean", cwd)), { home });
+	assert.ok(clean.calls.length <= 7, `${clean.calls.length} git processes: ${listed(clean.calls)}`);
+	fs.writeFileSync(path.join(home, "global/notes/seed.md"), "---\ndescription: seed\n---\nhand edit\n");
+	const dirty = await withFakeGit(fake, () => applyWrite(home, note("dirty.md", "note dirty", cwd)), { home });
+	assert.ok(dirty.calls.length <= 10, `${dirty.calls.length} git processes: ${listed(dirty.calls)}`);
+	assert.equal(git(home, ["log", "-2", "--format=%s"]), "memory: add global notes/dirty.md\nxiegent-memory: commit pending changes before write");
+	assert.ok([...clean.calls, ...dirty.calls].every((c) => typeof c.lock === "string"), "every git call runs while the write holds the lock");
 });
 
 test("scenario 4 / breaking input 2: a failing git rolls the write back and releases the lock", async () => {

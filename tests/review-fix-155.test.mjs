@@ -45,6 +45,8 @@ const SHIPPED_CONFIG = fs.readFileSync(new URL("config/xiegent-task.json", REPO)
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
+// The shipped config/xiegent-task.json fallbacks name Sonnet 5.6; the test's own table still routes 5.5.
+const CURRENT_SONNET = "anthropic/claude-sonnet-5-6";
 const ASTRA = "openai/gpt-6.2-astra";
 const SOL = "openai/gpt-6.2-sol";
 const NEON = "agy/gemini-4-neon-xhigh";
@@ -392,7 +394,7 @@ test("RF7b: single-candidate roles (planner hard without openai, explore without
 			ext.setPlan({ [OPUS]: { error: E429 } });
 			const b = readSpawns().length;
 			await ext.tools.task.execute("p1", { description: "planner", prompt: "plan", subagent_type: "planner", hard: true, single_reason: "RF7b planner before commit" }, undefined, undefined, ext.ctx);
-			assert.deepEqual(readSpawns().slice(b).map((s) => s.model), [OPUS, SONNET]);
+			assert.deepEqual(readSpawns().slice(b).map((s) => s.model), [OPUS, CURRENT_SONNET]);
 			assert.match(ext.logs.join("\n"), /fallback/i);
 		} finally {
 			await ext.cleanup();
@@ -405,7 +407,7 @@ test("RF7b: single-candidate roles (planner hard without openai, explore without
 			ext.setPlan({ [DEEPSEEK]: { error: E429 } });
 			const b = readSpawns().length;
 			await ext.tools.task.execute("e1", { description: "explore", prompt: "find", subagent_type: "explore", single_reason: "RF7b explore before commit" }, undefined, undefined, ext.ctx);
-			assert.deepEqual(readSpawns().slice(b).map((s) => s.model), [DEEPSEEK, SONNET]);
+			assert.deepEqual(readSpawns().slice(b).map((s) => s.model), [DEEPSEEK, CURRENT_SONNET]);
 			assert.match(ext.logs.join("\n"), /deepseek.*anthropic|company changed/i);
 		} finally {
 			await ext.cleanup();

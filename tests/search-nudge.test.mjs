@@ -1,6 +1,8 @@
 // Search nudge (extensions/shared/search-nudge.ts): the second empty keyword search in one request
 // gets a csearch hint appended to its result. Driven through a fake pi and the registered handlers.
 import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 
 import { registerSearchNudge } from "../extensions/shared/search-nudge.ts";
@@ -19,9 +21,9 @@ function fakePi({ tools = [{ name: CSEARCH }], getAllTools } = {}) {
 		registerCommand() {},
 		getAllTools: getAllTools ?? (() => tools),
 	};
-	const emit = (event, payload) => {
+	const emit = (event, payload, ctx = {}) => {
 		let out;
-		for (const h of handlers[event] ?? []) out = h(payload, {}) ?? out;
+		for (const h of handlers[event] ?? []) out = h(payload, ctx) ?? out;
 		return out;
 	};
 	return { pi, handlers, emit };
@@ -47,15 +49,28 @@ test("second empty grep in a request gets the nudge appended after its content",
 	assert.equal(out.content[1].text, SEARCH_NUDGE);
 });
 
-test("empty find and fffind count, mixed with grep", () => {
+test("empty find and fffind are file-name lookups and do not count", () => {
 	const { emit } = setup();
 	emit("agent_start", {});
 	emit("tool_result", result("find", NO_FILES));
-	assert.ok(nudged(emit("tool_result", result("fffind", NO_FILES))));
-	const g = setup();
-	g.emit("agent_start", {});
-	g.emit("tool_result", result("grep", NO_MATCH));
-	assert.ok(nudged(g.emit("tool_result", result("find", NO_FILES))));
+	assert.equal(emit("tool_result", result("fffind", NO_FILES)), undefined);
+	emit("tool_result", result("grep", NO_MATCH));
+	assert.equal(emit("tool_result", result("find", NO_FILES)), undefined, "one grep miss is still only one");
+	assert.ok(nudged(emit("tool_result", result("grep", NO_MATCH))), "control: a second grep miss");
+});
+
+test("only grep misses whose path lies inside the session cwd count", () => {
+	const cwd = path.join(os.tmpdir(), "nudge-ws");
+	const miss = (emit, p) => emit("tool_result", result("grep", NO_MATCH, { input: p === undefined ? { pattern: "foo" } : { pattern: "foo", path: p } }), { cwd });
+	const outside = setup();
+	outside.emit("agent_start", {});
+	for (const p of ["~/.cache/uv", path.join(os.tmpdir(), "other"), "..", "../nudge-ws-2"]) assert.equal(miss(outside.emit, p), undefined, p);
+	assert.equal(miss(outside.emit, undefined), undefined, "the first miss inside cwd");
+	assert.ok(nudged(miss(outside.emit, "src")), "control: the second miss inside cwd");
+	const inside = setup();
+	inside.emit("agent_start", {});
+	miss(inside.emit, path.join(cwd, "lib"));
+	assert.ok(nudged(miss(inside.emit, ".")));
 });
 
 test("nudge comes once per request", () => {
@@ -80,7 +95,7 @@ test("a pending csearch call suppresses the hint before its result arrives", () 
 	emit("agent_start", {});
 	emit("tool_result", result("grep", NO_MATCH));
 	assert.equal(emit("tool_call", { toolName: CSEARCH }), undefined);
-	assert.equal(emit("tool_result", result("find", NO_FILES)), undefined);
+	assert.equal(emit("tool_result", result("grep", NO_MATCH)), undefined);
 	emit("tool_result", result(CSEARCH, "hits"));
 });
 

@@ -409,17 +409,17 @@ test("T20: 10-item batch whose 9th item targets rules:all rejects the whole batc
 });
 
 // ---------------------------------------------------------------- T25
-test("T25: title with newline, |, [[, < rejected without quoting model value; 81-char title and 201-char summary rejected", async () => {
+test("T25: source with newline, |, [[, < rejected without quoting model value; 81-char title and 201-char summary rejected", async () => {
 	const payloads = [
-		{ name: "newline", text: `---\ntitle: "Evil\\nFAKE_TOKEN_NL"\ntype: topic\nupdated: 2026-12-06\nsummary: ok\nsources:\n  - session:s1\ntrust: session\n---\n## 요약\n본문\n`, secretNeedle: "FAKE_TOKEN_NL" },
-		{ name: "pipe", text: makePage({ title: "A | PIPE_SPOOF" }), secretNeedle: "PIPE_SPOOF" },
-		{ name: "wikilink", text: makePage({ title: "A [[LINK_SPOOF]]" }), secretNeedle: "LINK_SPOOF" },
-		{ name: "angle", text: makePage({ title: "A <TAG_SPOOF>" }), secretNeedle: "TAG_SPOOF" },
+		{ name: "newline", source: '"notes/Evil\\nFAKE_TOKEN_NL"', secretNeedle: "FAKE_TOKEN_NL" },
+		{ name: "pipe", source: "notes/A | PIPE_SPOOF", secretNeedle: "PIPE_SPOOF" },
+		{ name: "wikilink", source: "notes/A [[LINK_SPOOF]]", secretNeedle: "LINK_SPOOF" },
+		{ name: "angle", source: "notes/A <TAG_SPOOF>", secretNeedle: "TAG_SPOOF" },
 	];
 	for (const p of payloads) {
-		const res = validateWikiPage("wiki/topics/a.md", p.text, { hasRawInRun: false });
+		const res = validateWikiPage("wiki/topics/a.md", makePage({ sources: [p.source] }), { hasRawInRun: false });
 		assert.equal(res.ok, false, p.name);
-		assert.match(res.error, /wiki\/topics\/a\.md: title has a forbidden character/);
+		assert.match(res.error, /wiki\/topics\/a\.md: source item has a forbidden character/);
 		assert.equal(res.error.includes(p.secretNeedle), false, `error must not echo model value for ${p.name}: ${res.error}`);
 	}
 
@@ -436,6 +436,104 @@ test("T25: title with newline, |, [[, < rejected without quoting model value; 81
 	assert.equal(r201.ok, false);
 	assert.match(r201.error, /summary exceeds 200 characters/);
 	assert.equal(r201.error.includes(sum201), false);
+});
+
+// 6 of 41 real ingest runs saved nothing over how a model spelled one page's frontmatter: these three spellings are read.
+const saved = (text, target = "wiki/topics/a.md") => validateWikiPage(target, text, { hasRawInRun: false });
+
+test("frontmatter: forbidden characters in title and summary are replaced so the value still reads naturally", () => {
+	for (const [written, read] of [
+		['"한 줄\\n다음 줄"', "한 줄 다음 줄"],
+		["가\u2028나\u0007다", "가 나 다"],
+		["A | B || C", "A / B / C"],
+		["see [[topics/a]] and [[[x]]]", "see [topics/a] and [x]"],
+		["Array<string> 사용", "Array‹string› 사용"],
+		["빌드 -> 배포 => 끝, 1 <= n >= 0", "빌드 → 배포 → 끝, 1 ≤ n ≥ 0"],
+	]) {
+		const res = saved(makePage({ title: written, summary: written }));
+		assert.equal(res.ok, true, JSON.stringify(res));
+		assert.equal(res.page.frontmatter.title, read);
+		assert.equal(res.page.frontmatter.summary, read);
+		// The saved text is read again on the next ingest: it must not change once more.
+		assert.equal(saved(res.finalText).finalText, res.finalText);
+	}
+	const onlyForbidden = saved(makePage({ title: '"\\u0007"' }));
+	assert.equal(onlyForbidden.ok, false);
+	assert.match(onlyForbidden.error, /title is empty/);
+});
+
+test("frontmatter: the length limit counts the replaced value, and ingest still shortens one that stays too long", () => {
+	const parse = (text) => parseIngestProposals(JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "put", text }]))[0].text;
+	const fits = makePage({ title: "가".repeat(76) + "[[나]]" }); // 81 characters written, 79 read
+	assert.equal(parse(fits), fits, "a title that fits after the replacement is not shortened");
+	assert.equal(saved(fits).page.frontmatter.title, "가".repeat(76) + "[나]");
+	const long = makePage({ summary: "a|" + "나".repeat(250) });
+	assert.match(saved(long).error, /summary exceeds 200 characters/);
+	assert.equal(saved(parse(long)).page.frontmatter.summary, "a/" + "나".repeat(197) + "…");
+});
+
+test("frontmatter: a secret in a repaired title or summary is still refused and saves nothing", async () => {
+	const { home, cwd } = freshEnv();
+	const before = git(home, "rev-parse", "HEAD");
+	const key = ["s", "k", "-proj-", "A1b2C3d4E5f6G7h8I9j0K1l2"].join("");
+	const url = ["postgres", "://admin:", "Pa|ssw0rdLong9", "@db.example.com/x"].join("");
+	const good = { scope: "project", target: "wiki/topics/good.md", action: "put", text: makePage() };
+	for (const value of [
+		`a | ${key}`,
+		JSON.stringify(`a | ${key}`).replace("sk-", "\\u0073k-"),
+		// The replaced character sits inside the password, and the escape hides the shape from the raw text.
+		JSON.stringify(url).replace("://", "\\u003a//"),
+	]) {
+		for (const text of [makePage({ title: value }), makePage({ summary: value })]) {
+			const proposals = parseIngestProposals(JSON.stringify([good, { ...good, target: "wiki/topics/bad.md", text }]));
+			await assert.rejects(applyWikiBatch(home, { cwd, proposals, expect: {} }), /rejected by secret screen/);
+			assert.equal(git(home, "rev-parse", "HEAD"), before);
+		}
+	}
+	const clean = [good, { ...good, target: "wiki/topics/clean.md", text: makePage({ title: "a | b" }) }];
+	assert.equal((await applyWikiBatch(home, { cwd, proposals: clean, expect: {} })).applied, 2, "the same batch without a secret is saved");
+});
+
+test("frontmatter: a missing type comes from the folder; a wrong, empty or swallowed type is still refused", () => {
+	for (const [folder, type] of [["topics", "topic"], ["entities", "entity"], ["decisions", "decision"], ["sources", "source"]]) {
+		const page = makePage({ type });
+		const res = saved(page.replace(`type: ${type}\n`, ""), `wiki/${folder}/a.md`);
+		assert.equal(res.ok, true, JSON.stringify(res));
+		assert.equal(res.finalText, saved(page, `wiki/${folder}/a.md`).finalText);
+		assert.match(res.finalText, new RegExp(`^type: ${type}$`, "m"));
+	}
+	assert.match(saved(makePage({ type: "decision" })).error, /type does not match folder/);
+	assert.match(saved(makePage({ type: "guide" })).error, /invalid type/);
+	assert.match(saved(makePage({ type: "" })).error, /invalid type/);
+	// One indented line: the title would swallow it and be saved as "Sample Page type: topic".
+	assert.match(saved(makePage().replace("\ntype:", "\n  type:")).error, /missing frontmatter key type/);
+});
+
+test("frontmatter: an evenly indented block reads as if it had no indent; a single indented line is still refused", () => {
+	const page = makePage({ sources: ["session:s1.jsonl", "notes/a.md"] });
+	const [, head, body] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(page);
+	for (const indent of ["  ", "\t"]) {
+		const block = head.split("\n").map((l) => indent + l).join("\n");
+		for (const text of [
+			`---\n${block}\n---\n${body}`,
+			`---\n\n${block}\n\n---\n${body}`,
+			// The prompt's sample indents the marks too.
+			`${indent}---\n${block}\n${indent}---\n${body}`,
+			`---\n${block}\n---\n${body}`.replace(/\n/g, "\r\n"),
+		]) {
+			const res = saved(text);
+			assert.equal(res.ok, true, JSON.stringify(res));
+			assert.equal(res.finalText, saved(page).finalText);
+		}
+	}
+	assert.match(saved(page.replace("title:", "  title:")).error, /unexpected indented line/);
+	assert.match(saved(page.replace("trust:", "  trust:")).error, /multiline sources entry/);
+});
+
+test("frontmatter: ingest shortens an oversized title inside an evenly indented block", () => {
+	const text = makePage({ title: "가".repeat(90) }).replace(/^---\n([\s\S]*?)\n---\n/, (_, head) => `---\n${head.replace(/^/gm, "  ")}\n---\n`);
+	const [item] = parseIngestProposals(JSON.stringify([{ scope: "project", target: "wiki/topics/a.md", action: "put", text }]));
+	assert.equal(saved(item.text).page.frontmatter.title, "가".repeat(79) + "…");
 });
 
 // 2026-12-07 first real ingest: `sources: session:<id>` (one line, as the prompt's "single-line values" reads) dropped the
@@ -936,7 +1034,7 @@ test("R3: raw run and external HEAD trust promotion are preserved when repairing
 	assert.match(savedAfterConv, new RegExp(`^title: ${"U".repeat(79)}…$`, "m"));
 });
 
-test("R3: secrets and control/forbidden chars across or past truncation boundary decline repair and reject whole batch", async () => {
+test("R3: secrets across or past truncation boundary decline repair and reject whole batch; forbidden chars there are cut off", async () => {
 	const { home, cwd } = freshEnv();
 	const headBefore = git(home, "rev-parse", "HEAD");
 	// Assemble secret patterns at runtime (never literal tokens in source)
@@ -953,6 +1051,8 @@ test("R3: secrets and control/forbidden chars across or past truncation boundary
 		`${"a".repeat(82)} ${fakeAssign}`,
 		// JSON-escaped secret revealed only in decoded title
 		fakeEscapedSk,
+	];
+	const forbiddenTitles = [
 		// Control char (BEL) hidden past 80 chars in quoted title
 		`"${"a".repeat(82)}\\u0007"`,
 		// Escaped newline hidden past 80 chars in quoted title
@@ -973,6 +1073,12 @@ test("R3: secrets and control/forbidden chars across or past truncation boundary
 		assert.equal(parsed[1].text, badPage, `dangerous oversized title must not be repaired: ${badTitle.slice(0, 20)}`);
 		await assert.rejects(applyWikiBatch(home, { cwd, proposals: parsed, expect: {} }));
 		assert.equal(git(home, "rev-parse", "HEAD"), headBefore, "HEAD must stay unchanged");
+	}
+	for (const title of forbiddenTitles) {
+		const [item] = parseIngestProposals(
+			JSON.stringify([{ scope: "project", target: "wiki/topics/cut.md", action: "put", text: makePage({ title }) }]),
+		);
+		assert.equal(item.text, makePage({ title: `${"a".repeat(79)}…` }));
 	}
 });
 
@@ -1160,7 +1266,7 @@ test("#145: invalid or unsafe input cannot be rescued by shortening a summary; m
 	for (const text of [
 		makePage({ summary: long + " " + marker }),
 		makePage({ summary: JSON.stringify(long + " " + marker).replace("pass", "\\u0070ass") }),
-		makePage({ summary: long + "|invalid" }),
+		makePage({ summary: long, sources: ["notes/a|b.md"] }),
 		makePage({ summary: long + "\nsummary: duplicate" }),
 		makePage({ summary: long + "\ud800" }),
 		makePage({ summary: long, title: "T".repeat(81) }),

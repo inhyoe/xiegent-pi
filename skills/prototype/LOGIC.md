@@ -22,7 +22,7 @@ A non-developer (designer, PM, domain expert) should be able to run it, so it sp
 
    Scenarios cover the awkward cases: the happy path, a tricky edge case, something that should be illegal. Style: clean typography, generous spacing, one accent colour, no animation.
 4. **Hand it over.** Send or open the file. "Wait, that shouldn't be possible" and "I assumed X would differ" are bugs in the _idea_, the point of the exercise. Add actions or scenarios on request.
-5. **Capture** as in [SKILL](SKILL.md): the validated reducer/machine/functions lift into the real module (the decision); the HTML shell goes to the throwaway branch as the primary source, re-runnable as one file.
+5. **Capture** as in SKILL.md rule 6: the validated reducer/machine/functions lift into the real module (the decision); the HTML shell goes to the throwaway branch as the primary source, re-runnable as one file.
 
 ## Anti-patterns
 

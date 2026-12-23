@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { TASK_CODEGRAPH_ENV, taskDepth } from "../shared/task-env.ts";
-import { createMailbox } from "../shared/task-mailbox.ts";
+import { createMailbox, markTimeUp } from "../shared/task-mailbox.ts";
 import { redactDeep, redactText } from "../shared/redact.ts";
 import { utf8Prefix } from "./utf8.ts";
 import { armChildFullLoad, childExtensionArgs, UNKNOWN_BUILTIN_STDERR } from "./child-extensions.ts";
@@ -25,6 +25,7 @@ import {
 	csearchMcpToolEntries,
 } from "./csearch-mcp.ts";
 import { DupCounter } from "./dup.ts";
+import { GRACE_MIN_TIMEOUT_MS, WRAP_UP_MESSAGE, WRAP_UP_MS } from "./task-notify.ts";
 import { NARRATION_COPY_SIGNATURE, assistantReportText } from "./narration.ts";
 import { capThinking as capSharedThinking } from "./pre-guards.ts";
 
@@ -76,7 +77,7 @@ import {
 	issueManagedRunId,
 	parseManagedIpcMessage,
 } from "./managed-child.ts";
-import { docsMcpToolEntries } from "./docs-mcp.ts";
+import { docsMcpForRole, docsMcpToolEntries } from "./docs-mcp.ts";
 import type { VerifyMark } from "./verify.ts";
 import type { WorktreeInfo } from "./worktree.ts";
 
@@ -177,6 +178,10 @@ export interface ChildSpec {
 	label: string;
 	target: string;
 	prompt: string;
+	/** Task-local queue shared across attempts until a child receives the prompt. */
+	pendingSteers?: string[];
+	/** Set by the retrier for one attempt: true when a usage limit can go to another account or model, so pi's own retry on this one is ended. */
+	handoverOnLimit?: () => boolean;
 	ownPrompt?: string; // the prompt before withScopes appended its <scope> block; required reads come from this one
 	systemPrompt: string;
 	tools: string[];
@@ -307,7 +312,8 @@ export function childSpawnArgs(spec: ChildSpec, promptFile: string, tools: strin
 		]),
 	];
 	if (excludeTools.length > 0) args.push("--exclude-tools", excludeTools.join(","));
-	if (spec.model) args.push("--model", spec.model);
+	// --models replaces the settings' enabledModels scope, so the child does not warn about entries this PC has no login for.
+	if (spec.model) args.push("--model", spec.model, "--models", spec.model);
 	if (thinking) args.push("--thinking", thinking);
 	args.push(...extensionArgs);
 	return args;
@@ -778,6 +784,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	const toolStarts = new Map<string, { name: string; args: unknown; at: number }>();
 	let stderr: string | undefined = "";
 	let killedBy: "abort" | "timeout" | undefined;
+	/** The run hit its time limit: its step is being stopped, then it writes its report (see onRunLimit). */
+	let wrapUp: "stopping" | "reporting" | undefined;
 	let promptFailed = false;
 	/** The one full-load restart of this task is pending: runChild spawns once more, with [] extension args. */
 	let pendingFullLoadRestart = false;
@@ -786,7 +794,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 	/** The one full-load restart allowed per task: set once a child died on an unknown built-in name. */
 	let restartedFullLoad = false;
 	let pendingFollowUps = 0;
-	const bufferedSteers: string[] = [];
+	const bufferedSteers = spec.pendingSteers ?? [];
 	const managed = isManagedChildModel(spec.model);
 	let activeRunId: string | undefined;
 	let readyReceived = false;
@@ -836,7 +844,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		// A follow-up still queued for a slot leaves the queue here (its acquire rejects).
 		closeController.abort();
 		notifyRunEnd();
-		bufferedSteers.length = 0;
+		if (!managedTerminal?.promptNotSent) bufferedSteers.length = 0;
 		clearReadyTimer();
 		pendingPromptText = undefined;
 		if (idleTimer !== undefined) clearT(idleTimer);
@@ -867,6 +875,20 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		const p = proc;
 		setT(() => { if (p.exitCode === null) { try { p.kill("SIGKILL"); } catch { /* ignore */ } } }, 5000);
 	}
+	/**
+	 * The run's time limit. A working child loses its current step, not its work: the step is stopped and the child gets
+	 * one last turn, without tools, to write its report. It is killed at once when it has done nothing to report, when pi
+	 * takes no commands, and when it is a managed child (its prompts need the IPC handshake).
+	 */
+	function onRunLimit(): void {
+		if (managed || !hadActivity || spec.timeoutMs < GRACE_MIN_TIMEOUT_MS || !writeCmd({ type: "abort" })) {
+			killRun("timeout");
+			return;
+		}
+		wrapUp = "stopping";
+		state.runDeadlineAt = nowFn() + WRAP_UP_MS;
+		runTimer = setT(() => killRun("timeout"), WRAP_UP_MS);
+	}
 	function failManagedRun(reason: ManagedChildFailureReason, message: string): void {
 		if (!active) return;
 		clearReadyTimer();
@@ -877,6 +899,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			retryable: false,
 			reason,
 			confirmed: false,
+			promptNotSent: !readyReceived,
 		};
 		managedErrorMessage ??= message;
 		if (proc && !exited) {
@@ -922,6 +945,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			retryable: false,
 			reason: msg.reason,
 			confirmed: true,
+			promptNotSent: !readyReceived,
 		};
 		// A confirmed terminal is final even if the child never writes another stdout event.
 		failManagedRun(msg.reason, `managed child stopped (${msg.reason})`);
@@ -952,7 +976,9 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		runTimer = undefined;
 		notifyRunEnd();
 		if (state.status === "running") {
-			const failed = code !== 0 || killedBy !== undefined || promptFailed || stopReason === "error" || stopReason === "aborted" || managedTerminal !== undefined;
+			// A run that ends while its step is being stopped (the child exits before it settles) was cut off too.
+			const timedOut = killedBy === "timeout" || wrapUp === "reporting" || (wrapUp === "stopping" && stopReason !== "stop");
+			const failed = code !== 0 || killedBy !== undefined || timedOut || promptFailed || stopReason === "error" || stopReason === "aborted" || managedTerminal !== undefined;
 			if (failed && unknownBuiltinStartup()) {
 				// A startup failure on a built-in name the pi lacks is not the visible end of the task: no
 				// endedAt, no onChange (a subscriber must never see this attempt as "error") and no model
@@ -965,8 +991,8 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 					state.error = "aborted";
 				} else if (failed) {
 					state.status = "error";
-					state.error = killedBy === "timeout"
-						? `timed out after ${timeoutText(spec.timeoutMs)}`
+					state.error = timedOut
+						? `timed out after ${timeoutText(spec.timeoutMs)}${wrapUp === "reporting" && stopReason === "stop" ? "; it was stopped and then wrote this report" : ""}`
 						: redactText(managedErrorMessage || errorMessage || stderrExcerpt(stderr) || (managedTerminal ? `managed child stopped (${managedTerminal.reason})` : `exit code ${code}`));
 					if (managed) {
 						state.managedTerminal = managedTerminal ?? {
@@ -975,13 +1001,14 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 							retryable: false,
 							reason: "lost_terminal",
 							confirmed: false,
+							promptNotSent: !readyReceived,
 						};
 					}
 					// The provider error on an assistant message is classified as before. Stderr is only
 					// consulted for a startup failure (hadActivity still false: no turn, tool execution or
 					// assistant message this attempt), and only through the anchored startup classifier,
 					// so stderr/tool text mentioning e.g. "model not found" can never rest a healthy model.
-					if (killedBy === undefined)
+					if (killedBy === undefined && !timedOut)
 						state.limit =
 							limitKind(errorMessage) ??
 							(hadActivity ? undefined : (startupStderrLimitKind(stderr) ?? (stderr !== undefined && /^No API key found for /m.test(stderr) ? "refused" : undefined)));
@@ -995,6 +1022,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 							retryable: false,
 							reason: "lost_terminal",
 							confirmed: false,
+							promptNotSent: !readyReceived,
 						};
 					}
 					if (lastThinking) state.output = `(no text answer; last thinking follows)\n\n${thinkingExcerpt(lastThinking)}`;
@@ -1054,6 +1082,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		toolStarts.clear();
 		stderr = "";
 		promptFailed = false;
+		wrapUp = undefined;
 		askLeadDepth = 0;
 		state.askLeadActive = false;
 		activeRunId = undefined;
@@ -1068,11 +1097,12 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 		const startedAt = nowFn();
 		state.runStartedAt = startedAt;
 		state.runDeadlineAt = startedAt + spec.timeoutMs;
-		runTimer = setT(() => killRun("timeout"), spec.timeoutMs);
+		runTimer = setT(onRunLimit, spec.timeoutMs);
 		const settled = new Promise<void>((r) => { settleResolve = r; });
 		try { opts?.onRunStart?.(startedAt, spec.timeoutMs); } catch { /* ignore */ }
 		if (!managed) {
 			writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: text });
+			for (const message of bufferedSteers.splice(0)) writeCmd({ type: "steer", message });
 			if (signal?.aborted) killRun("abort");
 			return settled;
 		}
@@ -1168,10 +1198,6 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 				onChange();
 				const settled = startRun(text);
 				uncount();
-				if (!managed || readyReceived) {
-					const buffered = bufferedSteers.splice(0);
-					for (const message of buffered) writeCmd({ type: "steer", message });
-				}
 				await settled;
 				return state;
 			} catch (e) {
@@ -1237,7 +1263,7 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 			"ask_lead",
 			"report_lead",
 			"codemode", // every role may script its allowed tools via codemode (supersedes docs-mcp design: no codemode for read-only roles)
-			...docsMcpToolEntries({ env: baseEnv, cwd: codegraphOpts.cwd, agentDir: codegraphOpts.agentDir, log: docsLog }),
+			...(docsMcpForRole(spec.target) ? docsMcpToolEntries({ env: baseEnv, cwd: codegraphOpts.cwd, agentDir: codegraphOpts.agentDir, log: docsLog }) : []),
 			...codegraphTools,
 			...csearchMcpToolEntries(spec.target, codegraphOpts),
 		]),
@@ -1341,7 +1367,21 @@ export async function runChild(spec: ChildSpec, state: ChildState, maxConcurrent
 					return;
 				}
 				if (ev.type === "agent_settled") {
+					// stopReason "stop": the run ended by itself before the stop reached it, and its report is complete.
+					if (wrapUp === "stopping" && stopReason !== "stop" && !exited) {
+						wrapUp = "reporting";
+						try { markTimeUp(mailbox); } catch { /* the prompt still asks for the report; only the tool block is missing */ }
+						stopReason = undefined;
+						errorMessage = undefined;
+						if (writeCmd({ id: `p${++promptSeq}`, type: "prompt", message: WRAP_UP_MESSAGE })) return;
+					}
 					finishRun(exited ? exitCode : 0);
+					return;
+				}
+				if (ev.type === "auto_retry_start") {
+					// pi retries a rate limit on the same account for up to minutes. A retry must go to another account, so the
+					// retry ends here and the run settles on the limit error the retrier hands over.
+					if (limitKind(ev.errorMessage) === "quota" && spec.handoverOnLimit?.()) writeCmd({ type: "abort_retry" });
 					return;
 				}
 				if (ev.message?.role !== "assistant") return;

@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { SLOW } from "./slow.mjs";
@@ -167,7 +168,6 @@ test("#83 activation: the 5-minute boundary, odd createdAt and pid values hold; 
 	const held = [
 		["age exactly 5 minutes", { createdAt: NOW - STALE_LOCK_MIN_AGE_MS }],
 		["createdAt 1 minute ago", { createdAt: NOW - 60_000 }],
-		["createdAt in the future", { createdAt: NOW + 60_000 }],
 		["createdAt negative", { createdAt: -5 }],
 		["createdAt zero", { createdAt: 0 }],
 		["createdAt not a number", { createdAt: "1" }],
@@ -195,6 +195,51 @@ test("#83 activation: the 5-minute boundary, odd createdAt and pid values hold; 
 	});
 	assert.deepEqual(ok, { ok: true }, "one millisecond past 5 minutes is reclaimed");
 	assert.equal(fs.existsSync(repo.lockPath), false);
+	assert.deepEqual(leftovers(repo), []);
+});
+
+test("a dead owner's lock of this platform and host with no mutating git running is reclaimed at once, whatever its age or createdAt; a marked, foreign or older-format one waits 5 minutes", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const lease = (_label) => writeSessionLease({
+		cwd: repo.root, paths: [repo.root], branches: [], sessionToken: `m${++seq}`,
+		lockTimeoutMs: 0, pidAlive: () => false, now: () => NOW,
+	});
+	const here = { platform: process.platform, hostname: os.hostname() };
+	for (const [label, fields] of [
+		["young", { createdAt: NOW - 1_000, mutating: false, ...here }],
+		["clock stepped back", { createdAt: NOW + 3_600_000, mutating: false, ...here }],
+	]) {
+		fs.writeFileSync(repo.lockPath, lockJson(fields));
+		assert.deepEqual(await lease(label), { ok: true }, `${label}: reclaimed at once`);
+		assert.equal(fs.existsSync(repo.lockPath), false, label);
+	}
+	for (const [label, fields] of [
+		["marked while a git child runs", { createdAt: NOW - 1_000, mutating: true, ...here }],
+		["older format without the mark", { createdAt: NOW - 1_000 }],
+		// A pid from WSL seen from Windows (or the other way), or from another host on a shared disk, names another process.
+		["another platform", { createdAt: NOW - 1_000, mutating: false, ...here, platform: process.platform === "win32" ? "linux" : "win32" }],
+		["another host", { createdAt: NOW - 1_000, mutating: false, ...here, hostname: `${os.hostname()}-other` }],
+		["unmarked without platform and host", { createdAt: NOW - 1_000, mutating: false }],
+	]) {
+		const body = lockJson(fields);
+		fs.writeFileSync(repo.lockPath, body);
+		const res = await lease(label);
+		assert.equal(res.ok, false, `${label}: ${JSON.stringify(res)}`);
+		assert.equal(res.staleDetail, "too-young", label);
+		assert.equal(fs.readFileSync(repo.lockPath, "utf8"), body, `${label}: lock file untouched`);
+	}
+	// A marked lock whose createdAt is ahead of the clock is judged by the file's mtime: one moved
+	// ahead with the clock is brought to now and held, one 5 minutes old is reclaimed.
+	const ahead = lockJson({ createdAt: NOW + 3_600_000, mutating: true });
+	fs.writeFileSync(repo.lockPath, ahead);
+	fs.utimesSync(repo.lockPath, new Date(NOW + 3_600_000), new Date(NOW + 3_600_000));
+	assert.equal((await lease("ahead")).ok, false, "mtime ahead: held");
+	assert.equal(fs.statSync(repo.lockPath).mtimeMs, NOW, "mtime brought to now");
+	fs.utimesSync(repo.lockPath, new Date(NOW - 60_000), new Date(NOW - 60_000));
+	assert.equal((await lease("mtime young")).ok, false, "mtime 1 minute old: held");
+	fs.utimesSync(repo.lockPath, new Date(NOW - STALE_LOCK_MIN_AGE_MS - 1), new Date(NOW - STALE_LOCK_MIN_AGE_MS - 1));
+	assert.deepEqual(await lease("mtime old"), { ok: true }, "mtime past 5 minutes: reclaimed");
 	assert.deepEqual(leftovers(repo), []);
 });
 
@@ -505,6 +550,7 @@ test("#83 forced kill: a reaper killed mid-pass leaves the lock; the next sessio
 	const late = wire({ exec: fakeExec(), lockTimeoutMs: 60, lockPollMs: 5, now: () => rec.createdAt + STALE_LOCK_MIN_AGE_MS + 60_000 });
 	const ctxLate = makeCtx(wtNext, "S-late83");
 	await late.session_start[0]({ reason: "startup" }, ctxLate);
+	await st.inFlight;
 	assert.equal(st.cwdLeaseConfirmed, true, `lease confirmed after reclaim: ${st.cwdLeaseBlockReason}`);
 	assert.equal(await late.tool_call[0]({ toolName: "bash", input: { command: "ls" } }, ctxLate), undefined, "tools are no longer held");
 	await st.inFlight;

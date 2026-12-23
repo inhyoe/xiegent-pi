@@ -114,23 +114,24 @@ async function instance(classify) {
 	return { fire, start, sent, classifyCalls, tools, ctx };
 }
 
-test("a reviewer whose Jev check is in flight during /reload is checked once and delivered once, by the new instance", async () => {
+test("a reviewer's notice does not wait for its Jev check; the check runs once across /reload and its mark reaches task_output", async () => {
 	let release;
 	const a = await instance(() => new Promise((r) => (release = () => r(verdict))));
 	await a.fire("session_start", { reason: "startup" });
 	const id = await a.start("sleep:0 review the change");
-	await until(() => a.classifyCalls.length === 1);
+	await until(() => a.classifyCalls.length === 1 && a.sent.length === 1);
+	assert.match(a.sent[0].content, new RegExp(`task_id="${id}" status="completed"`));
+	assert.equal(a.sent[0].content.includes("jev:"), false, "the notice went out while the check was in flight");
 	await a.fire("session_shutdown", { reason: "reload" });
 	const b = await instance(async () => verdict);
 	await b.fire("session_start", { reason: "reload" });
 	release();
-	await until(() => b.sent.length === 1);
 	await sleep(700);
-	assert.equal(a.sent.length, 0, "the stale instance must not send");
-	assert.equal(b.sent.length, 1);
+	assert.equal(a.sent.length, 1);
+	assert.equal(b.sent.length, 0, "delivered once");
 	assert.equal(b.classifyCalls.length, 0, "no second Jev check");
-	assert.match(b.sent[0].content, new RegExp(`task_id="${id}" status="completed"`));
-	assert.equal(b.sent[0].details.tasks[0].usage.verify, "ok");
+	const out = await b.tools.task_output.execute("call", { task_id: id }, undefined, undefined, b.ctx);
+	assert.match(out.content[0].text, /jev:ok/, "the mark arrives later in task_output");
 	await b.fire("session_shutdown", { reason: "quit" });
 });
 
@@ -186,16 +187,16 @@ test("other shutdown reasons still cancel running children", async () => {
 	assert.equal(a.sent.length, 0);
 });
 
-test("a Jev check that ends after a non-reload shutdown delivers nothing through the stale instance", async () => {
+test("a Jev check that ends after a non-reload shutdown sends nothing more through the stale instance", async () => {
 	let release;
 	const a = await instance(() => new Promise((r) => (release = () => r(verdict))));
 	await a.fire("session_start", { reason: "startup" });
 	await a.start("sleep:0 review the change");
-	await until(() => a.classifyCalls.length === 1);
+	await until(() => a.classifyCalls.length === 1 && a.sent.length === 1);
 	await a.fire("session_shutdown", { reason: "new" });
 	release();
 	await sleep(700);
-	assert.equal(a.sent.length, 0);
+	assert.equal(a.sent.length, 1, "only the notice sent before the shutdown");
 	assert.equal(globalThis[HANDOFF], undefined);
 });
 
@@ -216,17 +217,10 @@ test("model rests survive /reload: a model that hit a usage limit is skipped by 
 	await b.fire("session_shutdown", { reason: "quit" });
 });
 
-test("parallel editing tasks must each give files and scope; each child gets its files and the others' scopes", async () => {
+test("parallel editing tasks with files and scope: each child gets its files and the others' scopes", async () => {
 	const a = await instance(async () => verdict);
 	await a.fire("session_start", { reason: "startup" });
 	const run = (tasks) => a.tools.task.execute("call", { tasks }, undefined, undefined, a.ctx);
-	await assert.rejects(
-		run([
-			{ description: "part one", prompt: "sleep:0 edit", subagent_type: "backend" },
-			{ description: "part two", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts"], scope: "b" },
-		]),
-		/need files and scope each[\s\S]*"part one"/,
-	);
 	await run([
 		{ description: "part one", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts"], scope: "src/a.ts: parseNote only" },
 		{ description: "part two", prompt: "sleep:0 edit", subagent_type: "backend", files: ["src/a.ts", "src/new/"], scope: "src/a.ts: renderNote only" },
@@ -251,16 +245,18 @@ test("reload during difficulty routing still delivers once", async () => {
 		await a.fire("session_start", { reason: "startup" });
 		const started = a.start("sleep:0 review the change"); // stays pending on the routing call
 		await until(() => a.classifyCalls.length === 1);
+		// The notice waits for no Jev call, so the old instance may deliver it before its shutdown.
+		const sentBeforeShutdown = a.sent.length;
 		await a.fire("session_shutdown", { reason: "reload" });
 		const b = await instance(async () => verdict);
 		await b.fire("session_start", { reason: "reload" });
 		release();
 		const id = await started;
-		await until(() => b.sent.length === 1, 15000);
+		await until(() => a.sent.length + b.sent.length === 1, 15000);
 		await sleep(700);
-		assert.equal(a.sent.length, 0, "the stale instance must not send");
-		assert.equal(b.sent.length, 1, "exactly one delivery");
-		assert.match(b.sent[0].content, new RegExp(`task_id="${id}" status="completed"`));
+		assert.equal(a.sent.length, sentBeforeShutdown, "the stale instance must not send");
+		assert.equal(a.sent.length + b.sent.length, 1, "exactly one delivery");
+		assert.match([...a.sent, ...b.sent][0].content, new RegExp(`task_id="${id}" status="completed"`));
 		await b.fire("session_shutdown", { reason: "quit" });
 	} finally {
 		if (prev === undefined) delete process.env.XIEGENT_DIFFICULTY;

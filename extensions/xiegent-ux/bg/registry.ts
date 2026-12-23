@@ -47,7 +47,6 @@ export interface JobRegistry {
 	/** starting -> running once the process exists (and the session is not shutting down). */
 	markRunning(id: string): void;
 	get(id: string): BgJob | undefined;
-	list(): BgJob[];
 	/** Jobs still starting or running, in start order. */
 	running(): BgJob[];
 	/** starting|running -> terminal, once. Returns the job only to the caller that made the transition. */
@@ -81,7 +80,6 @@ export function createJobRegistry(): JobRegistry {
 			if (job?.status === "starting") job.status = "running";
 		},
 		get: (id) => jobs.get(id),
-		list: () => [...jobs.values()],
 		running: () => [...jobs.values()].filter(isLive),
 		finish(id, status, now = Date.now(), exitCode) {
 			const job = jobs.get(id);

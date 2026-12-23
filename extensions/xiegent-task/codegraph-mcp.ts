@@ -340,50 +340,6 @@ export async function resolveCodegraphLauncher(opts?: ResolveCodegraphOpts): Pro
 	return (await resolveCodegraphLauncherInternal(opts)).launcher;
 }
 
-type McpJsonProbe =
-	| { kind: "clear" }
-	| { kind: "has-enabled-codegraph" }
-	| { kind: "has-disabled-codegraph"; file: string }
-	| { kind: "conflict"; file: string };
-
-async function inspectMcpJsonFiles(opts?: RegisterCodegraphMcpOpts): Promise<McpJsonProbe> {
-	const baseEnv = opts?.baseEnv ?? process.env;
-	const homeDir = opts?.homeDir ?? os.homedir();
-	const agentDir = opts?.agentDir ?? (baseEnv.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, ".pi", "agent"));
-	const cwd = opts?.cwd ?? process.cwd();
-	let hasEnabled = false;
-	for (const file of [path.join(agentDir, "mcp.json"), path.join(cwd, ".pi", "mcp.json")]) {
-		let st: fs.Stats;
-		try {
-			st = await fsPromises.lstat(file);
-		} catch (e) {
-			if (errorCode(e) === "ENOENT") continue;
-			return { kind: "conflict", file };
-		}
-		if (st.isDirectory()) return { kind: "conflict", file };
-		let parsed: unknown;
-		try {
-			let raw = await fsPromises.readFile(file, "utf8");
-			if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
-			parsed = JSON.parse(raw);
-		} catch {
-			return { kind: "conflict", file };
-		}
-		if (!isPlainObject(parsed)) return { kind: "conflict", file };
-		const servers = parsed.mcpServers;
-		if (servers !== undefined && !isPlainObject(servers)) return { kind: "conflict", file };
-		if (isPlainObject(servers) && Object.hasOwn(servers, CODEGRAPH_SERVER_NAME)) {
-			const entry = servers[CODEGRAPH_SERVER_NAME];
-			if (isPlainObject(entry) && entry.enabled !== false) {
-				hasEnabled = true;
-				return { kind: "has-enabled-codegraph" };
-			}
-			return { kind: "has-disabled-codegraph", file };
-		}
-	}
-	return hasEnabled ? { kind: "has-enabled-codegraph" } : { kind: "clear" };
-}
-
 async function findExistingCodegraphInMcpJson(opts?: RegisterCodegraphMcpOpts): Promise<{ skip: boolean; file?: string; enabledEntry: boolean }> {
 	const baseEnv = opts?.baseEnv ?? process.env;
 	const homeDir = opts?.homeDir ?? os.homedir();
@@ -464,16 +420,6 @@ export async function registerCodegraphMcp(pi: CodegraphMcpPi, opts?: RegisterCo
 export function codegraphMcpExcludeEntries(roleOrTarget: string | undefined, opts?: RegisterCodegraphMcpOpts): string[] {
 	if (!CODEGRAPH_ROLES.has(normalizeCodegraphRole(roleOrTarget))) return [CODEGRAPH_TOOL_GLOB];
 	if (opts === undefined || hasCodegraphInMcpJsonSync(opts)) return [CODEGRAPH_TOOL_GLOB];
-	return [];
-}
-
-export async function codegraphMcpToolEntries(roleOrTarget: string | undefined, opts?: RegisterCodegraphMcpOpts): Promise<string[]> {
-	if (!CODEGRAPH_ROLES.has(normalizeCodegraphRole(roleOrTarget))) return [];
-	const probe = await inspectMcpJsonFiles(opts);
-	if (probe.kind !== "clear") return [];
-	if ((await resolveCodegraphLauncher(opts)) !== undefined) {
-		return ["tool_search", CODEGRAPH_TOOL_GLOB];
-	}
 	return [];
 }
 

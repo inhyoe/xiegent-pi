@@ -1,4 +1,4 @@
-import type { Rank, RankDoc } from "./bm25.ts";
+import type { RankDoc, RankHit } from "./bm25.ts";
 import { sanitizeSingleLine, wrapWikiText } from "./wiki.ts";
 
 /** A note or wiki page as Recall sees it: both scopes, read fresh for every query. */
@@ -18,8 +18,10 @@ export interface RecallNote {
 }
 
 export interface RecallDeps {
-	listNotes(): RecallNote[];
-	rank: Rank;
+	/** May resolve later: a large store is listed a part per event-loop turn. */
+	listNotes(): RecallNote[] | Promise<RecallNote[]>;
+	/** bm25.ts rank, or rankInSlices for a store whose first ranking takes hundreds of ms. */
+	rank(docs: RankDoc[], query: string, k: number): RankHit[] | Promise<RankHit[]>;
 	/**
 	 * Probability in [0, 1] that the note should change what the agent does next in `context`.
 	 * undefined means the judge failed (no key, timeout, error, aborted, bad value).
@@ -58,6 +60,8 @@ export interface Recaller {
 	/**
 	 * Query with the user prompt. Resolves when this query's judging ends. Never throws.
 	 * Every call starts a new request: a request gets at most one injection (from this prompt query or from a tool call).
+	 * The request and the context are taken before the first await; the throttle is checked on the later event-loop
+	 * turn where listing and ranking start, so the hook that calls this without awaiting returns at once.
 	 */
 	onPrompt(prompt: string): Promise<void>;
 	/**
@@ -118,9 +122,45 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		return q === "" ? undefined : q;
 	}
 
-	let cachedSig: string | undefined;
+	// One RankDoc per note id, kept while every field of the note is the same: bm25 keeps each document's tokens on
+	// that object, and the docs array stays the same object while no note changed, so its corpus statistics hold too.
+	let docById = new Map<string, { note: RecallNote; doc: RankDoc }>();
 	let cachedDocs: RankDoc[] = [];
-	let cachedById = new Map<string, RecallNote>();
+
+	const sameNote = (a: RecallNote, b: RecallNote): boolean =>
+		a.kind === b.kind &&
+		a.scope === b.scope &&
+		a.name === b.name &&
+		a.description === b.description &&
+		a.summary === b.summary &&
+		Boolean(a.external) === Boolean(b.external) &&
+		a.body === b.body;
+
+	function refreshDocs(notes: RecallNote[]): void {
+		const next = new Map<string, { note: RecallNote; doc: RankDoc }>();
+		const docs: RankDoc[] = [];
+		let changed = notes.length !== cachedDocs.length;
+		for (const n of notes) {
+			const id =
+				n.kind === "wiki" ? `${n.scope}/wiki/${n.name.replace(/\.md$/, "")}` : `${n.scope}/notes/${n.name}`;
+			const prev = docById.get(id);
+			const entry =
+				prev && sameNote(prev.note, n)
+					? prev
+					: {
+							note: n,
+							doc: {
+								id,
+								text: n.kind === "wiki" ? `${n.description}\n${n.summary ?? ""}\n${n.body}` : `${n.description}\n${n.body}`,
+							},
+						};
+			if (cachedDocs[docs.length] !== entry.doc) changed = true;
+			next.set(id, entry);
+			docs.push(entry.doc);
+		}
+		docById = next;
+		if (changed) cachedDocs = docs;
+	}
 
 	function windowBudget(now: number): number {
 		const cutoff = now - windowMs;
@@ -131,54 +171,34 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		return Math.min(perQuery, perWindow - inWindow);
 	}
 
-	async function runQuery(query: string, ctx: string): Promise<void> {
-		const owner = request;
-		if (windowBudget(deps.now()) <= 0) return;
+	/** `owner` is the request at call time: a newer prompt during the scan must not take this result's slot. */
+	async function runQuery(query: string, ctx: string, owner: { injected: boolean } | undefined): Promise<void> {
+		// The scan (listing, tokenizing, ranking) takes tens of ms, hundreds cold, so it starts after the hook returned.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		if (shut || windowBudget(deps.now()) <= 0) return;
 		let notes: RecallNote[];
 		try {
-			notes = deps.listNotes();
+			notes = await deps.listNotes();
 		} catch {
 			return;
 		}
-		let docs: RankDoc[];
-		let byId: Map<string, RecallNote>;
 		let hits: { id: string }[];
+		// This scan's notes: an older scan whose listing lands while this one ranks replaces docById.
+		let byId: Map<string, { note: RecallNote; doc: RankDoc }>;
 		try {
-			const sig = JSON.stringify(
-				notes.map((n) => [n.kind ?? "note", n.scope, n.name, n.description, n.summary ?? "", Boolean(n.external), n.body]),
-			);
-			if (sig !== cachedSig) {
-				const m = new Map<string, RecallNote>();
-				const nextDocs: RankDoc[] = [];
-				for (const n of notes) {
-					const id =
-						n.kind === "wiki"
-							? `${n.scope}/wiki/${n.name.replace(/\.md$/, "")}`
-							: `${n.scope}/notes/${n.name}`;
-					const text =
-						n.kind === "wiki"
-							? `${n.description}\n${n.summary ?? ""}\n${n.body}`
-							: `${n.description}\n${n.body}`;
-					m.set(id, n);
-					nextDocs.push({ id, text });
-				}
-				cachedDocs = nextDocs;
-				cachedById = m;
-				cachedSig = sig;
-			}
-			docs = cachedDocs;
-			byId = cachedById;
-			hits = deps.rank(docs, query, topK);
+			refreshDocs(notes);
+			byId = docById;
+			hits = await deps.rank(cachedDocs, query, topK);
 		} catch {
 			return;
 		}
-		if (!Array.isArray(hits)) return;
+		if (shut || !Array.isArray(hits)) return;
 		const candidates: { id: string; note: RecallNote }[] = [];
 		for (const h of hits) {
 			const id = (h as { id?: unknown } | null | undefined)?.id;
 			if (typeof id !== "string") continue;
 			if (announced.has(id) || judging.has(id) || declined.has(`${id}\n${query}`)) continue;
-			const note = byId.get(id);
+			const note = byId.get(id)?.note;
 			if (!note) continue;
 			candidates.push({ id, note });
 		}
@@ -263,12 +283,13 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 		async onPrompt(prompt: string): Promise<void> {
 			try {
 				if (shut || off) return;
-				request = { injected: false }; // an empty prompt is still a new request
+				const owner = { injected: false };
+				request = owner; // an empty prompt is still a new request
 				if (typeof prompt !== "string") return;
 				const query = prompt.trim();
 				if (query === "") return;
 				lastPrompt = query;
-				await runQuery(query, context());
+				await runQuery(query, context(), owner);
 			} catch {
 				// never throws
 			}
@@ -285,7 +306,7 @@ export function createRecaller(deps: RecallDeps, opts: RecallOptions): Recaller 
 				recent.push(`${toolName} ${query}`);
 				if (recent.length > 5) recent = recent.slice(-5);
 				if (request?.injected) return; // this request already injected; `recent` still feeds the next request's context
-				await runQuery(query, context());
+				await runQuery(query, context(), request);
 			} catch {
 				// never throws
 			}

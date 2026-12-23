@@ -1,20 +1,12 @@
-// Read-only Orca commands (orchestration check/brief/worker-read/inbox,
-// terminal read/list/show) pass the plan gate; every other orca form,
-// unknown flag, missing value or run-time-built word stays plan-gated.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CWD = path.resolve("/repo");
-const { gateToolCall, emptyGateState, isReadOnlyBash } = await import(
+const { isReadOnlyBash } = await import(
 	pathToFileURL(path.join(HERE, "..", "extensions", "xiegent-guard", "gate", "gate.ts")).href
 );
-
-const NO_PLAN_REASON =
-	"Call parallel_plan first: list the parts of this work, the role and files of each, and which can run at the same time. " +
-	"Read-only analysis needs no plan: use read/grep/find, or ctx_execute (language javascript) when available; a heredoc piped into node or python, or a redirect into a file, counts as a change.";
 
 const ALLOWED = [
 	"orca orchestration check --peek",
@@ -72,18 +64,13 @@ const DENIED = [
 	"orca orchestration check --terminal term_x",
 ];
 
-const OWN = { orcaOwnTerminal: "term_x" };
-
-// Consuming checks (no --peek/--all) are read-only only for the caller's own mailbox.
-const OWN_ALLOWED = [
+// Consuming checks (no --peek/--all) mark the returned batch handled, so none is read-only.
+const CONSUMING = [
 	"orca orchestration check",
 	"orca orchestration check --terminal term_x < /dev/null",
 	"orca orchestration check --terminal term_x 2>&1 | tail -8",
 	"orca orchestration check --terminal=term_x --json",
 	"orca orchestration check --terminal term_x --wait --timeout-ms 5000",
-];
-
-const OWN_DENIED = [
 	"orca orchestration check --terminal term_y",
 	"orca orchestration check --terminal=term_xx",
 	"orca orchestration check --terminal term_x --run r1",
@@ -109,15 +96,13 @@ for (const c of [
 	"orca orchestration check --terminal # --peek",
 ]) {
 	test(`ambiguous or redirected orca invocation stays gated: ${JSON.stringify(c)}`, () => {
-		assert.equal(isReadOnlyBash(c, OWN), false);
+		assert.equal(isReadOnlyBash(c), false);
 	});
 }
 
-test("a consuming check is read-only only for the own terminal", () => {
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c, OWN), true, c);
-	for (const c of OWN_DENIED) assert.equal(isReadOnlyBash(c, OWN), false, c);
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c), false, c);
-	for (const c of OWN_ALLOWED) assert.equal(isReadOnlyBash(c, { orcaOwnTerminal: "" }), false, c);
+test("a consuming check is not read-only; --peek, --all and --help are", () => {
+	for (const c of CONSUMING) assert.equal(isReadOnlyBash(c), false, c);
+	for (const c of ["orca orchestration check --peek", "orca orchestration check --all", "orca orchestration check --help"]) assert.equal(isReadOnlyBash(c), true, c);
 });
 
 test("read-only orca forms are read-only", () => {
@@ -126,14 +111,4 @@ test("read-only orca forms are read-only", () => {
 
 test("acting, unknown or non-static orca forms are not read-only", () => {
 	for (const c of DENIED) assert.equal(isReadOnlyBash(c), false, c);
-});
-
-test("gateToolCall without a plan lets orca check through and blocks orca send", () => {
-	const own = "orca orchestration check --terminal term_x";
-	assert.equal(gateToolCall("bash", { command: own }, emptyGateState(), CWD, OWN), undefined);
-	assert.equal(gateToolCall("bash", { command: own }, emptyGateState(), CWD)?.block, true);
-	assert.equal(gateToolCall("bash", { command: "orca orchestration check --peek --terminal term_y" }, emptyGateState(), CWD), undefined);
-	const v = gateToolCall("bash", { command: "orca orchestration send --to x --subject y --body-file f" }, emptyGateState(), CWD);
-	assert.equal(v?.block, true);
-	assert.equal(v.reason, NO_PLAN_REASON);
 });

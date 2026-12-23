@@ -30,8 +30,8 @@ const CREDENTIAL_PATTERNS = [
 	/(?:^|[?&#])(?:token|access_token|password|secret)=/i,
 ];
 
-export type ResourceFilterKey = (typeof RESOURCE_FILTER_KEYS)[number];
-export type PackageOptions = Partial<Record<ResourceFilterKey, string[]>>;
+type ResourceFilterKey = (typeof RESOURCE_FILTER_KEYS)[number];
+type PackageOptions = Partial<Record<ResourceFilterKey, string[]>>;
 
 export interface ExecFileOptions {
 	encoding: "utf8";
@@ -39,7 +39,7 @@ export interface ExecFileOptions {
 	shell: false;
 }
 
-export type ExecFileOutput =
+type ExecFileOutput =
 	| string
 	| {
 			stdout?: string;
@@ -47,7 +47,7 @@ export type ExecFileOutput =
 			status?: number | null;
 	  };
 
-export type ExecFileFn = (
+type ExecFileFn = (
 	file: string,
 	args: readonly string[],
 	options: ExecFileOptions,
@@ -55,8 +55,10 @@ export type ExecFileFn = (
 
 export interface EnvSyncState {
 	notifiedKeys: Set<string>;
-	/** The drift check started in the background while portable-env startup steps run (R7.4); tests await it. */
+	/** The drift check session_start started in the background (R7.4); tests await it. */
 	pending?: Promise<void>;
+	/** The first `pi --version` of this process; later session starts reuse it. */
+	piVersion?: ReturnType<typeof readPiVersion>;
 }
 
 export interface EnvSyncOptions {
@@ -74,7 +76,7 @@ export interface EnvSyncOptions {
 	startupTimeoutMs?: number;
 }
 
-export interface EnvSyncResolvedOpts {
+interface EnvSyncResolvedOpts {
 	agentDir: string;
 	repoDir: string;
 	execFile?: ExecFileFn;
@@ -96,7 +98,7 @@ export interface ParsedSemver {
 	raw: string;
 }
 
-export interface ManifestPackage {
+interface ManifestPackage {
 	source: string;
 	id: string;
 	kind: "npm" | "git";
@@ -105,7 +107,7 @@ export interface ManifestPackage {
 	options?: PackageOptions;
 }
 
-export interface PiVersionInfo {
+interface PiVersionInfo {
 	status: "ok" | "outdated" | "unknown";
 	raw?: string;
 	parsed?: string;
@@ -403,7 +405,7 @@ const EXEC_MAX_BUFFER = 1024 * 1024;
 const KILL_GRACE_MS = 5_000;
 
 /**
- * Runs pi without blocking the event loop: `pi --version` at every session start and each `pi install`
+ * Runs pi without blocking the event loop: `pi --version` at session start and each `pi install`
  * (up to 2 minutes) used to run with execFileSync and froze the whole UI until they ended. The result is
  * the one execFileSync gave, error text included (`piVersion.reason` shows it): `spawnSync <file> <code>`
  * for a spawn failure, the timeout (ETIMEDOUT) and more than 1 MiB of stdout and stderr together (ENOBUFS);
@@ -653,22 +655,26 @@ export function resolveEffectiveManifest(opts: {
 			merged.delete(id);
 			return;
 		}
-		const lock = locked[id];
-		const lockVersion = isRecord(lock) ? lock.version ?? lock.ref : undefined;
-		const lockedSpec = typeof lockVersion === "string" ? `${id}@${lockVersion}` : undefined;
-		if (lockedSpec !== undefined && isValidPackageSpec(lockedSpec)) {
-			merged.set(id, isRecord(entry) ? withoutWhen({ ...entry, source: lockedSpec }) : lockedSpec);
-			return;
-		}
 		merged.set(id, isRecord(entry) ? withoutWhen({ ...entry, source: spec }) : spec);
 	};
 
 	for (const entry of publicManifest.packages) applyEntry(entry.options ? { source: entry.source, ...entry.options } : entry.source, "public");
 	for (const entry of overlayPackages) applyEntry(entry, "overlay");
 
+	// portable-env never applies the lock to an id skipped here by `when` (R4.2), so that id keeps its own spec:
+	// expecting the lock pin would report a pin mismatch every session that /xiegent-sync must not "fix".
+	const skippedIds = new Set(skipped.map((s) => s.id));
+	const packages = [...merged].map(([id, entry]) => {
+		const lock = locked[id];
+		const lockVersion = isRecord(lock) ? lock.version ?? lock.ref : undefined;
+		const lockedSpec = typeof lockVersion === "string" ? `${id}@${lockVersion}` : undefined;
+		if (skippedIds.has(id) || lockedSpec === undefined || !isValidPackageSpec(lockedSpec)) return entry;
+		return isRecord(entry) ? { ...entry, source: lockedSpec } : lockedSpec;
+	});
+
 	const result: EffectiveManifest = {
 		...(publicMin === undefined ? {} : { minPiVersion: publicMin }),
-		packages: [...merged.values()],
+		packages,
 		skipped,
 	};
 	return result;
@@ -812,21 +818,27 @@ function evaluateDrift(manifest: LoadedManifest, settings: LoadedSettings, piVer
 	};
 }
 
-export function checkEnvDrift(opts: EnvSyncResolvedOpts, language = getUiLanguage(opts.agentDir)): DriftReport | Promise<DriftReport> {
+/** `pi --version`, or the version the options give. */
+export function readPiVersion(
+	opts: EnvSyncResolvedOpts,
+	language = getUiLanguage(opts.agentDir),
+): { ok: true; stdout: string } | { ok: false; error: string } | Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
+	if (opts.piVersion !== undefined) return { ok: true, stdout: opts.piVersion };
+	return runExec(opts, ["--version"], EXEC_TIMEOUT_MS, syncText(language));
+}
+
+export function checkEnvDrift(
+	opts: EnvSyncResolvedOpts,
+	language = getUiLanguage(opts.agentDir),
+	version = readPiVersion(opts, language),
+): DriftReport | Promise<DriftReport> {
 	const t = syncText(language);
 	const manifest = manifestFor(opts, t);
 	const settings = loadSettings(opts.agentDir, t);
-
-	if (opts.piVersion !== undefined) {
-		const piInfo = interpretPiVersion({ ok: true, stdout: opts.piVersion }, manifest.minParsed, t);
-		return evaluateDrift(manifest, settings, piInfo);
+	if (isPromiseLike<{ ok: true; stdout: string } | { ok: false; error: string }>(version)) {
+		return version.then((outcome) => evaluateDrift(manifest, settings, interpretPiVersion(outcome, manifest.minParsed, t)));
 	}
-
-	const rawRes = runExec(opts, ["--version"], EXEC_TIMEOUT_MS, t);
-	if (isPromiseLike<{ ok: true; stdout: string } | { ok: false; error: string }>(rawRes)) {
-		return rawRes.then((outcome) => evaluateDrift(manifest, settings, interpretPiVersion(outcome, manifest.minParsed, t)));
-	}
-	return evaluateDrift(manifest, settings, interpretPiVersion(rawRes, manifest.minParsed, t));
+	return evaluateDrift(manifest, settings, interpretPiVersion(version, manifest.minParsed, t));
 }
 
 function summarizeLabels(labels: readonly string[], t: SyncText): string {

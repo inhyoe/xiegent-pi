@@ -22,7 +22,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import { acquireCloneLock } from "./agy-clone-lock.ts";
+import { acquireCloneLock, cloneLockFile, defaultRoot } from "./agy-clone-lock.ts";
 import { computeTreeFingerprint } from "./auto-review.ts";
 
 const exec = promisify(execFile);
@@ -523,6 +523,7 @@ async function copyCheckedFile(abs: string, dest: string, was: Entry | undefined
 }
 
 export type ReviewApplyResult = { ok: true; paths: string[] } | { ok: false; reason: string; paths?: string[] };
+export const APPLY_LOCK_BUSY = "apply lock busy";
 export interface ReviewApplyOptions {
 	top: string; startTree: string; root?: string; runGit?: RunGit;
 	fingerprint?: (top: string) => Promise<string>;
@@ -551,8 +552,13 @@ export async function applyAgyReviewChanges(snap: AgySnapshot, check: CheckResul
 	const top = opts.top, run = opts.runGit ?? runControlledGit;
 	const fingerprint = opts.fingerprint ?? ((cwd: string) => computeTreeFingerprint(cwd, undefined, { quiet: true }));
 	const key = (p: string) => createHash("sha256").update(p).digest("hex").slice(0, 16);
-	const lock = await acquireCloneLock({ root: opts.root, repoId: key(snap.sourceGitDir), taskId: `apply-${key(top)}` });
-	if (!lock.ok) return { ok: false, reason: "apply lock busy" };
+	const lockId = { root: path.resolve(opts.root ?? defaultRoot()), repoId: key(snap.sourceGitDir), taskId: `apply-${key(top)}` };
+	const lock = await acquireCloneLock(lockId);
+	if (!lock.ok) {
+		if (lock.reason !== "busy") return { ok: false, reason: `apply lock failed: ${lock.reason}` };
+		// A crash leaves the lock behind and nothing may steal it, so the report names the file (agyReviewFixReport).
+		return { ok: false, reason: APPLY_LOCK_BUSY, paths: [cloneLockFile(lockId.root, lockId.repoId, lockId.taskId)] };
+	}
 	const dirs = new Map<string, string | undefined>(), createdDirs: string[] = [];
 	const stat = (p: string) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
 	type Stat = ReturnType<typeof stat>;

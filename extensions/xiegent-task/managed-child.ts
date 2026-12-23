@@ -60,6 +60,8 @@ export interface ManagedTerminalState {
 	reason: ManagedChildFailureReason;
 	/** True only when the child sent a valid IPC terminal message matching this runId. */
 	confirmed: boolean;
+	/** Parent-only evidence: the ready gate never opened for this prompt. */
+	promptNotSent: boolean;
 }
 
 export function isManagedTerminalReason(value: unknown): value is ManagedTerminalReason {

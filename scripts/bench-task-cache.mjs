@@ -26,7 +26,7 @@ function statuses() {
 	}
 	const blocks = Array.from({ length: 20 }, (_, i) => tasks.statusBlock(NOW + i * 60_000));
 	assert.equal(createHash("sha256").update(blocks.join("\n")).digest("hex"),
-		"6ac685d8273f0204926de6b7e294ebdd2eb46136e155174a2a934715a989ed21",
+		"a7380e9bf6848f6e292f44be72f92de7b5eaf999990ea5f1323cd0317816aa8c",
 		"recount the status weights before comparing a changed fixture");
 	return blocks;
 }
@@ -52,7 +52,7 @@ export function replay(stage, toolTokens, { filter = latestOnly, stress = false 
 	}
 	history.push(Object.freeze({ role: "system", tokens: STATIC[stage] }));
 	for (const [turn, block] of statuses().entries()) {
-		const status = Object.freeze({ role: "custom", customType: STATUS, display: false, content: block, tokens: 212 });
+		const status = Object.freeze({ role: "custom", customType: STATUS, display: false, content: block, tokens: 176 });
 		history.push(Object.freeze({ role: "user", content: `correction ${turn}`, tokens: 0 }), status);
 		request(status);
 		const tool = Object.freeze({ role: "toolResult", content: `evidence ${turn}`, tokens: toolTokens });

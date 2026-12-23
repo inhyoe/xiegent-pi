@@ -1,11 +1,11 @@
 # Design It Twice
 
-For alternative interfaces to a chosen deepening candidate (Ousterhout: the first idea is rarely the best). Vocabulary: [SKILL.md](SKILL.md).
+For alternative interfaces to a chosen deepening candidate (Ousterhout: the first idea is rarely the best).
 
 ## Process
 
-1. **Frame.** Write the user a problem-space note: the constraints a new interface must meet, its dependencies and their category ([DEEPENING.md](DEEPENING.md)), and a rough code sketch that makes the constraints concrete (not a proposal). Show it, then go straight to step 2 so the user reads while sub-agents work.
-2. **Spawn 3+ sub-agents in parallel**, each designing a **radically different** interface. Give each its own technical brief (file paths, coupling, dependency category, what sits behind the seam) with the [SKILL.md](SKILL.md) and GLOSSARY.md vocabulary, plus one constraint:
+1. **Frame.** Write the user a problem-space note: the constraints a new interface must meet, its dependencies and their category ([DEEPENING.md](DEEPENING.md)), and a rough code sketch that makes the constraints concrete (not a proposal). Show it, then go straight to step 2 so the user reads while the tasks run.
+2. **Send 3+ items in one `task` call** (`tasks`, at most 8), each designing a **radically different** interface. Give each its own technical brief (file paths, coupling, dependency category, what sits behind the seam) with the [SKILL.md](SKILL.md) and GLOSSARY.md vocabulary, plus one constraint:
    - Agent 1: "Minimize the interface: aim for 1–3 entry points max. Maximise leverage per entry point."
    - Agent 2: "Maximise flexibility: support many use cases and extension."
    - Agent 3: "Optimise for the most common caller: make the default case trivial."

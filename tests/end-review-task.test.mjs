@@ -15,7 +15,7 @@ import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.
 import { resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
 import { runAgyWriteTask } from "../extensions/xiegent-task/agy-write-task.ts";
 import { createChildState } from "../extensions/xiegent-task/child-run.ts";
-import { pendingFor, resetEndReviewStore, resolveRepo, taskInfoFor } from "../extensions/shared/end-review-state.ts";
+import { blockingPending, endReviewStore, pendingFor, resetEndReviewStore, resolveRepo, taskInfoFor } from "../extensions/shared/end-review-state.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
 import { tmpDir } from "./tmp.mjs";
 
@@ -144,6 +144,9 @@ function createFakeSpawn(onPrompt) {
 			scopeLine: /^Reviewed change snapshot: [0-9a-f]{64}$/m.exec(systemText)?.[0],
 			tools: args[args.indexOf("--tools") + 1]?.split(",") ?? [],
 			emitLine: (obj) => { if (proc.exitCode === null) stdout.push(`${JSON.stringify(obj)}\n`); },
+			emitToolCall: (name, args) => {
+				rec.emitLine({ type: "message_end", message: { ...assistantMsg(""), content: [{ type: "toolCall", id: "c1", name, arguments: args }], stopReason: "toolUse" } });
+			},
 			emitTextAndSettle: (text) => {
 				rec.emitLine({ type: "turn_start" });
 				rec.emitLine({ type: "message_end", message: assistantMsg(text) });
@@ -242,7 +245,13 @@ function reviewPass(rec) {
 function childBehaviour(held = []) {
 	let n = 0;
 	return createFakeSpawn(({ message, cwd, rec }) => {
-		if (message.includes("WRITE")) fs.appendFileSync(path.join(cwd, "README.md"), `change ${++n}\n`);
+		// WRITE_TO:<file> writes there and reports a write call; CD_TO:<file> reports a bash call that names only the folder;
+		// SILENT_TO:<file> writes there unreported (as another actor would).
+		const to = /\b(WRITE|CD|SILENT)_TO:(\S+)/.exec(message);
+		if (to) fs.appendFileSync(to[2], `change ${++n}\n`);
+		if (to?.[1] === "WRITE") rec.emitToolCall("write", { path: to[2], content: "x" });
+		else if (to?.[1] === "CD") rec.emitToolCall("bash", { command: `cd .. && cd ${path.basename(path.dirname(to[2]))} && echo change >> README.md` });
+		else if (message.includes("WRITE")) fs.appendFileSync(path.join(cwd, "README.md"), `change ${++n}\n`);
 		if (message.includes("HOLD")) { held.push(rec); return; }
 		const verdict = /VERDICT:(PASS|FAIL|MAYBE)/.exec(message)?.[1];
 		if (verdict === "PASS") rec.emitTextAndSettle(message.includes("OMIT_SCOPE") ? "PASS\nVerified README.md:1" : reviewPass(rec));
@@ -263,6 +272,44 @@ async function finish(inst, clock, id) {
 }
 const repoOf = (cwd) => resolveRepo(cwd);
 const pendingAt = (cwd) => pendingFor(repoOf(cwd));
+
+test("devops work is refused while an end review is pending: a resume without a role, a batch that holds one, and a scheduled firing", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const { spawnFn } = childBehaviour();
+	let spawned = 0;
+	const inst = await createInstance(clock, (command, args, opts) => {
+		spawned++;
+		const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+		if (flag("--session-id")) {
+			fs.mkdirSync(flag("--session-dir"), { recursive: true });
+			fs.writeFileSync(path.join(flag("--session-dir"), `2026-01-01T00-00-00-000Z_${flag("--session-id")}.jsonl`), "{}\n");
+		}
+		return spawnFn(command, args, opts);
+	});
+	const [repo, other] = [makeRepo(), makeRepo()];
+	const ids = {};
+	for (const [name, role, cwd] of [["devops", "devops", repo], ["elsewhere", "devops", other], ["reviewer", "reviewer", repo]]) {
+		ids[name] = await startTask(inst, role, "look VERDICT:PASS", cwd);
+		await finish(inst, clock, ids[name]);
+		await inst.tools.task_close.execute("c", { task_id: ids[name] });
+	}
+	const run = (params) => inst.tools.task.execute("call", params, undefined, undefined, inst.ctx);
+	await run({ description: "later", prompt: "commit", subagent_type: "devops", cwd: repo, schedule: "+1h" });
+	await finish(inst, clock, await startTask(inst, "backend", "WRITE part one", repo));
+	assert.ok(pendingAt(repo));
+	const before = spawned;
+	const resume = (id) => ({ description: "go on", prompt: "commit", resume: id });
+	await assert.rejects(run(resume(ids.devops)), /^Error: \[end-review\] .*has implementer changes with no final review/);
+	await assert.rejects(run({ tasks: [{ description: "fresh", prompt: "look", subagent_type: "explore", cwd: other }, resume(ids.devops)] }), /\[end-review\]/);
+	await clock.advance(3_600_000);
+	assert.equal(spawned, before, "nothing started, in the batch and at the scheduled time neither");
+	// A resumed reviewer in the same repository and a resumed devops task in a clean one still start.
+	await run(resume(ids.reviewer));
+	await run(resume(ids.elsewhere));
+	await until(async () => { await clock.advance(600); return spawned === before + 2; }, "the two allowed resumes");
+	await inst.shutdown();
+});
 
 test("a backend task that changed the repository marks it pending, two tasks record both ids, and the notification carries the end-review line", async () => {
 	resetGlobals();
@@ -432,7 +479,7 @@ test("a reviewer PASS that started after the change clears the mark; FAIL, a mis
 	await inst.shutdown();
 });
 
-test("a worktree implementer and a reviewer in the main checkout share one mark; /reload keeps it", async () => {
+test("a worktree implementer marks its worktree only; a PASS from the unmarked main checkout clears it; /reload keeps it", async () => {
 	resetGlobals();
 	const clock = createFakeClock();
 	const first = await createInstance(clock, childBehaviour().spawnFn);
@@ -441,18 +488,167 @@ test("a worktree implementer and a reviewer in the main checkout share one mark;
 	git(repo, "worktree", "add", "-q", "-b", "side", wt);
 	const impl = await startTask(first, "backend", "WRITE in the worktree", wt);
 	await finish(first, clock, impl);
-	assert.deepEqual(pendingAt(repo)?.taskIds, [impl], "the main checkout sees the worktree's mark");
-	assert.equal(pendingAt(wt), pendingAt(repo));
+	assert.deepEqual(pendingAt(wt)?.taskIds, [impl], "the worktree that changed holds the mark");
+	assert.equal(pendingAt(repo), undefined, "the main checkout has no mark of its own");
+	assert.equal(blockingPending(repoOf(repo)), pendingAt(wt), "a merge in the main checkout still answers to it");
 
 	// /reload: a new factory instance in the same process; the mark lives on globalThis.
 	await first.shutdown();
 	const second = await createInstance(clock, childBehaviour().spawnFn);
-	assert.deepEqual(pendingAt(repo)?.taskIds, [impl], "the mark survives the reload");
+	assert.deepEqual(pendingAt(wt)?.taskIds, [impl], "the mark survives the reload");
 	await clock.advance(1000);
 	const reviewer = await startTask(second, "reviewer", "review everything VERDICT:PASS", repo, { final_review: true });
 	await finish(second, clock, reviewer);
 	assert.equal(pendingAt(wt), undefined, "a PASS in the main checkout clears the worktree's mark");
 	await second.shutdown();
+});
+
+function makeWorktrees() {
+	const a = makeRepo();
+	const b = path.join(tmpRoot, `wtb-${repoSeq}`);
+	git(a, "worktree", "add", "-q", "-b", `side-${repoSeq}`, b);
+	return [a, fs.realpathSync(b)];
+}
+
+test("a child in worktree A that writes into worktree B by an absolute path marks B; an unreported change in B does not", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const [a, b] = makeWorktrees();
+	const silent = await startTask(inst, "backend", `SILENT_TO:${path.join(b, "README.md")}`, a);
+	await finish(inst, clock, silent);
+	assert.equal(pendingAt(b), undefined, "B changed, but no call of the child named it");
+	assert.equal(pendingAt(a), undefined, "A did not change");
+	const writer = await startTask(inst, "backend", `WRITE_TO:${path.join(b, "README.md")}`, a);
+	const note = await finish(inst, clock, writer);
+	assert.deepEqual(pendingAt(b)?.taskIds, [writer]);
+	assert.equal(pendingAt(a), undefined, "A, its cwd, did not change");
+	assert.match(note, new RegExp(`end-review: pending for ${b.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} `));
+	const walker = await startTask(inst, "backend", `CD_TO:${path.join(b, "README.md")}`, a);
+	await finish(inst, clock, walker);
+	assert.deepEqual(pendingAt(b)?.taskIds, [writer, walker], "`cd .. && cd <folder>` names B too");
+	await inst.shutdown();
+});
+
+test("one final review in the worktree that collects another one's changes settles both; a commit there waits for it", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const [a, b] = makeWorktrees();
+	const collect = () => fs.copyFileSync(path.join(b, "README.md"), path.join(a, "README.md"));
+	const holdsBack = () => blockingPending(repoOf(a), true);
+	await finish(inst, clock, await startTask(inst, "backend", "WRITE in B", b));
+	assert.deepEqual(pendingAt(b)?.paths, ["README.md"]);
+	assert.equal(holdsBack(), undefined, "A holds nothing of B yet");
+	collect();
+	assert.equal(holdsBack(), pendingAt(b), "the collected change is unreviewed");
+
+	await clock.advance(1000);
+	const review = await startTask(inst, "reviewer", "review HOLD", a, { final_review: true });
+	await until(() => held.length === 1, "the review starts");
+	assert.equal(held[0].systemText.match(/^git diff --no-ext-diff /gm)?.length, 2, "it reads what A holds and what B holds");
+	held[0].emitTextAndSettle(reviewPass(held[0]));
+	assert.doesNotMatch(await finish(inst, clock, review), /still pending/);
+	assert.equal(blockingPending(repoOf(a)), undefined, "one review settles both");
+
+	await finish(inst, clock, await startTask(inst, "backend", "WRITE more in B", b));
+	assert.ok(pendingAt(b));
+	assert.equal(holdsBack(), undefined, "A still holds what the review passed");
+	collect();
+	assert.equal(holdsBack(), pendingAt(b), "the new change is not reviewed");
+
+	// A change in A after the snapshot voids the review for A as well as for B.
+	await clock.advance(1000);
+	const late = await startTask(inst, "reviewer", "review HOLD", a, { final_review: true });
+	await until(() => held.length === 2, "the second review starts");
+	fs.appendFileSync(path.join(a, "README.md"), "lead edit\n");
+	held[1].emitTextAndSettle(reviewPass(held[1]));
+	assert.match(await finish(inst, clock, late), /end-review: still pending/);
+	assert.equal(holdsBack(), pendingAt(b));
+	await inst.shutdown();
+});
+
+test("a final review of worktree A stays valid when a child finishes in B, and is void when A changes", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const [a, b] = makeWorktrees();
+	await finish(inst, clock, await startTask(inst, "backend", "WRITE in A", a));
+	await clock.advance(1000);
+	const review = await startTask(inst, "reviewer", "Review A HOLD", a, { final_review: true });
+	await until(() => held.length === 1, "the review of A starts");
+	const inB = await startTask(inst, "backend", "WRITE in B", b);
+	await finish(inst, clock, inB);
+	assert.deepEqual(pendingAt(b)?.taskIds, [inB]);
+	await clock.advance(1000);
+	held[0].emitTextAndSettle(reviewPass(held[0]));
+	assert.doesNotMatch(await finish(inst, clock, review), /still pending/);
+	assert.equal(pendingAt(a), undefined, "A's mark is cleared");
+	assert.deepEqual(pendingAt(b)?.taskIds, [inB], "B's mark stays");
+
+	const inA = await startTask(inst, "backend", "WRITE in A again", a);
+	await finish(inst, clock, inA);
+	await clock.advance(1000);
+	const again = await startTask(inst, "reviewer", "Review A HOLD", a, { final_review: true });
+	await until(() => held.length === 2, "the second review of A starts");
+	fs.appendFileSync(path.join(a, "README.md"), "lead edit\n");
+	held[1].emitTextAndSettle(reviewPass(held[1]));
+	assert.match(await finish(inst, clock, again), /end-review: still pending/);
+	assert.deepEqual(pendingAt(a)?.taskIds, [inA], "a change in A after the snapshot keeps A's mark");
+	await inst.shutdown();
+});
+
+test("a commit by another actor during the run makes no mark; the child's own edit plus that commit does", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const held = [];
+	const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+	const repo = makeRepo();
+	const commitOther = (name) => {
+		fs.writeFileSync(path.join(repo, name), "other\n");
+		git(repo, "add", name);
+		git(repo, "commit", "-q", "-m", name);
+	};
+	const idle = await startTask(inst, "backend", "look around HOLD", repo);
+	await until(() => held.length === 1, "the idle child starts");
+	commitOther("other.txt");
+	held[0].emitTextAndSettle("Done: nothing\nVerified: ok\nOpen: none");
+	assert.doesNotMatch(await finish(inst, clock, idle), /end-review:/);
+	assert.equal(pendingAt(repo), undefined);
+	const editing = await startTask(inst, "backend", "WRITE then HOLD", repo);
+	await until(() => held.length === 2, "the editing child starts");
+	commitOther("other2.txt");
+	held[1].emitTextAndSettle("Done: finished\nVerified: ok\nOpen: none");
+	await finish(inst, clock, editing);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [editing]);
+
+	// The child's own edit stays the child's when somebody commits it during the run.
+	resetEndReviewStore();
+	const committed = await startTask(inst, "backend", `WRITE_TO:${path.join(repo, "README.md")} HOLD`, repo);
+	await until(() => held.length === 3, "the third child starts");
+	git(repo, "commit", "-q", "-am", "takes the child's edit along");
+	held[2].emitTextAndSettle("Done: finished\nVerified: ok\nOpen: none");
+	await finish(inst, clock, committed);
+	assert.deepEqual(pendingAt(repo)?.taskIds, [committed]);
+	await inst.shutdown();
+});
+
+test("a mark kept in the old shape across /reload still blocks a commit and a final review clears it", async () => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	const [a, b] = makeWorktrees();
+	const repo = repoOf(a);
+	const old = { since: clock.now(), taskIds: ["t1"], agyRefs: [], worktreeRoots: [b], label: b };
+	endReviewStore().pending.set(repo.key, old);
+	assert.equal(blockingPending(repo, true), old, "a commit in A answers to it");
+	await clock.advance(1000);
+	const review = await startTask(inst, "reviewer", "review VERDICT:PASS", a, { final_review: true });
+	assert.doesNotMatch(await finish(inst, clock, review), /still pending|nothing to clear/);
+	assert.equal(blockingPending(repo), undefined);
+	await inst.shutdown();
 });
 
 test("final review is explicit, read-only, and needs an attested unchanged scope", async () => {

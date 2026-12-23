@@ -96,27 +96,38 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx: any) => {
 		if (!lead) return;
+		const root = checkpointRoot();
+		let store: string | undefined;
 		try {
-			cleanupStores(checkpointRoot());
-		} catch {
-			warn(ctx, "checkpoint: could not clean up old stores; continuing.");
-		}
-		try {
-			const store = path.join(checkpointRoot(), storeNameFor(ctx?.sessionManager?.getSessionId?.()) ?? newStoreName());
+			store = path.join(root, storeNameFor(ctx?.sessionManager?.getSessionId?.()) ?? newStoreName());
 			fs.mkdirSync(store, { recursive: true });
 			process.env[STORE_ENV] = store;
 		} catch (e) {
+			store = undefined;
 			warn(ctx, `checkpoint: could not create the store (${reason(e)}); /rewind will not work this session.`);
 		}
+		// Removing old stores can take long, so it runs after session start instead of delaying it.
+		setImmediate(() => {
+			try {
+				cleanupStores(root);
+				// A resumed session's own store may have been old enough to go: it starts again empty.
+				if (store !== undefined) fs.mkdirSync(store, { recursive: true });
+			} catch {
+				warn(ctx, "checkpoint: could not clean up old stores; continuing.");
+			}
+		});
 	});
 
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		if (!lead) return undefined;
 		try {
 			const prompt = typeof event?.prompt === "string" ? event.prompt.trimStart() : "";
-			// A system-injected prompt (starting with `<`) is not a user turn.
+			// A system-injected prompt (`<xiegent-continue>`, ...) or a harness follow-up (`[xiegent-replycheck] ...`)
+			// is not a user turn.
 			const store = process.env[STORE_ENV];
-			if (store && prompt !== "" && !prompt.startsWith("<")) process.env[TURN_ENV] = String(recordTurn(store, prompt));
+			if (store && prompt !== "" && !prompt.startsWith("<") && !prompt.startsWith("[xiegent-")) {
+				process.env[TURN_ENV] = String(recordTurn(store, prompt));
+			}
 		} catch (e) {
 			delete process.env[TURN_ENV]; // never attach new edits to the previous turn on a read/append failure
 			warn(ctx, `checkpoint: could not record this turn (${reason(e)}); /rewind may be behind.`);

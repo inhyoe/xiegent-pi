@@ -28,7 +28,7 @@ import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { isChild } from "../shared/task-env.ts";
 import { getUiLanguage } from "../shared/ui-language.ts";
-import { rank } from "./bm25.ts";
+import { rankInSlices } from "./bm25.ts";
 import { resolveMemoryModelCandidates, runWithModelFallback } from "./model-fallback.ts";
 import { CHANGE_FILE, flushMemoryChanges, lastChangeLine, readHead, recordBatch, takeMemoryNotice } from "./change-notice.ts";
 import {
@@ -48,7 +48,7 @@ import {
 	unseenFailureEntries,
 } from "./failure-notice.ts";
 import { type Append, handleEffectiveness, recordDeferral } from "./effectiveness.ts";
-import { createRecaller } from "./recall.ts";
+import { createRecaller, type RecallNote } from "./recall.ts";
 import { clearRecall, latestRecallUnrecorded, queueRecall, showRecall } from "./recall-carry.ts";
 import { buildReflectionPrompt, parseProposals, runReflection } from "./reflect-run.ts";
 import { createReflector, REFLECTION_DIAGNOSTIC_LOG, toConversation } from "./reflect.ts";
@@ -119,6 +119,8 @@ import {
 	type Hashes,
 	type RoleSections,
 	type Scope,
+	type SearchHit,
+	type WikiSearchHit,
 	type WriteRequest,
 	type WriteResult,
 } from "./store.ts";
@@ -130,6 +132,78 @@ import {
 } from "./wiki.ts";
 
 export { memoryForRole } from "./store.ts";
+
+/** One ordinary word matches hundreds of notes, and one unbounded answer (709,749 characters) cost $2.45 to read. */
+const SEARCH_MAX_CHARS = 12_000;
+/** Full entries stop here, so names of the other hits still fit. */
+const SEARCH_FULL_CHARS = 8_000;
+/** Room for the two closing lines of a shortened answer. */
+const SEARCH_CLOSING_CHARS = 400;
+
+/** `- <scope> <target>`, the two arguments `read` takes, or undefined when the file name is no valid target. */
+function searchHitName(scope: Scope, target: string): string | undefined {
+	try {
+		parseTarget(target);
+		return `- ${scope} ${target}`;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The search answer: every hit in full when they fit, else the best hits in full, then names, then a count. */
+function formatSearchHits(query: string, noteHits: SearchHit[], wikiHits: WikiSearchHit[]): string {
+	const q = query.toLowerCase();
+	const inHead = (...fields: string[]) => fields.some((f) => f.toLowerCase().includes(q));
+	const hits = [
+		...noteHits.map((h) => ({
+			full: `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`,
+			name: searchHitName(h.scope, `notes/${h.name}`),
+			head: inHead(h.name, h.description),
+		})),
+		...wikiHits.map((h) => ({
+			full: wrapWikiText(`- ${h.relPath} — ${h.title}\n  ${h.excerpt}`, {
+				path: h.relPath,
+				external: h.external,
+			}),
+			name: searchHitName(h.scope, h.relPath.replace(/^(?:global|projects\/[^/]+)\//, "")),
+			head: inHead(path.basename(h.relPath), h.title, h.summary),
+		})),
+	];
+	if (hits.length === 0) return "No matching notes.";
+	const whole = hits.map((h) => h.full).join("\n");
+	if (whole.length <= SEARCH_FULL_CHARS) return whole;
+
+	const lines: string[] = [];
+	const rest: typeof hits = [];
+	let used = 0;
+	let open = true;
+	for (const h of [...hits.filter((h) => h.head), ...hits.filter((h) => !h.head)]) {
+		const size = h.full.length + 1;
+		// An entry too long for any answer gives way to the next ones; otherwise the first that does not fit ends the
+		// full part, so a later hit is never shown in more detail than a better one.
+		if (size <= SEARCH_FULL_CHARS && used + size > SEARCH_FULL_CHARS) open = false;
+		if (open && size <= SEARCH_FULL_CHARS) {
+			lines.push(h.full);
+			used += size;
+		} else {
+			rest.push(h);
+		}
+	}
+	const full = lines.length;
+	for (const { name } of rest) {
+		if (name === undefined) continue;
+		if (used + name.length + 1 > SEARCH_MAX_CHARS - SEARCH_CLOSING_CHARS) break;
+		lines.push(name);
+		used += name.length + 1;
+	}
+	const named = lines.length - full;
+	const unlisted = hits.length - lines.length;
+	if (unlisted > 0) lines.push(`- and ${unlisted} more, not listed`);
+	lines.push(
+		`[Search shortened — total hits: ${hits.length}; in full: ${full}; by name only: ${named}. To narrow it, search for a rarer word or set scope to global or project.]`,
+	);
+	return lines.join("\n");
+}
 
 /** Writes one reviewer's collected judgment lines next to the repo. Never throws. */
 function flushConsentLogs(home: string, reviewer: ConsentReviewerHandle): void {
@@ -320,6 +394,39 @@ function loadConfig(): MemoryConfig {
 
 const bullet = (item: string) => (item.startsWith("- ") ? item : `- ${item}`);
 
+/**
+ * HEAD of the repo whose `.git` is directly in `home`, read with fs: a git spawn costs 0.1-1.6 s on Windows, and
+ * this runs at every lead and child start. Follows a `.git` file (a worktree) and its commondir, a symbolic HEAD
+ * through the loose ref or packed-refs, and a detached HEAD. "" when none resolves (no repo, unborn branch).
+ */
+function readHeadSha(home: string): string {
+	const sha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+	const read = (file: string): string | undefined => {
+		try {
+			return fs.readFileSync(file, "utf8").trim();
+		} catch {
+			return undefined;
+		}
+	};
+	let gitDir = path.join(home, ".git");
+	const link = /^gitdir:\s*(.+)$/.exec(read(gitDir) ?? "")?.[1];
+	if (link) gitDir = path.resolve(home, link);
+	const commonLink = read(path.join(gitDir, "commondir"));
+	const commonDir = commonLink ? path.resolve(gitDir, commonLink) : gitDir;
+	const head = read(path.join(gitDir, "HEAD")) ?? "";
+	const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
+	if (!ref) return sha.test(head) ? head : "";
+	for (const dir of [gitDir, commonDir]) {
+		const loose = read(path.join(dir, ref));
+		if (loose && sha.test(loose)) return loose;
+	}
+	for (const line of (read(path.join(commonDir, "packed-refs")) ?? "").split("\n")) {
+		const [id, name] = line.trim().split(" ");
+		if (name === ref && sha.test(id)) return id;
+	}
+	return "";
+}
+
 export interface XiegentMemoryOptions {
 	colabBus?: ColabOnlineBus;
 	csearchRunner?: CsearchRunner;
@@ -357,11 +464,12 @@ export interface XiegentMemoryOptions {
 const LEAD_PIN = Symbol.for("xiegent.memory.leadPin.v1");
 const leadPinSlot = globalThis as typeof globalThis & { [LEAD_PIN]?: { key: string; text: string } };
 
-/** Pin key (session id, cwd); undefined when the session id is unavailable. */
-function leadPinKey(ctx: { cwd: string; sessionManager?: { getSessionId?: () => unknown } }): string | undefined {
+/** Pin key (session id, cwd, latest compaction: one made between turns sends no session_compact); undefined when the session id is unavailable. */
+function leadPinKey(ctx: { cwd: string; sessionManager?: { getSessionId?: () => unknown; getBranch?: () => Array<{ type: string; id: string }> } }): string | undefined {
 	try {
 		const id = ctx.sessionManager?.getSessionId?.();
-		return typeof id === "string" && id ? JSON.stringify([id, ctx.cwd]) : undefined;
+		const compaction = ctx.sessionManager?.getBranch?.().filter((entry) => entry.type === "compaction").pop()?.id;
+		return typeof id === "string" && id ? JSON.stringify([id, ctx.cwd, compaction]) : undefined;
 	} catch {
 		return undefined;
 	}
@@ -472,10 +580,10 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 
 	/**
 	 * The memory repo's HEAD (7 chars); "" unless `home` itself is a git repo (a parent repo's HEAD must not stand in).
-	 * `known` is a HEAD the caller already has (a write's commit): it is used as is, so the write path spawns no sync git.
+	 * `known` is a HEAD the caller already has (a write's commit): it is used as is. Neither path spawns git.
 	 */
 	const memoryVersion = (known?: string): string =>
-		fs.existsSync(path.join(home, ".git")) ? (known ?? headCommit(home)).slice(0, 7) : "";
+		fs.existsSync(path.join(home, ".git")) ? (known ?? readHeadSha(home)).slice(0, 7) : "";
 
 	/** The masked global+project rules of `cwd`, split by role section. Runs `git rev-parse` (projectId). */
 	function roleSections(cwd: string, project?: ProjectIdentity): { c: RoleSections; gItems: string[]; pItems: string[] } {
@@ -821,34 +929,45 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			? undefined
 			: createRecaller(
 					{
-						listNotes: () => {
+						// One scope and kind per event-loop turn, and note bodies at most 10 ms at a time: the whole listing of a
+						// large store blocks for tens of ms warm and hundreds on the first read of a process.
+						listNotes: async () => {
 							const cwd = cwdNow();
-							const noteItems = (["global", "project"] as Scope[]).flatMap((scope) => {
+							const items: RecallNote[] = [];
+							for (const scope of ["global", "project"] as Scope[]) {
 								const dir = notesDir(home, scope, cwd);
-								return listNotes(home, scope, cwd).map((n) => {
+								let start = performance.now();
+								for (const n of listNotes(home, scope, cwd)) {
 									let body = "";
 									try {
 										body = noteBodyCache.get(path.join(dir, n.name)).replace(FRONT_MATTER, "");
 									} catch {
 										/* unreadable note: rank by its description only */
 									}
-									return { scope, name: n.name, description: n.description, body, kind: "note" as const };
-								});
-							});
-							const wikiItems = (["global", "project"] as Scope[]).flatMap((scope) =>
-								listWikiPages(home, scope, cwd).map((p) => ({
-									scope,
-									name: `${p.folder}/${p.slug}.md`,
-									description: p.title,
-									summary: p.summary,
-									body: p.body,
-									kind: "wiki" as const,
-									external: p.trust === "external",
-								})),
-							);
-							return [...noteItems, ...wikiItems];
+									items.push({ scope, name: n.name, description: n.description, body, kind: "note" });
+									if (performance.now() - start < 10) continue;
+									await new Promise<void>((resolve) => setImmediate(resolve));
+									start = performance.now();
+								}
+								await new Promise<void>((resolve) => setImmediate(resolve));
+							}
+							for (const scope of ["global", "project"] as Scope[]) {
+								for (const p of listWikiPages(home, scope, cwd)) {
+									items.push({
+										scope,
+										name: `${p.folder}/${p.slug}.md`,
+										description: p.title,
+										summary: p.summary,
+										body: p.body,
+										kind: "wiki",
+										external: p.trust === "external",
+									});
+								}
+								await new Promise<void>((resolve) => setImmediate(resolve));
+							}
+							return items;
 						},
-						rank,
+						rank: rankInSlices,
 						judge: async (note, context, signal) => {
 							if (!registry) return undefined;
 							const started = Date.now();
@@ -924,7 +1043,8 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		// Same lock, other direction: skip the automatic Reflection trigger while tidy is
 		// anywhere in its execute span. Ingest receives the event directly and waits for
 		// both Reflection and tidy before running (R3).
-		if (isOrcaWorker(env)) return;
+		// Without a UI (print, json) the process exits right after this event and would kill the child mid-run.
+		if (isOrcaWorker(env) || ctx.hasUI === false) return;
 		// Capture only when due, but in this turn: both consumers must see the same
 		// masked branch even if ingest has to wait and the session moves on.
 		let messages: ReturnType<typeof toConversation> | undefined;
@@ -1200,7 +1320,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		label: "Memory",
 		description: [
 			"Read and write long-term memory. One git repo holds global memory and per-project memory; every write is committed.",
-			"action: add appends a rules line or creates a note; replace swaps old (must occur exactly once) for text; remove deletes the rules line containing old, or the whole note containing old (old must occur exactly once); read prints a rules section or a note; search finds notes by case-insensitive substring over descriptions and bodies.",
+			"action: add appends a rules line or creates a note; replace swaps old (must occur exactly once) for text; remove deletes the rules line containing old, or the whole note containing old (old must occur exactly once); read prints a rules section or a note; search looks for text (case-insensitive substring) in descriptions and bodies.",
 			"scope: global or project (search defaults to both). target: rules:all, rules:coding, rules:review, or notes/<name>.md.",
 			"rules:all reaches the lead session only; rules:coding also reaches implementation children and rules:review also reaches reviewer children.",
 			TOOL_MARKER_SENTENCE,
@@ -1227,25 +1347,12 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			const old = params.old ?? "";
 			if (action === "search") {
 				const scopes = scope ? [scope] : undefined;
-				const noteHits = searchNotes(home, text, ctx.cwd, scopes);
-				const wikiHits = searchWikiAndRaw(home, text, ctx.cwd, scopes);
-				const parts: string[] = [
-					...noteHits.map((h) => `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`),
-					...wikiHits.map((h) =>
-						wrapWikiText(`- ${h.relPath} — ${h.title}\n  ${h.excerpt}`, {
-							path: h.relPath,
-							external: h.external,
-						}),
-					),
-				];
-				return {
-					content: [
-						{
-							type: "text",
-							text: parts.length > 0 ? parts.join("\n") : "No matching notes.",
-						},
-					],
-				};
+				// A model puts its words in `old` now and then; an empty query matches every note.
+				const query = text.trim() ? text : old;
+				if (!query.trim()) throw new Error('xiegent-memory: search needs the words to look for in "text"');
+				const noteHits = searchNotes(home, query, ctx.cwd, scopes);
+				const wikiHits = searchWikiAndRaw(home, query, ctx.cwd, scopes);
+				return { content: [{ type: "text", text: formatSearchHits(query, noteHits, wikiHits) }] };
 			}
 			const parsed = parseTarget(target);
 			if (parsed.kind === "worklog" || parsed.kind === "worklog-month") {

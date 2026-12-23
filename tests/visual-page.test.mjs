@@ -16,6 +16,7 @@ import {
 	buildPreviewWrapper,
 	clampInt,
 	colorSchemeFlag,
+	darwinBrowsers,
 	findA11yIssues,
 	findNetworkRefs,
 	formatShotLine,
@@ -34,6 +35,8 @@ import registerSkilldraft from "../extensions/xiegent-memory/skilldraft/index.ts
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import { tmpDir } from "./tmp.mjs";
 
 function count(hay, needle) {
 	return hay.split(needle).length - 1;
@@ -379,16 +382,16 @@ test("R6-S1 pickBrowser returns win32 Edge path when only it exists", () => {
 		isWsl: false,
 		onPath: () => undefined,
 		exists: (p) => p === edge,
-		win32List: win32Browsers({}),
+		installed: win32Browsers({}),
 	});
 	assert.equal(got, edge);
 });
 
-test("R6-S2 pickBrowser win32 order: Chrome over Edge, PATH over win32, absent win32List is undefined", () => {
+test("R6-S2 pickBrowser win32 order: Chrome over Edge, PATH over win32, absent installed is undefined", () => {
 	const chrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 	// Chrome and Edge both exist -> Chrome
 	assert.equal(
-		pickBrowser({ env: undefined, isWsl: false, onPath: () => undefined, exists: () => true, win32List: win32Browsers({}) }),
+		pickBrowser({ env: undefined, isWsl: false, onPath: () => undefined, exists: () => true, installed: win32Browsers({}) }),
 		chrome,
 	);
 	// PATH wins over win32 list
@@ -398,12 +401,83 @@ test("R6-S2 pickBrowser win32 order: Chrome over Edge, PATH over win32, absent w
 			isWsl: false,
 			onPath: (name) => (name === "chromium" ? "/usr/bin/chromium" : undefined),
 			exists: () => true,
-			win32List: win32Browsers({}),
+			installed: win32Browsers({}),
 		}),
 		"/usr/bin/chromium",
 	);
-	// win32List absent -> undefined as before
+	// installed absent -> undefined as before
 	assert.equal(pickBrowser({ env: undefined, isWsl: false, onPath: () => undefined, exists: () => true }), undefined);
+});
+
+const NO_SCRIPT_BROWSER = process.platform === "win32" ? "a script cannot stand in for the browser here" : false;
+
+/** What html_preview answers with a script as the browser. `body` has `png`, the path to write, and `whole`, a picture. */
+async function previewWith(body) {
+	const browser = path.join(tmpDir("xg-visual-browser-"), "browser.mjs");
+	fs.writeFileSync(
+		browser,
+		`#!${process.execPath}
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+const png = process.argv.find((a) => a.startsWith("--screenshot=")).slice("--screenshot=".length);
+const whole = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+${body}
+`,
+		{ mode: 0o755 },
+	);
+	const before = process.env.XIEGENT_BROWSER;
+	process.env.XIEGENT_BROWSER = browser;
+	try {
+		const tools = {};
+		xiegentVisual({ registerTool: (t) => (tools[t.name] = t) });
+		return await tools.html_preview.execute("c", { html: "<!doctype html><html><body>x</body></html>", widths: [800] });
+	} finally {
+		if (before === undefined) delete process.env.XIEGENT_BROWSER;
+		else process.env.XIEGENT_BROWSER = before;
+	}
+}
+
+test("html_preview does not wait for a browser that hangs after its screenshot is written, and leaves none of its processes behind", { skip: NO_SCRIPT_BROWSER }, async () => {
+	const pids = path.join(tmpDir("xg-visual-pids-"), "pids");
+	const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	const t0 = performance.now();
+	const res = await previewWith(`const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+fs.appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n" + helper.pid + "\\n");
+fs.writeFileSync(png, whole.subarray(0, 40));
+// One of the two ends by itself as soon as its picture is written, before the tool looks for it; its helper stays.
+setTimeout(() => {
+	fs.writeFileSync(png, whole);
+	if (png.includes("-light-")) process.exit(0);
+}, 300);
+setInterval(() => {}, 1000);`);
+	assert.equal(res.isError, false, res.content[0].text);
+	assert.equal(res.content.filter((c) => c.type === "image").length, 2, "dark and light");
+	assert.ok(res.content[1].data.length > 80, "the whole picture, not the first bytes");
+	assert.ok(performance.now() - t0 < 20_000, "not the 30 s limit");
+	const all = fs.readFileSync(pids, "utf8").trim().split("\n").map(Number);
+	assert.equal(all.length, 4, "two browsers and a helper each");
+	for (const pid of all) {
+		for (const end = performance.now() + 5000; alive(pid) && performance.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(alive(pid), false, "the browser and its helper are gone");
+	}
+});
+
+test("html_preview reports a browser that ends in the middle of its picture, and does not return the cut picture", { skip: NO_SCRIPT_BROWSER }, async () => {
+	const res = await previewWith("fs.writeFileSync(png, whole.subarray(0, 40));");
+	assert.equal(res.isError, true);
+	assert.deepEqual(res.content.map((c) => c.type), ["text"]);
+	assert.match(res.content[0].text, /without writing a whole screenshot/);
+});
+
+test("darwinBrowsers names the program in each app, and Chrome in /Applications wins", () => {
+	const list = darwinBrowsers("/Users/u");
+	assert.equal(list[0], "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+	assert.ok(list.includes("/Users/u/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+	const none = { env: undefined, isWsl: false, onPath: () => undefined, installed: list };
+	assert.equal(pickBrowser({ ...none, exists: () => true }), list[0]);
+	assert.equal(pickBrowser({ ...none, exists: (p) => p.includes("Brave") }), "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser");
+	assert.equal(pickBrowser({ ...none, exists: () => false }), undefined);
+	assert.equal(pickBrowser({ ...none, onPath: (name) => (name === "chromium" ? "/opt/homebrew/bin/chromium" : undefined), exists: () => true }), "/opt/homebrew/bin/chromium");
 });
 
 test("R6-S3 win32Browsers uses env roots, ProgramFiles(x86) key, and defaults", () => {
@@ -610,6 +684,20 @@ test("truncationRefusal rejects <html> without </html>", () => {
 	assert.equal(out.isError, true);
 	assert.match(out.content[0].text, /<\/html> is missing/);
 	assert.match(out.content[0].text, /Regenerate the page shorter/);
+});
+
+test("truncationRefusal judges the markup, not text inside a closed script or comment", () => {
+	assert.equal(truncationRefusal('<div id="o"></div><script>o.textContent = "<html> tag missing";</script>'), undefined);
+	assert.equal(truncationRefusal("<!-- an <html> page --><p>hi</p>"), undefined);
+	assert.match(truncationRefusal("<!-- x --!><html><body><!-- y -->").content[0].text, /<\/html> is missing/);
+	assert.match(truncationRefusal('<html><body><script>var s = "</html>";</script><p>hi</p>').content[0].text, /<\/html> is missing/);
+	assert.match(truncationRefusal("<html><body><script>draw(1, 2").content[0].text, /<\/html> is missing/);
+});
+
+test("truncationRefusal stays fast on many blocks that never close", () => {
+	const started = performance.now();
+	truncationRefusal("<!-- <script <style ".repeat(25_000));
+	assert.ok(performance.now() - started < 2_000);
 });
 
 function filesUnder(dir) {

@@ -19,8 +19,16 @@ const PREFIXES: string[][] = [
 	["npm", "test"],
 	["node", "--test"],
 	["python", "-m", "pytest"],
+	["python3", "-m", "pytest"],
 	["pytest"],
+	// Only discovery: unittest imports any other word as a module, from the standard library too, and calls what it names.
+	["python", "-m", "unittest", "discover", "-s"],
+	["python3", "-m", "unittest", "discover", "-s"],
 ];
+const PYTEST_FLAGS = new Set(["-q", "-x", "-v", "-vv"]);
+const UNITTEST_FLAGS = new Set(["-v", "-q", "-f", "-b"]);
+/** A file-name pattern for unittest discovery, which imports every file it matches: no folder part, and `test` in the name. */
+export const UNITTEST_PATTERN = /^(?=.{1,100}$)(?!-)[A-Za-z0-9_*?.-]*test[A-Za-z0-9_*?.-]*$/;
 const ENTRY_RE = /^[A-Za-z0-9 ._/-]+$/;
 /**
  * A word that can only be read as a path: it holds a `/` or ends in a file extension. node reads its
@@ -34,19 +42,31 @@ export function formatCheckEntry(entry: unknown): string {
 	const s = typeof entry === "string" ? entry : String(entry ?? "");
 	return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 80);
 }
-export function checkEntryRejection(entry: unknown): string {
-	const v = validateCheck(entry);
-	return v.ok ? "" : `checks entry rejected (${v.reason}): "${formatCheckEntry(entry)}"`;
+/** The commands PREFIXES accepts, named in the `checks` help and in the note about a command that is not one of them. */
+export const CHECK_COMMANDS = "npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR";
+/** The reason a checks entry was dropped, for the lead's note line. Masked before the entry is cut to its shown length. */
+export function checkDropNote(entry: unknown, reason: string): string {
+	const why = reason === "not allowed" ? `not allowed; accepted: ${CHECK_COMMANDS}` : reason;
+	return `checks entry dropped (${why}): "${formatCheckEntry(typeof entry === "string" ? redactText(entry) : entry)}"`;
 }
 
+/** Room for a `node --test` call that names many test files. */
+const CHECK_MAX_CHARS = 1000;
+const CHECK_MAX_WORDS = 40;
+
 export function validateCheck(entry: unknown): ValidateResult {
-	if (typeof entry !== "string" || entry.length < 1 || entry.length > 200 || !ENTRY_RE.test(entry)) return { ok: false, reason: "characters" };
+	if (typeof entry === "string" && entry.length > CHECK_MAX_CHARS) return { ok: false, reason: `over ${CHECK_MAX_CHARS} characters` };
+	if (typeof entry !== "string" || entry.length < 1 || !ENTRY_RE.test(entry)) return { ok: false, reason: "characters" };
 	const tokens = entry.split(" ");
-	if (tokens.some((t) => t.length === 0) || tokens.length > 12) return { ok: false, reason: "spacing" };
+	if (tokens.some((t) => t.length === 0)) return { ok: false, reason: "spacing" };
+	if (tokens.length > CHECK_MAX_WORDS) return { ok: false, reason: `over ${CHECK_MAX_WORDS} words` };
 	const prefix = PREFIXES.find((p) => p.length <= tokens.length && p.every((t, i) => tokens[i] === t));
 	if (!prefix) return { ok: false, reason: "not allowed" };
 	const rest = tokens.slice(prefix.length);
 	const pathsOnly = prefix[0] === "node" || prefix[0] === "npm";
+	const isPytest = prefix.at(-1) === "pytest";
+	const isUnittest = prefix[2] === "unittest";
+	if (isUnittest && rest.length === 0) return { ok: false, reason: "argument" };
 	let dashes = 0;
 	let imports = 0;
 	for (let i = 0; i < rest.length; i++) {
@@ -63,6 +83,12 @@ export function validateCheck(entry: unknown): ValidateResult {
 			if (prefix[0] !== "npm" || ++dashes > 1) return { ok: false, reason: "argument" };
 			continue;
 		}
+		// The word after `-s` is the folder, judged as a path below; after it come only the flags and `-p <file name>`.
+		if (isUnittest && i > 0) {
+			if (UNITTEST_FLAGS.has(tok) || (tok === "-p" && UNITTEST_PATTERN.test(rest[++i] ?? ""))) continue;
+			return { ok: false, reason: "argument" };
+		}
+		if (isPytest && PYTEST_FLAGS.has(tok)) continue;
 		if (tok.startsWith("-") || tok.startsWith("/")) return { ok: false, reason: "argument" };
 		if (tok.split("/").includes("..")) return { ok: false, reason: "argument" };
 		if (pathsOnly && !PATH_SHAPED.test(tok)) return { ok: false, reason: "argument" };
@@ -74,7 +100,7 @@ export function validateCheck(entry: unknown): ValidateResult {
 // Time-saving only, not a security boundary: anything unrecognised is allowed through.
 const CI_TEST_RE = /\b(?:npm\s+(?:test|t|run\s+test)|node\s+--test|python3?\s+-m\s+pytest|pytest|flutter\s+test|dart\s+test|bun\s+test|vitest|jest)\b/;
 
-function findRepoRoot(cwd: string): string | undefined {
+export function findRepoRoot(cwd: string): string | undefined {
 	try {
 		let dir = path.resolve(cwd);
 		for (;;) {
@@ -137,6 +163,8 @@ function splitShellSegments(cmd: string): string[] {
 	let cur = "";
 	let quote: string | undefined;
 	let escaped = false;
+	/** The open parentheses, innermost last: true for a subshell, which opens where a command starts; false for `$(` or `f(`. */
+	const open: boolean[] = [];
 	const end = (): void => { const s = cur.trim(); if (s) segments.push(s); cur = ""; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
@@ -146,6 +174,8 @@ function splitShellSegments(cmd: string): string[] {
 		if (c === "'" || c === '"') { quote = c; cur += c; continue; }
 		if (c === "\n" || c === "\r" || c === ";") { end(); continue; }
 		if (c === "&" || c === "|") { end(); if (cmd[i + 1] === c) i++; continue; }
+		if (c === "(") { open.push(cur.trim() === ""); if (open[open.length - 1]) continue; }
+		if (c === ")" && open.pop() === true) { end(); continue; }
 		cur += c;
 	}
 	end();
@@ -191,9 +221,23 @@ function fullSuitePaths(args: string[], valueOpts: Set<string>): boolean {
 	return paths.length === 0 || paths.some((p) => p.includes("*"));
 }
 
+/** Words in front of a command that leave it the same command: shell keywords and programs that only start it. */
+const COMMAND_FRONT = new Set(["{", "!", "if", "then", "elif", "else", "do", "while", "until", "time", "env", "npx", "nohup", "exec", "command"]);
+
+/** How many words stand in front of the command at the start of `tokens`; 0 when the command is the first word. */
+function frontWords(tokens: string[]): number {
+	const [first] = tokens;
+	if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || COMMAND_FRONT.has(first)) return 1;
+	if (first === "uv" && tokens[1] === "run") return 2;
+	if (first !== "timeout" && first !== "gtimeout" && first !== "nice") return 0;
+	let i = 1;
+	while (tokens[i]?.startsWith("-")) i += /^(?:-[ksn]|--signal|--kill-after|--adjustment)$/.test(tokens[i]) ? 2 : 1;
+	return first === "nice" ? i : i + 1; // timeout's duration
+}
+
 function isFullSuiteTokens(rawTokens: string[], testScript: string | undefined, depth: number): boolean {
 	let tokens = rawTokens;
-	while (tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]) || tokens[0] === "env" || tokens[0] === "time" || tokens[0] === "npx" || (tokens[0] === "uv" && tokens[1] === "run"))) tokens = tokens[0] === "uv" ? tokens.slice(2) : tokens.slice(1);
+	for (let n = 1; tokens.length && n > 0; tokens = tokens.slice(n)) n = frontWords(tokens);
 	if (!tokens.length) return false;
 	const name = (tokens[0].split(/[\\/]/).pop() ?? "").replace(/\.(?:exe|cmd|bat)$/i, "");
 	const args = tokens.slice(1);
@@ -279,21 +323,25 @@ export function isInsideRoots(cwd: string, roots: string[], deps: PathDeps = {})
 	return roots.some((r) => isInsidePath(rc, r, deps.platform));
 }
 
-export type LoadRootsResult = { ok: true; roots: string[] } | { ok: false };
+export type LoadRootsResult = { ok: true; roots: string[] } | { ok: false; reason: "not-in-work-tree" | "worktree-list-failed" };
 export async function loadCheckRoots(
-	sessionCwd: string,
+	cwd: string,
 	deps: { gitFn?: typeof git; realpathNative?: (p: string) => string } = {},
 ): Promise<LoadRootsResult> {
 	const gitFn = deps.gitFn ?? git;
 	const real = deps.realpathNative ?? ((p: string) => fs.realpathSync.native(p));
+	const cwdReal = tryReal(real, cwd);
+	if (cwdReal === undefined) return { ok: false, reason: "not-in-work-tree" };
+	let failure: "not-in-work-tree" | "worktree-list-failed" = "not-in-work-tree";
 	try {
-		const top = await gitFn(sessionCwd, ["rev-parse", "--show-toplevel"], 3000);
-		if (top.code !== 0 || !top.stdout.trim()) return { ok: false };
+		const top = await gitFn(cwdReal, ["rev-parse", "--show-toplevel"], 3000);
+		if (top.code !== 0 || !top.stdout.trim()) return { ok: false, reason: failure };
 		const topPath = top.stdout.split(/\r?\n/)[0].trim();
 		const topReal = tryReal(real, path.resolve(topPath));
-		if (topReal === undefined) return { ok: false };
-		const list = await gitFn(sessionCwd, ["worktree", "list", "--porcelain", "-z"], 3000);
-		if (list.code !== 0) return { ok: false };
+		if (topReal === undefined) return { ok: false, reason: failure };
+		failure = "worktree-list-failed";
+		const list = await gitFn(cwdReal, ["worktree", "list", "--porcelain", "-z"], 3000);
+		if (list.code !== 0) return { ok: false, reason: failure };
 		const roots = new Set<string>([topReal]);
 		for (const tok of list.stdout.split("\0")) {
 			for (const line of tok.split(/\r?\n/)) {
@@ -305,7 +353,7 @@ export async function loadCheckRoots(
 		}
 		return { ok: true, roots: [...roots] };
 	} catch {
-		return { ok: false };
+		return { ok: false, reason: failure };
 	}
 }
 
@@ -403,10 +451,6 @@ export function resolveCheckCommand(argv: string[], cwd: string, deps: ResolveDe
 		}
 	}
 	return { ok: true, exe: found.exe, args, filteredPathDirs: dirs };
-}
-
-export function checkRunnable(argv: string[], cwd: string, deps: ResolveDeps = {}): boolean {
-	return resolveCheckCommand(argv, cwd, deps).ok;
 }
 
 const ENV_ALLOW = ["PATHEXT", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL"];
@@ -673,6 +717,8 @@ export interface RunTaskChecksArgs {
 	roots?: string[];
 	extraRoots?: string[];
 	isStale?: () => boolean;
+	/** Only inferred commands depend on the project's continued approval. */
+	isAuthorized?: () => boolean;
 	resolveDeps?: ResolveDeps;
 	env?: NodeJS.ProcessEnv;
 	spawnFn?: typeof spawn;
@@ -811,7 +857,7 @@ function runOne(exe: string, argv: string[], cwd: string, timeoutMs: number, arg
 }
 
 function manifestOk(argv0: string, argv: string[], cwd: string): boolean {
-	const isPytest = argv0 === "pytest" || (argv0 === "python" && argv[1] === "-m");
+	const isPytest = argv0 === "pytest" || ((argv0 === "python" || argv0 === "python3") && argv[1] === "-m" && argv[2] === "pytest");
 	if (argv0 === "npm") return fs.existsSync(path.join(cwd, "package.json"));
 	if (isPytest) return ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"].some((f) => fs.existsSync(path.join(cwd, f)));
 	return true;
@@ -855,10 +901,24 @@ async function executeCommands(args: RunTaskChecksArgs, signal: AbortSignal): Pr
 			commands.push({ command: raw, ok: false, reason: "no manifest in cwd" });
 			continue;
 		}
+		if (v.argv[1] === "-m" && v.argv[2] === "unittest") {
+			// unittest reads a missing folder as the name of a module to import.
+			const folder = tryReal(realFn, path.join(cwdReal, v.argv[5]));
+			if (folder === undefined || !isInsidePath(folder, cwdReal, args.resolveDeps?.platform) || fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true) {
+				commands.push({ command: raw, ok: false, reason: "test folder not found in cwd" });
+				continue;
+			}
+		}
 		const res = resolveCheckCommand(v.argv, cwdReal, args.resolveDeps ?? {});
 		if (!res.ok) { commands.push({ command: raw, ok: false, reason: res.reason }); continue; }
 		const remaining = deadline - now();
 		if (remaining <= 0) { totalExceeded = true; commands.push({ command: raw, ok: false, reason: "not run (total time limit)" }); continue; }
+		// Includes time spent waiting for a permit or a previous check. A cancellation is
+		// terminal for auto-review: it must not ask the child to fix a permissions decision.
+		if (args.isAuthorized && !args.isAuthorized()) {
+			commands.push({ command: raw, ok: false, reason: "not run (project trust revoked)" });
+			return { status: "fail", commands, reason: "cancelled" };
+		}
 		const one = await runOne(res.exe, res.args, cwdReal, Math.min(perCommand, remaining), args, signal, res.filteredPathDirs);
 		if (signal.aborted || args.isStale?.()) {
 			commands.push({ command: raw, ok: false, reason: one.reason === "cancelled" ? "cancelled" : one.reason, output: one.output, code: one.code, headDropped: one.headDropped, streams: one.streams });

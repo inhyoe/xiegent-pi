@@ -332,6 +332,17 @@ test("an occupied folder is left alone and a suffixed worktree keeps the request
 	assert.ok(!branches(root).includes("xiegent/task-t5"));
 });
 
+test("a cwd reached through a symlink (macOS /tmp, /var) gets its worktree and keeps the requested subdirectory", async () => {
+	const { root } = repo("symlinked cwd");
+	const link = path.join(tmp, "symlinked-cwd-link");
+	fs.symlinkSync(root, link, "junction");
+	const res = await createWorktree({ cwd: path.join(link, "sub"), taskId: "t9" });
+	assert.equal(res.ok, true, res.ok ? "" : res.error);
+	assert.equal(res.info.path, worktreePath(root, "t9"));
+	assert.equal(res.info.cwd, path.join(res.info.path, "sub"));
+	assert.deepEqual(fs.readdirSync(path.dirname(res.info.path)), ["t9"], "nothing is made outside the worktree");
+});
+
 for (const kind of ["branch", "folder"]) {
 	test(`a ${kind} created just before add is left alone and the next name is leased`, async () => {
 		const { root, g } = repo(`add-race-${kind}`);

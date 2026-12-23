@@ -382,14 +382,35 @@ test("cli dry run prints status lines, apply writes, blocking exits 1 without le
 	const dry = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
 	assert.equal(dry.status, 0, dry.stderr);
 	assert.match(dry.stdout, /new\s+overlay\/settings\.overlay\.json\s+\d+/);
-	const applied = spawnSync(process.execPath, [script, "--apply"], { env, encoding: "utf8" });
-	assert.equal(applied.status, 0, applied.stderr);
-	assert.ok(fs.existsSync(path.join(f.privateDir, "overlay", "settings.overlay.json")));
-	const dry2 = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
-	assert.equal(dry2.status, 0, dry2.stderr);
-	assert.doesNotMatch(dry2.stdout, /^(new|changed)\s/m);
-	write(path.join(f.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { p: { env: { API_KEY: FAKE } } } }));
+	const mcpPath = path.join(f.agentDir, "mcp.json");
+	const goodMcp = fs.readFileSync(mcpPath);
+	write(mcpPath, JSON.stringify({ mcpServers: { p: { env: { API_KEY: FAKE } } } }));
 	const bad = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
 	assert.equal(bad.status, 1);
 	assert.equal((bad.stdout + bad.stderr).includes(FAKE), false);
+	fs.writeFileSync(mcpPath, goodMcp);
+	const applied = spawnSync(process.execPath, [script, "--apply"], { env, encoding: "utf8" });
+	assert.equal(applied.status, 0, applied.stderr);
+	const overlayPath = path.join(f.privateDir, "overlay", "settings.overlay.json");
+	assert.ok(fs.existsSync(overlayPath));
+	// Once the overlay settings exist (here, or pulled from another PC) the migration refuses, dry run or not.
+	const owner = fs.readFileSync(overlayPath);
+	for (const args of [[script], [script, "--apply"]]) {
+		const again = spawnSync(process.execPath, args, { env, encoding: "utf8" });
+		assert.equal(again.status, 1, args.join(" "));
+		assert.match(again.stderr, /refused: .*settings\.overlay\.json already exists/);
+		assert.doesNotMatch(again.stdout, /^(new|changed|unchanged|written)\s/m);
+	}
+	assert.deepEqual(fs.readFileSync(overlayPath), owner);
+});
+
+test("Telegram is not forced into the personal overlay: a publicly listed copy is dropped like any public package", () => {
+	const f = fixture();
+	const publicPath = path.join(f.repoDir, "config", "packages.json");
+	const pub = JSON.parse(fs.readFileSync(publicPath, "utf8"));
+	pub.packages.push("npm:@llblab/pi-telegram");
+	write(publicPath, JSON.stringify(pub));
+	const packages = JSON.parse(fileOf(planOf(f), "overlay/settings.overlay.json").text).packages;
+	assert.equal(packages.includes("npm:@llblab/pi-telegram"), false, JSON.stringify(packages));
+	assert.ok(packages.includes("git:github.com/inhyoe/pi-stereo-view@2aae6fe"), "a forced-personal package is still kept");
 });

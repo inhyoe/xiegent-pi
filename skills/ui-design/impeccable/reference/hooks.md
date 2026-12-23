@@ -19,7 +19,7 @@ This command toggles the hook **per project** by editing `.impeccable/config.jso
 
 `detector.extensions` declares server-side template files (Blade, Twig, ERB, Handlebars) the hook otherwise skips: one entry per extension, `{ "ext": ".blade.php", "engine": "html" }`. `engine` is `html` (markup templates, default) or `text` (JS/TS/CSS-like). Matching is against the end of the filename, so `.blade.php` and `.html.erb` work. Config only adds; the built-in list always applies.
 
-Manual `npx impeccable detect` uses the same filters by default (`detector.ignoreRules`, `detector.ignoreFiles`, `detector.ignoreValues`, `detector.designSystem.enabled`); `hook.enabled` only controls automatic hooks. `npx impeccable detect --no-config ...` gives a raw run. `npx impeccable ignores ...` is direct CLI CRUD on the same ignores.
+Manual `sh "<skill-base-dir>/scripts/impeccable" detect` uses the same filters by default (`detector.ignoreRules`, `detector.ignoreFiles`, `detector.ignoreValues`, `detector.designSystem.enabled`); `hook.enabled` only controls automatic hooks. `sh "<skill-base-dir>/scripts/impeccable" detect --no-config ...` gives a raw run. `sh "<skill-base-dir>/scripts/impeccable" ignores ...` is direct CLI CRUD on the same ignores.
 
 Supported harnesses and manifests: Claude Code (`.claude/settings.local.json`, gitignored so the hook stays machine-local; a hook moved into shared `settings.json` is honored in place), Codex (`.codex/hooks.json`), Cursor (`.cursor/hooks.json`), Grok Build (`.grok/hooks/impeccable.json`; requires `/hooks-trust` or `--trust`), GitHub Copilot (`.github/hooks/impeccable.json`, a team-shared committed file read by the Copilot CLI and the cloud agent), Gemini (`.gemini/settings.json`).
 
@@ -65,7 +65,7 @@ Self-serve stops at `ignore-value`; `ignore-file` and `ignore-rule` need the use
 
 - Finding shows an `ignore-value <rule> <value>` pair: pass it to `impeccable hooks ignore-value` with your `--reason` (shared config by default).
 - Value-specific findings (`overused-font`, `bounce-easing`): `ignore-value` the specific value, never `ignore-rule overused-font` for one font.
-- No value-specific command (e.g. `side-tab`): scope the rule to the file with `ignore-value <id> "*" --file <path>`; run `npx impeccable detect <path>` first to see what fires.
+- No value-specific command (e.g. `side-tab`): scope the rule to the file with `ignore-value <id> "*" --file <path>`; run `sh "<skill-base-dir>/scripts/impeccable" detect <path>` first to see what fires.
 - `ignore-file <path>` only when the whole file is out of review scope (fixture, generated artifact, deliberate slop demo): it silences every rule, including future ones.
 - `ignore-rule <id>` only when the user asks to suppress the whole rule project-wide; broad overused-font suppression is `ignore-rule overused-font --all-values`, only when the user asks to ignore overused fonts generally.
 - Prefer config ignores (one reviewable place). Use an inline comment only when the waiver must travel with a single file that leaves the repo (exported standalone document, emailed HTML): `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line`, in any comment syntax, optional reason after `:` or `--`. The detector honors it by default; `--no-inline-ignores` or `--no-config` bypasses it.

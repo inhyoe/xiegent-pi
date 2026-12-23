@@ -1,7 +1,7 @@
 /**
  * xiegent-ux group: what the user sees and answers: HTML pages, the clarify step, notifications,
  * background jobs (bg_run / bg_stop) with their completion notice, and the `/<skill>` commands;
- * also the lead's prompt sections (model notes, the three-tier rule) and the agy worker spec length check.
+ * also the lead's prompt sections (model notes, the three-tier rule, shorter tool rules) and the agy worker spec length check.
  *
  * See shared/group.ts for how a failing sub is isolated.
  */
@@ -26,6 +26,7 @@ import autoReload from "./auto-reload/index.ts";
 import skillCommands from "./skill-commands/index.ts";
 import cacheWarmIdentity from "./cache-warm-identity/index.ts";
 import skillDedupe from "./skill-dedupe/index.ts";
+import toolGuidelines from "./tool-guidelines/index.ts";
 
 export default (pi: ExtensionAPI) =>
 	runGroup(pi, "xiegent-ux", [
@@ -48,4 +49,5 @@ export default (pi: ExtensionAPI) =>
 		["skill-commands", skillCommands],
 		["cache-warm-identity", cacheWarmIdentity],
 		["skill-dedupe", skillDedupe],
+		["tool-guidelines", toolGuidelines],
 	]);

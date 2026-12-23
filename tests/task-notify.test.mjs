@@ -8,20 +8,26 @@ import * as registry from "../extensions/xiegent-task/task-registry.ts";
 const { trimNotificationBody, formatGitStatusBlock, graceDelayMs, graceLeadMs } = notify;
 const bytes = (s) => Buffer.byteLength(s, "utf8");
 
-test("trimNotificationBody keeps a body of exactly 4096 bytes, trims 4097", () => {
-	assert.equal(notify.NOTIFY_BODY_MAX_BYTES, 4096);
-	const exact = "a".repeat(4096);
+test("trimNotificationBody keeps a body of exactly 16384 bytes, trims 16385", () => {
+	assert.equal(notify.NOTIFY_BODY_MAX_BYTES, 16384);
+	const exact = "a".repeat(16384);
 	assert.equal(trimNotificationBody(exact, "t1"), exact);
-	const over = trimNotificationBody("a".repeat(4097), "t1");
-	assert.notEqual(over, "a".repeat(4097));
-	assert.ok(bytes(over) <= 4096);
+	const over = trimNotificationBody("a".repeat(16385), "t1");
+	assert.notEqual(over, "a".repeat(16385));
+	assert.ok(bytes(over) <= 16384);
 	const [head, marker, tail] = over.split("\n");
-	assert.equal(head, "a".repeat(1024));
-	assert.equal(marker, `[… ${4097 - bytes(head + tail)} bytes omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`);
+	assert.equal(head, "a".repeat(4096));
+	assert.equal(marker, `[… ${16385 - bytes(head + tail)} bytes omitted in middle — retained report via task_output(task_id="t1"); follow next cursor]`);
+});
+
+test("trimNotificationBody keeps a 12 KB report whole", () => {
+	const report = `${"line of the report\n".repeat(640)}Done: x`; // 12,167 bytes
+	assert.ok(bytes(report) > 12_000);
+	assert.equal(trimNotificationBody(report, "t1"), report);
 });
 
 test("trimNotificationBody never splits a multi-byte character at the cut", () => {
-	const text = "가".repeat(3000); // 9000 bytes, 3 bytes per char, cuts fall inside no char
+	const text = "가".repeat(7000); // 21000 bytes, 3 bytes per char, cuts fall inside no char
 	const out = trimNotificationBody(text, "t2");
 	assert.ok(!out.includes("\uFFFD"));
 	const [head, , tail] = out.split("\n");
@@ -29,15 +35,15 @@ test("trimNotificationBody never splits a multi-byte character at the cut", () =
 	assert.ok(bytes(tail) <= notify.NOTIFY_TAIL_BYTES);
 	assert.match(head, /^가+$/);
 	assert.match(tail, /^가+$/);
-	// 2-byte start offset: the 4-byte emoji straddles the 1024 boundary and must be dropped whole.
-	const emoji = trimNotificationBody("a".repeat(1022) + "😀".repeat(2000), "t3");
+	// 2-byte start offset: the 4-byte emoji straddles the 4096 boundary and must be dropped whole.
+	const emoji = trimNotificationBody("a".repeat(4094) + "😀".repeat(5000), "t3");
 	assert.ok(!emoji.includes("\uFFFD"));
 	assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emoji));
 });
 
 test("trimNotificationBody backs off to a line boundary within 200 bytes", () => {
-	const text = `${"a".repeat(1000)}\n${"b".repeat(5000)}`;
-	assert.ok(trimNotificationBody(text, "t4").startsWith(`${"a".repeat(1000)}\n[…`));
+	const text = `${"a".repeat(4000)}\n${"b".repeat(20000)}`;
+	assert.ok(trimNotificationBody(text, "t4").startsWith(`${"a".repeat(4000)}\n[…`));
 });
 
 test("formatGitStatusBlock handles undefined, empty, blank and the line cap", () => {
@@ -74,6 +80,15 @@ test("createGraceScheduler steers once at the delay and not for short limits", (
 	assert.equal(timers[0].ms, 540_000);
 	timers[0].fn();
 	assert.deepEqual(steered, [["a", notify.GRACE_MESSAGE]]);
+});
+
+test("runClockLine names the start, the stop time and `date`, for a short and a long limit; none without a limit", () => {
+	const start = new Date(2026, 11, 23, 9, 5).getTime();
+	assert.equal(notify.runClockLine(5 * 60_000, start, true, "linux"), "Run started 09:05 local; the harness stops it at 09:10 (5 min limit). Run `date` before you stop for time.");
+	assert.equal(notify.runClockLine(60 * 60_000, start, undefined, "darwin"), "Run started 09:05 local; the harness stops it at 10:05 (60 min limit). Run `date` before you stop for time.");
+	assert.match(notify.runClockLine(20 * 60_000, start, true, "win32"), /stops it at 09:25 \(20 min limit\)\. Run `date` \(Git Bash\) or `Get-Date` \(PowerShell\)/);
+	assert.equal(notify.runClockLine(5 * 60_000, start, false), "Run started 09:05 local; the harness stops it at 09:10 (5 min limit).", "a child without bash is not sent to a command");
+	for (const none of [undefined, 0, Number.POSITIVE_INFINITY]) assert.equal(notify.runClockLine(none, start), undefined);
 });
 
 test("task-registry re-exports the same functions and constants", () => {

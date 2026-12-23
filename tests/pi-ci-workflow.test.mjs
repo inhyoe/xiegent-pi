@@ -1,7 +1,7 @@
 // .github/workflows/test.yml runs on a GitHub-hosted runner with a read-only token. These tests hold the runner, the
 // token's permissions, and no sudo and no gh in any step (so the same workflow also runs on a plain self-hosted runner).
-// xiegent-agy is archived since 2026-12-05 (lead item 187): the sibling parity comparison steps were removed, and a
-// test holds that no step reads or checks out the sibling again.
+// xiegent-agy is archived since 2026-12-05 (lead item 187): a test holds that no step reads or checks out that
+// repository.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,7 +36,7 @@ test("the job runs on ubuntu-latest with a read-only token that checkout does no
 	assert.deepEqual(runsOn, Array(5).fill("    runs-on: ubuntu-latest"));
 	assert.deepEqual([...workflow.matchAll(/^ {2}(lint|typecheck|test-shard|test|checks):$/gm)].map(m => m[1]), ["lint", "typecheck", "test-shard", "test", "checks"]);
 	assert.doesNotMatch(workflow, /^ {4}continue-on-error:/m);
-	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], "test-shard": ["node --test --test-concurrency=4"], checks: ["npm run parity:check -- --strict-coverage", "npm run public:check -- --ci"] })) {
+	for (const [job, commands] of Object.entries({ lint: ["npm run lint", "npm run deadcode"], typecheck: ["npm run typecheck"], "test-shard": ["node --test --test-concurrency=4"], checks: ["npm run public:check -- --ci"] })) {
 		const body = workflow.split(new RegExp(`^  ${job}:$`, "m"))[1].split(/^  [\w-]+:$/m)[0];
 		for (const command of commands) assert.ok(body.includes(command), `${job} must contain ${command}`);
 	}
@@ -75,7 +75,7 @@ test("the checks stay checks: the blocking steps block, lint and deadcode stay a
 	const installs = steps().filter(lines => /run: npm ci --legacy-peer-deps --ignore-scripts/.test(lines.join("\n")));
 	assert.equal(installs.length, 4);
 	for (const step of installs) assert.doesNotMatch(step.join("\n"), /continue-on-error|^\s+if:/m);
-	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run parity:check -- --strict-coverage$/m, /run: npm run public:check -- --ci$/m];
+	const blocking = [/run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run public:check -- --ci$/m];
 	for (const re of blocking) {
 		const step = stepMatching(re);
 		assert.doesNotMatch(step, /continue-on-error/, `${re} must block`);
@@ -124,10 +124,10 @@ test("the long-command comparison runs after its original shard, even when that 
 	assert.throws(() => select(["a.test.mjs"]), /Missing long-command timing test/);
 });
 
-test("spec R6: the public check runs right after the parity check", () => {
+test("spec R6: the public check runs right after the checks job's install", () => {
 	const live = steps().map((lines) => lines.filter((l) => !l.trim().startsWith("#")).join("\n"));
-	const parity = live.findIndex((t) => /run: npm run parity:check\b/.test(t));
-	assert.equal(live.findIndex((t) => /run: npm run public:check -- --ci$/m.test(t)), parity + 1);
+	const install = live.findLastIndex((t) => /run: npm ci --legacy-peer-deps --ignore-scripts$/m.test(t));
+	assert.equal(live.findIndex((t) => /run: npm run public:check -- --ci$/m.test(t)), install + 1);
 });
 
 test("item 187: no step compares with, checks out or queries the archived sibling repository", () => {

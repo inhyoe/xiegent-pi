@@ -40,7 +40,7 @@ let savedEnv = {};
 beforeEach(() => {
 	savedEnv = {};
 	for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in; the default-off tests delete it
 	delete process.env.PI_TASK_DEPTH;
 });
 afterEach(() => {
@@ -184,12 +184,11 @@ test("R3: implementer task delegation is blocked, research roles are allowed", (
 	}
 });
 
-test("R3: read/memory/ask_user/parallel_plan are never blocked", () => {
+test("R3: read/memory/ask_user are never blocked", () => {
 	for (const [tool, input] of [
 		["read", { path: "a.ts" }],
 		["memory", { action: "add", target: "notes/retro-x.md", text: "t" }],
 		["ask_user", { questions: [] }],
-		["parallel_plan", { parts: [] }],
 	]) {
 		assert.equal(retroToolCall(tool, input, PENDING), undefined, tool);
 	}
@@ -451,7 +450,7 @@ function writeAgentConfig(raw) {
 
 test("R4 (#139): loadRetroConfig supports optional boolean enabled independently of keywords", () => {
 	const missingDir = tmpDir("retro-r4-missing-");
-	assert.deepEqual(loadRetroConfig(missingDir), { enabled: true, keywords: DEFAULT_KEYWORDS });
+	assert.deepEqual(loadRetroConfig(missingDir), { enabled: false, keywords: DEFAULT_KEYWORDS });
 
 	const cases = [
 		{ name: "enabled false only", raw: { enabled: false }, enabled: false, keywords: DEFAULT_KEYWORDS },
@@ -475,34 +474,34 @@ test("R4 (#139): loadRetroConfig supports optional boolean enabled independently
 			keywords: DEFAULT_KEYWORDS,
 		},
 		{
-			name: "string false does not disable and preserves keywords",
-			raw: { enabled: "false", keywords: ["별로"] },
-			enabled: true,
+			name: "string true does not enable and preserves keywords",
+			raw: { enabled: "true", keywords: ["별로"] },
+			enabled: false,
 			keywords: ["별로"],
 		},
 		{
-			name: "numeric 0 does not disable",
-			raw: { enabled: 0, keywords: ["별로"] },
-			enabled: true,
+			name: "numeric 1 does not enable",
+			raw: { enabled: 1, keywords: ["별로"] },
+			enabled: false,
 			keywords: ["별로"],
 		},
 		{
-			name: "null enabled does not disable",
+			name: "null enabled does not enable",
 			raw: { enabled: null, keywords: ["별로"] },
-			enabled: true,
+			enabled: false,
 			keywords: ["별로"],
 		},
 		{
-			name: "typo key does not disable",
-			raw: { enabeld: false, keywords: ["별로"] },
-			enabled: true,
+			name: "typo key does not enable",
+			raw: { enabeld: true, keywords: ["별로"] },
+			enabled: false,
 			keywords: ["별로"],
 		},
-		{ name: "json null", raw: "null", enabled: true, keywords: DEFAULT_KEYWORDS },
-		{ name: "json array", raw: "[]", enabled: true, keywords: DEFAULT_KEYWORDS },
-		{ name: "json boolean false", raw: "false", enabled: true, keywords: DEFAULT_KEYWORDS },
-		{ name: "empty file", raw: "", enabled: true, keywords: DEFAULT_KEYWORDS },
-		{ name: "malformed json", raw: "{broken", enabled: true, keywords: DEFAULT_KEYWORDS },
+		{ name: "json null", raw: "null", enabled: false, keywords: DEFAULT_KEYWORDS },
+		{ name: "json array", raw: "[]", enabled: false, keywords: DEFAULT_KEYWORDS },
+		{ name: "json boolean true", raw: "true", enabled: false, keywords: DEFAULT_KEYWORDS },
+		{ name: "empty file", raw: "", enabled: false, keywords: DEFAULT_KEYWORDS },
+		{ name: "malformed json", raw: "{broken", enabled: false, keywords: DEFAULT_KEYWORDS },
 	];
 
 	for (const tc of cases) {
@@ -512,8 +511,9 @@ test("R4 (#139): loadRetroConfig supports optional boolean enabled independently
 	}
 });
 
-test("R4 (#139): enabled:false disables registration when XIEGENT_RETRO is unset or whitespace, and logs/blocks nothing", async () => {
+test("R4 (#139): a missing config or enabled:false registers nothing when XIEGENT_RETRO is unset or whitespace, and logs/blocks nothing", async () => {
 	// Positive control: with enabled:true, handlers register, judge, log, and block.
+	delete process.env.XIEGENT_RETRO;
 	const stateOn = tmpDir("retro-r4-state-on-");
 	process.env.XIEGENT_STATE_DIR = stateOn;
 	writeAgentConfig({ enabled: true, keywords: ["커스텀지적"] });
@@ -530,16 +530,19 @@ test("R4 (#139): enabled:false disables registration when XIEGENT_RETRO is unset
 		else process.env.XIEGENT_RETRO = envVal;
 		const stateOff = tmpDir("retro-r4-state-off-");
 		process.env.XIEGENT_STATE_DIR = stateOff;
-		writeAgentConfig({ enabled: false, keywords: ["커스텀지적"] });
-		const handlers = collectHandlers();
-		assert.deepEqual(Object.keys(handlers), [], `env=${JSON.stringify(envVal)}`);
+		for (const raw of [undefined, { keywords: ["커스텀지적"] }, { enabled: false, keywords: ["커스텀지적"] }]) {
+			writeAgentConfig(raw);
+			assert.deepEqual(Object.keys(collectHandlers()), [], `env=${JSON.stringify(envVal)} raw=${JSON.stringify(raw)}`);
+		}
+		writeAgentConfig({ enabled: true });
+		assert.ok(Object.keys(collectHandlers()).length > 0, `enabled:true with env=${JSON.stringify(envVal)}`);
 		assert.equal(fs.existsSync(path.join(stateOff, "retro-log.jsonl")), false);
 	}
 });
 
 test("R4 (#139): explicit non-empty XIEGENT_RETRO wins over xiegent-retro.json and preserves keywords", async () => {
 	writeAgentConfig({ enabled: false, keywords: ["커스텀지적"] });
-	for (const envVal of ["on", " ON ", "1", "true"]) {
+	for (const envVal of ["on", " ON ", "1", "true", "yes"]) {
 		process.env.XIEGENT_RETRO = envVal;
 		const handlers = collectHandlers();
 		assert.ok(Object.keys(handlers).length > 0, `env=${JSON.stringify(envVal)}`);
@@ -549,17 +552,17 @@ test("R4 (#139): explicit non-empty XIEGENT_RETRO wins over xiegent-retro.json a
 	}
 
 	writeAgentConfig({ enabled: true, keywords: ["커스텀지적"] });
-	for (const envVal of ["off", " OFF ", " Off "]) {
+	for (const envVal of ["off", " OFF ", " Off ", "false", "False", "0", "no", " NO "]) {
 		process.env.XIEGENT_RETRO = envVal;
 		assert.deepEqual(Object.keys(collectHandlers()), [], `env=${JSON.stringify(envVal)}`);
 	}
 });
 
-test("R4 (#139): malformed/non-false config stays enabled; child process stays excluded even when enabled", () => {
+test("R4 (#139): only a true boolean turns the gate on; child process stays excluded even when enabled", () => {
 	delete process.env.XIEGENT_RETRO;
-	for (const raw of [{ enabled: "false" }, { enabled: 0 }, { enabled: null }, { enabeld: false }, "{broken", "null", ""]) {
+	for (const raw of [{ enabled: "true" }, { enabled: 1 }, { enabled: null }, { enabeld: true }, "{broken", "null", ""]) {
 		writeAgentConfig(raw);
-		assert.ok(Object.keys(collectHandlers()).length > 0, `raw=${JSON.stringify(raw)}`);
+		assert.deepEqual(Object.keys(collectHandlers()), [], `raw=${JSON.stringify(raw)}`);
 	}
 
 	// Child exclusion takes precedence before env and config.

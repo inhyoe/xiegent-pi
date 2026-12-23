@@ -23,7 +23,7 @@ let savedEnv = {};
 beforeEach(() => {
 	savedEnv = {};
 	for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on"; // the gate is opt-in
 	delete process.env.PI_TASK_DEPTH;
 });
 afterEach(() => {

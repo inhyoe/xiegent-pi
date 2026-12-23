@@ -83,15 +83,15 @@ let seq = 0;
  * Starts one task per `{ role, hard }` in a fresh copy of the extension and returns `{ spawned, logs, notes, agentDir }`.
  * `userConfig` and `userTable` are the text of the owner's files in the agent dir (undefined: no such file); the shipped
  * files are the copy's config/ folder (`noShippedConfig`: no shipped xiegent-task.json, as when only extensions/ is copied).
+ * `agentDir`: the agent dir of an earlier run, for a second start on the same PC.
  */
-async function run({ jobs, userConfig, userTable, shippedConfig = SHIPPED_CONFIG, noShippedConfig = false, env = {}, providers = WITH_OPENAI }) {
+async function run({ jobs, userConfig, userTable, shippedConfig = SHIPPED_CONFIG, noShippedConfig = false, env = {}, providers = WITH_OPENAI, agentDir = path.join(tmp, `agent-${seq + 1}`) }) {
 	const root = path.join(tmp, `root-${++seq}`);
 	fs.cpSync(new URL("extensions/", REPO), path.join(root, "extensions"), { recursive: true });
 	fs.cpSync(path.join(tmp, "node_modules"), path.join(root, "node_modules"), { recursive: true });
 	fs.mkdirSync(path.join(root, "config"), { recursive: true });
 	if (!noShippedConfig) fs.writeFileSync(path.join(root, "config", "xiegent-task.json"), shippedConfig);
 	fs.writeFileSync(path.join(root, "config", "role-model-table.json"), SHIPPED_TABLE);
-	const agentDir = path.join(tmp, `agent-${seq}`);
 	fs.mkdirSync(agentDir, { recursive: true });
 	if (userConfig !== undefined) fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), userConfig);
 	if (userTable !== undefined) fs.writeFileSync(path.join(agentDir, "role-model-table.json"), userTable);
@@ -219,6 +219,21 @@ test("O6: the warning names the shipped values the owner's file overrode, once, 
 	assert.match(lines[0], /xiegent-task\.json overrides shipped values: (agents\.backend, maxConcurrent|maxConcurrent, agents\.backend)$/);
 	assert.doesNotMatch(lines[0], /providerPackages|agents\.explore/);
 	assert.equal(configNotes(notes).every((n) => n.level === "warning"), true);
+});
+
+test("O6b: the override line comes once per PC, and again when the overridden values change", async () => {
+	const overrides = async (config, agentDir) => {
+		const r = await run({ jobs: [], userConfig: JSON.stringify(config), agentDir });
+		return { agentDir: r.agentDir, lines: r.notes.map((n) => n.msg).filter((m) => m.includes("overrides shipped values")) };
+	};
+	const first = await overrides({ maxConcurrent: 4 });
+	assert.equal(first.lines.length, 1);
+	assert.deepEqual((await overrides({ maxConcurrent: 4 }, first.agentDir)).lines, [], "the same start again");
+	const changed = await overrides({ maxConcurrent: 4, timeoutMinutes: 7 }, first.agentDir);
+	assert.equal(changed.lines.length, 1);
+	assert.match(changed.lines[0], /timeoutMinutes/);
+	const other = await run({ jobs: [], userConfig: JSON.stringify({ maxConcurrent: "many", timeoutMinutes: 7 }), agentDir: first.agentDir });
+	assert.equal(configNotes(other.notes).length, 1, "a warning about a broken value is not held back");
 });
 
 test("O7: a user file equal to the shipped one, or one that only adds keys, names no override", async () => {

@@ -1,9 +1,10 @@
 /**
  * xiegent-env-sync: multi-PC standard package and minimum pi version sync (lead-only).
  *
- * - `session_start`: checks `config/packages.json` vs `settings.json` and `pi --version` once per
- *   session (no duplicate notice across `/reload` within the same session) and shows a single-line
- *   localized notification when drifted. Silent when in sync; errors never break a turn.
+ * - `session_start`: checks `config/packages.json` vs `settings.json` and `pi --version` in the
+ *   background (`pi --version` runs once per process) and shows a single-line localized notification
+ *   when drifted, once per session (none again across `/reload`). Silent when in sync; errors never
+ *   break a turn.
  * - `/xiegent-sync [--check | --export]`: diagnoses drift (`--check`), installs missing/pin-mismatched
  *   packages via `execFile(..., { shell: false })` and atomically aligns option entries like
  *   `context-mode` after backing up `settings.json` (preserving user/local packages), or exports
@@ -30,6 +31,7 @@ import {
 	checkEnvDrift,
 	formatCheckSummary,
 	formatSessionStartNotice,
+	readPiVersion,
 	resolveEffectiveManifest,
 	resolveEnvSyncOpts,
 } from "./sync.ts";
@@ -135,17 +137,24 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 					if (sessionKey) rememberNotified(sharedState.notifiedKeys, sessionKey);
 					safeNotify(ctx, notice, "warning");
 				};
+				// The installed pi is asked once per process; later session starts reuse the answer. A version or runner
+				// given in the options belongs to that factory, so only the real `pi --version` is kept.
+				const piVersion = (): ReturnType<typeof readPiVersion> | undefined =>
+					resolved.piVersion !== undefined || resolved.execFile !== undefined
+						? undefined
+						: (sharedState.piVersion ??= readPiVersion(resolved, language));
 
+				// pi awaits each session_start handler in turn, so the check runs in the background and this handler
+				// returns at once: no session start (/new, /resume, fork included) waits for `pi --version`.
 				// R7.4: step 3 of the session_start order runs after the portable-env startup steps 1-2, so
-				// auto-aligned or OS-skipped packages are not reported. pi awaits each session_start handler in
-				// turn, so the wait runs in the background and this handler returns at once: other extensions'
-				// session_start is never held for up to startupTimeoutMs. An untracked session takes the old path.
+				// auto-aligned or OS-skipped packages are not reported, and other extensions' session_start is
+				// never held for up to startupTimeoutMs.
 				const portable = getPortableEnvState();
 				if (sid && portable.startupSessionKey === sid && portable.startupReadyPromise !== undefined) {
 					const run = async (): Promise<void> => {
 						try {
 							await awaitStartupReady(sid, resolved.startupTimeoutMs);
-							finish(await checkEnvDrift(layeredOpts(), language));
+							finish(await checkEnvDrift(layeredOpts(), language, piVersion()));
 						} catch {
 							/* drift notice never breaks a turn */
 						}
@@ -154,11 +163,13 @@ export function envSyncExtension(opts: EnvSyncOptions = {}) {
 					return undefined;
 				}
 
-				const result = checkEnvDrift(layeredOpts(), language);
+				const result = checkEnvDrift(layeredOpts(), language, piVersion());
 				if (isPromiseLike<DriftReport>(result)) {
-					return result.then(finish, () => {
+					// Nobody awaits this promise, so a throw in finish must not escape as an unhandled rejection.
+					sharedState.pending = Promise.resolve(result).then(finish).catch(() => {
 						/* never break a turn */
 					});
+					return undefined;
 				}
 				finish(result);
 			} catch {

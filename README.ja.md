@@ -86,12 +86,12 @@
 
 ## なぜ xiegent なのか
 
-- **編集の前に計画を立てる。** ファイルを変える作業なら、先に計画を作ります。
+- **頼めば計画から書く。** 計画を頼むと、編集より先に計画が出ます。大きな設計は `planner` が担当します。
 - **役割ごとに任せる。** 設計、実装、レビュー、調査をサブエージェントに分け、それぞれ役割に割り当てたモデルで動かします。1つが失敗したら別のモデルでやり直します。
 - **コミットの前にレビューする。** レビュアーが変更を確認するまで、コミット、マージ、チェリーピックはブロックされます。レビューは別のモデルファミリーにも頼めます(`impl_model`)。
 - **危険なコマンドを止める。** force push と、インストール済みのコピーを直接編集することはブロックします。
 - **訂正を覚える。** 学んだことと、あなたが訂正したことをメモリに保存し、似た状況になったら思い出します。
-- **先に聞き、秘密を隠す。** 依頼があいまいなら作業の前に聞き、ツール出力の中の秘密情報はマスクします。
+- **`/clarify` で先に聞き、秘密を隠す。** `/clarify <依頼>` は先にリポジトリを読み、元に戻しにくい選択や結果を変える選択だけを聞きます。ツール出力の中の秘密情報はマスクします。
 
 ## 必要なもの
 
@@ -169,8 +169,10 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
 
 | プロバイダー | 用途 | 設定 |
 |---|---|---|
-| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer、および frontend·designer 以外の9個の役割のフォールバック(Sonnet 5.5·Opus 5.5) | pi で `/login` |
-| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast)、メモリの振り返りと整理、Jev の分類(作業の難易度と軽い依頼の検出) | pi で `/login`。ない場合、役割は `fallback`(Sonnet 5.5)を使い、Jev は OpenCode Zen の無料モデル、その次に Vercel AI Gateway へ移ります |
+| `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer、および frontend·designer 以外の9個の役割のフォールバック(Sonnet 5.6·Opus 5.6) | pi で `/login` |
+| `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast)、メモリの振り返りと整理、Jev の分類(作業の難易度と軽い依頼の検出) | pi で `/login`。ない場合、役割は `fallback`(Sonnet 5.6)を使い、Jev は OpenCode Zen の無料モデル、その次に Vercel AI Gateway へ移ります |
+
+この表の役割は `config/xiegent-task.json` の既定値です。ログイン済みのサブスクリプションで各役割が実際に使うモデルは、「役割ごとのモデル」にあります。
 
 サブスクリプションが少ない場合は、次の2つから選べます。
 - そのままにする。ログインしていないプロバイダーのモデルが失敗すると、その役割の `fallback` リストの次のモデルが引き継ぎます。
@@ -187,8 +189,8 @@ CI は Linux、macOS、Windows で、隔離したインストールのスモー�
 
 pi にいつものように話しかけます。例: `Summarize this repository's structure in one paragraph`
 
-- 依頼があいまいなら、先に聞いて選択肢を示します。
-- ファイルを変える作業なら、先に計画を作ります。
+- 先に決めておきたいことがあれば、依頼の前に `/clarify` を付けます。元に戻しにくい選択や結果を変える選択だけを聞きます。
+- 編集の前に計画を見たいときは、先に計画を頼みます。
 - サブエージェントが動いている間、入力欄の下にそれぞれ1行の進捗が表示されます。入力欄が空のときに `↓` を押すと、エージェント一覧が開きます。
 - 作業が終わると、OS の通知が届きます。
 
@@ -200,11 +202,9 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | オフにするもの | 環境変数 |
 |---|---|
 | 作業完了時や質問時の OS 通知 | `XIEGENT_NOTIFY=off` |
-| 依頼の明確さの確認と質問 | `XIEGENT_CLARIFY=off` |
-| 訂正後の振り返りの強制保存 | `XIEGENT_RETRO=off`、または `~/.pi/agent/xiegent-retro.json` の `"enabled": false`(空でない `XIEGENT_RETRO` が優先されます) |
+| 訂正後の振り返りの強制保存を有効にする(既定は無効) | `XIEGENT_RETRO=on`、または `~/.pi/agent/xiegent-retro.json` の `"enabled": true`(空でない `XIEGENT_RETRO` が優先されます) |
 | タスクごとの自動レビューをオンにする(既定はオフ) | `XIEGENT_AUTO_REVIEW=on` |
 | レビューなしのコミット、マージ、チェリーピック、devops への委任を止める終了時レビューのゲート | `XIEGENT_END_REVIEW=off` |
-| ファイル変更の前に計画を求めること | `XIEGENT_PARALLEL_GATE=off` |
 | 返信の言語と、連続した権限の質問の修正 | `XIEGENT_REPLYCHECK=off` |
 | 3 階層ルール(Orca ウィンドウのリード(モード B)だけが受け取ります): Orca の `claude` と `antigravity` ワーカーの配置、`config/three-tier.md`。T2 の `claude` ワーカーが従う役割ファイル(`~/.claude/agents/<role>.md`)は Xiegent-Agy プラグインが作り、Xiegent-Pi は読むだけです。Xiegent-Pi だけをインストールした場合これらのファイルはなく、すべての役割が T1(`task`)として動きます | `XIEGENT_THREE_TIER=off` |
 | agy(`antigravity`)ワーカーの指示書の長さチェック(800 UTF-16 ユニットを超える `--spec-file` は短い指示書と全文ファイルに置き換えられ、長いインラインの `--spec` はブロックされます) | `XIEGENT_AGY_SPEC=off` |
@@ -218,11 +218,11 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 - 作業を分けてサブエージェント(設計、実装、レビュー、調査)に渡し、失敗したら別のモデルでやり直します。
 - 実装タスクに確認コマンド(`checks`)を付けると、子が終わったときにハーネス自身が許可リストにあるコマンドを実行し、完了通知に `checks: PASS/FAIL` を入れます。
-- `XIEGENT_AUTO_REVIEW=on` のときだけ(既定はオフ)、`backend`/`frontend` の作業(決定的な `checks` に通った後)と `planner` の作業(設計文書)を、別の会社の2人のレビュアーが編集なしで並列にレビューします(B がいない場合は A だけでレビューします。2026-12-09 以降、既定の表のレビュアーは Opus と Fable だけでどちらも Anthropic のため、既定の表では B を選べず、A だけでレビューします)。`[Nit]`(軽微でブロックしない指摘)の指摘は完了通知にだけ残ります。統合した `[막음]` の指摘(ブロックする指摘を示す印で、表記は韓国語のままです)だけを A が直し、`checks` と、該当する指摘と変更行についての B の再確認を最大 2 回通し、リードは `PASS` か残ったブロック理由を受け取ります(先頭行が `BLOCKED` の報告はすぐに伝えられ、途中の報告は伝えられません)。既定ではオフで、実装がすべて終わったところでレビュアー1人が変更全体をレビューします。レビューなしのコミット、マージ、チェリーピック、devops への委任はブロックされ、`XIEGENT_END_REVIEW=off` でオフにできます。別のモデルファミリーにレビューを頼むには、reviewer タスクの `impl_model` 引数を使います。
-- ファイルを変える前に計画を作り、危険なコマンド(force push、インストール済みのコピーの直接編集など)を止めます。
+- `XIEGENT_AUTO_REVIEW=on` のときだけ(既定はオフ)、`backend`/`frontend` の作業(決定的な `checks` に通った後)と `planner` の作業(設計文書)を、別の会社の2人のレビュアー(A と B)が編集なしで並列にレビューします(既定の表のレビュアーは Opus、Astra、Neon で、実装したモデルは外れ、B は実装したモデルとも別の会社に限ります。B がいなければ A だけでレビューし、1人も残らなければレビューできなかったことをリードに知らせます)。`[Nit]`(軽微でブロックしない指摘)の指摘は完了通知にだけ残ります。統合した `[막음]` の指摘(ブロックする指摘を示す印で、表記は韓国語のままです)だけを A が直し、`checks` と、該当する指摘と変更行についての B の再確認を最大 2 回通し、リードは `PASS` か残ったブロック理由を受け取ります(先頭行が `BLOCKED` の報告はすぐに伝えられ、途中の報告は伝えられません)。既定ではオフで、実装がすべて終わったところでレビュアー1人が変更全体をレビューします。レビューなしのコミット、マージ、チェリーピック、devops への委任はブロックされ、`XIEGENT_END_REVIEW=off` でオフにできます。別のモデルファミリーにレビューを頼むには、reviewer タスクの `impl_model` 引数を使います。
+- 危険なコマンド(force push、インストール済みのコピーの直接編集など)を止めます。
 - 学んだこととあなたが訂正したことをメモリに保存し、似た状況になったら思い出します。
 - メモリストアにプライベートのリモートがある場合、セッション開始時にそれを pull し、Pi-Bolt とパッケージのバージョンをほかの PC とそろえ、メモリを保存した後に push します。公開リポジトリや、プライベートと確認できていないリモートには push しません。認証情報は各 PC で `/login` を実行します。
-- 依頼があいまいなときは先に聞き、ツール出力の中の秘密情報をマスクします。
+- ツール出力の中の秘密情報をマスクします。
 - リードへの質問(`ask_user`)に制限時間がない場合は、10 分を足します。答えがないと、推奨の選択肢で元に戻せる作業だけを進めます。デプロイ、削除、マージのように元に戻しにくい作業は、判断の依頼として残します。
 - ターンごとに変更されたファイルをバックアップし、作業が終わると OS 通知を送ります。
 - ドキュメントとコードを検索します(context7、grep.app)。クエリ、あなたの IP アドレス、クライアント名とバージョンがこれらの外部サービスに送られます。
@@ -235,13 +235,23 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 ## 役割ごとのモデル
 
-基準になるのは `config/xiegent-task.json` です。下のスコアは各モデルを選んだ理由です。各列は1つの発表元の数値です(2026-11-12 確認)。Vals の列はすべてのモデルを同じハーネスで測っています。AA の列では、モデルごとにエージェントと effort が違います。
+役割ごとのモデルは、`config/role-model-table.json` がログイン済みのモデルの中から決めます。
+
+- planner·backend·debugger·devops: GPT-6.2 Sol と Gemini 4 Neon が交代で担当し、どちらも使えなければ Claude Sonnet 5.6
+- frontend·designer: Claude Sonnet 5.6(フォールバックは Gemini 4 Neon)
+- reviewer: Claude Opus 5.6、GPT-6.3 Astra、Gemini 4 Neon が交代で担当し、実装したモデルと別の会社を優先します
+- security-reviewer: Claude Fable 5.2(フォールバックは Claude Opus 5.6)
+- explore·librarian·qa: DeepSeek V4.1 Flash Fast(難しい作業は GPT-6.1 Terra)
+
+`~/.pi/agent/xiegent-task.json` で別のモデルを指定した役割は、その設定に従います。Orca ワーカー、ボット、表で決まらない役割は、下の既定値(`config/xiegent-task.json`)を使います。スコアは既定値を選んだ理由です。各列は1つの発表元の数値です(2026-11-12 確認)。Vals の列はすべてのモデルを同じハーネスで測っています。AA の列では、モデルごとにエージェントと effort が違います。
 
 | モデル | 役割 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
-| Claude Opus 5.5 | Lead·planner·backend·reviewer·debugger(security-reviewer のフォールバック) | 65.2 | 61.7 |
+| Claude Opus 5.6 | Lead·planner·backend·reviewer·debugger(security-reviewer のフォールバック) | — | — |
+| Claude Opus 5.5 | (以前のバージョン、スコアは参考) | 65.2 | 61.7 |
 | Claude Fable 5.2 | security-reviewer | 65.2 | — |
-| Claude Sonnet 5.5 | frontend·designer(planner·backend·reviewer·debugger·explore·librarian·devops·qa のフォールバック) | 64.1 | 59.3 |
+| Claude Sonnet 5.6 | frontend·designer(planner·backend·reviewer·debugger·explore·librarian·devops·qa のフォールバック) | — | — |
+| Claude Sonnet 5.5 | (以前のバージョン、スコアは参考) | 64.1 | 59.3 |
 | DeepSeek V4.1 Flash (1017 build) | explore·librarian·devops·qa | 31.8 | 46.3 |
 
 スコアの出典、スコアだけでは決めなかった理由、モデルごとの設定とフォールバックの順番は [docs/models.md](docs/models.md) にあります。
@@ -272,8 +282,8 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `xiegent-agy` | Antigravity CLI(agy)用プラグインは、別のプライベートリポジトリに分けました |
 | `skills/accessibility/` | WCAG 2.2 のアクセシビリティレビューと仕様(addyosmani/web-quality-skills) |
 | `skills/caveman-explore/` | 読み取り専用のコード探索: 最初のターンで広く検索し、読んだ行だけを引用します(JuliusBrussee/caveman) |
-| `skills/clarify/` | 質問や依頼が来たとき、まず明確さを評価し、具体化してから実行します |
-| `skills/delegation-brief/` | サブタスクの指示書を役割ごとの固定の形式にする(項目が空の `task` 呼び出しは拒否されます) |
+| `skills/clarify/` | `/clarify`: 元に戻しにくい選択だけを質問してから実行します |
+| `skills/delegation-brief/` | サブタスクの指示書の短い形式(足りない項目は知らせるだけで拒否しません) |
 | `skills/dev-team/` | チームモードの手順 |
 | `skills/diagnosing-bugs/` | 仮説の前に再現ループ(テスト、curl、CLI)を作るバグと性能退行の診断(mattpocock/skills) |
 | `skills/device-qa/` | adb で実機やエミュレーターに QA チェックリストを実行します。実機の iPhone と Android 向けの Maestro フローは `flow.md` にあります |
@@ -283,7 +293,7 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `skills/guard-runtime-input-review/` | シェルガードが見る生のテキストと実行時の引数の違いから生じる迂回をレビューします(自作) |
 | `skills/pr/` | 図、変更前後の根拠、元に戻せるかどうかを含む PR 本文のテンプレート(mattpocock/skills) |
 | `skills/prototype/` | 1つの設計上の問いに答える使い捨てのプロトタイプ(ロジックまたは UI)(mattpocock/skills) |
-| `skills/retro/` | ユーザーの訂正の後、直す前に、振り返りをメモリに書きます(`xiegent-retro` が強制します) |
+| `skills/retro/` | ユーザーの訂正の後、直す前に、振り返りをメモリに書きます(`XIEGENT_RETRO=on` のときは強制します) |
 | `skills/source-driven-development/` | 公式ドキュメントを優先する情報源の順、引用のルール、取得した内容をデータとして扱うこと(addyosmani/agent-skills) |
 | `skills/tdd/` | 合意した公開境界でだけテストし、テスト1つ・実装1つを繰り返す TDD(mattpocock/skills) |
 | `skills/visualize/` | 数値の比較、推移、構造図を単独の HTML ページとして示します |
@@ -291,9 +301,9 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 | `skills/writing-for-agents/` | エージェントが読むスキルと指示文書を書く原則(mattpocock/skills) |
 | `skills/xiegent-setup/` | 新規インストール向けの診断、インストール、初回利用のガイド(`/xiegent-setup` コマンドがプライベートリポジトリ、モデル推薦、追加スキルの質問を扱います)。check.mjs による確認付き |
 | `config/` | モデルの対応、常時オンの出力ルール(i-have-adhd)、models.json の例 |
-| `docs/`, `plans/` | プロンプトの基準、評価、設計の記録 |
+| `docs/` | プロンプトの基準、評価、設計の記録 |
 
-33 個のスキルを同梱しています。`package.json` の `pi.skills` に既定で登録する 24 個のスキルのうち、21 個がモデルのスキル説明一覧に載り、`dev-team`、`promote`、`wayfinder` の3つは直接呼び出し用です。残りの 9 個のスキルは `/xiegent-setup` で任意に登録します。既定の一覧にないスキルも、役割の指示がそのファイルを直接示していれば読めます。
+33 個のスキルを同梱しています。`package.json` の `pi.skills` に既定で登録する 24 個のスキルのうち、5 個(`code-review`、`pr`、`worklog`、`writing-for-agents`、`xiegent-setup`)だけがモデルのスキル説明一覧に載り、残りの 19 個は `/<名前>` で直接呼び出すか、役割が必要なときに読みます。残りの 9 個のスキルは `/xiegent-setup` で任意に登録します。既定の一覧にないスキルも、役割の指示がそのファイルを直接指していれば読めます。
 
 子エージェントはスキル一覧なしで始まります。代わりに、役割のプロンプトが対応するスキルを絶対パスで示します(debugger→diagnosing-bugs、backend·frontend→tdd、devops→pr、planner·reviewer→writing-for-agents、qa→device-qa、explore→caveman-explore、librarian→source-driven-development、designer→accessibility、security-reviewer→guard-runtime-input-review)。それ以外のスキルは、リードがパスで指示書に入れます。
 
@@ -318,6 +328,6 @@ pi にいつものように話しかけます。例: `Summarize this repository'
 
 他のプロジェクトから取り込んだ資料は元のライセンスを保ち、このリポジトリの Apache-2.0 には変更していません。ファイルごとの一覧は [NOTICE.md](NOTICE.md) にあります。MIT の全文は NOTICE.md(ponytail、mattpocock/skills)と一部のスキルフォルダーの `LICENSE.md` にあり、それ以外はそれぞれの元のリポジトリのライセンスに従います。
 
-- **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) から取り込んだエージェントのプロンプト(`explore`、`librarian`)、`plans/retired/*`、そして `xiegent-task` と `visualize` の設計。SUL-1.0 は、再配布を無料の非商用利用に限ります。
+- **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) から取り込んだエージェントのプロンプト(`explore`、`librarian`)、そして `xiegent-task` と `visualize` の設計。SUL-1.0 は、再配布を無料の非商用利用に限ります。
 - **Apache-2.0**: [anthropics/skills](https://github.com/anthropics/skills)、[google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)、[JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
 - **MIT**: pi `examples/extensions/subagent`、[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)(worktree 分離)、pi-warden(Ryan Gapac)、[ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)、[obra/superpowers](https://github.com/obra/superpowers)、[github/spec-kit](https://github.com/github/spec-kit)、[Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec)、[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)、[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills)、[addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills)、[mattpocock/skills](https://github.com/mattpocock/skills)

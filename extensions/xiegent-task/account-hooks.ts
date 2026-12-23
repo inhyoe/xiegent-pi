@@ -3,6 +3,8 @@
  * model onto other accounts of the same company (rotation, following the lead's account). Without one, or when a hook
  * is not a function, returns a wrong shape or throws, every function here is the identity: the child runs the model
  * its role is configured with. The key lives on globalThis so every module copy and a /reload see the same hooks.
+ * Exception: with no hook object registered at all, providers `<base>-<N>` in pi's model registry (pi-multi-pass logins)
+ * count as accounts of `<base>` and a chain takes `move`. Any registered hook object turns both off.
  */
 
 export const ACCOUNT_HOOKS_KEY = Symbol.for("xiegent.task.accountHooks.v1");
@@ -44,6 +46,41 @@ export interface AccountHooks {
 	managesRetry?(model: string): boolean;
 }
 
+let accountRegistry: { getAll?: () => { provider?: unknown }[] } | undefined;
+
+/** pi's model registry (index.ts session_start / task), read for `<base>-<N>` sibling accounts when no hook object is registered. */
+export function setAccountRegistry(registry: typeof accountRegistry): void {
+	accountRegistry = registry;
+}
+
+/** Registry providers `<base>-<N>` (N a positive integer without leading zeros), sorted by N; [] when the registry fails. */
+function registrySiblings(base: string): string[] {
+	try {
+		const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-([1-9][0-9]*)$`);
+		const found = new Map<string, string>();
+		for (const m of accountRegistry?.getAll?.() ?? []) {
+			const p = m?.provider;
+			const hit = typeof p === "string" ? re.exec(p) : null;
+			if (hit) found.set(p as string, hit[1]);
+		}
+		// Digit strings without leading zeros: shorter is smaller, same length compares as text (exact beyond 2^53).
+		return [...found].sort((a, b) => a[1].length - b[1].length || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)).map(([p]) => p);
+	} catch {
+		return [];
+	}
+}
+
+/** True while a hook object is registered: index.ts then keeps every pre-registry-fallback path. */
+export function hasHookObject(): boolean {
+	return hookObject() !== undefined;
+}
+
+/** The registered hook object, or undefined when none (a non-object value is none). */
+function hookObject(): object | undefined {
+	const hooks = (globalThis as unknown as Record<symbol, unknown>)[ACCOUNT_HOOKS_KEY];
+	return hooks && typeof hooks === "object" ? hooks : undefined;
+}
+
 function call<T>(name: keyof AccountHooks, fallback: T, valid: (v: unknown) => boolean, args: unknown[]): T {
 	const hooks = (globalThis as unknown as Record<symbol, unknown>)[ACCOUNT_HOOKS_KEY];
 	if (!hooks || typeof hooks !== "object") return fallback;
@@ -74,14 +111,33 @@ const isLimitRoute = (v: unknown): boolean => {
 };
 
 export function readAccounts(): Accounts | undefined {
+	if (!hookObject()) {
+		// Without hooks: every registry provider `<base>-<N>` is an account of `<base>`, the map a private hook would give.
+		const map = new Map<string, string>();
+		try {
+			for (const m of accountRegistry?.getAll?.() ?? []) {
+				const p = m?.provider;
+				const hit = typeof p === "string" ? /^(.+)-[1-9][0-9]*$/.exec(p) : null;
+				if (hit && !map.has(p as string)) map.set(p as string, hit[1]);
+			}
+		} catch {
+			return undefined;
+		}
+		return map.size > 0 ? map : undefined;
+	}
 	return call<Accounts | undefined>("readAccounts", undefined, (v) => v instanceof Map, []);
 }
 
 export function accountsOf(base: string, accounts: Accounts | undefined): string[] {
+	if (!hookObject()) return [base, ...registrySiblings(base)];
 	return call("accountsOf", [base], (v) => Array.isArray(v) && v.length > 0 && v.every(isString), [base, accounts]);
 }
 
 export function accountGroupOf(ref: string, accounts: Accounts | undefined): string | undefined {
+	if (!hookObject()) {
+		const hit = /^([^/]+)-([1-9][0-9]*)\/(.+)$/.exec(ref);
+		return hit && registrySiblings(hit[1]).includes(`${hit[1]}-${hit[2]}`) ? `${hit[1]}/${hit[3]}` : undefined;
+	}
 	return call<string | undefined>("accountGroupOf", undefined, isString, [ref, accounts]);
 }
 
@@ -111,12 +167,39 @@ function dedupeChain<S extends ChainSpec>(spec: S): S {
 }
 
 /**
+ * The spec with `move` applied to its model, fallback and both limit-route lists (candidate metadata kept), used only when
+ * no hook object is registered; the spec itself when nothing moves, `move` throws or returns a non-ref.
+ */
+function moveChain<S extends ChainSpec>(spec: S, move: SpreadOpts["move"]): S {
+	if (!move) return spec;
+	try {
+		let moved = false;
+		const to = (ref: string): string => {
+			const r = move(ref);
+			if (!isString(r)) throw new Error("move returned no ref");
+			if (r !== ref) moved = true;
+			return r;
+		};
+		const list = <C extends { model: string }>(l: C[] | undefined): C[] | undefined => l?.map((c) => ({ ...c, model: to(c.model) }));
+		const model = spec.model === undefined ? undefined : to(spec.model);
+		const fallback = spec.fallback?.map(to);
+		const lr = spec.limitRoute;
+		const limitRoute = lr ? { ...lr, candidates: list(lr.candidates) ?? [], ...(lr.fallback !== undefined ? { fallback: list(lr.fallback) } : {}) } : undefined;
+		if (!moved) return spec;
+		return { ...spec, ...(model !== undefined ? { model } : {}), ...(fallback !== undefined ? { fallback } : {}), ...(limitRoute ? { limitRoute } : {}) };
+	} catch {
+		return spec;
+	}
+}
+
+/**
  * The spec with the hook's model chain: the hook gets a deep copy of `model`, `fallback` and `limitRoute` (it cannot change the
  * spec by editing them), and only those three fields of a well-formed result are taken onto a copy of the spec (prompt,
  * session and the rest stay). Without a hook, or with a failing or malformed one, the spec's own chain is returned with
  * repeats removed in first-seen order.
  */
 export function spreadChain<S extends ChainSpec>(spec: S, opts: SpreadOpts): S {
+	if (!hookObject()) return dedupeChain(moveChain(spec, opts.move));
 	let out: object | undefined;
 	try {
 		const copy: ChainSpec = structuredClone({
