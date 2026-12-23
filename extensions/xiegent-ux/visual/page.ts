@@ -388,6 +388,13 @@ export function win32Browsers(env: Record<string, string | undefined>): string[]
   return list;
 }
 
+/** The program inside each browser app of macOS, in /Applications and in the user's own Applications folder: none of them is on PATH. */
+export function darwinBrowsers(home: string): string[] {
+  return ["/Applications", path.posix.join(home, "Applications")].flatMap((dir) =>
+    ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"].map((name) => path.posix.join(dir, `${name}.app`, "Contents", "MacOS", name)),
+  );
+}
+
 export function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return fallback;
@@ -444,13 +451,13 @@ export function truncationRefusal(html: string) {
   };
 }
 
-/** Browser lookup order: XIEGENT_BROWSER, then each PATH name in list order, then the WSL list only when isWsl, then the win32 list when given. */
+/** Browser lookup order: XIEGENT_BROWSER, then each PATH name in list order, then the WSL list only when isWsl, then the places where this system installs browsers when given (win32Browsers, darwinBrowsers). */
 export function pickBrowser(opts: {
   env: string | undefined;
   isWsl: boolean;
   onPath: (name: string) => string | undefined;
   exists: (path: string) => boolean;
-  win32List?: string[];
+  installed?: string[];
 }): string | undefined {
   if (opts.env) return opts.env;
   for (const name of PATH_BROWSERS) {
@@ -462,12 +469,7 @@ export function pickBrowser(opts: {
       if (opts.exists(p)) return p;
     }
   }
-  if (opts.win32List) {
-    for (const p of opts.win32List) {
-      if (opts.exists(p)) return p;
-    }
-  }
-  return undefined;
+  return opts.installed?.find((p) => opts.exists(p));
 }
 
 export interface ShotResult {
