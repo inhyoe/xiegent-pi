@@ -127,6 +127,21 @@ test("validateCheck: other Python commands, pytest options and unsafe paths stay
 	}
 });
 
+test("validateCheck: unittest takes discover -s <folder> with -p, -v, -q, -f and -b only", () => {
+	for (const python of ["python", "python3"]) {
+		const prefix = `${python} -m unittest`;
+		allowedAll([`${prefix} discover -s tool/release/tests`, `${prefix} discover -s tests -v`, `${prefix} discover -s . -p test_a.py -q -f -b`]);
+		refusedAll(
+			["", " tests/test_a.py", " tests.test_a", " http.server.test", " venv.__main__", " discover", " discover test", " discover -v -s tests", " Discover -s tests", " -s tests", " -v"].map((tail) => [prefix + tail, "not allowed"]),
+		);
+		refusedAll(
+			["", " -v", " /tmp", " ../x", " tests/../../x", " tests tests", " tests test_a.py", " tests -t tests", " tests -k x", " tests -p", " tests -p -v", " tests -p x/test_a.py", " tests -p deploy.py", " tests -vv", " tests -- x"].map((tail) => [`${prefix} discover -s${tail}`, "argument"]),
+		);
+		refusedAll([[`${prefix} discover -s tests --pattern=test_a.py`, "characters"], [`${prefix} discover -s tests -p test*.py`, "characters"], [`${prefix} discover -s $X`, "characters"]]);
+	}
+	refusedAll([["python3 -W error -m unittest discover -s tests", "not allowed"], ["python3 -m unittestx discover -s tests", "not allowed"], ["uv run python3 -m unittest discover -s tests", "not allowed"]]);
+});
+
 test("validateCheck: --import takes only a ./ file under the cwd, and --require nothing", () => {
 	refusedAll([
 		// A name without ./ is a package that node looks up in node_modules here and in every folder above.
@@ -667,6 +682,51 @@ test("runTaskChecks: python3 needs a pytest manifest and resolves on PATH withou
 	assert.deepEqual(spawns, [[exe, ["-m", "pytest", "tests/test_a.py", "-q"]]]);
 });
 
+test("runTaskChecks: unittest needs its folder inside the cwd, and no pytest manifest", async () => {
+	resetSem();
+	const binDir = tmpDir("xg-checks-python-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "python3.exe" : "python3");
+	const cwd = fs.realpathSync.native(tmpDir("xg-checks-unittest-"));
+	const outside = fs.realpathSync.native(tmpDir("xg-checks-outside-"));
+	const spawns = [];
+	const run = async (folder, extraReal) => (await runTaskChecks({
+		checks: [`python3 -m unittest discover -s ${folder} -v`], cwd, taskId: "unittest", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe]), extraReal) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	})).commands[0];
+	fs.mkdirSync(path.join(cwd, "tests"));
+	fs.writeFileSync(path.join(cwd, "deploy.py"), "");
+	for (const [folder, extraReal] of [["json"], ["deploy.py"], ["linked", { [path.join(cwd, "linked")]: outside }]]) {
+		const refused = await run(folder, extraReal);
+		assert.deepEqual([refused.ok, refused.reason], [false, "test folder not found in cwd"], folder);
+	}
+	assert.deepEqual(spawns, []);
+	assert.equal((await run("tests")).ok, true);
+	assert.deepEqual(spawns, [[exe, ["-m", "unittest", "discover", "-s", "tests", "-v"]]]);
+});
+
+test("runTaskChecks: a pytest folder named unittest is a path like any other, and the other checks keep their results", async () => {
+	resetSem();
+	const binDir = tmpDir("xg-checks-pytest-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "pytest.exe" : "pytest");
+	const cwd = tmpDir("xg-checks-pytest-dir-");
+	fs.writeFileSync(path.join(cwd, "pytest.ini"), "[pytest]\n");
+	const spawns = [];
+	const result = await runTaskChecks({
+		checks: ["pytest -q tests", "pytest -q unittest"], cwd, taskId: "pytest-dir", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe])) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	});
+	assert.equal(result.status, "pass", JSON.stringify(result));
+	assert.deepEqual(spawns, [[exe, ["-q", "tests"]], [exe, ["-q", "unittest"]]]);
+});
+
 test("R3-S19: spawn uses shell:false and an allowlist env with the filtered PATH", async () => {
 	resetSem();
 	const dir = tmpDir("xg-checks-env-");
@@ -933,7 +993,7 @@ test("R2-2/R2-3/R2-4/R3-S1: bad checks are dropped with a note each, the valid o
 		assert.equal(spawns() - before, params.tasks?.length ?? 1, res.content[0].text);
 		return { notes: noteLines(res), ran: [...t.ran] };
 	};
-	assert.deepEqual(await once(BE({ checks: ["rm -rf x", "npm run typecheck"] })), { notes: ['note: "impl work": checks entry dropped (not allowed; accepted: npm test, npm run typecheck, node --test <files>, pytest <files>): "rm -rf x"'], ran: ["npm run typecheck"] });
+	assert.deepEqual(await once(BE({ checks: ["rm -rf x", "npm run typecheck"] })), { notes: ['note: "impl work": checks entry dropped (not allowed; accepted: npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR): "rm -rf x"'], ran: ["npm run typecheck"] });
 	assert.deepEqual(await once(BE({ subagent_type: "explore", checks: ["npm test"] })), { notes: ['note: "impl work": checks dropped: only backend/frontend/devops items take checks'], ran: [] });
 	assert.deepEqual(await once(BE({ checks: Array(6).fill("npm test") })), { notes: ['note: "impl work": checks cut to the first 5 of 6'], ran: Array(5).fill("npm test") });
 	assert.deepEqual(await once(BE({ checks: "npm test" })), { notes: ['note: "impl work": checks dropped: not a list of commands'], ran: [] });
@@ -1055,7 +1115,7 @@ test("fix4: a scheduled call with an invalid check is accepted at registration w
 	const before = spawns();
 	const bad = await t.run({ ...BE({ checks: ["npm install"] }), schedule: "+10m" });
 	assert.match(bad.content[0].text, /Scheduled job j1/);
-	assert.deepEqual(noteLines(bad), ['note: "impl work": checks entry dropped (not allowed; accepted: npm test, npm run typecheck, node --test <files>, pytest <files>): "npm install"']);
+	assert.deepEqual(noteLines(bad), ['note: "impl work": checks entry dropped (not allowed; accepted: npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR): "npm install"']);
 	const out = await t.run({ ...BE({ checks: ["npm test"], cwd: tmpDir("xg-checks-sched-out-") }), schedule: "+10m" });
 	assert.match(noteLines(out).join("\n"), /checks dropped: .* is not inside a git work tree/);
 	const batch = await t.run({ tasks: [BE()], checks: ["npm test"], schedule: "+10m" });

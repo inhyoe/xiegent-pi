@@ -4727,6 +4727,8 @@ export interface WikiSearchHit {
 	scope: Scope;
 	relPath: string;
 	title: string;
+	/** The page's one-line description; empty for a raw file. */
+	summary: string;
 	excerpt: string;
 	external: boolean;
 }
@@ -4752,6 +4754,7 @@ export function searchWikiAndRaw(home: string, query: string, cwd?: string, scop
 				scope,
 				relPath: p.relPath,
 				title: maskedTitle,
+				summary: maskedSummary,
 				excerpt: line.trim().slice(0, 200),
 				external: p.trust === "external",
 			});
@@ -4785,6 +4788,7 @@ export function searchWikiAndRaw(home: string, query: string, cwd?: string, scop
 				scope,
 				relPath: `${prefix}/raw/${file}`,
 				title: file,
+				summary: "",
 				excerpt: line.trim().slice(0, 200),
 				external: true,
 			});

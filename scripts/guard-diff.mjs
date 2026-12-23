@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Guard judgment diff: judges the same corpus with the guard code of two refs and prints, as a Markdown table, only the
-// judgments that differ (for a PR body or a CI job summary). The same bytes in xiegent-agy and xiegent-pi
-// (parity/manifest.json `scripts-guard-diff`); the judging is the platform's scripts/guard-corpus.mjs.
+// judgments that differ (for a PR body or a CI job summary). The judging is scripts/guard-corpus.mjs.
 //
 //   node scripts/guard-diff.mjs [baseRef] [headRef] [--repo <dir>] [--cases <file>] [--jobs <n>] [--entries <list>]
 //                               [--merged] [--base-json <file>] [--head-json <file>] [--json <out>]

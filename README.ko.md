@@ -85,12 +85,12 @@
 
 ## 왜 xiegent
 
-- **편집하기 전에 계획합니다.** 파일을 바꾸는 일이면 계획을 먼저 세웁니다.
+- **원하면 계획부터 씁니다.** 계획을 요청하면 편집보다 계획이 먼저 나오고, 큰 설계는 `planner` 역할이 맡습니다.
 - **역할별로 맡깁니다.** 설계·구현·리뷰·조사를 하위 에이전트에게 나눠 맡기고, 각자 역할에 배정된 모델로 돌리며, 모델이 실패하면 다른 모델로 다시 시도합니다.
 - **커밋 전에 리뷰합니다.** 리뷰 없이는 commit·merge·cherry-pick이 막히고, 리뷰는 다른 모델 계열에서 받을 수 있습니다(`impl_model`).
 - **위험한 명령을 막습니다.** force push와 설치본 직접 편집은 막습니다.
 - **지적받은 것을 기억합니다.** 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
-- **모호하면 먼저 묻고, 시크릿은 가립니다.** 요청이 모호하면 일하기 전에 묻고, 도구 출력 속 시크릿은 가립니다.
+- **`/clarify`로 먼저 묻고, 시크릿은 가립니다.** `/clarify <요청>`은 저장소를 먼저 읽고, 되돌리기 어렵거나 결과를 바꾸는 선택만 묻습니다. 도구 출력 속 시크릿은 가립니다.
 
 ## 준비물
 
@@ -154,6 +154,8 @@ macOS·Linux는 `curl -fsSL <주소> | XIEGENT_PRIVATE_REPO=<계정>/<저장소>
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, 그리고 frontend·designer를 뺀 아홉 역할의 대체(Sonnet 5.6·Opus 5.6) | pi에서 `/login` |
 | `commandcode` | explore·librarian·devops·qa(DeepSeek V4.1 Flash Fast), 기억 반성·정리, Jev 분류(작업 난이도·가벼운 요청 판정) | pi에서 `/login`. 없으면 역할은 `fallback`(Sonnet 5.6)으로, Jev는 OpenCode Zen 무료 모델, Vercel AI Gateway 순서로 넘어갑니다 |
 
+표의 역할은 `config/xiegent-task.json`의 기본값입니다. 로그인한 구독에 따라 각 역할이 실제로 쓰는 모델은 '역할별 모델' 절에 있습니다.
+
 구독이 적을 때는 두 가지 길이 있습니다.
 - 그대로 둡니다. 로그인하지 않은 공급자의 모델이 실패하면 그 역할의 `fallback` 목록 순서로 다음 모델이 맡습니다.
 - 로그인한 구독으로 역할을 맞춥니다. `/xiegent-setup`의 모델 추천 단계(로그인을 바꾼 뒤에는 `/xiegent-recommend-models`)가 로그인한 모델을 고릅니다. 손으로 정할 때는 차이만 `~/.pi/agent/role-model-table.json`(필요하면 `~/.pi/agent/xiegent-task.json`)에 둡니다. 설치가 `xiegent-task.json`을 배포 파일의 링크로 걸기 때문에, 링크를 따라 `config/xiegent-task.json`을 고치면 업데이트가 멈춥니다. 링크는 지우고 바꿀 키만 담은 새 파일로 바꾼 뒤 고칩니다([자세히](skills/xiegent-setup/SKILL.md)). 빈 `model`은 지금 세션의 모델과 thinking을 그대로 물려받습니다.
@@ -175,8 +177,8 @@ Google AI Ultra 개인 구독으로 Gemini 4(Hydrogen·Neon·Carbon)를 쓰려�
 
 pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문단으로 요약해 줘`
 
-- 요청이 모호하면 선택지와 함께 먼저 묻습니다.
-- 파일을 바꾸는 일이면 계획을 먼저 세웁니다.
+- 먼저 정하고 싶은 것이 있으면 요청 앞에 `/clarify`를 붙입니다. 되돌리기 어렵거나 결과를 바꾸는 선택만 묻습니다.
+- 편집 전에 계획을 보고 싶으면 계획부터 요청합니다.
 - 하위 에이전트가 돌면 입력창 아래에 한 줄씩 진행 상황이 보입니다. 입력창이 비었을 때 `↓`를 누르면 에이전트 목록이 열립니다.
 - 작업이 끝나면 OS 알림이 옵니다.
 
@@ -199,11 +201,11 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 - 일을 나눠 하위 에이전트(설계, 구현, 리뷰, 조사)에게 맡기고, 실패하면 다른 모델로 다시 시도합니다.
 - 구현 작업에 검사 명령(`checks`)을 붙이면, 자식이 끝날 때 하네스가 허용 목록 안의 명령을 직접 실행해 완료 알림에 `checks: PASS/FAIL`을 넣습니다.
-- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘이 편집 없이 동시에 검토하고(B가 없으면 A 단독. 기본 표의 리뷰어가 2026-12-09부터 Opus·Fable뿐이라 둘 다 Anthropic이므로 기본 표에서는 B를 고르지 못해 A 단독입니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
-- 파일을 바꾸기 전에 계획을 세우고, 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
+- `XIEGENT_AUTO_REVIEW=on`일 때만(기본 꺼짐) `backend`/`frontend`(결정적 `checks` 통과 후)와 `planner`(설계 문서) 작업은 다른 회사 리뷰어 둘(A·B)이 편집 없이 동시에 검토하고(기본 표의 리뷰어는 Opus·Astra·Neon이고, 구현한 모델은 빠지며, B는 구현한 모델과도 다른 회사여야 합니다. B가 없으면 A 단독이고, 한 명도 없으면 리뷰하지 못했다고 리드에게 알립니다), `[Nit]`은 완료 알림에만 남기며 합친 `[막음]`만 A가 수정한 뒤 `checks`와 B의 해당 지적·변경 줄 재확인을 최대 두 번 거쳐 `PASS` 또는 남은 차단 사유를 리드에게 전합니다(첫 줄 `BLOCKED`는 즉시 전달, 중간 보고는 알리지 않음)(기본은 꺼져 있고, 구현이 모두 끝나면 reviewer 1회가 전체 변경을 리뷰합니다. 리뷰 없이 commit·merge·cherry-pick·devops 위임은 막히며 `XIEGENT_END_REVIEW=off`로 끕니다. 다른 계열 리뷰는 reviewer task의 `impl_model` 인자).
+- 위험한 명령(force push, 설치본 직접 편집 등)을 막습니다.
 - 배운 것과 지적받은 것을 기억에 저장하고, 비슷한 상황이 오면 떠올려 씁니다.
 - 기억 저장소에 비공개 원격이 있으면 세션 시작 때 받아 오고 Pi-Bolt·패키지 버전을 다른 PC와 맞추며, 기억을 저장한 뒤 올립니다. 공개 저장소나 비공개로 확인되지 않은 원격으로는 올리지 않고, 로그인 정보는 PC마다 `/login`합니다.
-- 요청이 모호하면 먼저 묻고, 도구 출력 속 시크릿은 가립니다.
+- 도구 출력 속 시크릿을 가립니다.
 - 리드의 질문(`ask_user`)에 시간 제한이 없으면 10분을 넣습니다. 답이 없으면 되돌릴 수 있는 일만 추천안으로 진행하고, 배포·삭제·병합처럼 되돌리기 어려운 일은 결정 요청으로 남깁니다.
 - 턴마다 바뀌는 파일을 백업하고, 작업이 끝나면 OS 알림을 보냅니다.
 - 문서와 코드 검색(context7, grep.app)을 씁니다. 검색어와 함께 IP 주소, 클라이언트 이름과 버전이 외부 서비스로 나갑니다.
@@ -216,7 +218,15 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 ## 역할별 모델
 
-값의 기준은 `config/xiegent-task.json`입니다. 아래 점수는 모델을 고른 근거이며, 열마다 한 기관이 발표한 값입니다(2026-11-12 확인). Vals 열은 모든 모델을 같은 하네스로 재고, AA 열은 모델마다 에이전트와 effort가 다릅니다.
+역할별 모델은 `config/role-model-table.json`이 로그인한 모델 중에서 정합니다.
+
+- planner·backend·debugger·devops: GPT-6.2 Sol과 Gemini 4 Neon이 번갈아 맡고, 둘 다 쓸 수 없으면 Claude Sonnet 5.6
+- frontend·designer: Claude Sonnet 5.6 (대체 Gemini 4 Neon)
+- reviewer: Claude Opus 5.6·GPT-6.3 Astra·Gemini 4 Neon이 번갈아 맡고, 구현한 모델과 다른 회사가 먼저입니다
+- security-reviewer: Claude Fable 5.2 (대체 Claude Opus 5.6)
+- explore·librarian·qa: DeepSeek V4.1 Flash Fast (어려운 작업은 GPT-6.1 Terra)
+
+`~/.pi/agent/xiegent-task.json`에서 다른 모델을 정한 역할은 그 설정을 따릅니다. Orca 워커와 봇, 표가 정하지 못하는 역할은 아래 기본값(`config/xiegent-task.json`)을 씁니다. 점수는 기본값을 고른 근거이며, 열마다 한 기관이 발표한 값입니다(2026-11-12 확인). Vals 열은 모든 모델을 같은 하네스로 재고, AA 열은 모델마다 에이전트와 effort가 다릅니다.
 
 | 모델 | 맡는 역할 | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
@@ -271,7 +281,7 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 | `skills/writing-for-agents/` | 에이전트가 읽는 스킬·지침 문서 작성 원칙 (mattpocock/skills) |
 | `skills/xiegent-setup/` | 신규 설치 진단·설치·첫 사용 안내(개인 저장소·모델 추천·부가 스킬 질문은 `/xiegent-setup` 명령이 맡음), check.mjs 검사 포함 |
 | `config/` | 모델 매핑, 상시 출력 규칙(i-have-adhd), models.json 예시 |
-| `docs/`, `plans/` | 프롬프트 기준, 평가, 설계 기록 |
+| `docs/` | 프롬프트 기준, 평가, 설계 기록 |
 
 스킬은 33개를 배포합니다. `package.json`의 `pi.skills`에 기본 등록된 24개 중 5개(`code-review`·`pr`·`worklog`·`writing-for-agents`·`xiegent-setup`)만 모델의 스킬 설명 목록에 나오고, 나머지 19개는 `/<이름>`으로 직접 부르거나 역할이 필요할 때 읽습니다. 나머지 9개는 `/xiegent-setup`에서 선택 등록합니다. 기본 목록 밖의 스킬도 역할 지침이 파일을 직접 가리키면 읽을 수 있습니다.
 
@@ -298,6 +308,6 @@ pi에서 평소처럼 말하면 됩니다. 예: `이 저장소 구조를 한 문
 
 다른 프로젝트에서 가져온 자료는 원래 라이선스를 그대로 따르며, 이 저장소의 Apache-2.0으로 바꾸지 않았습니다. 파일별 목록은 [NOTICE.md](NOTICE.md)에 있습니다. MIT 전문은 NOTICE.md(ponytail, mattpocock/skills)와 일부 스킬 폴더의 `LICENSE.md`에 있고, 나머지는 각 원본 저장소의 라이선스를 따릅니다.
 
-- **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent)에서 가져온 에이전트 프롬프트(`explore`, `librarian`), `plans/retired/*`, `xiegent-task`·`visualize`의 설계. SUL-1.0은 재배포를 무료·비상업적 사용으로 제한합니다.
+- **SUL-1.0**: [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent)에서 가져온 에이전트 프롬프트(`explore`, `librarian`), `xiegent-task`·`visualize`의 설계. SUL-1.0은 재배포를 무료·비상업적 사용으로 제한합니다.
 - **Apache-2.0**: [anthropics/skills](https://github.com/anthropics/skills), [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
 - **MIT**: pi `examples/extensions/subagent`, [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)(worktree 격리), pi-warden(Ryan Gapac), [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd), [obra/superpowers](https://github.com/obra/superpowers), [github/spec-kit](https://github.com/github/spec-kit), [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills), [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills), [mattpocock/skills](https://github.com/mattpocock/skills)

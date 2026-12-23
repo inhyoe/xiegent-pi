@@ -85,12 +85,12 @@ Limits and how to read this:
 
 ## Why xiegent
 
-- **Plans before it edits.** If the work changes files, it makes a plan first.
+- **Plans when you ask.** Ask for a plan and it comes before any edit; larger designs go to the `planner` role.
 - **Delegates by role.** It splits the work among sub-agents for design, implementation, review and research, each on the model assigned to its role, and retries with another model if one fails.
 - **Reviewed before it commits.** Commit, merge and cherry-pick are blocked until a reviewer has checked the change, and the review can come from a different model family (`impl_model`).
 - **Stops risky commands.** Force push and editing the installed copy directly are blocked.
 - **Remembers corrections.** What it learned and what you corrected goes into memory, and it recalls that when a similar situation comes up.
-- **Asks first, hides secrets.** If a request is vague it asks before working, and secrets in tool output are masked.
+- **Settles open questions with `/clarify`, hides secrets.** `/clarify <request>` reads the repository first and asks only about choices that are hard to undo or change the result. Secrets in tool output are masked.
 
 ## Requirements
 
@@ -170,6 +170,8 @@ CI runs an isolated install smoke check on Linux, macOS and Windows.
 | `anthropic` | planner·backend·reviewer·debugger·security-reviewer·frontend·designer, and fallback for the nine roles other than frontend·designer (Sonnet 5.6·Opus 5.6) | `/login` in pi |
 | `commandcode` | explore·librarian·devops·qa (DeepSeek V4.1 Flash Fast), memory reflection and tidying, Jev classification (task difficulty and light-request detection) | `/login` in pi. Without it, roles use `fallback` (Sonnet 5.6) and Jev moves to OpenCode Zen free models, then Vercel AI Gateway |
 
+The roles in this table are the defaults of `config/xiegent-task.json`. Which model each role gets with your logins is under "Models by role".
+
 With fewer subscriptions you have two options.
 - Leave it as is. If a model from a provider you are not logged in to fails, the next model in that role's `fallback` list takes over.
 - Match the roles to what you are logged in to. The model recommendation step of `/xiegent-setup` (or `/xiegent-recommend-models` after you change logins) picks logged-in models. To set it by hand, put only the differences in `~/.pi/agent/role-model-table.json` (and `~/.pi/agent/xiegent-task.json` if needed). Install links `xiegent-task.json` to the shipped file, so editing `config/xiegent-task.json` through the link stops updates. Remove the link, replace it with a new file holding only the keys you change, then edit ([details](skills/xiegent-setup/SKILL.md)). An empty `model` inherits the current session's model and thinking.
@@ -185,8 +187,8 @@ To use Gemini 4 (Hydrogen, Neon, Carbon) with a personal Google AI Ultra subscri
 
 Talk to pi as usual. For example: `Summarize this repository's structure in one paragraph`
 
-- If the request is vague, it asks first and offers choices.
-- If the work changes files, it makes a plan first.
+- To settle open questions first, put `/clarify` before the request. It asks only about choices that are hard to undo or change the result.
+- To see a plan before any edit, ask for the plan first.
 - While sub-agents run, one progress line each appears under the input box. Press `↓` on an empty input box to open the agent list.
 - When the work finishes, you get an OS notification.
 
@@ -214,11 +216,11 @@ Set environment variables before starting pi. On macOS and Linux put `export XIE
 
 - Splits the work and hands it to sub-agents (design, implementation, review, research), and retries with another model if one fails.
 - When you attach a check command (`checks`) to an implementation task, the harness itself runs allow-listed commands when the child finishes and puts `checks: PASS/FAIL` in the completion notice.
-- Only when `XIEGENT_AUTO_REVIEW=on` (off by default), `backend`/`frontend` work (after the deterministic `checks` pass) and `planner` work (design documents) is reviewed in parallel, without edits, by two reviewers from different companies (with no B, A reviews alone; the default table's reviewers are only Opus and Fable since 2026-12-09, both Anthropic, so the default table cannot pick a B and A reviews alone). `[Nit]` findings (minor, not blocking) stay in the completion notice only. Only the merged `[막음]` findings (the marker for a blocking finding; the label stays in Korean) are fixed by A, then go through `checks` and B's re-check of the relevant findings and changed lines at most twice, and the lead gets `PASS` or the remaining blocking reasons (a first line of `BLOCKED` is passed on at once; interim reports are not). By default it is off, and once all implementation is done one reviewer reviews the whole change. Commit, merge, cherry-pick and devops delegation without a review are blocked; turn that off with `XIEGENT_END_REVIEW=off`. For a review from a different model family use the reviewer task's `impl_model` argument.
-- Makes a plan before changing files, and blocks risky commands (force push, editing the installed copy directly, and so on).
+- Only when `XIEGENT_AUTO_REVIEW=on` (off by default), `backend`/`frontend` work (after the deterministic `checks` pass) and `planner` work (design documents) is reviewed in parallel, without edits, by two reviewers from different companies, A and B (the default table's reviewers are Opus, Astra and Neon, without the model that did the work, and B is never from that model's company; with no B, A reviews alone, and if none is left the lead is told that no review ran). `[Nit]` findings (minor, not blocking) stay in the completion notice only. Only the merged `[막음]` findings (the marker for a blocking finding; the label stays in Korean) are fixed by A, then go through `checks` and B's re-check of the relevant findings and changed lines at most twice, and the lead gets `PASS` or the remaining blocking reasons (a first line of `BLOCKED` is passed on at once; interim reports are not). By default it is off, and once all implementation is done one reviewer reviews the whole change. Commit, merge, cherry-pick and devops delegation without a review are blocked; turn that off with `XIEGENT_END_REVIEW=off`. For a review from a different model family use the reviewer task's `impl_model` argument.
+- Blocks risky commands (force push, editing the installed copy directly, and so on).
 - Saves what it learned and what you corrected into memory, and recalls it when a similar situation comes up.
 - If the memory store has a private remote, pulls it at session start, syncs Pi-Bolt and package versions with your other PCs, and pushes after saving memory. It never pushes to a public repository or a remote not confirmed private, and you run `/login` on each PC for credentials.
-- Asks first when a request is vague, and masks secrets in tool output.
+- Masks secrets in tool output.
 - If a lead question (`ask_user`) has no time limit, adds 10 minutes. With no answer it proceeds only with what can be undone, using the recommended option; hard-to-undo work such as deploy, delete and merge is left as a decision request.
 - Backs up files changed each turn and sends an OS notification when the work finishes.
 - Searches docs and code (context7, grep.app). The query, your IP address, and the client name and version go to those external services.
@@ -231,7 +233,15 @@ Per-feature behavior, settings and how to turn each off are in [docs/features.md
 
 ## Models by role
 
-The source of truth is `config/xiegent-task.json`. The scores below are why each model was chosen; each column is one publisher's figure (checked 2026-11-12). The Vals column measures every model with the same harness, while in the AA column the agent and effort differ per model.
+`config/role-model-table.json` picks the model of each role from the models you are logged in to.
+
+- planner, backend, debugger, devops: GPT-6.2 Sol and Gemini 4 Neon take turns; Claude Sonnet 5.6 when neither can run
+- frontend, designer: Claude Sonnet 5.6 (fallback Gemini 4 Neon)
+- reviewer: Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon take turns; a company other than the implementation's goes first
+- security-reviewer: Claude Fable 5.2 (fallback Claude Opus 5.6)
+- explore, librarian, qa: DeepSeek V4.1 Flash Fast (GPT-6.1 Terra for hard tasks)
+
+A role you gave another model in `~/.pi/agent/xiegent-task.json` keeps your setting. Orca workers, bots and roles the table cannot decide use the defaults below (`config/xiegent-task.json`). The scores are why those defaults were chosen; each column is one publisher's figure (checked 2026-11-12). The Vals column measures every model with the same harness, while in the AA column the agent and effort differ per model.
 
 | Model | Roles | Terminal-Bench 4.0 (Vals) | Coding Agent Index (AA) |
 |---|---|---|---|
@@ -289,7 +299,7 @@ Run the one-line command for your OS from the install section above again, then 
 | `skills/writing-for-agents/` | Principles for writing skills and instruction documents that agents read (mattpocock/skills) |
 | `skills/xiegent-setup/` | Diagnosis, install and first-use guide for new installs (the `/xiegent-setup` command handles the private-repository, model-recommendation and extra-skill questions), with a check.mjs check |
 | `config/` | Model mapping, always-on output rules (i-have-adhd), models.json example |
-| `docs/`, `plans/` | Prompt standards, evaluations, design records |
+| `docs/` | Prompt standards, evaluations, design records |
 
 33 skills ship. Of the 24 skills registered by default in `pi.skills` of `package.json`, 5 appear in the model's skill description list (`code-review`, `pr`, `worklog`, `writing-for-agents`, `xiegent-setup`), and the 19 skills left are called directly as `/<name>` or read when a role needs them. The other 9 skills are registered optionally in `/xiegent-setup`. A skill outside the default list can still be read when a role instruction points to its file directly.
 
@@ -316,6 +326,6 @@ This repository is released under the [Apache License 2.0](LICENSE) (SPDX: `Apac
 
 Material taken from other projects keeps its original license and was not changed to this repository's Apache-2.0. A per-file list is in [NOTICE.md](NOTICE.md). The full MIT text is in NOTICE.md (ponytail, mattpocock/skills) and in the `LICENSE.md` of some skill folders; the rest follows the license of each original repository.
 
-- **SUL-1.0**: the agent prompts taken from [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) (`explore`, `librarian`), `plans/retired/*`, and the designs of `xiegent-task` and `visualize`. SUL-1.0 limits redistribution to free, non-commercial use.
+- **SUL-1.0**: the agent prompts taken from [code-yeongyu/oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) (`explore`, `librarian`), and the designs of `xiegent-task` and `visualize`. SUL-1.0 limits redistribution to free, non-commercial use.
 - **Apache-2.0**: [anthropics/skills](https://github.com/anthropics/skills), [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
 - **MIT**: pi `examples/extensions/subagent`, [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) (worktree isolation), pi-warden (Ryan Gapac), [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd), [obra/superpowers](https://github.com/obra/superpowers), [github/spec-kit](https://github.com/github/spec-kit), [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec), [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills), [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills), [mattpocock/skills](https://github.com/mattpocock/skills)

@@ -119,6 +119,8 @@ import {
 	type Hashes,
 	type RoleSections,
 	type Scope,
+	type SearchHit,
+	type WikiSearchHit,
 	type WriteRequest,
 	type WriteResult,
 } from "./store.ts";
@@ -130,6 +132,78 @@ import {
 } from "./wiki.ts";
 
 export { memoryForRole } from "./store.ts";
+
+/** One ordinary word matches hundreds of notes, and one unbounded answer (709,749 characters) cost $2.45 to read. */
+const SEARCH_MAX_CHARS = 12_000;
+/** Full entries stop here, so names of the other hits still fit. */
+const SEARCH_FULL_CHARS = 8_000;
+/** Room for the two closing lines of a shortened answer. */
+const SEARCH_CLOSING_CHARS = 400;
+
+/** `- <scope> <target>`, the two arguments `read` takes, or undefined when the file name is no valid target. */
+function searchHitName(scope: Scope, target: string): string | undefined {
+	try {
+		parseTarget(target);
+		return `- ${scope} ${target}`;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The search answer: every hit in full when they fit, else the best hits in full, then names, then a count. */
+function formatSearchHits(query: string, noteHits: SearchHit[], wikiHits: WikiSearchHit[]): string {
+	const q = query.toLowerCase();
+	const inHead = (...fields: string[]) => fields.some((f) => f.toLowerCase().includes(q));
+	const hits = [
+		...noteHits.map((h) => ({
+			full: `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`,
+			name: searchHitName(h.scope, `notes/${h.name}`),
+			head: inHead(h.name, h.description),
+		})),
+		...wikiHits.map((h) => ({
+			full: wrapWikiText(`- ${h.relPath} — ${h.title}\n  ${h.excerpt}`, {
+				path: h.relPath,
+				external: h.external,
+			}),
+			name: searchHitName(h.scope, h.relPath.replace(/^(?:global|projects\/[^/]+)\//, "")),
+			head: inHead(path.basename(h.relPath), h.title, h.summary),
+		})),
+	];
+	if (hits.length === 0) return "No matching notes.";
+	const whole = hits.map((h) => h.full).join("\n");
+	if (whole.length <= SEARCH_FULL_CHARS) return whole;
+
+	const lines: string[] = [];
+	const rest: typeof hits = [];
+	let used = 0;
+	let open = true;
+	for (const h of [...hits.filter((h) => h.head), ...hits.filter((h) => !h.head)]) {
+		const size = h.full.length + 1;
+		// An entry too long for any answer gives way to the next ones; otherwise the first that does not fit ends the
+		// full part, so a later hit is never shown in more detail than a better one.
+		if (size <= SEARCH_FULL_CHARS && used + size > SEARCH_FULL_CHARS) open = false;
+		if (open && size <= SEARCH_FULL_CHARS) {
+			lines.push(h.full);
+			used += size;
+		} else {
+			rest.push(h);
+		}
+	}
+	const full = lines.length;
+	for (const { name } of rest) {
+		if (name === undefined) continue;
+		if (used + name.length + 1 > SEARCH_MAX_CHARS - SEARCH_CLOSING_CHARS) break;
+		lines.push(name);
+		used += name.length + 1;
+	}
+	const named = lines.length - full;
+	const unlisted = hits.length - lines.length;
+	if (unlisted > 0) lines.push(`- and ${unlisted} more, not listed`);
+	lines.push(
+		`[Search shortened — total hits: ${hits.length}; in full: ${full}; by name only: ${named}. To narrow it, search for a rarer word or set scope to global or project.]`,
+	);
+	return lines.join("\n");
+}
 
 /** Writes one reviewer's collected judgment lines next to the repo. Never throws. */
 function flushConsentLogs(home: string, reviewer: ConsentReviewerHandle): void {
@@ -1246,7 +1320,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		label: "Memory",
 		description: [
 			"Read and write long-term memory. One git repo holds global memory and per-project memory; every write is committed.",
-			"action: add appends a rules line or creates a note; replace swaps old (must occur exactly once) for text; remove deletes the rules line containing old, or the whole note containing old (old must occur exactly once); read prints a rules section or a note; search finds notes by case-insensitive substring over descriptions and bodies.",
+			"action: add appends a rules line or creates a note; replace swaps old (must occur exactly once) for text; remove deletes the rules line containing old, or the whole note containing old (old must occur exactly once); read prints a rules section or a note; search looks for text (case-insensitive substring) in descriptions and bodies.",
 			"scope: global or project (search defaults to both). target: rules:all, rules:coding, rules:review, or notes/<name>.md.",
 			"rules:all reaches the lead session only; rules:coding also reaches implementation children and rules:review also reaches reviewer children.",
 			TOOL_MARKER_SENTENCE,
@@ -1273,25 +1347,12 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 			const old = params.old ?? "";
 			if (action === "search") {
 				const scopes = scope ? [scope] : undefined;
-				const noteHits = searchNotes(home, text, ctx.cwd, scopes);
-				const wikiHits = searchWikiAndRaw(home, text, ctx.cwd, scopes);
-				const parts: string[] = [
-					...noteHits.map((h) => `- ${h.scope}/${h.name} — ${h.description}\n  ${h.excerpt}`),
-					...wikiHits.map((h) =>
-						wrapWikiText(`- ${h.relPath} — ${h.title}\n  ${h.excerpt}`, {
-							path: h.relPath,
-							external: h.external,
-						}),
-					),
-				];
-				return {
-					content: [
-						{
-							type: "text",
-							text: parts.length > 0 ? parts.join("\n") : "No matching notes.",
-						},
-					],
-				};
+				// A model puts its words in `old` now and then; an empty query matches every note.
+				const query = text.trim() ? text : old;
+				if (!query.trim()) throw new Error('xiegent-memory: search needs the words to look for in "text"');
+				const noteHits = searchNotes(home, query, ctx.cwd, scopes);
+				const wikiHits = searchWikiAndRaw(home, query, ctx.cwd, scopes);
+				return { content: [{ type: "text", text: formatSearchHits(query, noteHits, wikiHits) }] };
 			}
 			const parsed = parseTarget(target);
 			if (parsed.kind === "worklog" || parsed.kind === "worklog-month") {

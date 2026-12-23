@@ -840,7 +840,7 @@ test("fallback rejects a registered peer replaced by an unrelated directory and 
 test("R6: pi pins the LF release helper, not a modified script", async () => {
 	const { WINDOWS_HELPER_SHA256: released, WINDOWS_PUBLICATION_SHA256: archive, releaseHelperMatches } = await import("../extensions/xiegent-task/worktree.ts");
 	// Next reviewed source of the helper (LF), not yet published; the launcher never trusts it.
-	const NEXT_SOURCE_HELPER_SHA256 = "a51c41bbf079d895c186da2a0ddcb115c5a54313d1d2fb2a8fa3e0a4692355b5";
+	const NEXT_SOURCE_HELPER_SHA256 = "6a8616afde2a8bca76caa776205a149c978f2ec71359713d2c4b8fe528a7178e";
 	const source = fs.readFileSync(new URL("../scripts/shared-node-modules.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 	assert.equal(NEXT_SOURCE_HELPER_SHA256, createHash("sha256").update(source).digest("hex"));
 	assert.notEqual(NEXT_SOURCE_HELPER_SHA256, createHash("sha256").update(source + "\n").digest("hex"));

@@ -36,6 +36,8 @@ const MIN_GAP_MS = 60_000;
 /** 반복 제한 창과 그 안의 최대 횟수. */
 const WINDOW_MS = 10 * 60_000;
 const MAX_IN_WINDOW = 3;
+/** Longest wait for pi to re-read models.json before a reload (34 to 136 ms measured). */
+const MODELS_READ_MS = 5_000;
 /** ~/.pi/agent에서 감시하는 파일. 토큰 갱신으로 자주 바뀌는 파일(auth.json 등)은 넣지 않는다. */
 export const WATCHED_AGENT_FILES = ["settings.json", "models.json", "mcp.json", "xiegent-task.json", "xiegent-memory.json", "xiegent-clarify.json"];
 /**
@@ -85,6 +87,8 @@ export interface AutoReloadDeps {
 	/** 공유 상태(기본: globalThis 칸). */
 	state?: AutoReloadState;
 	env?: NodeJS.ProcessEnv;
+	/** Default MODELS_READ_MS. */
+	modelsReadMs?: number;
 }
 
 /** 손상된 칸(다른 판·이상한 값)도 제자리에서 고쳐 쓴다. */
@@ -164,6 +168,7 @@ function resolveDeps(deps: AutoReloadDeps): Required<Omit<AutoReloadDeps, "state
 				}
 			}),
 		env: deps.env ?? process.env,
+		modelsReadMs: deps.modelsReadMs ?? MODELS_READ_MS,
 		state: deps.state,
 	};
 }
@@ -245,8 +250,17 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		pi.registerCommand(COMMAND, {
 			get description() { return RELOAD_TEXT[getUiLanguage(resolved.agentDir)].description; },
 			handler: async (_args: string, ctx: any) => {
+				// A reload picks the session's model again before pi has re-read models.json, so an edit there would
+				// reach this session only with the next reload. Read the file first. The signal does not stop pi's read
+				// of the file itself, so the wait ends with it separately.
+				const signal = AbortSignal.timeout(resolved.modelsReadMs);
+				const limit = new Promise((done) => signal.addEventListener("abort", done, { once: true }));
+				try {
+					await Promise.race([ctx.modelRegistry.refresh({ allowNetwork: false, signal }), limit]);
+				} catch {
+					/* the reload itself still runs */
+				}
 				await ctx.reload();
-				return;
 			},
 		});
 

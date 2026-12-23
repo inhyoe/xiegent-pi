@@ -1,8 +1,6 @@
 /**
- * What differs between Xiegent-Pi and Xiegent-Agy in the shared guard code (spec 2026-11-29-agy-pi-split,
- * F12, D22). The guards are one file in both repositories (`same` in parity/manifest.json); the names
- * they print and the names they match come from this module, which is the one `adapted` file of the pair.
- * The other repository's copy of this file has other values, never other exports.
+ * The platform names of the guard code (spec 2026-11-29-agy-pi-split, F12, D22): the names the guards
+ * print and the names they match come from this module.
  *
  * Pure module: constants only, frozen so no caller can change a guard's names at run time.
  */

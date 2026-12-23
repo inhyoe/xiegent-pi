@@ -680,6 +680,7 @@ test("L2: --log alone stays blocked, and a --job without a number still fails on
 // ---- no generic launcher prefix in the review allowlist (docs/specs/2026-11-24-review-allowlist-launchers-design.md) ----
 
 const UV_RUN_ENTRIES = ["uv run pytest", "uv run python -m pytest", "uv run python3 -m pytest", "uv run ruff check", "uv run mypy"];
+const UV_PYTHON_ENTRIES = ["uv run python -m unittest", "uv run python3 -m unittest", "uv run --script", "uv run -q --script"];
 
 test("launchers S1: uv runs nothing for the review roles but the listed checks", async () => {
 	const reasons = await allBlocked(reviewGuard(), [
@@ -691,7 +692,6 @@ test("launchers S1: uv runs nothing for the review roles but the listed checks",
 		'uv run bash -c "x"',
 		"uv run -- rm x",
 		"uv run --with requests pytest",
-		"uv run --script x.py",
 		"uv run -m http.server",
 		"uv run pytestx",
 		"uv run python -m pip install x",
@@ -727,14 +727,14 @@ test("launchers S4: an operator after an allowed uv check is still blocked", asy
 	await allBlocked(reviewGuard(), ["uv run pytest; rm x", 'uv run pytest && uv run python -c "x"', "uv run pytest | sh"]);
 });
 
-test("launchers S6: the review allowlist holds no bare launcher prefix, and uv only with its five checks", () => {
+test("launchers S6: the review allowlist holds no bare launcher prefix, and uv only with its nine checks", () => {
 	const LAUNCHERS = [
 		"uv run", "uvx", "uv tool run", "npx", "npm exec", "pnpm exec", "pnpm dlx", "yarn dlx", "bunx", "bun x", "bun run", "pipx run",
 		"python", "python3", "python -m", "python3 -m", "node", "env", "sh", "bash", "xargs", "command", "exec", "time", "nice", "nohup", "timeout",
 	];
 	const list = reviewAllowlist();
 	assert.deepEqual(list.filter((p) => LAUNCHERS.includes(p)), []);
-	assert.deepEqual(list.filter((p) => p === "uv" || p.startsWith("uv ")), UV_RUN_ENTRIES);
+	assert.deepEqual(list.filter((p) => p === "uv" || p.startsWith("uv ")), [...UV_RUN_ENTRIES, ...UV_PYTHON_ENTRIES]);
 });
 
 test("launchers S7: an allowlist configured with the bare prefix keeps what it had", async () => {
@@ -744,11 +744,12 @@ test("launchers S7: an allowlist configured with the bare prefix keeps what it h
 
 test("launchers S8: the review allowlist is exactly this list, in this order", () => {
 	assert.deepEqual(reviewAllowlist(), [
-		"git status", "git diff", "git log", "git show", "git blame", "git ls-files",
+		"git status", "git diff", "git log", "git show", "git blame", "git ls-files", "git rev-parse", "git show-ref", "git merge-base",
 		"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "pnpm run", "yarn test", "bun test",
 		"npx tsc", "npx vitest", "npx jest", "npx eslint", "npx oxlint", "node --test",
 		"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 		"pytest", "python -m pytest", "python3 -m pytest", ...UV_RUN_ENTRIES, "ruff check", "mypy",
+		"python -m unittest", "python3 -m unittest", "python -W error -m unittest", "python3 -W error -m unittest", ...UV_PYTHON_ENTRIES,
 		"cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
 		"gh pr view", "gh pr diff", "gh pr checks", "gh run view", "gh run list", "gh issue view",
 	]);
@@ -1358,20 +1359,22 @@ test("check-forms S12: a broader or longer configured entry keeps what it had; a
 	assert.ok(blocked.reason.startsWith(`pytest${LIMITED}option `), blocked.reason.slice(0, 90));
 });
 
-test("check-forms S14: all thirty-six entries are in the review allowlist, and no entry is left with unchecked arguments", () => {
+test("check-forms S14: all forty-four entries are in the review allowlist, and no entry is left with unchecked arguments", () => {
 	const EXPECTED = [
 		"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "yarn test", "bun test", "pnpm run",
 		"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest", "uv run python -m pytest", "uv run python3 -m pytest",
 		"ruff check", "uv run ruff check", "npx tsc",
 		// The other twelve (docs/specs/2026-11-25-review-check-forms-rest-design.md), and npx oxlint (2026-12-23).
 		"npx vitest", "npx jest", "npx eslint", "npx oxlint", "mypy", "uv run mypy", "cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
+		// unittest and uv run --script (2026-12-23).
+		"python -m unittest", "python3 -m unittest", "python -W error -m unittest", "python3 -W error -m unittest", ...UV_PYTHON_ENTRIES,
 		// The Flutter and Dart five (docs/specs/2026-11-25-review-flutter-dart-forms-design.md).
 		"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 	];
 	assert.deepEqual([...CHECK_FORM_ENTRIES].sort(), [...EXPECTED].sort());
 	const list = reviewAllowlist();
 	for (const entry of CHECK_FORM_ENTRIES) assert.ok(list.includes(entry), `${entry} is in the review allowlist`);
-	const GIT = ["git status", "git diff", "git log", "git show", "git blame", "git ls-files"];
+	const GIT = ["git status", "git diff", "git log", "git show", "git blame", "git ls-files", "git rev-parse", "git show-ref", "git merge-base"];
 	const checked = new Set([...GIT, ...GH_READ_PREFIXES, "node --test", ...CHECK_FORM_ENTRIES]);
 	// A new allowlist entry needs a form of its own: adding one without it makes this list non-empty.
 	assert.deepEqual(list.filter((p) => !checked.has(p)), []);
@@ -1906,6 +1909,217 @@ test("flutter-dart-forms F12: the check called directly", () => {
 	assert.ok(checkFormViolation("flutter test --update-goldens", "flutter test").startsWith(`flutter test${LIMITED}option --update-goldens. `));
 });
 
+// ---- unittest, uv run --script and git lookups for the review roles (2026-12-23) ----
+
+/** The Python test files the commands below name, under the guard's working directory. */
+function pythonTests() {
+	for (const file of ["tool/release/tests/test_ci_route.py", "tool/release/tests/test_route.py", "tool/release/tests/test_asc.py", "tests/test_web_fallback.py", "tests/test_server_priority.py", "tests/route_test.py", "tests/helper.py", "deploy.py", "pkg/__init__.py", "pkg/tests/__init__.py", "pkg/tests/test_a.py", "pkg/bare/test_b.py", "test/test_bool.py", "twin.py", "twin/X.py", "twin/test_c.py", "Letter.py"]) {
+		fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+		fs.writeFileSync(path.join(work, file), "");
+	}
+}
+
+test("python-forms P1: the Python tests, git lookups and version commands that were refused run now", async () => {
+	pythonTests();
+	await formAllowed([
+		"python3 -m unittest discover -s tool/release/tests",
+		"python3 -W error -m unittest discover -s tool/release/tests",
+		"cd tool/release/tests && python3 -m unittest test_ci_route test_route test_asc",
+		"python3 -m unittest discover -s tool/release/tests -v",
+		"uv run --script tests/test_web_fallback.py",
+		"uv run -q --script tests/test_web_fallback.py",
+		'uv run --script tests/test_server_priority.py -q -k "priority or rerank or lock or query"',
+		"git rev-parse ci/cloud-mac-runner origin/main HEAD",
+		"git show-ref",
+		"git merge-base --is-ancestor 3269dd7f c72fe2e0",
+		"python3 --version",
+		"python --version",
+	]);
+});
+
+test("python-forms P2: other ways to run Python, uv and system tools stay refused, and the reason lists what runs", async () => {
+	const reasons = await allBlocked(reviewGuard(), [
+		"uvx pytest", "uv run --with requests pytest", "uv run --with requests --script tests/test_web_fallback.py", "uv run -v --script tests/test_web_fallback.py",
+		"uv run -qq --script tests/test_web_fallback.py", "uv run -W error -m unittest",
+		'python -c "import os"', 'python3 -c "import os"', "python script.py", "python3 tests/test_web_fallback.py",
+		"python3 -m http.server", "python3 -m pip install x", "python3 -m unittestx", "python3 -W ignore -m unittest", "python3 -W error -m http.server", "python3 -W error deploy.py", "python3 -I -m unittest",
+		"PYTHONPATH=/tmp python3 -m unittest", "man git", "which python3", "actionlint",
+		"python3 -m unittest; rm x", "python3 -m unittest $(echo x)", "python3 -m unittest > out.txt",
+	]);
+	for (const reason of reasons) assert.ok(reason.startsWith(PREFIX_REFUSAL), reason.slice(0, 80));
+	await allBlocked(reviewGuard(), ["python3 --version -c x", "python --version deploy.py", "python3 --versions", "python3 -V"]);
+});
+
+const unittestAllowed = (entry) =>
+	"Allowed: " + entry + " discover -s <folder> [-p 'test_x.py'] [-t <folder>], or " + entry + " [test_x.py or module[.Class[.test_x]], where every folder on the way has an __init__.py]; both take [-v] [-q] [-f] [-b] [-c] [--locals] [-k text] [--durations n].";
+
+test("python-forms P3: unittest takes the listed options with checked values", async () => {
+	pythonTests();
+	await formAllowed([
+		"python -m unittest", "python3 -m unittest", "uv run python -m unittest -q", "uv run python3 -m unittest pkg/tests/test_a.py", "python -W error -m unittest -v",
+		"python3 -m unittest -v --verbose -q --quiet -f --failfast -b --buffer -c --catch --locals pkg/tests/test_a.py",
+		"python3 -m unittest pkg/tests/test_a.py -v",
+		'python3 -m unittest -k "a route" --durations 5 pkg/tests/test_a.py',
+	]);
+	await formBlocked(
+		[
+			"python3 -m unittest -m x", "python3 -m unittest discover -m http.server", "python3 -m unittest pkg/tests/test_a.py --junit=x", "python3 -m unittest -h",
+			"python3 -m unittest -- pkg/tests/test_a.py", "python3 -m unittest discover -s=tests", "python3 -m unittest discover -s/tmp", "python3 -m unittest discover --start /tmp", "python3 -m unittest -vs", 'python3 -m unittest "-c x"',
+			"uv run python3 -m unittest --with x", "python3 -W error -m unittest -W ignore",
+			// The folder options belong to discover, which is a subcommand in the first place only.
+			"python3 -m unittest -s tests", "python3 -m unittest -t tests", "python3 -m unittest -p 'test*.py'", "python3 -m unittest --pattern=test_a.py",
+		],
+		"option ",
+	);
+	await formBlocked(["python3 -m unittest --durations x", "python3 -m unittest --durations=-1", "python3 -m unittest -k -v", "python3 -m unittest -k @args"], "value ");
+	await formBlocked(["python3 -m unittest tests/*.py", "python3 -m unittest discover -p test*.py", "python3 -m unittest $HOME/x.py", 'python3 -m unittest "$X"', "python3 -m unittest ~/x.py", "python3 -m unittest {tests,/tmp}/x.py", "python3 -m unittest \\-m"], "shell expansion ");
+	// Discovery stands first: it is what runs when the tests folder has no __init__.py.
+	const [reason] = await formBlocked(["python3 -W error -m unittest tests/test_web_fallback.py"], "test ");
+	assert.equal(reason, "python3 -W error -m unittest" + LIMITED + "test tests/test_web_fallback.py. " + unittestAllowed("python3 -W error -m unittest"));
+});
+
+test("python-forms P4: unittest discover takes existing folders under the working directory and a test pattern", async () => {
+	pythonTests();
+	await formAllowed([
+		"python3 -m unittest discover", "python3 -m unittest discover tests", "python3 -m unittest discover -v -s tests", "python3 -m unittest Discover -s tests",
+		"python3 -m unittest discover --start-directory=tests --top-level-directory . --pattern 'test_*.py' --durations 5",
+		"python3 -m unittest discover -s tests -t tests -p '*_test.py'", "python3 -m unittest discover -s tests -p test_web_fallback.py -k a",
+	]);
+	await formBlocked(
+		[
+			"python3 -m unittest discover -s", "python3 -m unittest discover -s /tmp", "python3 -m unittest discover -s ../x", "python3 -m unittest discover --start-directory=/tmp", "python3 -m unittest discover -t ..",
+			// unittest reads anything but an existing folder as a module name: these would search the standard library or run a file.
+			"python3 -m unittest discover -s json", "python3 -m unittest Discover -s json", "python3 -m unittest discover --top-level-directory=missing", "python3 -m unittest discover -s deploy.py",
+			"python3 -m unittest discover -p ../test_x.py", "python3 -m unittest discover --pattern=/tmp/test_x.py", "python3 -m unittest discover -p -v",
+			// Discovery imports every file the pattern matches, and a bracket matches one letter of the word.
+			"python3 -m unittest discover -p '*.py'", "python3 -m unittest discover -p deploy.py", "python3 -m unittest discover -p '[test]*.py'",
+		],
+		"value ",
+	);
+	await formBlocked(
+		["python3 -m unittest discover json", "python3 -m unittest DISCOVER deploy.py", "python3 -m unittest discover /tmp", "python3 -m unittest discover tests '*.py'", "python3 -m unittest discover tests tests", "python3 -m unittest discover -s tests tests tests"],
+		"folder ",
+	);
+	await formBlocked(["python3 -m unittest -v discover", "python3 -m unittest -v discover tests"], "test discover. ");
+});
+
+test("python-forms P5: a unittest module is the file Python finds under the working directory", async () => {
+	pythonTests();
+	await formAllowed([
+		"python3 -m unittest pkg", "python3 -m unittest pkg.tests.test_a", "python3 -m unittest ./pkg/tests/test_a.py", "python3 -m unittest pkg.tests.test_a pkg/tests/test_a.py deploy",
+		"python3 -m unittest pkg.tests.test_a.CaseA", "python3 -m unittest pkg.tests.test_a.CaseA.test_one", "python3 -m unittest pkg.tests.test_a.test_one",
+		// Below a package a folder needs no __init__.py.
+		"python3 -m unittest pkg.bare.test_b", "python3 -m unittest pkg/bare/test_b.py",
+		"python3 -m unittest twin", "cd tests && python3 -m unittest test_web_fallback route_test.CaseA",
+	]);
+	await formBlocked(
+		[
+			"python3 -m unittest /tmp/test_x.py", "python3 -m unittest ../test_x.py", "python3 -m unittest pkg/../../test_x.py", "python3 -m unittest @args", "python3 -m unittest ''", "python3 -m unittest ..pkg", "python3 -m unittest pkg..tests",
+			// Not found here, so Python would take them from its own library, a missing .py path as a dotted name too.
+			"python3 -m unittest http.server.test", "python3 -m unittest antigravity", "python3 -m unittest venv.__main__", "python3 -m unittest venv.__main__.py", "python3 -m unittest this.py", "python3 -m unittest antigravity.py", "python3 -m unittest idlelib.idle.py",
+			"python3 -m unittest pkg/tests/test_missing.py", "python3 -m unittest pkg.tests.test_a.py",
+			// An installed package wins over a bare folder: Python's own test.test_bool ran for these.
+			"python3 -m unittest test/test_bool.py", "python3 -m unittest test.test_bool", "python3 -m unittest test", "python3 -m unittest pkg.bare",
+			// Python finds letter.py, not Letter; a disk that ignores case would answer for both.
+			"python3 -m unittest letter", "python3 -m unittest letter.py", "python3 -m unittest Pkg.tests.test_a", "python3 -m unittest pkg/Tests/test_a.py", "python3 -m unittest pkg.tests.Test_a",
+			// twin.py wins over the bare folder twin/, so the file inside is not the one that would run.
+			"python3 -m unittest twin.test_c", "python3 -m unittest twin/test_c.py", "python3 -m unittest twin.X",
+			// unittest calls what the names end in.
+			"python3 -m unittest deploy.main", "python3 -m unittest deploy.Deployer", "python3 -m unittest deploy.Deployer.run", "python3 -m unittest pkg.X", "python3 -m unittest pkg.main",
+			"python3 -m unittest pkg.tests.test_a.main", "python3 -m unittest pkg.tests.test_a.os.abort", "python3 -m unittest pkg.tests.test_a.CaseA.run", "python3 -m unittest pkg.tests.test_a.CaseA.test_one.x", "python3 -m unittest pkg.tests.test_a.test_one.x",
+		],
+		"test ",
+	);
+	// The module is looked up where the command runs, not where the child started.
+	await formBlocked(["python3 -m unittest test_ci_route"], "test ");
+	const [moved] = await allBlocked(reviewGuard(), ["cd tests && python3 -m unittest test_ci_route"]);
+	assert.ok(moved.startsWith("python3 -m unittest" + LIMITED + "test test_ci_route. "), moved);
+});
+
+test("python-forms P6: a link given to unittest is judged by where it leads", { skip: process.platform === "win32" }, async () => {
+	pythonTests();
+	const outside = tmpDir("xg-child-guards-outside-");
+	for (const file of ["__init__.py", "test_x.py"]) fs.writeFileSync(path.join(outside, file), "");
+	const link = (target, name) => {
+		fs.rmSync(path.join(work, name), { force: true });
+		fs.symlinkSync(target, path.join(work, name));
+	};
+	link(outside, "linked_out");
+	link(path.join(work, "pkg"), "linked_in");
+	link(path.join(outside, "test_x.py"), "test_out.py");
+	link(path.join(work, "deploy.py"), "test_deploy.py");
+	await formBlocked(["python3 -m unittest discover -s linked_out", "python3 -m unittest discover -s tests -t linked_out"], "value ");
+	await formBlocked(["python3 -m unittest discover linked_out"], "folder ");
+	await formBlocked(["python3 -m unittest linked_out", "python3 -m unittest linked_out.test_x", "python3 -m unittest test_out.py", "python3 -m unittest test_out", "python3 -m unittest test_deploy.Deployer"], "test ");
+	await formAllowed(["python3 -m unittest discover -s linked_in", "python3 -m unittest linked_in.tests.test_a"]);
+});
+
+test("python-forms P7: uv run --script runs an existing test file under the working directory only", async () => {
+	pythonTests();
+	fs.mkdirSync(path.join(work, "tests", "test_folder.py"), { recursive: true });
+	await formAllowed([
+		"uv run --script tests/route_test.py", "uv run --script ./tests/test_web_fallback.py -q -v -x -s -k a -m 'not slow'", "cd tests && uv run -q --script test_web_fallback.py",
+	]);
+	await formBlocked(
+		[
+			"uv run --script", "uv run --script tests/helper.py", "uv run --script deploy.py", "uv run --script tests/test_missing.py", "uv run --script tests/test_folder.py", "uv run --script /tmp/test_x.py",
+			"uv run --script ../test_x.py", "uv run --script https://example.com/test_x.py", "uv run --script -q tests/test_web_fallback.py", "uv run --script -- tests/test_web_fallback.py",
+			"uv run --script --with x tests/test_web_fallback.py", "uv run -q --script -", "uv run --script tests/test_web_fallback.pyc", "uv run --script ''",
+		],
+		"test file ",
+	);
+	await formBlocked(
+		[
+			"uv run --script tests/test_web_fallback.py -p x", "uv run --script tests/test_web_fallback.py --pdb", "uv run --script tests/test_web_fallback.py -qx", "uv run --script tests/test_web_fallback.py -k=a",
+			"uv run --script tests/test_web_fallback.py -- x", "uv run --script tests/test_web_fallback.py --junitxml=x",
+		],
+		"option ",
+	);
+	await formBlocked(["uv run --script tests/test_web_fallback.py tests/helper.py", "uv run --script tests/test_web_fallback.py /tmp"], "argument ");
+	await formBlocked(["uv run --script tests/test_web_fallback.py -k", "uv run --script tests/test_web_fallback.py -k -p"], "value ");
+	await formBlocked(["uv run --script tests/test_*.py", 'uv run --script "$X"'], "shell expansion ");
+});
+
+test("python-forms P8: a link given to uv run --script is judged by the file it leads to", { skip: process.platform === "win32" }, async () => {
+	pythonTests();
+	const outside = path.join(tmpDir("xg-child-guards-outside-"), "test_x.py");
+	fs.writeFileSync(outside, "");
+	const link = (target, name) => {
+		fs.rmSync(path.join(work, "tests", name), { force: true });
+		fs.symlinkSync(target, path.join(work, "tests", name));
+	};
+	link(outside, "test_link_out.py");
+	link(path.join(work, "deploy.py"), "test_link_script.py");
+	link(path.join(work, "tests", "gone.py"), "test_link_gone.py");
+	link(path.join(work, "tests", "test_web_fallback.py"), "test_link_in.py");
+	await formBlocked(["uv run --script tests/test_link_out.py", "uv run --script tests/test_link_script.py", "uv run --script tests/test_link_gone.py"], "test file ");
+	await formAllowed(["uv run --script tests/test_link_in.py"]);
+});
+
+test("git-lookups L1: rev-parse, show-ref and merge-base run with their read-only options", async () => {
+	fs.mkdirSync(path.join(work, "sub"), { recursive: true });
+	await formAllowed([
+		"git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git rev-parse --short HEAD~1", "git rev-parse 'HEAD^{commit}'", "git rev-parse --verify --quiet main",
+		"git show-ref --heads", "git show-ref --verify refs/heads/main", "git show-ref --exists refs/heads/main", "git show-ref -s main | head -n 3",
+		"git merge-base main HEAD", "git merge-base --all a b", "git merge-base --fork-point main", "git -C sub rev-parse HEAD", "cd sub && git merge-base main HEAD",
+		// After -- the word is a pattern, not an option.
+		"git show-ref -- --exclude-existing",
+	]);
+});
+
+test("git-lookups L2: options that read standard input or another path, globals and shell expansion are refused", async () => {
+	fs.mkdirSync(path.join(work, "sub"), { recursive: true });
+	const refused = await allBlocked(reviewGuard(), [
+		"git rev-parse --parseopt -- -h", "git rev-parse --resolve-git-dir /tmp/x/.git", "git rev-parse HEAD --resolve-git-dir /tmp/x/.git", 'git rev-parse "--resolve-git-dir" /tmp/x', "git -C sub rev-parse --resolve-git-dir /tmp/x",
+		"git show-ref --exclude-existing", "git show-ref --exclude-existing=refs", "git show-ref --exc", "git show-ref '--exclude-ex'",
+	]);
+	for (const reason of refused) assert.match(reason, /^git (?:rev-parse|show-ref) only looks up this repository here: --/);
+	await allBlocked(reviewGuard(), [
+		"git --git-dir=/tmp/x rev-parse HEAD", "git -c alias.x=y rev-parse HEAD", "git -C /tmp rev-parse HEAD", "GIT_DIR=/tmp git rev-parse HEAD",
+		"git rev-parse HEAD^{commit}", "git rev-parse $X", "git show-ref refs/*", "git merge-base main $(rm x)", "git merge-base a b > x", "git rev-parse --output=x", "git show-refs", "git merge main",
+	]);
+});
+
 test("bash gets a default timeout when the model sets none; an explicit one is kept", async () => {
 	const plain = { command: "find / -name x" };
 	await setup({}).call("bash", plain);
@@ -2244,14 +2458,29 @@ test("read-only roles: the must-refuse forms stay blocked", async () => {
 	await allBlocked(reviewGuard(), READ_REFUSE);
 });
 
-test("read-only roles: the block reason is two sentences that name the form and the fitting tool, not the allowlist", async () => {
+test("read-only roles: the block reason names the form, every command of the role's allowlist and the fitting tool in 900 characters", async () => {
 	const g = reviewGuard();
 	const [cat, cd, other] = await allBlocked(g, ["cat a > b", "cd .. && ls", "rm -rf x"]);
 	for (const reason of [cat, cd, other]) {
 		assert.ok(reason.startsWith(PREFIX_REFUSAL), reason);
-		assert.doesNotMatch(reason, /npx vitest|cargo clippy/, "the allowlist is not listed");
-		assert.equal(reason.split(/\.(?:\s|$)/).filter(Boolean).length, 2, reason);
+		assert.ok(reason.length <= 900, `${reason.length} characters`);
+		assert.ok(
+			reason.includes(
+				" Allowed: git status|diff|log|show|blame|ls-files|rev-parse|show-ref|merge-base; npm test, run test|lint|typecheck|build; pnpm test, run test; yarn|bun test; npx tsc --noEmit, vitest run, jest|eslint|oxlint; node --test; flutter test|analyze; dart analyze|test, format --output=none; pytest|mypy; python|python3 -m pytest|unittest, -W error -m unittest; uv run pytest|mypy, python|python3 -m pytest|unittest, ruff check, --script test_x.py, -q --script test_x.py; ruff check; cargo test|check|clippy; go test|vet; make test|check; gh pr view|diff|checks, run view|list, issue view. ",
+			),
+			reason,
+		);
 	}
 	assert.match(cat, /use the read, grep, find and ls tools/);
 	assert.match(cd, /cd <dir> &&` with a plain folder inside the working directory/);
+});
+
+test("read-only roles: a configured allowlist shows its own entries, and counts those that do not fit", async () => {
+	const [own] = await allBlocked(setup({ PI_TASK_BASH_ALLOW: "gh,curl,terraform plan,terraform show" }), ["rm -rf x"]);
+	assert.ok(own.includes(" Allowed: gh|curl; terraform plan|show. "), own);
+	assert.doesNotMatch(own, /npm|pytest/);
+	const many = Array.from({ length: 200 }, (_, i) => `tool${i} check${i}`);
+	const [cut] = await allBlocked(setup({ PI_TASK_BASH_ALLOW: many.join(",") }), ["rm -rf x"]);
+	assert.ok(cut.length <= 900, `${cut.length} characters`);
+	assert.match(cut, / Allowed: tool0 check0; tool1 check1; .*; and [0-9]+ more\. /);
 });

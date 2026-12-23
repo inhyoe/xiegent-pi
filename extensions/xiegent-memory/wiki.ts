@@ -100,6 +100,24 @@ export function sanitizeSingleLine(text: string): string {
 }
 
 /**
+ * A title or summary holding a character FORBIDDEN_FM_VALUE_RE names, rewritten to read the same without it: one such
+ * character used to throw a whole ingest run away. Any other value is returned as it is. The result is never longer.
+ */
+function readableFmValue(value: string): string {
+	if (!FORBIDDEN_FM_VALUE_RE.test(value)) return value;
+	return sanitizeSingleLine(value)
+		.replace(/[-=]>/g, "→")
+		.replace(/<=/g, "≤")
+		.replace(/>=/g, "≥")
+		.replace(/</g, "‹")
+		.replace(/>/g, "›")
+		.replace(/\|+/g, "/")
+		// Whole runs: "[[[" cut pair by pair would leave "[[" behind.
+		.replace(/\[{2,}/g, "[")
+		.replace(/\]{2,}/g, "]");
+}
+
+/**
  * Single output wrapper for every wiki or raw text that reaches any model (R8):
  * (1) puts the evidence label before the text,
  * (2) wraps the text in `<wiki-text path="...">...</wiki-text>`,
@@ -244,6 +262,25 @@ interface RawFrontmatterResult {
 	fields: Record<string, string | string[]>;
 	body: string;
 	oversized?: OversizedField;
+	/** An indented `type:` line was folded into the value above it. */
+	foldedType: boolean;
+}
+
+/**
+ * The page with its frontmatter moved to column 0 when every non-blank line there shares one indentation (a model copies
+ * the indent of the prompt's sample); the `---` marks may carry it too. Any other page is returned as it is. The line
+ * count stays, so line numbers mean the same in both texts. For proposals only: pages on disk keep the plain reading,
+ * because a page that starts to parse could move from external to session trust.
+ */
+function dedentFrontmatter(text: string): string {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const indent = /^[ \t]+/.exec(lines.slice(1).find((l) => l.trim() !== "") ?? "")?.[0];
+	if (!indent || (lines[0] !== "---" && lines[0] !== `${indent}---`)) return text;
+	const close = lines.findIndex((l, i) => i > 0 && (l === "---" || l === `${indent}---`));
+	if (close < 0) return text;
+	const inner = lines.slice(1, close);
+	if (!inner.every((l) => l.trim() === "" || l.startsWith(indent))) return text;
+	return ["---", ...inner.map((l) => l.slice(indent.length)), "---", ...lines.slice(close + 1)].join("\n");
 }
 
 /**
@@ -269,6 +306,7 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 	const body = lines.slice(closeIdx + 1).join("\n");
 	const fields: Record<string, string | string[]> = {};
 	let oversized: OversizedField | undefined;
+	let foldedType = false;
 	let i = 0;
 	while (i < fmLines.length) {
 		const line = fmLines[i];
@@ -347,18 +385,19 @@ function parseStrictFrontmatter(text: string): { ok: true; data: RawFrontmatterR
 		let raw = valPart;
 		i++;
 		while (i < fmLines.length && /^[ \t]+\S/.test(fmLines[i])) {
+			if (/^[ \t]+type[ \t]*:/.test(fmLines[i])) foldedType = true;
 			raw = `${raw.trim()} ${fmLines[i].trim()}`;
 			i++;
 		}
 		const parsed = parseYamlScalar(raw);
 		if (!parsed.ok) return { ok: false, error: `${key} ${parsed.error}` };
 		fields[key] = parsed.value;
-		if ((key === "title" || key === "summary") && parsed.value.length > REPAIR_LIMIT[key]) {
+		if ((key === "title" || key === "summary") && readableFmValue(parsed.value).length > REPAIR_LIMIT[key]) {
 			// Only one field can receive a length exception; a second oversized field still fails validation.
 			oversized = { key, start: startLine, end: i, singleQuoted: raw.trim().startsWith("'") };
 		}
 	}
-	return { ok: true, data: { fields, body, oversized } };
+	return { ok: true, data: { fields, body, oversized, foldedType } };
 }
 
 function formatYamlScalar(value: string): string {
@@ -436,23 +475,24 @@ function validateWikiPageImpl(
 	if (text.length > WIKI_MAX_PAGE_CHARS) {
 		return { ok: false, error: `${target}: page exceeds ${WIKI_MAX_PAGE_CHARS} characters` };
 	}
-	const fmRes = parseStrictFrontmatter(text);
+	const fmRes = parseStrictFrontmatter(dedentFrontmatter(text));
 	if (!fmRes.ok) return { ok: false, error: `${target}: ${fmRes.error}` };
-	const { fields, body, oversized } = fmRes.data;
+	const { fields, body, oversized, foldedType } = fmRes.data;
+	// The folder already says the type. An indented `type:` line is no missing type: it sits inside the title or summary,
+	// so filling the type in would save that broken value.
+	if (!("type" in fields) && !foldedType) fields.type = parsedTarget.type;
 	const repairKey = internal?.allowOneLongField ? oversized?.key : undefined;
 	for (const key of REQUIRED_KEYS) {
 		if (!(key in fields)) return { ok: false, error: `${target}: missing frontmatter key ${key}` };
 	}
 
-	const title = fields.title;
-	if (typeof title !== "string" || title.trim() === "") {
+	const originalTitle = fields.title;
+	const title = typeof originalTitle === "string" ? readableFmValue(originalTitle) : "";
+	if (typeof originalTitle !== "string" || title.trim() === "") {
 		return { ok: false, error: `${target}: title is empty` };
 	}
 	if (repairKey !== "title" && title.length > WIKI_TITLE_MAX) {
 		return { ok: false, error: `${target}: title exceeds ${WIKI_TITLE_MAX} characters` };
-	}
-	if (FORBIDDEN_FM_VALUE_RE.test(title)) {
-		return { ok: false, error: `${target}: title has a forbidden character` };
 	}
 
 	const type = fields.type;
@@ -468,15 +508,13 @@ function validateWikiPageImpl(
 		return { ok: false, error: `${target}: invalid updated date` };
 	}
 
-	const summary = fields.summary;
-	if (typeof summary !== "string" || summary.trim() === "") {
+	const originalSummary = fields.summary;
+	const summary = typeof originalSummary === "string" ? readableFmValue(originalSummary) : "";
+	if (typeof originalSummary !== "string" || summary.trim() === "") {
 		return { ok: false, error: `${target}: summary is empty` };
 	}
 	if (repairKey !== "summary" && summary.length > WIKI_SUMMARY_MAX) {
 		return { ok: false, error: `${target}: summary exceeds ${WIKI_SUMMARY_MAX} characters` };
-	}
-	if (FORBIDDEN_FM_VALUE_RE.test(summary)) {
-		return { ok: false, error: `${target}: summary has a forbidden character` };
 	}
 
 	const sources = fields.sources;
@@ -509,12 +547,13 @@ function validateWikiPageImpl(
 	if (!rawScreen.ok) {
 		return { ok: false, error: `${target}: rejected by secret screen (${rawScreen.reason})` };
 	}
-	if (repairKey) {
-		// Check the full decoded value too, including any suffix that would be discarded.
-		if ([text, title, summary, ...sources].some(value => /[\uD800-\uDFFF]/u.test(value))) {
-			return { ok: false, error: `${target}: malformed Unicode` };
-		}
-		for (const value of [title, summary]) {
+	if (repairKey && [text, title, summary, ...sources].some(value => /[\uD800-\uDFFF]/u.test(value))) {
+		return { ok: false, error: `${target}: malformed Unicode` };
+	}
+	if (repairKey || title !== originalTitle || summary !== originalSummary) {
+		// Check the full decoded value too, including any suffix that would be discarded and any character that was
+		// replaced: a JSON escape hides both from the screen of the raw text.
+		for (const value of [originalTitle, originalSummary, title, summary]) {
 			const decoded = screenMemory(value);
 			if (!decoded.ok) return { ok: false, error: `${target}: rejected by secret screen (${decoded.reason})` };
 		}
@@ -547,6 +586,9 @@ function validateWikiPageImpl(
 /**
  * Validates one wiki page proposal (R1, R2). Never quotes model-written values
  * in error strings — only a validated target path and the violated rule name.
+ * Reads three spellings a model gets wrong instead of refusing the page: a missing
+ * `type`, a forbidden character in title or summary, and an evenly indented
+ * frontmatter. A page without them gives the same `finalText` as before.
  */
 export function validateWikiPage(
 	target: string,
@@ -614,9 +656,11 @@ export function repairOversizedWikiField(target: string, text: string): string {
 	const shortened = shortenWikiField(session.page.frontmatter[field.key], REPAIR_LIMIT[field.key]);
 	if (!shortened || !screenMemory(shortened).ok) return text;
 
-	let candidate = replaceFrontmatterLines(text, field, formatYamlScalar(shortened));
+	// The new line starts at column 0, so it has to join frontmatter that does too.
+	const plain = dedentFrontmatter(text);
+	let candidate = replaceFrontmatterLines(plain, field, formatYamlScalar(shortened));
 	if (candidate.length > WIKI_MAX_PAGE_CHARS && field.singleQuoted) {
-		candidate = replaceFrontmatterLines(text, field, formatSingleQuotedYamlScalar(shortened));
+		candidate = replaceFrontmatterLines(plain, field, formatSingleQuotedYamlScalar(shortened));
 	}
 	return isValidRepairedCandidate(target, candidate, field.key, shortened) ? candidate : text;
 }

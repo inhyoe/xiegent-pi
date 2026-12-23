@@ -158,12 +158,14 @@ const WIDGET_KEY = "xiegent-task";
 const NO_REVIEWER = "No usable reviewer";
 /** The read-only review allowlist: reviewer, security-reviewer and debugger share this one object (no copies). */
 const REVIEW_BASH_ALLOW: string[] = [
-	"git status", "git diff", "git log", "git show", "git blame", "git ls-files",
+	"git status", "git diff", "git log", "git show", "git blame", "git ls-files", "git rev-parse", "git show-ref", "git merge-base",
 	"npm test", "npm run test", "npm run lint", "npm run typecheck", "npm run build", "pnpm test", "pnpm run", "yarn test", "bun test",
 	"npx tsc", "npx vitest", "npx jest", "npx eslint", "npx oxlint", "node --test",
 	"flutter test", "flutter analyze", "dart analyze", "dart test", "dart format --output=none",
 	// `uv run` is listed only with the check it runs: the bare prefix would run any command after it (issue #307).
 	"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest", "uv run python -m pytest", "uv run python3 -m pytest", "uv run ruff check", "uv run mypy", "ruff check", "mypy",
+	"python -m unittest", "python3 -m unittest", "python -W error -m unittest", "python3 -W error -m unittest", "uv run python -m unittest", "uv run python3 -m unittest",
+	"uv run --script", "uv run -q --script",
 	"cargo test", "cargo check", "cargo clippy", "go test", "go vet", "make test", "make check",
 	// Read-only gh lookups (GH_READ_PREFIXES in child-guards.ts): the child guard also checks every option of these.
 	"gh pr view", "gh pr diff", "gh pr checks", "gh run view", "gh run list", "gh issue view",
@@ -4268,12 +4270,14 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const projects: (string | undefined)[] = [];
 		for (const [i, it] of items.entries()) {
 			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
-			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
+			let plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
 			const defaults = it.checks === undefined && it.subagent_type && CHECK_ROLES.has(it.subagent_type)
 				? projectChecks(ctx, plannedCwd, it.files ?? []) : undefined;
 			if (defaults === "invalid") { note("invalid taskChecks in .xiegent/verify.json; verify independently"); continue; }
 			if (defaults === "unapproved") { note("taskChecks skipped: no saved trust for this project; verify independently"); continue; }
-			const raw: unknown = it.checks ?? defaults;
+			// The real folder from here on: a link re-pointed later must not move the task or its checks to another checkout.
+			if (defaults) plannedCwd = defaults.project;
+			const raw: unknown = it.checks ?? defaults?.checks;
 			it.checks = undefined;
 			if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) continue;
 			if (!it.subagent_type || !CHECK_ROLES.has(it.subagent_type)) { note("checks dropped: only backend/frontend/devops items take checks"); continue; }
@@ -4297,13 +4301,13 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (why) note(checkDropNote(entry, why));
 				return !why;
 			});
-			if (defaults && runnable.length !== defaults.length) {
+			if (defaults && runnable.length !== defaults.checks.length) {
 				note("incomplete taskChecks; verify independently");
 				continue;
 			}
 			if (runnable.length) {
 				it.checks = runnable;
-				if (defaults) projects[i] = plannedCwd;
+				if (defaults) it.cwd = projects[i] = defaults.project;
 			}
 		}
 		return { roots, projects };
