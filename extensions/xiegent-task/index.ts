@@ -4273,7 +4273,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				? projectChecks(ctx, plannedCwd, it.files ?? []) : undefined;
 			if (defaults === "invalid") { note("invalid taskChecks in .xiegent/verify.json; verify independently"); continue; }
 			if (defaults === "unapproved") { note("taskChecks skipped: no saved trust for this project; verify independently"); continue; }
-			const raw: unknown = it.checks ?? defaults;
+			const raw: unknown = it.checks ?? defaults?.checks;
 			it.checks = undefined;
 			if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) continue;
 			if (!it.subagent_type || !CHECK_ROLES.has(it.subagent_type)) { note("checks dropped: only backend/frontend/devops items take checks"); continue; }
@@ -4297,13 +4297,17 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (why) note(checkDropNote(entry, why));
 				return !why;
 			});
-			if (defaults && runnable.length !== defaults.length) {
+			if (defaults && runnable.length !== defaults.checks.length) {
 				note("incomplete taskChecks; verify independently");
 				continue;
 			}
 			if (runnable.length) {
 				it.checks = runnable;
-				if (defaults) projects[i] = plannedCwd;
+				if (defaults) {
+					projects[i] = defaults.project;
+					// The real folder from here on: a link re-pointed while the child runs must not move its checks to another worktree.
+					if (!it.worktree) it.cwd = defaults.project;
+				}
 			}
 		}
 		return { roots, projects };

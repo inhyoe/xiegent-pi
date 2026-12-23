@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { loadCheckRoots } from "../extensions/xiegent-task/checks.ts";
 import taskExtension from "../extensions/xiegent-task/index.ts";
+import { projectChecks, stillTrusted } from "../extensions/xiegent-task/project-checks.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, windowsHide: true, stdio: "pipe" });
@@ -91,6 +92,144 @@ function profile(cwd, checks) {
 		],
 	}));
 }
+
+const win = process.platform === "win32";
+const unlink = (p) => (win ? fs.rmdirSync(p) : fs.unlinkSync(p));
+
+/** Points `p` at `target`; false, with the test skipped, only where the platform refuses to create a link. */
+function pointAt(t, target, p) {
+	try {
+		fs.symlinkSync(target, p, win ? "junction" : "dir");
+		return true;
+	} catch (e) {
+		if (e?.code !== "EPERM" && e?.code !== "EACCES") throw e;
+		t.skip(`cannot create a link here: ${e.code}`);
+		return false;
+	}
+}
+
+test("the lead's folder spelled through a link selects and runs the checks of its real path; other folders inherit nothing", async (t) => {
+	const cwd = repo();
+	const checks = item(cwd).checks;
+	profile(cwd, checks);
+	const link = path.join(tmpDir("xg-check-link-"), "link");
+	if (!pointAt(t, cwd, link)) return;
+	const lead = (dir) => ({ cwd: dir, isProjectTrusted: () => true });
+	const project = fs.realpathSync.native(cwd);
+	for (const [from, to] of [[cwd, cwd], [cwd, link], [link, cwd], [link, link]]) {
+		for (const file of ["src/a.ts", path.join(from, "src", "a.ts"), path.join(to, "src", "a.ts")]) {
+			assert.deepEqual(projectChecks(lead(from), to, [file]), { checks, project }, `${from} -> ${to}: ${file}`);
+		}
+		assert.equal(projectChecks(lead(from), to, ["src2/a.ts"]), undefined, "an unmatched file still selects nothing");
+		assert.equal(stillTrusted(lead(from), project), true);
+	}
+	const sibling = repo();
+	profile(sibling, checks);
+	const worktree = path.join(tmpDir("xg-check-worktree-"), "worktree");
+	git(cwd, "worktree", "add", "-qb", "worktree", worktree);
+	profile(worktree, checks);
+	const siblingLink = path.join(path.dirname(link), "sibling");
+	pointAt(t, sibling, siblingLink);
+	for (const other of [sibling, siblingLink, worktree, path.join(link, "src")]) {
+		fs.mkdirSync(path.join(cwd, "src"), { recursive: true });
+		for (const from of [cwd, link]) {
+			assert.equal(projectChecks(lead(from), other, ["src/a.ts"]), undefined, other);
+			assert.equal(stillTrusted(lead(from), fs.realpathSync.native(other)), false, other);
+		}
+	}
+	const result = await task(t, cwd, {}, true).run({ ...item(link), checks: undefined, files: ["src/a.ts"] });
+	assert.match(result.content[0].text, /checks: PASS \(1\/1\)/);
+});
+
+test("the lead's folder spelled in another case selects its checks on a disk that ignores case", (t) => {
+	const cwd = repo();
+	const checks = item(cwd).checks;
+	profile(cwd, checks);
+	const upper = path.join(path.dirname(cwd), "REPO");
+	if (!fs.existsSync(upper)) return t.skip("this disk tells the two cases apart");
+	const ctx = { cwd, isProjectTrusted: () => true };
+	const project = fs.realpathSync.native(cwd);
+	for (const file of ["src/a.ts", path.join(upper, "src", "a.ts")]) assert.deepEqual(projectChecks(ctx, upper, [file]), { checks, project });
+	trust.set(upper, true);
+	assert.equal(stillTrusted({ ...ctx, cwd: upper }, project), true);
+});
+
+test("the lead's link moved after the selection authorizes nothing in the folder it now names, even a trusted one", (t) => {
+	const cwd = repo();
+	const other = repo();
+	const checks = item(cwd).checks;
+	for (const dir of [cwd, other]) profile(dir, checks);
+	const link = path.join(tmpDir("xg-check-moved-"), "link");
+	if (!pointAt(t, cwd, link)) return;
+	const lead = { cwd: link, isProjectTrusted: () => true };
+	const { project } = projectChecks(lead, link, ["src/a.ts"]);
+	assert.equal(stillTrusted(lead, project), true);
+	unlink(link);
+	assert.equal(stillTrusted(lead, project), false, "a path that cannot be resolved");
+	assert.equal(projectChecks({ ...lead, cwd }, link, ["src/a.ts"]), undefined);
+	pointAt(t, other, link);
+	assert.equal(stillTrusted(lead, project), false, "the other folder");
+	assert.equal(projectChecks(lead, link, ["src/a.ts"]).project, fs.realpathSync.native(other), "a new selection is for the new folder");
+	assert.equal(stillTrusted(lead, project), false, "and does not re-authorize the old one");
+	unlink(link);
+	pointAt(t, cwd, link);
+	assert.equal(stillTrusted(lead, project), true, "the selected folder again");
+});
+
+test("a link moved to a trusted worktree of the same repository while the child runs starts no inferred check there", async (t) => {
+	const cwd = repo();
+	const dir = tmpDir("xg-check-moved-run-");
+	const worktree = path.join(dir, "worktree");
+	git(cwd, "worktree", "add", "-qb", "worktree", worktree);
+	for (const root of [cwd, worktree]) {
+		profile(root, item(root).checks);
+		fs.writeFileSync(path.join(root, "proof.test.mjs"), 'import fs from "node:fs"; fs.writeFileSync("ran", "yes");');
+	}
+	// The lead sits in the link itself, or in the real folder with only the item naming the link.
+	for (const [i, atLink] of [true, false].entries()) {
+		const link = path.join(dir, `link${i}`);
+		if (!pointAt(t, cwd, link)) return;
+		const lead = atLink ? link : cwd;
+		const params = { ...item(link), checks: undefined, files: ["special.ts"] };
+		assert.match((await task(t, lead, { autoReview: false }, true).run(params)).content[0].text, /checks: PASS/);
+		const move = () => { unlink(link); pointAt(t, worktree, link); };
+		const moved = await task(t, lead, { autoReview: false }, true, { onSpawn: move }).run(params);
+		assert.equal(fs.existsSync(path.join(worktree, "ran")), false, moved.content[0].text);
+		// The lead's folder itself moved: refused. Only the item's link moved: the check ran in the folder that was selected.
+		assert.match(moved.content[0].text, atLink ? /checks: FAIL[\s\S]*trust/ : /checks: PASS/);
+	}
+});
+
+test("inferred checks of a task without its own cwd run in the lead's folder, those of a worktree task in its worktree", async (t) => {
+	const cwd = repo();
+	fs.writeFileSync(path.join(cwd, "proof.test.mjs"), 'import fs from "node:fs"; fs.writeFileSync("ran", "yes");');
+	git(cwd, "commit", "-qam", "marker");
+	profile(cwd, item(cwd).checks);
+	const session = task(t, cwd, { autoReview: false }, true);
+	const params = { ...item(undefined), checks: undefined, files: ["special.ts"] };
+	const isolated = await session.run({ ...params, worktree: true });
+	assert.match(isolated.content[0].text, /checks: PASS \(1\/1\)/);
+	assert.notEqual(fs.realpathSync.native(session.started[0]), fs.realpathSync.native(cwd), "the child starts in the worktree");
+	assert.equal(fs.existsSync(path.join(cwd, "ran")), false, "nothing ran in the lead's folder");
+	const plain = await session.run(params);
+	assert.match(plain.content[0].text, /checks: PASS \(1\/1\)/);
+	assert.equal(fs.realpathSync.native(session.started[1]), fs.realpathSync.native(cwd));
+	assert.ok(fs.existsSync(path.join(cwd, "ran")));
+});
+
+test("a config reached through a link to another project stays refused, by the real path and through a link", (t) => {
+	const cwd = repo();
+	const other = repo();
+	profile(other, item(other).checks);
+	trust.set(cwd, true);
+	const link = path.join(tmpDir("xg-check-config-"), "link");
+	if (!pointAt(t, cwd, link) || !pointAt(t, path.join(other, ".xiegent"), path.join(cwd, ".xiegent"))) return;
+	const ctx = { cwd, isProjectTrusted: () => true };
+	for (const dir of [cwd, link]) assert.equal(projectChecks(ctx, dir, ["src/a.ts"]), "invalid");
+	unlink(path.join(cwd, ".xiegent"));
+	profile(cwd, item(cwd).checks);
+	for (const dir of [cwd, link]) assert.deepEqual(projectChecks(ctx, dir, ["src/a.ts"])?.checks, item(cwd).checks);
+});
 
 test("trusted project defaults run scoped checks once, separately from implementation success", async (t) => {
 	const cwd = repo();
