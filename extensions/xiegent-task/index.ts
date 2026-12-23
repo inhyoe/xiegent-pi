@@ -97,6 +97,7 @@ import {
 	maybeIndexCsearchWorkspace,
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
+import { projectChecks } from "./project-checks.ts";
 import { CHECK_COMMANDS, CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkDropNote, checksPromptBlock, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
@@ -3887,7 +3888,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
-			const checksRoots = await validateChecksCall(runItems, params.cwd, ctx.cwd, notes);
+			const checksRoots = await validateChecksCall(runItems, params.cwd, ctx, notes);
 			checkCall(runItems, params.cwd, notes, plans);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			notes.push(...parallelNotes(runItems, built));
@@ -4258,13 +4259,18 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		return undefined;
 	};
 	/** Whole-batch validation before any worktree or child starts: an entry that cannot run is dropped with a note; each item's repository roots are pinned. */
-	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctxCwd: string, notes: string[]): Promise<(string[] | undefined)[]> => {
+	const validateChecksCall = async (items: Item[], callCwd: string | undefined, ctx: Parameters<typeof projectChecks>[0], notes: string[]): Promise<(string[] | undefined)[]> => {
 		const roots: (string[] | undefined)[] = [];
 		for (const [i, it] of items.entries()) {
-			const raw: unknown = it.checks;
+			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
+			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctx.cwd);
+			const defaults = it.checks === undefined && it.subagent_type && CHECK_ROLES.has(it.subagent_type)
+				? projectChecks(ctx, plannedCwd, it.files ?? []) : undefined;
+			if (defaults === "invalid") { note("invalid taskChecks in .xiegent/verify.json; verify independently"); continue; }
+			if (defaults === "unapproved") { note("taskChecks skipped: no saved trust for this project; verify independently"); continue; }
+			const raw: unknown = it.checks ?? defaults;
 			it.checks = undefined;
 			if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) continue;
-			const note = (text: string): void => void notes.push(noteLine(`"${it.description}": ${text}`));
 			if (!it.subagent_type || !CHECK_ROLES.has(it.subagent_type)) { note("checks dropped: only backend/frontend/devops items take checks"); continue; }
 			if (!Array.isArray(raw)) { note("checks dropped: not a list of commands"); continue; }
 			const valid = raw.filter((entry): entry is string => {
@@ -4274,7 +4280,6 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			});
 			if (valid.length > 5) note(`checks cut to the first 5 of ${valid.length}`);
 			if (!valid.length) continue;
-			const plannedCwd = path.resolve(it.cwd ?? callCwd ?? ctxCwd);
 			roots[i] = await pinCheckRoots(it, plannedCwd, notes);
 			if (!roots[i]) continue;
 			const fullSuiteGuard = !isOff("XIEGENT_FULL_TEST_GUARD") && (it.subagent_type === "backend" || it.subagent_type === "frontend") && repoRunsTestsInCi(plannedCwd);
@@ -4287,6 +4292,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (why) note(checkDropNote(entry, why));
 				return !why;
 			});
+			if (defaults && runnable.length !== defaults.length) {
+				note("incomplete taskChecks; verify independently");
+				continue;
+			}
 			if (runnable.length) it.checks = runnable;
 		}
 		return roots;
@@ -4335,7 +4344,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Checks are validated at registration too (roles, format, cwd boundary, resolution), exactly
 		// like a direct call; the firing re-enters execute and drops the bad ones again there.
 		const notes: string[] = batchChecksNotes(call);
-		await validateChecksCall(items, call.cwd, callCtx.cwd, notes);
+		await validateChecksCall(items, call.cwd, callCtx, notes);
 		checkCall(items, call.cwd, notes);
 		// The items are built the same way too, so an empty prompt, an
 		// unknown role, both role and category, or an unknown thinking level is refused now instead of at

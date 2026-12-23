@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { loadCheckRoots } from "../extensions/xiegent-task/checks.ts";
 import taskExtension from "../extensions/xiegent-task/index.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -20,11 +21,11 @@ function repo() {
 	return cwd;
 }
 
-function task(t, cwd, deps = {}) {
+function task(t, cwd, deps = {}, trusted = false) {
 	const handlers = {};
 	let tool;
 	const started = [];
-	const ctx = { cwd, hasUI: false, mode: "print", model: { provider: "p", id: "m" } };
+	const ctx = { cwd, isProjectTrusted: () => trusted, hasUI: false, mode: "print", model: { provider: "p", id: "m" } };
 	taskExtension({
 		on: (name, callback) => { (handlers[name] ??= []).push(callback); },
 		registerTool: (entry) => { if (entry.name === "task") tool = entry; },
@@ -57,6 +58,89 @@ function task(t, cwd, deps = {}) {
 const item = (cwd, description = "check fixture") => ({
 	cwd, description, prompt: "Implement the fixture", subagent_type: "backend",
 	single_reason: "one feature with its test", checks: ["node --test ./proof.test.mjs"],
+});
+
+const trust = new ProjectTrustStore(process.env.PI_CODING_AGENT_DIR);
+
+function profile(cwd, checks) {
+	trust.set(cwd, true);
+	fs.mkdirSync(path.join(cwd, ".xiegent"), { recursive: true });
+	fs.writeFileSync(path.join(cwd, ".xiegent", "verify.json"), JSON.stringify({
+		prePush: ["npm test"], taskChecks: [
+			{ paths: ["src/", "special.ts"], checks },
+			{ paths: ["src/nested/"], checks },
+		],
+	}));
+}
+
+test("trusted project defaults run scoped checks once, separately from implementation success", async (t) => {
+	const cwd = repo();
+	const session = task(t, cwd, {}, true);
+	profile(cwd, item(cwd).checks);
+	const params = { ...item(cwd), checks: undefined, files: [path.join(cwd, "src", "nested", "a.ts")] };
+	const pass = await session.run(params);
+	assert.match(pass.content[0].text, /checks: PASS \(1\/1\)/);
+	fs.writeFileSync(path.join(cwd, "proof.test.mjs"), 'throw new Error("fixture");');
+	const fail = await session.run({ ...params, files: ["special.ts"] });
+	assert.equal(fail.details.children[0].status, "completed");
+	assert.match(fail.content[0].text, /checks: FAIL/);
+});
+
+test("implicit Pi trust alone cannot authorize a new project's automatic checks", async (t) => {
+	const cwd = repo();
+	const session = task(t, cwd, {}, true);
+	profile(cwd, item(cwd).checks);
+	const params = { ...item(cwd), files: ["src/code.ts"], checks: undefined };
+	for (const decision of [null, true, false]) {
+		trust.set(cwd, decision);
+		const { content } = await session.run(params);
+		if (decision === true) assert.match(content[0].text, /checks: PASS \(1\/1\)/);
+		else {
+			assert.match(content[0].text, /checks: none/);
+			assert.match(content[0].text, /taskChecks.*trust/);
+		}
+	}
+	assert.match((await session.run({ ...params, checks: item(cwd).checks })).content[0].text, /checks: PASS/);
+});
+
+test("no inferred execution for untrusted, foreign or unmatched paths; explicit checks win", async (t) => {
+	const cwd = repo();
+	const foreign = repo();
+	for (const root of [cwd, foreign]) profile(root, ["node --test ./missing.test.mjs"]);
+	const session = task(t, cwd, {}, true);
+	const params = { ...item(cwd), files: ["src/code.ts"], checks: undefined };
+	for (const [s, overrides] of [[task(t, cwd), {}], [session, { cwd: foreign }], [session, { checks: [] }],
+		[session, { files: ["src2/file", "special.ts.bak", "src/../elsewhere"] }]]) {
+		const result = await s.run({ ...params, ...overrides });
+		assert.match(result.content[0].text, /checks: none/);
+	}
+	assert.match((await session.run({ ...params, checks: item(cwd).checks })).content[0].text, /checks: PASS/);
+});
+
+test("an assigned directory includes the checks for its descendants, not its siblings", async (t) => {
+	const cwd = repo();
+	const session = task(t, cwd, {}, true);
+	trust.set(cwd, true);
+	fs.mkdirSync(path.join(cwd, ".xiegent"));
+	fs.writeFileSync(path.join(cwd, ".xiegent", "verify.json"), JSON.stringify({ taskChecks: [
+		{ paths: ["src/feature/index.ts"], checks: item(cwd).checks },
+		{ paths: ["src/features/"], checks: ["node --test ./missing.test.mjs"] },
+	] }));
+	const params = { ...item(cwd), checks: undefined };
+	for (const dir of ["src/feature/", path.join(cwd, "src", "feature") + path.sep]) {
+		const result = await session.run({ ...params, files: [dir] });
+		assert.match(result.content[0].text, /checks: PASS \(1\/1\)/);
+	}
+	const file = await session.run({ ...params, files: ["src/feature"] });
+	assert.match(file.content[0].text, /checks: none/);
+});
+
+test("invalid project checks never leave a partial green result", async (t) => {
+	const cwd = repo();
+	profile(cwd, [...item(cwd).checks, "echo unsafe"]);
+	const result = await task(t, cwd, {}, true).run({ ...item(cwd), files: ["src/"], checks: undefined });
+	assert.match(result.content[0].text, /invalid taskChecks/);
+	assert.match(result.content[0].text, /checks: none/);
 });
 
 test("checks run from an item in a second Git repository", async (t) => {

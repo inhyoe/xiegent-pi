@@ -17,6 +17,13 @@ const indexModule = await import(pathToFileURL(path.join(GUARD, "index.ts")).hre
 const repoModule = await import(pathToFileURL(path.join(GUARD, "repo.ts")).href);
 
 const PUSH = ["git", "pu" + "sh"].join(" ");
+const sh = (p) => /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`;
+
+test("the shipped pre-push checks are independent of task defaults", async () => {
+	const { parseVerifyConfig } = await import(pathToFileURL(path.join(GUARD, "gate.ts")).href);
+	const config = fs.readFileSync(path.join(HERE, "..", ".xiegent", "verify.json"), "utf8");
+	assert.deepEqual(parseVerifyConfig(config), ["npm run typecheck", "npm run parity:check", "npm run public:check"]);
+});
 const PLAIN = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "push-verify-plain-")));
 
 function git(dir, ...args) {
@@ -77,13 +84,13 @@ test("the refusal prints one ready bash call with only the missing checks, which
 	const h = harness();
 	const first = h.bash(`${PUSH} origin main`, repo);
 	assert.equal(first?.block, true);
-	assert.ok(first.reason.includes(`cd ${repo} && npm run typecheck && npm run parity:check\n`), first.reason);
+	assert.ok(first.reason.includes(`cd ${sh(repo)} && npm run typecheck && npm run parity:check\n`), first.reason);
 	assert.match(first.reason, /exit 0, with no pipe and no timeout/);
 
 	h.result("npm run typecheck", repo);
 	const second = h.bash(`${PUSH} origin main`, repo);
 	assert.equal(second?.block, true, "parity:check is still missing");
-	assert.ok(second.reason.includes(`cd ${repo} && npm run parity:check\n`), second.reason);
+	assert.ok(second.reason.includes(`cd ${sh(repo)} && npm run parity:check\n`), second.reason);
 	assert.ok(!second.reason.includes("npm run typecheck"), "a check with a record is not asked again");
 });
 
@@ -91,7 +98,7 @@ test("a push that ends an &&-chain of every missing check in the repository root
 	const repo = makeRepo(t);
 	const h = harness();
 	const checks = "npm run typecheck && npm run parity:check";
-	assert.equal(h.bash(`cd ${repo} && ${checks} && ${PUSH} origin main`, PLAIN), undefined, "cd <root> && checks && push");
+	assert.equal(h.bash(`cd ${sh(repo)} && ${checks} && ${PUSH} origin main`, PLAIN), undefined, "cd <root> && checks && push");
 	assert.equal(h.bash(`${checks} && ${PUSH}`, repo), undefined, "checks && push in the root");
 
 	for (const [command, cwd, label] of [
@@ -103,8 +110,8 @@ test("a push that ends an &&-chain of every missing check in the repository root
 		[`(npm run typecheck) && npm run parity:check && ${PUSH}`, repo, "a subshell"],
 		[`npm run typecheck > /tmp/x && npm run parity:check && ${PUSH}`, repo, "a redirection"],
 		[`npm run typecheck && echo ok && npm run parity:check && ${PUSH}`, repo, "another command between the checks and the push"],
-		[`cd ${repo} && ${checks} && cd sub && ${PUSH}`, PLAIN, "a later cd"],
-		[`cd ${repo}/sub && ${checks} && ${PUSH}`, PLAIN, "the checks run outside the repository root"],
+		[`cd ${sh(repo)} && ${checks} && cd sub && ${PUSH}`, PLAIN, "a later cd"],
+		[`cd ${sh(path.join(repo, "sub"))} && ${checks} && ${PUSH}`, PLAIN, "the checks run outside the repository root"],
 		[`${checks} && ${PUSH} && ${PUSH}`, repo, "a push that is not the last step"],
 	]) {
 		const res = h.bash(command, cwd);

@@ -1,3 +1,25 @@
 {
-  "prePush": ["npm run typecheck", "npm run parity:check", "npm run public:check"]
+  "prePush": ["npm run typecheck", "npm run parity:check", "npm run public:check"],
+  "taskChecks": [
+    {
+      "paths": ["extensions/xiegent-task/schedule.ts", "tests/task-schedule.test.mjs", "tests/task-schedule-order.test.mjs"],
+      "checks": ["node --test --import ./tests/hermetic-env.mjs tests/task-schedule-order.test.mjs"]
+    },
+    {
+      "paths": ["extensions/xiegent-ux/handoff/", "tests/handoff-rationale.test.mjs", "tests/structured-handoff.test.mjs"],
+      "checks": ["node --test --import ./tests/hermetic-env.mjs tests/handoff-rationale.test.mjs"]
+    },
+    {
+      "paths": ["extensions/xiegent-task/checks.ts", "extensions/xiegent-task/project-checks.ts", ".xiegent/verify.json", "extensions/xiegent-task/index.ts"],
+      "checks": ["node --test --import ./tests/hermetic-env.mjs tests/task-checks-cwd-repo.test.mjs"]
+    },
+    {
+      "paths": ["config/three-tier-workers.md", "scripts/orca-verify.mjs", "tests/orca-verification.test.mjs"],
+      "checks": ["node --test --import ./tests/hermetic-env.mjs tests/orca-verification.test.mjs"]
+    },
+    {
+      "paths": ["config/three-tier.md", "config/three-tier-workers.md", "scripts/orca-automation.mjs", "tests/orca-automation.test.mjs"],
+      "checks": ["node --test --import ./tests/hermetic-env.mjs tests/orca-automation.test.mjs"]
+    }
+  ]
 }

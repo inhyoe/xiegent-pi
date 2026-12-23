@@ -28,6 +28,10 @@ declare module "@earendil-works/pi-coding-agent" {
 	export function estimateTokens(message: any): number;
 	export function findCutPoint(entries: any[], startIndex: number, endIndex: number, keepRecentTokens: number): { firstKeptEntryIndex: number };
 	export function getAgentDir(): string;
+	export class ProjectTrustStore {
+		constructor(agentDir: string);
+		get(cwd: string): boolean | null;
+	}
 	export function getMarkdownTheme(): any;
 	export const SettingsManager: { create(cwd: string, agentDir?: string, options?: { projectTrusted?: boolean }): { getSettings(): unknown; drainErrors(): unknown[] } };
 }
