@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { offlineNpmInstaller, runSharedNodeModules, sha256 } from "../scripts/shared-node-modules.mjs";
+import { offlineNpmInstaller, runSharedNodeModules, sha256, windowsPublication } from "../scripts/shared-node-modules.mjs";
 import { linkSharedNodeModules } from "../extensions/xiegent-task/worktree.ts";
 import { tmpDir } from "./tmp.mjs";
 
@@ -340,10 +340,9 @@ test("--replace-legacy removes its own .next- link when the install vanishes, ke
 	assert.deepEqual(leftovers(wt), []);
 });
 
-test("R6: only the protected CRLF publication and exact receipt authorize a Windows link", async () => {
-	const { windowsPublication } = await import("../scripts/shared-node-modules.mjs");
-	const approved = (name) => crlf(fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8").replaceAll("\r\n", "\n"));
-	const json = approved("package.json"), lock = approved("package-lock.json");
+/** A CRLF publication and a worktree with the same pair. The pair is a fixture, so a dependency update here cannot break these tests. */
+function published() {
+	const json = crlf(JSON_LF), lock = crlf(LOCK_LF);
 	const fx = fixture(undefined, { json, lock });
 	const wt = fx.add("published");
 	const root = path.join(fx.home, "Xiegent", "SharedDeps");
@@ -353,8 +352,12 @@ test("R6: only the protected CRLF publication and exact receipt authorize a Wind
 	fs.writeFileSync(path.join(modules, "pkg", "index.js"), "module.exports = 1;");
 	fs.writeFileSync(path.join(entry, "package.json"), json);
 	fs.writeFileSync(path.join(entry, "package-lock.json"), lock);
-	const receipt = path.join(root, "publication.sha256");
-	const deps = { home: fx.home, ...windowsPublication(root, () => true) };
+	return { fx, wt, root, entry, modules, json, lock, receipt: path.join(root, "publication.sha256"), approved: { json: sha256(json), lock: sha256(lock) } };
+}
+
+test("R6: only the protected CRLF publication and exact receipt authorize a Windows link", async () => {
+	const { fx, wt, root, entry, modules, json, lock, receipt, approved } = published();
+	const deps = { home: fx.home, ...windowsPublication(root, () => true, approved) };
 	const link = async (capabilities = deps) => (await runSharedNodeModules("link", wt, undefined, capabilities)).code;
 	assert.equal(await link(), 10, "no receipt");
 	for (const text of ["A".repeat(64) + "\n", "1".repeat(64) + "\r\n", "1".repeat(64)]) {
@@ -362,7 +365,7 @@ test("R6: only the protected CRLF publication and exact receipt authorize a Wind
 		assert.equal(await link(), 10);
 	}
 	fs.writeFileSync(receipt, "a".repeat(64) + "\n");
-	if (win) assert.equal(await link({ home: fx.home, ...windowsPublication(root) }), 10, "real Windows ACL rejects a user-owned copy");
+	if (win) assert.equal(await link({ home: fx.home, ...windowsPublication(root, undefined, approved) }), 10, "real Windows ACL rejects a user-owned copy");
 	for (const dir of [wt, entry]) fs.writeFileSync(path.join(dir, "package.json"), json + " ");
 	assert.equal(await link(), 10, "matching but not pinned");
 	for (const dir of [wt, entry]) fs.writeFileSync(path.join(dir, "package.json"), json);
@@ -387,6 +390,16 @@ test("R6: only the protected CRLF publication and exact receipt authorize a Wind
 	assert.equal(real(path.join(wt, "node_modules")), real(modules));
 	assert.ok(fs.statSync(source).isDirectory());
 	assert.equal((await runSharedNodeModules("populate", wt, fx.hash, deps)).code, 12);
+});
+
+test("R6: without handed-in hashes, as the command line calls it, a pair other than the pinned one is refused", async () => {
+	const { fx, wt, root, modules, receipt, approved } = published();
+	fs.writeFileSync(receipt, "a".repeat(64) + "\n");
+	const link = async (publication) => (await runSharedNodeModules("link", wt, undefined, { home: fx.home, ...publication })).code;
+	assert.equal(await link(windowsPublication(root, () => true)), 10);
+	assert.equal(fs.existsSync(path.join(wt, "node_modules")), false);
+	assert.equal(await link(windowsPublication(root, () => true, approved)), 0, "the same files link once their hashes are the approved ones");
+	assert.equal(real(path.join(wt, "node_modules")), real(modules));
 });
 
 test("the CLI holds no trusted capabilities outside the publication: a hook-equivalent caller gets 10 and the hash, keeps its legacy lookup and starts no populate or npm", () => {
