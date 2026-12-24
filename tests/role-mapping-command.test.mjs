@@ -60,8 +60,8 @@ const TABLE_PATH = path.join(tmp, "role-model-table.json");
 const shippedTable = JSON.parse(fs.readFileSync(new URL("config/role-model-table.json", REPO), "utf8"));
 for (const [id, m] of Object.entries(shippedTable.models)) if (m.company === "openai") m.pi = { ref: `openai/${id}`, canEdit: true };
 fs.writeFileSync(TABLE_PATH, JSON.stringify(shippedTable));
-const SOL = "openai/gpt-6.2-sol", NEON = "google-ai-ultra/gemini-4-neon", SONNET = "anthropic/claude-sonnet-5-5", OPUS = "anthropic/claude-opus-5-5", ASTRA = "openai/gpt-6.3-astra";
-const ID = { sol: "gpt-6.2-sol", neon: "gemini-4-neon", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5", astra: "gpt-6.3-astra" };
+const SOL = "openai/gpt-6.2-sol", NEON = "google-ai-ultra/gemini-4-neon", SONNET = "anthropic/claude-sonnet-5-6", OPUS = "anthropic/claude-opus-5-6", ASTRA = "openai/gpt-6.3-astra";
+const ID = { sol: "gpt-6.2-sol", neon: "gemini-4-neon", sonnet: "claude-sonnet-5-6", opus: "claude-opus-5-6", astra: "gpt-6.3-astra" };
 const ALL = ["anthropic", "openai", "commandcode", "google-ai-ultra"];
 
 const KEYS = { "↑": "\x1b[A", "↓": "\x1b[B", "⏎": "\r", "⎋": "\x1b" };
@@ -164,7 +164,7 @@ test("this session only: the preview shows before and after, nothing is written,
 	const s = await b.open("backend");
 	s.press(...RAISE);
 	assert.match(s.text(), /변경 전 before: 일반·고난도 Sol · Neon 1:1 \+ 예비 backup Sonnet/);
-	assert.match(s.text(), /변경 후 after : 일반·고난도 Sol · Neon · Sonnet 5\.5 1:1:1/);
+	assert.match(s.text(), /변경 후 after : 일반·고난도 Sol · Neon · Sonnet 5\.6 1:1:1/);
 	assert.match(s.text(), /교대 비율은 일반·고난도 공통/);
 	s.press("⏎");
 	assert.match(s.text(), /이번 세션만 this session only/);
@@ -264,7 +264,7 @@ test("opening after another window edited the file says so and the next task alr
 	assert.ok([SOL, NEON].includes((await b.tasks("backend", 1))[0]), "this lead still holds the old table until the screen is opened");
 	const s = await b.open();
 	assert.match(s.text(), /다른 창에서 설정이 바뀌어 다시 불러왔습니다/);
-	assert.match(s.lines(100).find((l) => l.includes("백엔드")), /Sonnet 5\.5.*이 PC/);
+	assert.match(s.lines(100).find((l) => l.includes("백엔드")), /Sonnet 5\.6.*이 PC/);
 	s.press("⎋");
 	await s.done;
 	assert.deepEqual(await b.tasks("backend", 3), [SONNET, SONNET, SONNET]);
@@ -453,13 +453,13 @@ test("UI review 9: the verifier shows conditional candidates, never regular and 
 	for (const width of [40, 80, 120]) {
 		const row = list.lines(width).find((l) => l.includes("검증자"));
 		assert.match(row, /조건부/);
-		assert.match(row, /Opus 5\.5/);
+		assert.match(row, /Opus 5\.6/);
 		assert.doesNotMatch(row, /예비|backup/);
 	}
 	list.press("↓", "↓", "↓", "↓");
 	const lines = list.lines(100);
 	const detail = lines[lines.findIndex((l) => l.includes("검증자 · verifier")) + 1];
-	assert.match(detail, /일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra · Neon/);
+	assert.match(detail, /일반·고난도 조건부 후보 conditional: Opus 5\.6 · Astra · Neon/);
 	assert.doesNotMatch(detail, /예비|backup/);
 	list.press("⎋");
 	await list.done;
@@ -469,8 +469,8 @@ test("UI review 9: the verifier shows conditional candidates, never regular and 
 	e.press("↓", "↓", " ", "⏎"); // Neon removed
 	for (const step of [() => {}, () => e.press("↓", "⏎")]) {
 		step();
-		assert.match(e.text(), /변경 전 before: 일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra · Neon/);
-		assert.match(e.text(), /변경 후 after : 일반·고난도 조건부 후보 conditional: Opus 5\.5 · Astra$/m);
+		assert.match(e.text(), /변경 전 before: 일반·고난도 조건부 후보 conditional: Opus 5\.6 · Astra · Neon/);
+		assert.match(e.text(), /변경 후 after : 일반·고난도 조건부 후보 conditional: Opus 5\.6 · Astra$/m);
 		assert.doesNotMatch(e.text(), /예비|backup|정규|regular/);
 	}
 	e.press("⎋", "⎋", "⎋", "⎋", "y");
@@ -481,13 +481,13 @@ test("UI review: d on the last included candidate keeps the cursor on it", async
 	const s = await (await boot(world())).open("backend");
 	const at = () => s.lines(100).find((l) => l.startsWith("›"));
 	s.press("↓", "↓");
-	assert.match(at(), /^›\s+3 Sonnet 5\.5/);
+	assert.match(at(), /^›\s+3 Sonnet 5\.6/);
 	s.press("d");
-	assert.match(at(), /^›\s+3 Sonnet 5\.5/, "nothing below to swap with: the cursor stays and never lands on an addable model");
+	assert.match(at(), /^›\s+3 Sonnet 5\.6/, "nothing below to swap with: the cursor stays and never lands on an addable model");
 	s.press("u");
-	assert.match(at(), /^›\s+2 Sonnet 5\.5/, "u moves the model and the cursor together");
+	assert.match(at(), /^›\s+2 Sonnet 5\.6/, "u moves the model and the cursor together");
 	s.press("d");
-	assert.match(at(), /^›\s+3 Sonnet 5\.5/);
+	assert.match(at(), /^›\s+3 Sonnet 5\.6/);
 	s.press("⎋", "⎋");
 	await s.done;
 });
@@ -512,7 +512,7 @@ test("English /mapping shows the same stage, scope, preview and explicit confirm
 	checkWidth();
 	assert.match(s.text(), /Confirm save/);
 	assert.match(s.text(), /Before: both stages Sol · Neon 1:1/);
-	assert.match(s.text(), /After\s*: both stages Sol · Neon · Sonnet 5\.5 1:1:1/);
+	assert.match(s.text(), /After\s*: both stages Sol · Neon · Sonnet 5\.6 1:1:1/);
 	assert.match(s.text(), /running tasks unchanged/);
 	assert.equal(fs.existsSync(w.file), false);
 	s.press("⏎");

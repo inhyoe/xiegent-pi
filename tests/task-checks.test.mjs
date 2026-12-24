@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
 import {
-	abortAllChecks, abortChecksFor, abortChecksForTask, acquireCheckPermit, buildCheckEnv, checkEntryRejection, filteredPathDirs, formatCheckEntry,
+	abortAllChecks, abortChecksFor, abortChecksForTask, acquireCheckPermit, buildCheckEnv, checkDropNote, filteredPathDirs, formatCheckEntry,
 	formatChecksFailureBlock, getCheckSemaphore, isInsidePath, registerCheckAbort, resolveCheckCommand, runTaskChecks,
 	sanitizeCheckOutput, validateCheck,
 } from "../extensions/xiegent-task/checks.ts";
@@ -65,20 +65,30 @@ test("R3-S2: allowlisted commands validate and split on single spaces", () => {
 	}
 });
 
-test("R3-S3: overlong entries are rejected and the shown entry is at most 80 chars", () => {
-	const long201 = `npm test ${"a".repeat(192)}`;
-	assert.equal(long201.length, 201);
-	assert.equal(validateCheck(long201).ok, false);
-	const tokens13 = `npm test ${Array(11).fill("a").join(" ")}`;
-	assert.equal(tokens13.split(" ").length, 13);
-	assert.deepEqual(validateCheck(tokens13), { ok: false, reason: "spacing" });
+test("R3-S3: overlong entries are rejected with their true reason and the shown entry is at most 80 chars", () => {
+	const long1001 = `node --test tests/${"a".repeat(974)}.test.mjs`;
+	assert.equal(long1001.length, 1001);
+	assert.deepEqual(validateCheck(long1001), { ok: false, reason: "over 1000 characters" });
+	assert.equal(validateCheck(long1001.replace("aaaa", "aaa")).ok, true, "1000 characters pass");
+	const words = (n) => `node --test ${Array.from({ length: n - 2 }, (_, i) => `t/${i}.mjs`).join(" ")}`;
+	assert.equal(validateCheck(words(40)).ok, true, "40 words pass");
+	assert.deepEqual(validateCheck(words(41)), { ok: false, reason: "over 40 words" });
 	const huge = "x".repeat(32768);
-	assert.equal(validateCheck(huge).ok, false);
-	for (const bad of [long201, huge]) {
+	assert.deepEqual(validateCheck(huge), { ok: false, reason: "over 1000 characters" });
+	for (const bad of [long1001, huge]) {
 		assert.ok(formatCheckEntry(bad).length <= 80);
-		const shown = checkEntryRejection(bad).match(/: "(.*)"$/)[1];
-		assert.ok(shown.length <= 80, `shown ${shown.length}`);
+		assert.equal(checkDropNote(bad, validateCheck(bad).reason), `checks entry dropped (over 1000 characters): "${bad.slice(0, 80)}"`);
 	}
+});
+
+test("a node --test call with eight test files passes; its limits do not widen which commands pass", () => {
+	const files = ["task-reviewer-visibility", "auto-review-loop", "task-mustread-scope", "task-brief-guard", "english-protocol", "skill-compatibility", "task-status-sync", "task-worktree-cleanup"].map((f) => `tests/${f}.test.mjs`);
+	const cmd = `node --test --import ./tests/hermetic-env.mjs ${files.join(" ")}`;
+	assert.ok(cmd.length > 200, `over the old 200-character limit: ${cmd.length}`);
+	assert.deepEqual(validateCheck(cmd), { ok: true, argv: cmd.split(" ") });
+	assert.deepEqual(validateCheck(`${cmd} --watch`), { ok: false, reason: "argument" });
+	assert.deepEqual(validateCheck(`${cmd} plainword`), { ok: false, reason: "argument" });
+	assert.deepEqual(validateCheck(`${cmd}; rm x`), { ok: false, reason: "characters" });
 });
 
 /** Every input is refused with its reason. */
@@ -97,6 +107,40 @@ function allowedAll(cmds) {
 		assert.deepEqual(v.argv, cmd.split(" "));
 	}
 }
+
+test("validateCheck: all three pytest forms allow only -q -x -v -vv, before or after paths", () => {
+	allowedAll([
+		"python3 -m pytest", "python3 -m pytest -q tests/test_a.py", "python3 -m pytest solver/tests -q",
+		"pytest -x -q tests", "python -m pytest -vv test_slug.py", "python -m pytest -v tests -x",
+	]);
+});
+
+test("validateCheck: other Python commands, pytest options and unsafe paths stay rejected", () => {
+	refusedAll([
+		["python3 -c x", "not allowed"], ["python3 -m pip install x", "not allowed"],
+		["python3 -m pytest -p no:cacheprovider", "characters"],
+		["npm test -q", "argument"], ["node --test -q x.test.mjs", "argument"],
+	]);
+	for (const prefix of ["pytest", "python -m pytest", "python3 -m pytest"]) {
+		refusedAll(["-k x", "-p plugin", "-c x", "--rootdir x", "-o x", "--import ./x", "-s", "-vvv", "-qx", "../x", "/etc"]
+			.map((tail) => [`${prefix} ${tail}`, "argument"]));
+	}
+});
+
+test("validateCheck: unittest takes discover -s <folder> with -p, -v, -q, -f and -b only", () => {
+	for (const python of ["python", "python3"]) {
+		const prefix = `${python} -m unittest`;
+		allowedAll([`${prefix} discover -s tool/release/tests`, `${prefix} discover -s tests -v`, `${prefix} discover -s . -p test_a.py -q -f -b`]);
+		refusedAll(
+			["", " tests/test_a.py", " tests.test_a", " http.server.test", " venv.__main__", " discover", " discover test", " discover -v -s tests", " Discover -s tests", " -s tests", " -v"].map((tail) => [prefix + tail, "not allowed"]),
+		);
+		refusedAll(
+			["", " -v", " /tmp", " ../x", " tests/../../x", " tests tests", " tests test_a.py", " tests -t tests", " tests -k x", " tests -p", " tests -p -v", " tests -p x/test_a.py", " tests -p deploy.py", " tests -vv", " tests -- x"].map((tail) => [`${prefix} discover -s${tail}`, "argument"]),
+		);
+		refusedAll([[`${prefix} discover -s tests --pattern=test_a.py`, "characters"], [`${prefix} discover -s tests -p test*.py`, "characters"], [`${prefix} discover -s $X`, "characters"]]);
+	}
+	refusedAll([["python3 -W error -m unittest discover -s tests", "not allowed"], ["python3 -m unittestx discover -s tests", "not allowed"], ["uv run python3 -m unittest discover -s tests", "not allowed"]]);
+});
 
 test("validateCheck: --import takes only a ./ file under the cwd, and --require nothing", () => {
 	refusedAll([
@@ -205,7 +249,7 @@ test("validateCheck: paths with spaces, non-ASCII letters, backslashes or contro
 		["node --test x.mjs", "characters"],
 		["node --test x.mjs　y.mjs", "characters"],
 		["node --test --import ./ok\u0000.mjs tests/a.test.mjs", "characters"],
-		[`node --test ${"a/".repeat(16_384)}x.mjs`, "characters"],
+		[`node --test ${"a/".repeat(16_384)}x.mjs`, "over 1000 characters"],
 	]);
 	// A space always splits: each half is judged as its own path, so `tests/my file.test.mjs` becomes two
 	// paths node will not find, never one path with a space in it.
@@ -615,6 +659,74 @@ test("R3-S9/R3-S25/R3-S29/R3-S30(exec): cwd missing, no manifest, revalidation o
 	assert.equal(r.commands[0].ok, false); assert.equal(r.status, "fail");
 });
 
+test("runTaskChecks: python3 needs a pytest manifest and resolves on PATH without python", async () => {
+	resetSem();
+	const dir = tmpDir("xg-checks-pytest-");
+	const binDir = tmpDir("xg-checks-python-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "python3.exe" : "python3");
+	const spawns = [];
+	const args = {
+		checks: ["python3 -m pytest tests/test_a.py -q"], cwd: dir, taskId: "pytest", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe])) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	};
+	const missing = await runTaskChecks(args);
+	assert.equal(missing.commands[0].reason, "no manifest in cwd");
+	assert.deepEqual(spawns, []);
+	fs.writeFileSync(path.join(dir, "pytest.ini"), "[pytest]\n");
+	const present = await runTaskChecks(args);
+	assert.equal(present.status, "pass");
+	assert.deepEqual(spawns, [[exe, ["-m", "pytest", "tests/test_a.py", "-q"]]]);
+});
+
+test("runTaskChecks: unittest needs its folder inside the cwd, and no pytest manifest", async () => {
+	resetSem();
+	const binDir = tmpDir("xg-checks-python-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "python3.exe" : "python3");
+	const cwd = fs.realpathSync.native(tmpDir("xg-checks-unittest-"));
+	const outside = fs.realpathSync.native(tmpDir("xg-checks-outside-"));
+	const spawns = [];
+	const run = async (folder, extraReal) => (await runTaskChecks({
+		checks: [`python3 -m unittest discover -s ${folder} -v`], cwd, taskId: "unittest", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe]), extraReal) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	})).commands[0];
+	fs.mkdirSync(path.join(cwd, "tests"));
+	fs.writeFileSync(path.join(cwd, "deploy.py"), "");
+	for (const [folder, extraReal] of [["json"], ["deploy.py"], ["linked", { [path.join(cwd, "linked")]: outside }]]) {
+		const refused = await run(folder, extraReal);
+		assert.deepEqual([refused.ok, refused.reason], [false, "test folder not found in cwd"], folder);
+	}
+	assert.deepEqual(spawns, []);
+	assert.equal((await run("tests")).ok, true);
+	assert.deepEqual(spawns, [[exe, ["-m", "unittest", "discover", "-s", "tests", "-v"]]]);
+});
+
+test("runTaskChecks: a pytest folder named unittest is a path like any other, and the other checks keep their results", async () => {
+	resetSem();
+	const binDir = tmpDir("xg-checks-pytest-bin-");
+	const exe = path.join(binDir, process.platform === "win32" ? "pytest.exe" : "pytest");
+	const cwd = tmpDir("xg-checks-pytest-dir-");
+	fs.writeFileSync(path.join(cwd, "pytest.ini"), "[pytest]\n");
+	const spawns = [];
+	const result = await runTaskChecks({
+		checks: ["pytest -q tests", "pytest -q unittest"], cwd, taskId: "pytest-dir", run: 0,
+		resolveDeps: { pathEnv: binDir, ...fakeFsDeps(new Set([exe])) }, killTree: noKill,
+		spawnFn: (file, argv) => {
+			spawns.push([file, argv]);
+			return fakeChild((c) => { c.emit("exit", 0); c.emit("close", 0); });
+		},
+	});
+	assert.equal(result.status, "pass", JSON.stringify(result));
+	assert.deepEqual(spawns, [[exe, ["-q", "tests"]], [exe, ["-q", "unittest"]]]);
+});
+
 test("R3-S19: spawn uses shell:false and an allowlist env with the filtered PATH", async () => {
 	resetSem();
 	const dir = tmpDir("xg-checks-env-");
@@ -848,14 +960,9 @@ const fakeClock = () => {
 	};
 };
 
-test("R1-3: the task description carries S3 only with the parallel guard on, plus the checks sentence", async () => {
-	const repo = gitRepo();
-	const on = await instance(repo);
-	assert.ok(on.tools.task.description.includes("One feature with its tests stays with one implementer"));
-	assert.ok(on.tools.task.description.includes("quote the requirement text verbatim in `prompt`"));
-	const off = await instance(repo, { agents: { backend: { model: "p/m" } }, retries: 0, parallelGuard: false });
-	assert.equal(off.tools.task.description.includes("A single delegated task is refused"), false);
-	assert.ok(off.tools.task.description.includes("Send only independent parts that share no decisions or files together in `tasks`. One feature with its tests stays with one implementer as a single task; continue a timed-out implementer with task_send or resume instead of starting a new task."));
+test("the task description presents tasks as a batch of independent jobs", async () => {
+	const t = await instance(gitRepo());
+	assert.match(t.tools.task.description, /`tasks` for independent jobs/);
 });
 
 test("R2-1: the child prompt ends with the exact <checks> block", async () => {
@@ -867,46 +974,73 @@ test("R2-1: the child prompt ends with the exact <checks> block", async () => {
 	assert.ok(prompt.includes("<checks>\nWhen you finish, the harness runs these commands in your working directory and reports the result to the lead:\n- npm test\n"));
 });
 
-test("R2-2/R2-3/R2-4/R3-S1(non-array): whole-batch rejections start nothing", async () => {
-	const repo = gitRepo();
-	const t = await instance(repo);
-	const before = spawns();
-	await assert.rejects(t.run(BE({ subagent_type: "explore", checks: ["npm test"] })), /checks is only for backend\/frontend\/devops items: "impl work"/);
-	await assert.rejects(t.run(BE({ checks: Array(6).fill("npm test") })), /checks takes at most 5 commands/);
-	await assert.rejects(t.run(BE({ checks: "npm test" })), /checks entry rejected \(characters\)/);
-	await assert.rejects(
-		t.run({ tasks: [BE({ description: "good one", checks: ["npm test"] }), BE({ description: "bad one", checks: ["npm test; rm x"] })] }),
-		/checks entry rejected \(characters\): "npm test; rm x"/,
+const noteLines = (res) => res.content[0].text.split("\n").filter((l) => l.startsWith("note: "));
+/** An instance whose check runner records the commands it was given instead of running them. */
+async function recorder(cwd, over = {}) {
+	const ran = [];
+	const t = await instance(cwd, undefined, { testDeps: { runTaskChecks: async (a) => { ran.push(...a.checks); return passResult(); }, ...over } });
+	return { ...t, ran };
+}
+
+const BATCH_CHECKS_NOTE = "note: call-level checks dropped: with `tasks`, set checks on each item";
+
+test("R2-2/R2-3/R2-4/R3-S1: bad checks are dropped with a note each, the valid ones run, and every child starts", async () => {
+	const t = await recorder(gitRepo());
+	const once = async (params) => {
+		const before = spawns();
+		t.ran.length = 0;
+		const res = await t.run(params);
+		assert.equal(spawns() - before, params.tasks?.length ?? 1, res.content[0].text);
+		return { notes: noteLines(res), ran: [...t.ran] };
+	};
+	assert.deepEqual(await once(BE({ checks: ["rm -rf x", "npm run typecheck"] })), { notes: ['note: "impl work": checks entry dropped (not allowed; accepted: npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR): "rm -rf x"'], ran: ["npm run typecheck"] });
+	assert.deepEqual(await once(BE({ subagent_type: "explore", checks: ["npm test"] })), { notes: ['note: "impl work": checks dropped: only backend/frontend/devops items take checks'], ran: [] });
+	assert.deepEqual(await once(BE({ checks: Array(6).fill("npm test") })), { notes: ['note: "impl work": checks cut to the first 5 of 6'], ran: Array(5).fill("npm test") });
+	assert.deepEqual(await once(BE({ checks: "npm test" })), { notes: ['note: "impl work": checks dropped: not a list of commands'], ran: [] });
+	assert.deepEqual(
+		await once({ tasks: [BE({ description: "good one", files: ["a"], scope: "a", checks: ["npm test"] }), BE({ description: "bad one", files: ["b"], scope: "b", checks: ["npm test; rm x", "npm test\nrm y"] })] }),
+		{ notes: ['note: "bad one": checks entry dropped (characters): "npm test; rm x"', 'note: "bad one": checks entry dropped (characters): "npm test?rm y"'], ran: ["npm test"] },
 	);
-	// N2: a call-level checks next to a tasks batch is refused, not silently dropped.
-	await assert.rejects(t.run({ tasks: [BE({ description: "only one" })], checks: ["npm test"] }), /checks must be set on each item when tasks is used/);
-	assert.equal(spawns(), before);
+	// N2: a call-level checks next to a tasks batch is dropped with a note; the item's own checks run.
+	assert.deepEqual(await once({ tasks: [BE({ description: "only one", checks: ["npm run typecheck"] })], checks: ["npm test"] }), { notes: [BATCH_CHECKS_NOTE], ran: ["npm run typecheck"] });
 });
 
-test("R3-S24/R3-S30: cwd outside the repo and a non-repo lead cwd are refused; a git worktree cwd and worktree:true are accepted", async () => {
+test("R3-S24/R3-S30: a cwd outside a git work tree drops the item's checks with a note; a git worktree cwd and worktree:true keep them", async () => {
 	const repo = gitRepo();
 	const outside = tmpDir("xg-checks-outside-");
-	{
-		const t = await instance(repo, undefined, { testDeps: { runTaskChecks: async () => passResult() } });
-		const before = spawns();
-		await assert.rejects(t.run(BE({ cwd: outside, checks: ["npm test"] })), /checks cwd outside the repository: "impl work"/);
-		assert.equal(spawns(), before);
-		const wt = path.join(path.dirname(repo), `wt-${path.basename(repo)}`);
-		execFileSync("git", ["worktree", "add", wt, "-b", "wt-branch"], { cwd: repo, windowsHide: true });
-		const res = await t.run(BE({ cwd: wt, checks: ["npm test"] }));
-		assert.equal(res.details.children[0].status, "completed");
-		const res2 = await t.run(BE({ worktree: true, checks: ["npm test"] }));
-		assert.equal(res2.details.children[0].status, "completed");
-		const plain = tmpDir("xg-checks-plain-");
-		const t2 = await instance(plain);
-		await assert.rejects(t2.run(BE({ checks: ["npm test"] })), /checks cwd outside the repository/);
-	}
+	const t = await recorder(repo);
+	const res = await t.run(BE({ cwd: outside, checks: ["npm test"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), [`note: "impl work": checks dropped: ${path.resolve(outside)} is not inside a git work tree`]);
+	assert.deepEqual(t.ran, []);
+	const wt = path.join(path.dirname(repo), `wt-${path.basename(repo)}`);
+	execFileSync("git", ["worktree", "add", wt, "-b", "wt-branch"], { cwd: repo, windowsHide: true });
+	await t.run(BE({ cwd: wt, checks: ["npm test"] }));
+	await t.run(BE({ worktree: true, checks: ["npm test"] }));
+	assert.deepEqual(t.ran, ["npm test", "npm test"]);
 });
 
-test("R3-S25(factory): a command whose executable cannot be resolved is refused as not runnable here", async () => {
+test("R3-S25(factory): a command whose executable cannot be resolved is dropped as not runnable here", async () => {
+	const t = await recorder(gitRepo(), { resolveDeps: { pathEnv: "" } });
+	const res = await t.run(BE({ checks: ["pytest"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), ['note: "impl work": checks entry dropped (not runnable here): "pytest"']);
+	assert.deepEqual(t.ran, []);
+});
+
+test("factory: the CI full-suite guard treats python3 like python", async () => {
 	const repo = gitRepo();
-	const t = await instance(repo, undefined, { testDeps: { resolveDeps: { pathEnv: "" } } });
-	await assert.rejects(t.run(BE({ checks: ["pytest"] })), /checks entry rejected \(not runnable here\): "pytest"/);
+	const workflows = path.join(repo, ".github", "workflows");
+	fs.mkdirSync(workflows, { recursive: true });
+	fs.writeFileSync(path.join(workflows, "test.yml"), "steps:\n  - run: python3 -m pytest -q\n");
+	const t = await recorder(repo, { resolveDeps: { pathEnv: "" } });
+	const res = await t.run(BE({ checks: ["python3 -m pytest -q", "python3 -m pytest -q tests/test_a.py"] }));
+	assert.equal(res.details.children[0].status, "completed");
+	assert.deepEqual(noteLines(res), [
+		'note: "impl work": checks entry dropped (full suite, CI runs it; list only the test files for this change, e.g. "node --test <test files>"): "python3 -m pytest -q"',
+		'note: "impl work": checks entry dropped (not runnable here): "python3 -m pytest -q tests/test_a.py"',
+	]);
+	assert.deepEqual(t.ran, []);
 });
 
 test("R3-S17/R3-S28: non-UI result carries the summary after usage and the failure block; forged headers are neutralized", async () => {
@@ -975,21 +1109,20 @@ test("fix3: a task cancelled before checks ran shows checks: FAIL (cancelled) in
 	assert.equal(calls, 0);
 });
 
-test("fix4: a scheduled call with an invalid check is refused at registration, before any job exists", async () => {
+test("fix4: a scheduled call with an invalid check is accepted at registration with the note", async () => {
 	const repo = gitRepo();
 	const t = await instance(repo, undefined, { hasUI: true });
 	const before = spawns();
-	await assert.rejects(
-		t.run({ ...BE({ checks: ["npm install"] }), schedule: "+10m" }),
-		/checks entry rejected \(not allowed\): "npm install"/,
-	);
-	await assert.rejects(
-		t.run({ ...BE({ checks: ["npm test"], cwd: tmpDir("xg-checks-sched-out-") }), schedule: "+10m" }),
-		/checks cwd outside the repository/,
-	);
+	const bad = await t.run({ ...BE({ checks: ["npm install"] }), schedule: "+10m" });
+	assert.match(bad.content[0].text, /Scheduled job j1/);
+	assert.deepEqual(noteLines(bad), ['note: "impl work": checks entry dropped (not allowed; accepted: npm test|run typecheck, node --test|pytest FILES, python3 -m unittest discover -s DIR): "npm install"']);
+	const out = await t.run({ ...BE({ checks: ["npm test"], cwd: tmpDir("xg-checks-sched-out-") }), schedule: "+10m" });
+	assert.match(noteLines(out).join("\n"), /checks dropped: .* is not inside a git work tree/);
+	const batch = await t.run({ tasks: [BE()], checks: ["npm test"], schedule: "+10m" });
+	assert.match(batch.content[0].text, /Scheduled job j3/);
+	assert.deepEqual(noteLines(batch), [BATCH_CHECKS_NOTE]);
 	assert.equal(spawns(), before);
-	// No job was registered: j1 is unknown to task_output's schedule view.
-	await assert.rejects(t.tools.task_output.execute("q", { task_id: "j1" }, undefined, undefined, t.ctx), /No schedule job j1/);
+	await t.tools.task_cancel.execute("c", { task_id: "all" });
 });
 
 // ---------------------------------------------------------- review round 1 additions

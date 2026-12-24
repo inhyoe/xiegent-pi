@@ -5,209 +5,16 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	IMPLEMENTER_ROLES,
-	LEAD_FILE_LIMIT,
-	emptyGateState,
-	formatPlan,
-	gateToolCall,
 	isMutatingBash,
 	isNewFormLine,
 	isReadOnlyBash,
-	markDispatched,
-	readyParts,
-	validatePlan,
 } from "../extensions/xiegent-guard/gate/gate.ts";
-import { asShellToolCall } from "../extensions/shared/shell-call.ts";
 // The frozen bba9a48 baseline: the new form lines must NOT be read-only there
 // (docs/specs/2026-11-09-parallel-gate-readonly-fp-design.md, "Tests").
 import { isReadOnlyBash as frozenIsReadOnly } from "./fixtures/gate-bba9a48/gate.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GATE_SOURCE = path.join(HERE, "..", "extensions", "xiegent-guard", "gate", "gate.ts");
-
-const NOW = new Date("2026-10-13T00:00:00.000Z");
-
-const valid3 = () => ({
-	parts: [
-		{ id: "P1", role: "lead", summary: "coordinate", files: ["lib/a.dart", "lib/b.dart"] },
-		{ id: "P2", role: "backend", summary: "server function", files: ["supabase/migrations/x.sql"] },
-		{ id: "P3", role: "frontend", summary: "ui", files: ["lib/ui.dart"], dependsOn: ["P1"] },
-	],
-});
-
-const mustPlan = (input) => {
-	const r = validatePlan(input, NOW);
-	assert.equal(r.ok, true, `expected ok, got error: ${r.ok === false ? r.error : ""}`);
-	return r.plan;
-};
-
-const mustError = (input) => {
-	const r = validatePlan(input, NOW);
-	assert.equal(r.ok, false, "expected validation error");
-	return r.error;
-};
-
-// --- validatePlan ---
-
-test("validatePlan accepts a valid 3-part plan with defaults and createdAt", () => {
-	const plan = mustPlan(valid3());
-	assert.equal(plan.createdAt, NOW.toISOString());
-	const r = validatePlan(
-		{
-			parts: [
-				{ id: "P1", role: "lead", summary: "lead work" },
-				{ id: "P2", role: "backend", summary: "server", files: ["s.sql"] },
-			],
-			serialReason: "small",
-		},
-		NOW,
-	);
-	assert.equal(r.ok, true);
-	assert.deepEqual(r.plan.parts[0].files, []);
-	assert.deepEqual(r.plan.parts[0].dependsOn, []);
-});
-
-test("validatePlan rejects 0 parts and 9 parts", () => {
-	assert.match(mustError({ parts: [] }), /part/i);
-	const many = Array.from({ length: 9 }, (_, i) => ({
-		id: `P${i + 1}`,
-		role: "backend",
-		summary: `s${i + 1}`,
-		files: [`f${i + 1}.ts`],
-	}));
-	assert.match(mustError({ parts: many }), /part/i);
-});
-
-test("validatePlan rejects duplicate id and malformed id", () => {
-	assert.match(
-		mustError({
-			parts: [
-				{ id: "P1", role: "lead", summary: "a", files: [] },
-				{ id: "P1", role: "backend", summary: "b", files: ["f.ts"] },
-			],
-		}),
-		/P1/,
-	);
-	// Short letter+number ids (T1, R1, p1, P2a) are valid since the audit fix; malformed ones still fail.
-	for (const bad of ["Task1", "1P", "P", "P-1", "P1ab"]) {
-		assert.match(mustError({ parts: [{ id: bad, role: "lead", summary: "a" }], serialReason: "s" }), /invalid id/);
-	}
-	// Duplicates are compared case-insensitively.
-	assert.match(
-		mustError({
-			parts: [
-				{ id: "P1", role: "lead", summary: "a", files: [] },
-				{ id: "p1", role: "backend", summary: "b", files: ["f.ts"] },
-			],
-		}),
-		/p1|P1/,
-	);
-});
-
-test("validatePlan rejects unknown role and empty summary", () => {
-	assert.match(
-		mustError({ parts: [{ id: "P1", role: "wizard", summary: "a" }], serialReason: "s" }),
-		/wizard/,
-	);
-	assert.match(mustError({ parts: [{ id: "P1", role: "lead", summary: "  " }], serialReason: "s" }), /summary/i);
-});
-
-test("validatePlan rejects implementer part without files", () => {
-	assert.match(mustError({ parts: [{ id: "P1", role: "backend", summary: "server" }] }), /file/i);
-});
-
-test("validatePlan rejects missing, self, and cyclic dependsOn", () => {
-	assert.match(
-		mustError({
-			parts: [
-				{ id: "P1", role: "lead", summary: "a" },
-				{ id: "P2", role: "backend", summary: "b", files: ["f.ts"], dependsOn: ["P9"] },
-			],
-		}),
-		/P9/,
-	);
-	assert.match(
-		mustError({
-			parts: [{ id: "P1", role: "backend", summary: "b", files: ["f.ts"], dependsOn: ["P1"] }],
-		}),
-		/P1/,
-	);
-	assert.match(
-		mustError({
-			parts: [
-				{ id: "P1", role: "backend", summary: "a", files: ["a.ts"], dependsOn: ["P2"] },
-				{ id: "P2", role: "backend", summary: "b", files: ["b.ts"], dependsOn: ["P1"] },
-			],
-		}),
-		/cycle/i,
-	);
-});
-
-test("validatePlan enforces the lead file limit ignoring .md files", () => {
-	assert.equal(LEAD_FILE_LIMIT, 3);
-	const four = {
-		parts: [
-			{ id: "P1", role: "lead", summary: "lead", files: ["a.ts", "b.ts", "c.ts", "d.ts"] },
-			{ id: "P2", role: "backend", summary: "s", files: ["s.sql"] },
-		],
-	};
-	assert.match(mustError(four), /delegate/i);
-	const withMd = mustPlan({
-		parts: [
-			{ id: "P1", role: "lead", summary: "lead", files: ["a.ts", "b.ts", "c.ts", "notes.md", "more.md"] },
-			{ id: "P2", role: "backend", summary: "s", files: ["s.sql"] },
-		],
-	});
-	assert.equal(withMd.parts[0].files.length, 5);
-});
-
-test("validatePlan allows a single part without serialReason and records an explicit one", () => {
-	const bare = mustPlan({ parts: [{ id: "P1", role: "lead", summary: "only" }] });
-	assert.equal(bare.serialReason, undefined);
-	const plan = mustPlan({ parts: [{ id: "P1", role: "lead", summary: "only" }], serialReason: "one small fix" });
-	assert.equal(plan.serialReason, "one small fix");
-});
-
-// --- readyParts ---
-
-test("readyParts returns only non-lead undispatched parts with empty dependsOn", () => {
-	const plan = mustPlan(valid3());
-	const state = { plan, dispatched: [] };
-	assert.deepEqual(
-		readyParts(state).map((p) => p.id),
-		["P2"],
-	);
-	assert.deepEqual(readyParts({ plan, dispatched: ["P2"] }), []);
-	const waiting = mustPlan({
-		parts: [
-			{ id: "P1", role: "lead", summary: "a" },
-			{ id: "P2", role: "backend", summary: "b", files: ["f.ts"], dependsOn: ["P1"] },
-		],
-	});
-	assert.deepEqual(readyParts({ plan: waiting, dispatched: [] }), []);
-});
-
-// --- markDispatched ---
-
-test("markDispatched handles single, batch, no-tag, and unknown shapes without mutating input", () => {
-	const plan = mustPlan(valid3());
-	const base = { plan, dispatched: [] };
-	const snap = JSON.parse(JSON.stringify(base));
-
-	const s1 = markDispatched(base, { description: "[P2] server" });
-	assert.deepEqual(s1.dispatched, ["P2"]);
-	assert.deepEqual(base, snap, "input state mutated");
-
-	const s2 = markDispatched(base, { tasks: [{ description: "[P2] a" }, { description: "[P3] b" }] });
-	assert.deepEqual([...s2.dispatched].sort(), ["P2", "P3"]);
-
-	const s3 = markDispatched(base, { description: "no tag here" });
-	assert.deepEqual(s3.dispatched, []);
-	assert.notEqual(s3, base);
-
-	const s4 = markDispatched(base, { unrelated: 1 });
-	assert.deepEqual(s4.dispatched, []);
-});
 
 // --- isReadOnlyBash / isMutatingBash (Rev 2 allowlist) ---
 // Contract: docs/specs/2026-10-13-parallel-gate-design.md, "Rev 2 (2026-10-13): bash allowlist".
@@ -388,94 +195,6 @@ test("isMutatingBash is the complement of isReadOnlyBash", () => {
 	}
 });
 
-// --- gateToolCall: no plan ---
-
-test("gateToolCall without a plan blocks first changes and implementer delegation", () => {
-	const cwd = "/repo";
-	const state = emptyGateState();
-	assert.deepEqual(state, { plan: null, dispatched: [] });
-
-	const blocked = gateToolCall("edit", { path: "/repo/lib/a.dart" }, state, cwd);
-	assert.ok(blocked?.block);
-	assert.match(blocked.reason, /parallel_plan/);
-
-	assert.equal(gateToolCall("write", { path: "docs/x.md" }, state, cwd), undefined);
-	assert.equal(gateToolCall("read", { path: "/repo/lib/a.dart" }, state, cwd), undefined);
-	assert.equal(gateToolCall("bash", { command: "git status" }, state, cwd), undefined);
-	assert.ok(gateToolCall("bash", { command: "echo x > a.txt" }, state, cwd)?.block);
-
-	// A single implementer item needs no plan; two or more in one call do.
-	assert.equal(gateToolCall("task", { subagent_type: "backend" }, state, cwd), undefined);
-	const tBlocked = gateToolCall("task", { tasks: [{ subagent_type: "backend" }, { subagent_type: "backend" }] }, state, cwd);
-	assert.ok(tBlocked?.block);
-	assert.match(tBlocked.reason, /parallel_plan/);
-	assert.equal(gateToolCall("task", { tasks: [{ subagent_type: "explore" }] }, state, cwd), undefined);
-	assert.equal(gateToolCall("task", { category: "general" }, state, cwd), undefined);
-	assert.ok(gateToolCall("task", { tasks: [{ category: "general" }, { subagent_type: "frontend" }] }, state, cwd)?.block);
-	assert.equal(gateToolCall("task", { subagent_type: "reviewer" }, state, cwd), undefined);
-	assert.ok(IMPLEMENTER_ROLES.includes("backend"));
-});
-
-// --- gateToolCall: plan present ---
-
-const planState = () => {
-	const plan = mustPlan({
-		parts: [
-			{ id: "P1", role: "lead", summary: "lead work", files: ["lib/a.dart", "lib/widgets/"] },
-			{ id: "P2", role: "backend", summary: "server", files: ["lib/b.dart"] },
-			{ id: "P3", role: "frontend", summary: "ui", files: ["lib/c.dart"], dependsOn: ["P1"] },
-		],
-	});
-	return { plan, dispatched: [] };
-};
-
-test("gateToolCall with ready P2 blocks lead edits and allows task", () => {
-	const state = planState();
-	const blocked = gateToolCall("edit", { path: "/repo/lib/a.dart" }, state, "/repo");
-	assert.ok(blocked?.block);
-	assert.match(blocked.reason, /P2 \(backend\)/);
-	assert.equal(gateToolCall("task", { subagent_type: "backend", description: "[P2] server" }, state, "/repo"), undefined);
-});
-
-test("gateToolCall after dispatch enforces file ownership", () => {
-	let state = planState();
-	state = markDispatched(state, { description: "[P2] server" });
-	assert.deepEqual(readyParts(state), []);
-
-	assert.equal(gateToolCall("edit", { path: "@lib/a.dart" }, state, "/repo"), undefined);
-
-	const p3 = gateToolCall("edit", { path: "/repo/lib/c.dart" }, state, "/repo");
-	assert.ok(p3?.block);
-	assert.match(p3.reason, /belongs to P3/);
-
-	assert.equal(gateToolCall("edit", { path: "/repo/lib/b.dart" }, state, "/repo"), undefined);
-
-	const missing = gateToolCall("edit", { path: "/repo/lib/other.dart" }, state, "/repo");
-	assert.ok(missing?.block);
-	assert.match(missing.reason, /not in the plan/);
-
-	assert.equal(gateToolCall("edit", { path: "/repo/lib/widgets/x.dart" }, state, "/repo"), undefined);
-});
-
-// --- formatPlan ---
-
-test("formatPlan lists parts, statuses, serial reason, and dispatch line", () => {
-	const plan = mustPlan({
-		parts: [
-			{ id: "P1", role: "lead", summary: "coordinate", files: ["lib/a.dart"] },
-			{ id: "P2", role: "backend", summary: "server function", files: ["supabase/migrations/x.sql"] },
-			{ id: "P3", role: "frontend", summary: "ui", files: ["lib/ui.dart"], dependsOn: ["P1"] },
-		],
-		serialReason: "needs order",
-	});
-	const out = formatPlan(plan, []);
-	for (const s of ["P1", "P2", "P3", "ready", "lead", "waits P1", "serial:", "Dispatch now: P2"]) {
-		assert.ok(out.includes(s), `missing ${s} in:\n${out}`);
-	}
-	const dispatchedOut = formatPlan(plan, ["P2"]);
-	assert.ok(dispatchedOut.includes("dispatched"), `missing dispatched in:\n${dispatchedOut}`);
-});
-
 // --- isMutatingBash: regression cases (review findings) ---
 
 test("isMutatingBash detects mutating commands (review findings)", () => {
@@ -524,55 +243,6 @@ test("isMutatingBash allows read-only lookalikes (review findings)", () => {
 	]) {
 		assert.equal(isMutatingBash(cmd), false, cmd);
 	}
-});
-
-// --- gateToolCall: ready-parts reason names each ready part ---
-
-test("gateToolCall ready-parts reason lists P2 and P3 by tag and not [Pn]", () => {
-	const plan = mustPlan({
-		parts: [
-			{ id: "P1", role: "lead", summary: "lead work", files: ["lib/a.dart"] },
-			{ id: "P2", role: "backend", summary: "server", files: ["lib/b.dart"] },
-			{ id: "P3", role: "frontend", summary: "ui", files: ["lib/c.dart"] },
-		],
-	});
-	const state = { plan, dispatched: [] };
-	assert.deepEqual(
-		readyParts(state).map((p) => p.id),
-		["P2", "P3"],
-	);
-	const blocked = gateToolCall("edit", { path: "/repo/lib/a.dart" }, state, "/repo");
-	assert.ok(blocked?.block);
-	assert.ok(blocked.reason.includes("[P2]"), blocked.reason);
-	assert.ok(blocked.reason.includes("[P3]"), blocked.reason);
-	assert.ok(!blocked.reason.includes("[Pn]"), blocked.reason);
-});
-
-// --- gateToolCall: no plan, allowlisted bash vs the rest (Rev 2) ---
-
-test("gateToolCall without a plan allows allowlisted bash and blocks the rest", () => {
-	const cwd = "/repo";
-	const state = emptyGateState();
-	assert.equal(gateToolCall("bash", { command: "rg tee src" }, state, cwd), undefined);
-	assert.equal(gateToolCall("bash", { command: "curl -sL -o /dev/null https://x" }, state, cwd), undefined);
-	assert.ok(gateToolCall("bash", { command: "printf x >| f" }, state, cwd)?.block);
-	assert.ok(gateToolCall("bash", { command: 'bash -c "rm x"' }, state, cwd)?.block);
-	assert.ok(gateToolCall("bash", { command: "find . -delete" }, state, cwd)?.block);
-});
-
-// --- gateToolCall: bash is gated by the allowlist while parts are ready (Rev 2) ---
-
-test("gateToolCall with a plan gates bash by the allowlist while parts are ready", () => {
-	const state = planState();
-	assert.equal(gateToolCall("bash", { command: "ls -la" }, state, "/repo"), undefined);
-	const blocked = gateToolCall("bash", { command: "xargs -0 rm" }, state, "/repo");
-	assert.ok(blocked?.block);
-	assert.match(blocked.reason, /P2/);
-
-	const after = markDispatched(state, { description: "[P2] server" });
-	assert.deepEqual(readyParts(after), []);
-	// Rev 2: once every ready part is dispatched, the gate no longer restricts bash.
-	assert.equal(gateToolCall("bash", { command: "make" }, after, "/repo"), undefined);
 });
 
 // --- isReadOnlyBash: review-3 bypasses and read-only forms (Rev 2) ---
@@ -1124,44 +794,6 @@ test("new form lines: node <script> stays blocked (Requirement 3)", () => {
 	const command = "node skills/xiegent-setup/check.mjs --json";
 	assert.equal(isReadOnlyBash(command), false, command);
 	assert.equal(isNewFormLine(command), false, command);
-	const blocked = gateToolCall("bash", { command }, emptyGateState(), "/repo");
-	assert.ok(blocked?.block, "gateToolCall without a plan must block the setup check script");
-	assert.match(blocked.reason, /parallel_plan/);
-});
-
-// Requirement 1/2: gateToolCall allows the accepted lines with no plan, for both
-// `bash` and `bg_run` (bg_run reaches the gate through asShellToolCall).
-test("gateToolCall allows the new form lines with no plan for bash and bg_run", () => {
-	for (const command of [
-		"npm run typecheck",
-		"npm run typecheck 2>&1",
-		"pnpm run typecheck",
-		"yarn run typecheck 2>&1",
-		"  npm   run\ttypecheck  ",
-		"git branch --merged main --list 'config/*'",
-		"git branch --merged",
-		"git branch --no-merged origin/main",
-	]) {
-		const state = emptyGateState();
-		assert.equal(gateToolCall("bash", { command }, state, "/repo"), undefined, `bash must allow ${JSON.stringify(command)}`);
-		const viaBgRun = asShellToolCall("bg_run", { command, label: "t" }, "/repo");
-		assert.equal(
-			gateToolCall(viaBgRun.toolName, viaBgRun.input, state, viaBgRun.cwd),
-			undefined,
-			`bg_run must allow ${JSON.stringify(command)}`,
-		);
-	}
-});
-
-// The commands that stay blocked stay blocked through gateToolCall too.
-test("gateToolCall still blocks a composed new form line with no plan", () => {
-	for (const command of [
-		"cd /c/Users/alice/xiegent && npm run typecheck; echo EXIT=$?",
-		"cd /c/Users/alice/xiegent && git branch --merged main --list 'config/*' && git log --oneline -1",
-		"npm run typecheck 2>&1 | tail -20",
-	]) {
-		assert.ok(gateToolCall("bash", { command }, emptyGateState(), "/repo")?.block, `must block ${JSON.stringify(command)}`);
-	}
 });
 
 // Implementation structure point 4: only the outermost judgment may accept a new
@@ -1173,17 +805,14 @@ test("gate.ts re-enters the read-only judgment only through readOnlyCommandLine"
 	source.split("\n").forEach((raw, i) => {
 		if (!/\bisReadOnlyBash\s*\(/.test(raw)) return;
 		const line = raw.trim();
-		const definition = /^(export\s+)?function\s+isReadOnlyBash\s*\(command: string\): boolean \{$/.test(line);
-		// isMutatingBash and gateToolCall, the two documented callers.
-		const known =
-			line === "return !isReadOnlyBash(command);" ||
-			line === 'if (typeof command !== "string" || isReadOnlyBash(command)) return undefined;';
+		const definition = /^(export\s+)?function\s+isReadOnlyBash\s*\(command: string, opts\?: ReadOnlyOptions\): boolean \{$/.test(line);
+		const known = line === "return !isReadOnlyBash(command);";
 		if (!definition && !known) unexpected.push(`${i + 1}: ${line}`);
 	});
 	assert.deepEqual(
 		unexpected,
 		[],
-		`isReadOnlyBash may only be called by its own definition, isMutatingBash and gateToolCall; ` +
+		`isReadOnlyBash may only be called by isMutatingBash; ` +
 			`every internal re-entry must call readOnlyCommandLine(body, false, ctx):\n${unexpected.join("\n")}`,
 	);
 	// Exactly one true: the export. A nested command line (C9) never allows a new form line.

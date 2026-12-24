@@ -1,7 +1,5 @@
 /**
- * Killing a timed-out check process together with every descendant it started.
- *
- * Shared helper for xiegent-task's check runner, which is the only caller.
+ * Killing a process together with every descendant it started: a timed-out check of xiegent-task, the browser of html_preview.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";

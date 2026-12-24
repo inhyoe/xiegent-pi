@@ -265,9 +265,29 @@ test("4b-2: no adopted change makes no worktree and starts no reviewer: no chang
 	assertSourceUntouched(c);
 });
 
+for (const obstacle of ["existing branch", "existing path"]) {
+	test(`4b-3: ${obstacle} is left alone and the review runs on a suffixed worktree, never in the source`, async () => {
+		const c = await setup({ gitLifecycle: { lockTimeoutMs: 50, lockPollMs: 5 } });
+		if (obstacle === "existing branch") git(c.source, "branch", "xiegent/task-t1");
+		else fs.mkdirSync(c.worktreeOf("t1"), { recursive: true });
+		const branchBefore = obstacle === "existing branch" ? git(c.source, "rev-parse", "xiegent/task-t1") : undefined;
+		c.fake.setPlan({ actions: [{ write: { path: "a.txt", content: "new\n" } }], response: "changed a.txt" });
+		assert.equal(await c.start({ checks: ["node --test check.test.mjs"] }), "t1");
+		const note = await c.finished();
+		assert.doesNotMatch(note, /auto-review: ABORTED/, note);
+		assert.match(note, /xiegent\/task-t1-[0-9a-f]{8}/, note);
+		assert.equal(c.adopted().length, 1, "the agy change itself was adopted");
+		const [rev] = c.reviewers();
+		assert.ok(rev, "a reviewer ran");
+		assert.notEqual(real(rev.cwd), real(c.source), "the review never runs in the source");
+		assert.match(path.basename(real(rev.cwd)), /^t1-[0-9a-f]{8}$/, "the review runs on the suffixed worktree");
+		if (branchBefore !== undefined) assert.equal(git(c.source, "rev-parse", "xiegent/task-t1"), branchBefore, "the existing branch keeps its SHA");
+		else assert.deepEqual(fs.readdirSync(c.worktreeOf("t1")), [], "the occupied folder is left as it was");
+		assertSourceUntouched(c);
+	});
+}
+
 for (const [obstacle, arrange, reason] of [
-	["existing branch", (c) => git(c.source, "branch", "xiegent/task-t1"), /branch xiegent\/task-t1 already exists/],
-	["existing path", (c) => fs.mkdirSync(c.worktreeOf("t1"), { recursive: true }), /t1 already exists; remove it/],
 	["held lease", (c) => fs.writeFileSync(path.join(c.source, ".git", "xiegent-lifecycle.lock"), JSON.stringify({
 		v: 1, pid: process.pid, token: "test-reaper", role: "reaper", createdAt: Date.now(),
 	})), /the git lifecycle lease was not confirmed/],

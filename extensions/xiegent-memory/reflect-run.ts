@@ -2,6 +2,7 @@ import { SCOPE_CAP, type Proposal } from "./store.ts";
 import { REFLECT_MARKER_LINE } from "./consent.ts";
 import type { ReflectionInput } from "./reflect.ts";
 import { runModelChild, type ModelChildOpts } from "./model-child-run.ts";
+import { escapeXmlTags } from "./wiki.ts";
 
 /**
  * Full instructions for the tool-less Reflection child. The child sees the
@@ -10,11 +11,19 @@ import { runModelChild, type ModelChildOpts } from "./model-child-run.ts";
  */
 export function buildReflectionPrompt(input: ReflectionInput): string {
 	const notes = input.notes.length > 0 ? input.notes.join("\n") : "(no notes)";
+	const cap = SCOPE_CAP.toLocaleString("en-US");
+	const { rulesBytes } = input;
+	const ruleUsage = rulesBytes ? (["global", "project"] as const).flatMap((scope) => [
+		`- ${scope} rules: ${rulesBytes[scope].toLocaleString("en-US")} of ${cap} bytes`,
+		...(rulesBytes[scope] >= SCOPE_CAP
+			? [`- For ${scope} rules, do not add rules lines to this scope; use replace or remove to shrink it, or save as a note.`]
+			: [`- For ${scope} rules, ${(SCOPE_CAP - rulesBytes[scope]).toLocaleString("en-US")} bytes left (a Korean character takes 3 UTF-8 bytes). A batch that would leave this scope's rules above the cap fails whole and saves nothing. When adding rules lines, stay within the bytes left, shorten the lines, merge with replace/remove, or save details as a note.`]),
+	]) : [];
 	const nearCap = input.nearCap.length > 0
 		? input.nearCap
 				.map(
 					(scope) =>
-						`Near-cap cleanup for ${scope}: the ${scope} rules are over 80% of the ${SCOPE_CAP.toLocaleString("en-US")}-byte cap, so also merge duplicates and remove stale lines there with replace/remove.`,
+						`Near-cap cleanup for ${scope}: the ${scope} rules are over 80% of the ${cap}-byte cap, so also merge duplicates and remove stale lines there with replace/remove.`,
 				)
 				.join("\n")
 		: "";
@@ -52,7 +61,15 @@ export function buildReflectionPrompt(input: ReflectionInput): string {
 		'- target "notes/<name>.md" for experience notes such as a failure and how it was solved',
 		"- one short imperative line per rules item",
 		'- replace/remove need "old" copied exactly from the current file',
+		...ruleUsage,
 		...(nearCap ? ["", nearCap] : []),
+		...(input.lastError ? [
+			"",
+			'Avoid repeating the previous error. If "old" did not match exactly once, copy "old" exactly from the current file and include more of the line to make it unique.',
+			"<last-error>",
+			escapeXmlTags(input.lastError),
+			"</last-error>",
+		] : []),
 		"",
 		"<conversation>",
 		input.conversation,

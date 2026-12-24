@@ -138,6 +138,14 @@ function describeWhenFailure(cond: unknown, ctx: PlatformContext): string {
 	return `unsupported on ${ctx.os}`;
 }
 
+/**
+ * `when: { os: [] }` runs nowhere: an extension the owner removed. Its manifest entry stays so that every PC unlinks its copy
+ * (a deleted overlay file would leave a dangling link that pi reports at every start), but it is no news to anyone.
+ */
+function isRetired(cond: PlatformCondition | undefined): boolean {
+	return isRecord(cond) && Array.isArray(cond.os) && cond.os.length === 0;
+}
+
 function cleanPackageEntry(entry: PackageEntry, tokens: PathTokens): PackageEntry {
 	if (typeof entry === "string") {
 		return expandPathTokens(entry, tokens);
@@ -826,7 +834,10 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 		const merged = mergeSettings({ local: localObj, overlay: overlayObj, ctx: opts.ctx, tokens });
 		for (const item of merged.skipped) skipped.push(item);
 		nextSettingsText = `${JSON.stringify(merged.settings, null, 2)}\n`;
-		settingsChanged = localRaw === undefined || localRaw.replace(/\r\n/g, "\n") !== nextSettingsText;
+		// pi saves settings.json without a final newline: line endings and trailing whitespace are not a
+		// change, or every start after a pi save would rewrite the file and ask for a reload.
+		const layout = (text: string): string => text.replace(/[ \t]*\r?\n/g, "\n").trimEnd();
+		settingsChanged = localRaw === undefined || layout(localRaw) !== layout(nextSettingsText);
 	}
 
 	// 3. Validate & plan overlay/mcp.json + $AGENT/mcp.local.json -> $AGENT/mcp.json
@@ -869,7 +880,7 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 				continue;
 			}
 			if (hasWhen && !evalWhen(whenCond, opts.ctx)) {
-				skipped.push({ id: key, reason: describeWhenFailure(whenCond, opts.ctx) });
+				if (!isRetired(whenCond)) skipped.push({ id: key, reason: describeWhenFailure(whenCond, opts.ctx) });
 				extPlans.push({ name: key, active: false });
 				continue;
 			}

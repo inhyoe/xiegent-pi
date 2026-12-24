@@ -1,8 +1,11 @@
 /**
- * Search nudge: when a keyword search (grep/ffgrep/find/fffind) finds nothing for the second time inside one
+ * Search nudge: when a keyword search (grep/ffgrep) inside the session's cwd finds nothing for the second time inside one
  * request (agent_start..agent_end), one line after that result points at mcp__csearch__semantic_search.
- * Once per request, never after a csearch call, never without the tool, off with XIEGENT_SEARCH_NUDGE=off|0.
+ * csearch indexes only the workspace, so a search elsewhere (`~/.cache`) does not count, and neither does a file-name
+ * lookup (find/fffind). Once per request, never after a csearch call, never without the tool, off with XIEGENT_SEARCH_NUDGE=off|0.
  */
+import * as os from "node:os";
+import * as path from "node:path";
 import { isOff } from "./flags.ts";
 
 const CSEARCH = "mcp__csearch__semantic_search";
@@ -12,9 +15,14 @@ export const SEARCH_NUDGE =
 const EMPTY_PREFIX: Record<string, string> = {
 	grep: "No matches found",
 	ffgrep: "No matches found",
-	find: "No files found matching pattern",
-	fffind: "No files found matching pattern",
 };
+
+/** True when the search path (default: cwd; `~` is the home folder, as pi's tools read it) lies inside cwd. */
+function insideCwd(searchPath: unknown, cwd: string): boolean {
+	const p = typeof searchPath === "string" && searchPath !== "" ? searchPath.replace(/^~(?=\/|$)/, os.homedir()) : ".";
+	const rel = path.relative(cwd, path.resolve(cwd, p));
+	return rel === "" || (!path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..");
+}
 
 interface PiLike {
 	on(event: string, handler: (event: any, ctx: any) => unknown): unknown;
@@ -38,7 +46,7 @@ export function registerSearchNudge(pi: PiLike, env: NodeJS.ProcessEnv = process
 			if (event?.toolName === CSEARCH) stop();
 		} catch { /* leave the call unchanged */ }
 	});
-	pi.on("tool_result", (event: any) => {
+	pi.on("tool_result", (event: any, ctx: any) => {
 		try {
 			if (misses === undefined || off()) return undefined;
 			const name = event?.toolName;
@@ -50,6 +58,7 @@ export function registerSearchNudge(pi: PiLike, env: NodeJS.ProcessEnv = process
 			if (prefix === undefined || event?.isError || !Array.isArray(event?.content)) return undefined;
 			const first = event.content.find((c: any) => c?.type === "text" && typeof c.text === "string");
 			if (!first || !first.text.startsWith(prefix)) return undefined;
+			if (!insideCwd(event?.input?.path, typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd())) return undefined;
 			if (++misses !== 2) return undefined;
 			stop();
 			if (!hasCsearch(pi)) return undefined;

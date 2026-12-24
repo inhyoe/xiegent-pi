@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getUiLanguage } from "./shared/ui-language.ts";
-import { setupMessages } from "./setup-flow/ui-copy.ts";
+import { formatSetupMessage, setupMessages } from "./setup-flow/ui-copy.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	createLoginCheck,
@@ -210,6 +210,12 @@ export async function runRoleModelRecommendation(
 	const inspected = inspectUserRoleTable(userTablePath, shippedTable);
 	if (!inspected.ok) {
 		ctx.ui.notify?.(copy.ROLE_MSG_CANNOT_SAVE, "error");
+		// portable-env links this table into the private overlay: a link is never written through, so name the file to edit.
+		if (inspected.reason === "symlink") {
+			let target = userTablePath;
+			try { target = fs.realpathSync(userTablePath); } catch { /* a dangling link: name the link itself */ }
+			ctx.ui.notify?.(formatSetupMessage(copy.ROLE_MSG_LINKED, { path: target }), "info");
+		}
 		return {
 			ok: true,
 			saved: false,

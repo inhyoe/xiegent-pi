@@ -6,8 +6,8 @@
  * A run failed when its line carries a non-blank `error`. A tidy run whose proposals fail validation logs two
  * such lines (isRejectPair): that pair counts once. Other lines count one each, also when they share a `t`. The notice for a log
  * whose newest line is a failure is surfaced once per session: a warning notify
- * for the user, and one line appended to the lead's `<memory>` section on the
- * first turn only (later turns reuse the cached prompt byte-identically).
+ * for the user, and one line in the first turn's hidden `xiegent-memory:notice`
+ * message for the lead, never in the `<memory>` section (its bytes must not change).
  *
  * Reading is best-effort and never throws: a missing, unreadable or half-written
  * log simply yields no notice. Secrets are masked before anything is cut.

@@ -61,10 +61,13 @@ export interface ReflectionInput {
 	/** Masked conversation since the last Reflection, at most 64 KB (the newest part is kept). */
 	conversation: string;
 	rules: { global: string; project: string };
+	/** Rule sizes measured against the cap before masking. */
+	rulesBytes?: Record<Scope, number>;
 	/** One line per note: "<scope>/notes/<name>.md: <description>", at most 40 lines. */
 	notes: string[];
 	/** Scopes whose rules exceed 80% of the 16,000-byte cap: the child should also merge and clean up there. */
 	nearCap: Scope[];
+	lastError?: string;
 }
 
 const textOf = (content: unknown): string =>
@@ -299,6 +302,7 @@ export function createReflector(
 	// A failing automatic run rolls consumed back, so the same failure repeats on
 	// every trigger; the same line is only shown once until a run succeeds.
 	let lastFailureLine: string | undefined;
+	let lastError: string | undefined;
 	const maxBytes = opts.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
 
 	function finishIdle(): void {
@@ -390,9 +394,8 @@ export function createReflector(
 			const listed = deps.listNotes();
 			const slice = listed.slice(0, 40);
 			const notes = slice.map((n) => deps.mask(`${n.scope}/notes/${n.name}: ${n.description}`));
-			const nearCap: Scope[] = [];
-			if (rulesTextBytes(globalRules) > NEAR_CAP_BYTES) nearCap.push("global");
-			if (rulesTextBytes(projectRules) > NEAR_CAP_BYTES) nearCap.push("project");
+			const rulesBytes = { global: rulesTextBytes(globalRules), project: rulesTextBytes(projectRules) };
+			const nearCap = (["global", "project"] as const).filter((scope) => rulesBytes[scope] > NEAR_CAP_BYTES);
 			const rels: string[] = [
 				deps.relPath("global", "rules:all"),
 				deps.relPath("project", "rules:all"),
@@ -400,7 +403,14 @@ export function createReflector(
 			];
 			const expect: Hashes = deps.hashes(rels);
 			// Everything sent to the child is masked; the hashes above stay based on the original file bytes.
-			const input: ReflectionInput = { conversation, rules: { global: deps.mask(globalRules), project: deps.mask(projectRules) }, notes, nearCap };
+			const input: ReflectionInput = {
+				conversation,
+				rules: { global: deps.mask(globalRules), project: deps.mask(projectRules) },
+				rulesBytes,
+				notes,
+				nearCap,
+				lastError,
+			};
 			const prompt = deps.buildPrompt(input);
 			let text: string;
 			try {
@@ -421,6 +431,7 @@ export function createReflector(
 			if (!proposals || proposals.length === 0) {
 				consumed = conversationCursor(messages);
 				lastFailureLine = undefined;
+				lastError = undefined;
 				const line = "memory: nothing new";
 				deps.notify(line);
 				log(() => ({ t, trigger, proposals: [], applied: 0 }));
@@ -439,6 +450,7 @@ export function createReflector(
 			if (proposals.length === 0) {
 				consumed = conversationCursor(messages);
 				lastFailureLine = undefined;
+				lastError = undefined;
 				const line = `memory: 비밀값 의심으로 ${dropped}건 제외, 저장할 제안 없음`;
 				deps.notify(line);
 				log(() => ({ t, trigger, proposals: logProposals(all, deps.mask), applied: 0 }));
@@ -461,6 +473,7 @@ export function createReflector(
 			if (signal.aborted || shut) return undefined;
 			consumed = conversationCursor(messages);
 			lastFailureLine = undefined;
+			lastError = undefined;
 			const line = summaryLine(proposals, deps.home) + (dropped > 0 ? ` · 비밀값 의심으로 ${dropped}건 제외` : "");
 			deps.notify(line);
 			log(() => ({ t, trigger, proposals: logProposals(proposals, deps.mask), applied: batch.files.length }));
@@ -468,13 +481,15 @@ export function createReflector(
 		} catch (e: unknown) {
 			if (signal.aborted || shut) return undefined;
 			consumed = prevConsumed;
-			const line = `memory: reflection failed: ${capNotifyText(deps.mask(errorMessage(e)))}`;
+			// Mask the whole error before either cut so a secret straddling the cap cannot leak a prefix.
+			const maskedError = deps.mask(errorMessage(e));
+			const line = `memory: reflection failed: ${capNotifyText(maskedError)}`;
 			if (isManual || line !== lastFailureLine) deps.notify(line);
 			lastFailureLine = line;
-			// The whole message is masked before the cut, so a secret straddling
-			// the cap cannot leak a prefix.
-			log(() => ({ t, trigger, proposals: parsed ? logProposals(parsed, deps.mask) : [], applied: 0, error: logSafeText(deps.mask(errorMessage(e))) }));
-			if (deps.diagnosticLogFile) appendDiagnostic(deps.diagnosticLogFile, t, trigger, () => deps.mask(errorMessage(e)));
+			const reason = logSafeText(maskedError);
+			lastError = reason;
+			log(() => ({ t, trigger, proposals: parsed ? logProposals(parsed, deps.mask) : [], applied: 0, error: reason }));
+			if (deps.diagnosticLogFile) appendDiagnostic(deps.diagnosticLogFile, t, trigger, () => maskedError);
 			return line;
 		} finally {
 			isRunning = false;

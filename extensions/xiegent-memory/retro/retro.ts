@@ -54,13 +54,13 @@ export function loadRetroConfig(agentDir?: string): RetroConfig {
 	const dir =
 		(agentDir !== undefined && agentDir.trim() !== "" ? agentDir : undefined) ??
 		(envDir !== undefined && envDir.trim() !== "" ? envDir : path.join(os.homedir(), ".pi", "agent"));
-	let enabled = true;
+	let enabled = false;
 	let keywords = [...DEFAULT_KEYWORDS];
 	try {
 		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, "xiegent-retro.json"), "utf8"));
 		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
 			const rec = parsed as { enabled?: unknown; keywords?: unknown };
-			if (rec.enabled === false) enabled = false;
+			if (rec.enabled === true) enabled = true;
 			if (Array.isArray(rec.keywords) && rec.keywords.length > 0 && rec.keywords.every((k) => typeof k === "string")) {
 				keywords = [...rec.keywords];
 			}
@@ -72,14 +72,14 @@ export function loadRetroConfig(agentDir?: string): RetroConfig {
 }
 
 /**
- * Whether the retro gate is active for the lead: an explicit non-empty
- * `XIEGENT_RETRO` value wins (only `"off"`, case-insensitive, disables);
- * when unset or whitespace, only `config.enabled === false` disables.
+ * Whether the retro gate is active for the lead (opt-in): an explicit non-empty
+ * `XIEGENT_RETRO` value wins (`off`, `false`, `0` and `no`, case-insensitive, disable);
+ * when unset or whitespace, only `config.enabled === true` enables.
  */
 export function isRetroEnabled(config: Pick<RetroConfig, "enabled">, env: NodeJS.ProcessEnv = process.env): boolean {
 	const raw = (env[RETRO_ENV] ?? "").trim();
-	if (raw !== "") return raw.toLowerCase() !== "off";
-	return config.enabled !== false;
+	if (raw !== "") return !["off", "false", "0", "no"].includes(raw.toLowerCase());
+	return config.enabled === true;
 }
 
 /**
@@ -156,7 +156,7 @@ function taskTargetsImplementer(input: Record<string, unknown>): boolean {
 /**
  * Decides whether a lead tool call is blocked while a retro is pending (R3).
  * Blocked: edit, write, mutating bash, implementer/category task delegation.
- * Never blocked: reading, search, memory, ask_user, parallel_plan, and
+ * Never blocked: reading, search, memory, ask_user, and
  * explore/librarian/reviewer/security-reviewer/debugger/qa delegation.
  */
 export function retroToolCall(

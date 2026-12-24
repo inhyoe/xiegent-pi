@@ -4,7 +4,7 @@ xiegent의 도메인 용어. 코드와 문서, 아키텍처 검토는 이 이름
 
 ## 하위 작업(task)
 
-**사전 가드 (pre-guard)**: 리드가 `task`를 부를 때, 하위 작업을 띄우기 전에 부모 프로세스에서 위임을 검사하고 막는 규칙. split·parallel·skill 가드와 thinking 상한·덮어쓰기, 병렬 편집자에게 붙는 scope 블록 생성이 여기에 속한다. 모듈: `extensions/xiegent-task/pre-guards.ts`.
+**사전 가드 (pre-guard)**: 리드가 `task`를 부를 때, 하위 작업을 띄우기 전에 부모 프로세스에서 위임을 검사하고 막는 규칙. 위임 양식 알림, thinking 상한·덮어쓰기, 병렬 편집자에게 붙는 scope 블록 생성이 여기에 속한다. 고칠 방법을 하네스가 아는 문제는 막지 않고 `note:`로 알린다. 모듈: `extensions/xiegent-task/pre-guards.ts`.
 _피할 말_: 디스패치 검사, 위임 필터.
 
 **자식 가드 (child guard)**: 하위 작업 프로세스(`PI_TASK_DEPTH>0`) 안에서 그 작업자의 도구 호출을 막는 규칙. 맡은 파일 밖 편집, 편집 잠금, bash 허용 목록, devops 외 git 쓰기, 최종 보고 형식이 여기에 속한다. 부모가 넘긴 환경값을 읽어 등록된다. 모듈: `extensions/xiegent-task/child-guards.ts`.
@@ -33,8 +33,8 @@ _피할 말_: 리뷰 세션, 검증 루프, 페어.
 
 ## 작업 계획
 
-**병렬 게이트 (parallel gate)**: 리드가 첫 파일 수정이나 구현 역할 위임 전에 `parallel_plan`으로 작업 부분·역할·파일·의존성을 선언하게 하고, 계획에 없거나 아직 준비되지 않은 수정을 막는 규칙. 모듈: `extensions/xiegent-guard/gate/gate.ts`, `extensions/xiegent-guard/gate/index.ts`.
-_피할 말_: 병렬 가드(그 이름은 단독 위임에 역할 예외나 20자 이상의 `single_reason`을 요구하는 사전 가드), 계획 가드.
+**안전 게이트 (safety gate)**: force push·amend·원격 브랜치 삭제, 최종 검토 전 커밋·병합, Orca 워커의 재위임을 막는 규칙. 모듈: `extensions/xiegent-guard/gate/gate.ts`, `extensions/xiegent-guard/gate/index.ts`.
+_피할 말_: 병렬 게이트, 계획 게이트(2026-12-22에 없앤 계획 요구 규칙의 이름).
 
 ## 셸 명령
 

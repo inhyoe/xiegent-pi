@@ -10,7 +10,7 @@ Push an interface past conventional limits using the full power of the browser: 
 ### Propose before building (highest misfire risk; no code first)
 
 1. Think through 2–3 directions (techniques, ambition levels, aesthetics) and describe how each would look and feel.
-2. **STOP and call the AskUserQuestion tool.** Put each direction's description and trade-offs (browser support, performance cost, complexity) inside the option itself: a structured question blocks the message it rides in, so directions written beside it stay invisible while the user chooses.
+2. **STOP and call the `ask_user` tool.** Put each direction's description and trade-offs (browser support, performance cost, complexity) inside the option itself: a structured question blocks the message it rides in, so directions written beside it stay invisible while the user chooses.
 3. Proceed only with the confirmed direction.
 
 ### Iterate with browser automation

@@ -366,7 +366,9 @@ test("R4-3 a Kelvin sign (U+212A) in `files` never stands for the ASCII k the ch
 	write(s.clone, "src/kit.ts", "x");
 	const r = await checkAfterAgy(before, { files: ["src/\u212Ait.ts"] });
 	assert.equal(r.ok, false);
-	assert.deepEqual(r.paths, ["src/kit.ts"]);
+	// Where the file system itself opens kit.ts by the Kelvin name (macOS), the alias check refuses first, by name.
+	if (fs.existsSync(path.join(s.clone, "src/\u212Ait.ts"))) assert.match(r.reason, /^files path alias: /);
+	else assert.deepEqual(r.paths, ["src/kit.ts"]);
 });
 
 test("paths: spaces and LF stay in one git record; Linux preserves backslashes and case", async () => {

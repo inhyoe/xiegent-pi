@@ -2182,6 +2182,31 @@ function uniq(list: string[]): string[] {
 	return [...new Set(list)];
 }
 
+/** git's options in front of the subcommand that take the next word as their value. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path", "--list-cmds"]);
+
+/**
+ * True when an unresolved word of a git command line may change what git does beyond the words the bash rules are handed: one in front
+ * of the subcommand (a folder, a config, the subcommand itself), or after it one that may expand to an option (`$x` may be
+ * `--output=<file>`). Only a word after `--` is an operand: this reading also judges bash lines, where an unquoted `skills/$s` splits
+ * into more words and one may start with `-`.
+ */
+function gitWordMayBeOption(words: Array<string | null>): boolean {
+	let i = 0;
+	for (; i < words.length; i++) {
+		const w = words[i];
+		if (w === null) return true;
+		if (GIT_GLOBAL_VALUE_OPTIONS.has(w)) {
+			if (words[++i] === null) return true;
+		} else if (!w.startsWith("-")) break;
+	}
+	for (let j = i + 1; j < words.length; j++) {
+		if (words[j] === "--") return false;
+		if (words[j] === null) return true;
+	}
+	return false;
+}
+
 /** A program: wrappers that run PowerShell are followed, cmd is opaque, anything else goes to the bash rules. */
 function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: PipeInfo, ctx: PsCtx, hasDownstream: boolean): void {
 	// A program's output (a child pwsh or cmd, git, anything) is text the reader cannot name.
@@ -2222,7 +2247,7 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 		base === "git" &&
 		ctx.env.size > 0 &&
 		[...ctx.env.values()].some((e) => e.value === null && /^git_(?:dir|work_tree|index_file|object_directory|common_dir)$/i.test(e.name));
-	if (base === "git" && (gitEnvUnknown || words.some((w) => w === null)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
+	if (base === "git" && (gitEnvUnknown || gitWordMayBeOption(words)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
 		ctx.stopped = true;
 		return;
 	}

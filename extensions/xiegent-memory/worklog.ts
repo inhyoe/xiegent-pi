@@ -1,14 +1,12 @@
 /**
- * R3 fallback worklog writer: when the lead's turn ends with every todo
- * finished and no audit+worklog instruction actually went out on this
- * settle (or the agent never wrote after one), the extension appends one
- * minimal entry itself via appendWorklog. Fire-and-forget: no new turn, no
- * success notice; a failure warns once per session (R6.2).
+ * R3 fallback worklog writer: when the lead finishes all todos and has not
+ * written a worklog entry for the request, append one via appendWorklog.
+ * Fire-and-forget: no new turn, no success notice; a failure warns once per
+ * session (R6.2).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../shared/flags.ts";
 import { isOrcaWorker } from "../shared/orca-worker.ts";
-import { settleKey } from "../shared/followup-claim.ts";
 import { redactText } from "../shared/redact.ts";
 import { taskDepth } from "../shared/task-env.ts";
 import { pendingWakeups } from "../shared/wake-state.ts";
@@ -112,10 +110,7 @@ export function registerWorklogHook(
 	pi.on("agent_settled", (event, ctx) => {
 		try {
 			if (event.aborted || isOrcaWorker(env)) return;
-			// Read the settle key, branch and session file synchronously at
-			// handler entry (R3.1): a continue sendUserMessage may move the
-			// leaf afterwards, and the deferred check must not follow it.
-			const key = settleKey(ctx);
+			// Capture the settled branch and session file before deferring the write.
 			const messages = branchMessages(ctx.sessionManager.getBranch());
 			const sessionFile = sessionFilePath(ctx);
 			const cwd = ctx.cwd;
@@ -125,11 +120,8 @@ export function registerWorklogHook(
 					if (!worklogDue(messages)) return; // (a)
 					const anchor = findUserAnchor(messages);
 					if (!anchor) return;
-					const ledger = worklogLedger();
-					// (c) verdict on what actually went out on this settle;
-					// an undefined key means continue could not send either.
-					if (key !== undefined && ledger.instructed.has(key)) return;
 					if (hasWorklogWriteAfter(messages, anchor.index)) return; // (d)
+					const ledger = worklogLedger();
 					const akey = worklogAnchorKey(sessionFile, messages, anchor);
 					if (ledger.written.has(akey)) return; // (e)
 					rememberWorklogKey(ledger.written, akey); // kept on failure too

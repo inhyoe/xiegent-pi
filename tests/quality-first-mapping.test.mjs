@@ -18,6 +18,9 @@ delete process.env.PI_TASK_DEPTH;
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
+// The historical fixture tables route 5.5; the shipped table and xiegent-task.json mapping use 5.6.
+const CURRENT_OPUS = "anthropic/claude-opus-5-6";
+const CURRENT_SONNET = "anthropic/claude-sonnet-5-6";
 const SOL = "openai/gpt-6.2-sol";
 const ASTRA = "openai/gpt-6.2-astra";
 const FABLE = "anthropic/claude-fable-5-2";
@@ -255,7 +258,7 @@ test("Scenario 1-1: mode A backend without hard starts on Sol; while Sol rests o
 	fs.writeFileSync(failFile, `${SOL}\n`);
 	try {
 		assert.equal((await spawned(t, "backend"))[0], SOL, "the 429 that puts Sol to rest");
-		assert.deepEqual(await spawned(t, "backend"), [SONNET], "Sol rests and Neon is unavailable: Sonnet is the next candidate");
+		assert.deepEqual(await spawned(t, "backend"), [CURRENT_SONNET], "Sol rests and Neon is unavailable: Sonnet is the next candidate");
 		assert.match(t.logs.filter((line) => line.startsWith("role-model backend ")).at(-1), /skipped gpt-6\.2-sol: limit-rest, gemini-4-neon: unknown-model$/, "Sol rests and Neon is skipped before Sonnet");
 	} finally {
 		fs.rmSync(failFile, { force: true });
@@ -265,15 +268,15 @@ test("Scenario 1-1: mode A backend without hard starts on Sol; while Sol rests o
 
 test("Scenario 1-2: frontend hard prefers Sonnet and falls back to Neon; without either login it falls back to xiegent-task.json", async () => {
 	const t = await instance();
-	assert.deepEqual(await spawned(t, "frontend", { hard: true }), [SONNET]);
-	assert.deepEqual(t.logs, ["role-model frontend (hard): anthropic/claude-sonnet-5-5 thinking max"]);
+	assert.deepEqual(await spawned(t, "frontend", { hard: true }), [CURRENT_SONNET]);
+	assert.deepEqual(t.logs, ["role-model frontend (hard): anthropic/claude-sonnet-5-6 thinking max"]);
 	// Without anthropic, Neon is the second candidate when google-ai-ultra is logged in.
 	const onlyGoogle = await instance({ registry: fakeRegistry(["google-ai-ultra"]) });
 	assert.deepEqual(await spawned(onlyGoogle, "frontend", { hard: true }), ["google-ai-ultra/gemini-4-neon"]);
 	// Without anthropic or google-ai-ultra the table has nothing else to offer.
 	const noAnthropic = await instance({ registry: fakeRegistry(["openai", "commandcode"]) });
 	await spawned(noAnthropic, "frontend", { hard: true });
-	assert.deepEqual(noAnthropic.logs, ["role-model frontend (hard): no usable candidate; skipped claude-sonnet-5-5: no-login, gemini-4-neon: unknown-model; using the xiegent-task.json mapping"]);
+	assert.deepEqual(noAnthropic.logs, ["role-model frontend (hard): no usable candidate; skipped claude-sonnet-5-6: no-login, gemini-4-neon: unknown-model; using the xiegent-task.json mapping"]);
 });
 
 test("Scenario 1-3: devops starts on the Codex account's gpt-6.2-sol; without an openai login it is Sonnet", async () => {
@@ -281,7 +284,7 @@ test("Scenario 1-3: devops starts on the Codex account's gpt-6.2-sol; without an
 	assert.deepEqual(await spawned(t, "devops"), [SOL]);
 	assert.match(t.logs[0], /^role-model devops \(other\): openai\/gpt-6\.2-sol thinking high\.\.max; turn 1\/1$/);
 	const noOpenai = await instance({ registry: fakeRegistry(["anthropic", "commandcode"]) });
-	assert.deepEqual(await spawned(noOpenai, "devops", { hard: true }), [SONNET]);
+	assert.deepEqual(await spawned(noOpenai, "devops", { hard: true }), [CURRENT_SONNET]);
 });
 
 // ---------------------------------------------------------------- Requirement 3: mode B routes through the table too
@@ -295,7 +298,7 @@ test("Scenario 3-1: mode B (ORCA_PANE_KEY only, no overlay) starts backend witho
 test("Scenario 3-2: a worker signal in the pane (mode C) or a bot token (mode D) keeps the xiegent-task.json mapping", async () => {
 	for (const env of [{ ORCA_PANE_KEY: "pane-1", ORCA_DISPATCH_ID: "ctx_1" }, { ORCA_BOT_TOOLS_TOKEN: "t" }, { ORCA_PANE_KEY: "pane-1", ORCA_BOT_TOOLS_TOKEN: "t" }]) {
 		const t = await instance({ env });
-		assert.deepEqual(await spawned(t, "backend"), [OPUS], JSON.stringify(env));
+		assert.deepEqual(await spawned(t, "backend"), [CURRENT_OPUS], JSON.stringify(env));
 		assert.deepEqual(t.logs, [], `${JSON.stringify(env)} logs no route line`);
 	}
 });
@@ -732,25 +735,25 @@ test("Branch finding 6: an auto review of a DeepSeek implementation with no usab
 
 test("Regression 7: mode D still resumes on the planned model, not the last one (only the table modes changed)", async () => {
 	const t = await instance({ env: { ORCA_BOT_TOOLS_TOKEN: "bot-token" } });
-	fs.writeFileSync(errorFile, `${OPUS}\n`);
+	fs.writeFileSync(errorFile, `${CURRENT_OPUS}\n`);
 	let first;
 	try {
 		first = await started(t, "backend");
-		assert.deepEqual(first.calls, [OPUS, SONNET]);
+		assert.deepEqual(first.calls, [CURRENT_OPUS, CURRENT_SONNET]);
 	} finally {
 		fs.rmSync(errorFile, { force: true });
 	}
 	const again = await started(t, "backend", { resume: first.state.resumeKey });
-	assert.deepEqual(again.calls, [OPUS]);
+	assert.deepEqual(again.calls, [CURRENT_OPUS]);
 });
 
 // 2026-12-07 user decision (review in one round, a reviewer FAIL goes to the lead): there is no implementer fix round any more,
 // so this test, which pinned the named account on that round, now pins that the FAIL escalates without running the implementer again.
 test("Regression 4b (one round): mode D, a reviewer FAIL on the user's named implementer account escalates without a fix round", async () => {
-	const A2 = "anthropic-work/claude-opus-5-5";
+	const A2 = "anthropic-work/claude-opus-5-6";
 	fs.writeFileSync(editFile, `${A2}\n`);
 	// Mode D keeps the configured reviewer (only the table modes pick another company's upper model): it answers FAIL once.
-	fs.writeFileSync(failOnceFile, `${ASTRA}\n${SONNET}\n`);
+	fs.writeFileSync(failOnceFile, `${ASTRA}\n${CURRENT_SONNET}\n`);
 	fs.rmSync(failMarker, { force: true });
 	// No isUsingOAuth (no rotation); both Anthropic accounts and the reviewer's company are logged in.
 	const logins = ["anthropic", "anthropic-work", "openai", "commandcode"];

@@ -8,19 +8,22 @@
  *   and the lead is fully idle, path B runs `ctx.compact()` so the same
  *   structured summary lands in place (OD-1: `newSession` exists only on
  *   ExtensionCommandContext, types.d.ts:311 / runner.js:737).
+ * - `turn_end`: compacts a run that passes compaction.thresholdPercent, which
+ *   Pi does not read, between its turns with the same summary.
  * - `session_start`: warns once when the model's pi auto-compaction
  *   threshold is at or below HANDOFF_AT. Settings are read-only.
+ * - `input`: stores in the session where a typed or telegram prompt came
+ *   from, so the summary tells it from text an extension sent, after a
+ *   restart too.
  *
  * Lead only (PI_TASK_DEPTH 0); `XIEGENT_HANDOFF=off` disables everything.
  * Pure logic is in handoff.ts.
  */
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ExtensionAPI, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { claimFollowup, settleKey } from "../../shared/followup-claim.ts";
-import { readSharedSnapshots, readUserPrompts, recordUserInput } from "../../shared/handoff-state.ts";
+import { readSharedSnapshots } from "../../shared/handoff-state.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
@@ -32,6 +35,9 @@ import {
 	formatThresholdWarn,
 	MIN_HANDOFF_AT,
 	parseHandoffAt,
+	percentCompaction,
+	PROMPT_SOURCE_TYPE,
+	promptSourceData,
 	shouldHandoffAtSettle,
 	type BuildInput,
 	type BuildResult,
@@ -43,22 +49,13 @@ export interface HandoffDeps {
 	handoffAt?: number;
 }
 
+type SettingsContext = { cwd: string; isProjectTrusted(): boolean; model?: Parameters<typeof computeCompactionThreshold>[1] };
+type ProjectedEntry = { sourceEntry: { type: string; id: string }; messages: Array<{ role: string }> };
+/** pi's appendEntry (docs/extensions.md), which the typecheck stub does not declare. */
+type EntryHost = { appendEntry?: (customType: string, data?: unknown) => void };
+
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-function sessionKeyOf(ctx: unknown): string {
-	try {
-		if (!isRecord(ctx)) return "default";
-		const sm = ctx.sessionManager;
-		if (!isRecord(sm)) return "default";
-		const fn = sm.getSessionId;
-		if (typeof fn !== "function") return "default";
-		const value: unknown = (fn as () => unknown).call(sm);
-		return typeof value === "string" && value.length > 0 ? value : "default";
-	} catch {
-		return "default";
-	}
 }
 
 function branchOf(ctx: unknown): unknown {
@@ -82,11 +79,21 @@ function notifyWarn(ctx: unknown, text: string): void {
 	}
 }
 
-function defaultSettingsPath(): string {
-	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	return agentDir
-		? path.join(agentDir, "settings.json")
-		: path.join(os.homedir(), ".pi", "agent", "settings.json");
+/**
+ * Where Pi's own compaction would cut `entries`, what the model still gets: context edits applied, and of an earlier compaction
+ * only what it kept. Undefined while that frees too little: the kept part is sent uncached after each compaction.
+ */
+function firstKeptId(entries: ProjectedEntry[], keepRecentTokens: number): string | undefined {
+	const start = entries.findIndex(({ sourceEntry, messages }) => sourceEntry.type === "compaction" && messages.length > 0) + 1;
+	const shown = entries.map(({ sourceEntry, messages: [message] }) => {
+		if (message) return { type: "message", message };
+		// The entry of a still older compaction is empty, but Pi does not move the cut back over it.
+		return sourceEntry.type === "compaction" ? { type: "compaction", summary: "" } : { type: "custom" };
+	});
+	const cut = findCutPoint(shown, start, shown.length, keepRecentTokens).firstKeptEntryIndex;
+	// The system message is no part of that: a compaction carries it over.
+	const freed = entries.slice(start, cut).flatMap(({ messages }) => messages).filter((message) => message.role !== "system");
+	return freed.reduce((sum, message) => sum + estimateTokens(message), 0) > keepRecentTokens / 2 ? entries[cut].sourceEntry.id : undefined;
 }
 
 export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {}): void {
@@ -98,19 +105,17 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 	let warnedAtStart = false;
 	let armed = true;
 
-	const piThresholdOf = (ctx: unknown): number | undefined => {
-		let settings: unknown;
-		try {
-			settings = JSON.parse(fs.readFileSync(deps.settingsPath ?? defaultSettingsPath(), "utf8")) as unknown;
-		} catch {
-			settings = undefined;
-		}
-		const model = isRecord(ctx) && isRecord(ctx.model) ? ctx.model : undefined;
-		return computeCompactionThreshold(settings, model);
+	/** The settings Pi works with: those of a trusted project over the global ones. None while a file is broken or locked, since Pi goes on with what it read before. */
+	const readSettings = (ctx: SettingsContext): unknown => {
+		const agentDir = deps.settingsPath === undefined ? undefined : path.dirname(deps.settingsPath);
+		const manager = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
+		return manager.drainErrors().length > 0 ? undefined : manager.getSettings();
 	};
-	const appliedAt = (ctx: unknown): number => {
+	const piThresholdOf = (ctx: SettingsContext): number | undefined => computeCompactionThreshold(readSettings(ctx), ctx.model);
+	const appliedAt = (ctx: SettingsContext): number => {
 		try {
-			return effectiveHandoffAt(handoffAt, piThresholdOf(ctx));
+			const settings = readSettings(ctx);
+			return effectiveHandoffAt(handoffAt, computeCompactionThreshold(settings, ctx.model), percentCompaction(settings, ctx.model)?.above);
 		} catch {
 			return handoffAt;
 		}
@@ -121,7 +126,6 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		return {
 			branchEntries,
 			cwd: isRecord(ctx) && typeof ctx.cwd === "string" ? ctx.cwd : undefined,
-			prompts: readUserPrompts(sessionKeyOf(ctx)),
 			tasks: snapshots.tasks,
 			bg: snapshots.bg,
 		};
@@ -132,9 +136,8 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			if (warnedAtStart) return;
 			warnedAtStart = true;
 			const threshold = piThresholdOf(ctx);
-			if (threshold !== undefined && effectiveHandoffAt(handoffAt, threshold) < MIN_HANDOFF_AT) {
-				notifyWarn(ctx, formatThresholdWarn(effectiveHandoffAt(handoffAt, threshold), threshold, getUiLanguage()));
-			}
+			const at = appliedAt(ctx);
+			if (threshold !== undefined && at < MIN_HANDOFF_AT) notifyWarn(ctx, formatThresholdWarn(at, threshold, getUiLanguage()));
 		} catch {
 			// Warning-only: ignore.
 		}
@@ -149,7 +152,9 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			const interactiveTui = mode === "tui" && source === "interactive";
 			const telegram = source === "extension" && text.startsWith("[telegram] ");
 			if (!interactiveTui && !telegram) return;
-			recordUserInput(sessionKeyOf(ctx), text, source);
+			// A command is expanded or handled before it becomes a message, so its text would never match.
+			if (interactiveTui && (text.trim() === "" || text.trim().startsWith("/"))) return;
+			(pi as ExtensionAPI & EntryHost).appendEntry?.(PROMPT_SOURCE_TYPE, promptSourceData(text, interactiveTui ? "interactive" : "telegram"));
 		} catch {
 			// Recording must never break input handling.
 		}
@@ -185,6 +190,37 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
 			return undefined;
 		}
+	});
+
+	// Between the turns of a run, where Pi checks its own line too; ctx.compact() would abort the run.
+	let leftToPi = false;
+	pi.on("session_compact", () => {
+		leftToPi = false;
+	});
+	pi.on("turn_end", (event, ctx) => {
+		// Without tool results the run is about to settle, which agent_settled handles.
+		if (leftToPi || event.outcome !== "completed" || event.toolResults.length === 0) return undefined;
+		if (event.entries.some((entry: { type: string }) => entry.type === "compaction")) return undefined;
+		// Pi's own count (what the last response reported and the results behind it) and the window it counts against: a routed model has none of its own.
+		const usage = ctx.getContextUsage();
+		if (!usage?.tokens) return undefined;
+		const line = percentCompaction(readSettings(ctx), { ...ctx.model, contextWindow: usage.contextWindow });
+		if (!line || usage.tokens <= line.above) return undefined;
+		try {
+			const branch = ctx.sessionManager.getBranch();
+			const keptId = firstKeptId(event.context.contextEntries, line.keepRecentTokens);
+			// Too little to free, or the cut is at a message another handler only proposed so far: that has no lasting id yet.
+			if (!branch.some((entry: { id: string }) => entry.id === keptId)) return undefined;
+			const result = build(collectInput(branch, ctx));
+			if (!result.overflow && result.summary !== undefined) {
+				return { entries: [...event.entries, { type: "compaction", summary: result.summary, firstKeptEntryId: keptId, details: result.details }] };
+			}
+			notifyWarn(ctx, handoffMessages[getUiLanguage()].overflow);
+		} catch {
+			notifyWarn(ctx, handoffMessages[getUiLanguage()].compact);
+		}
+		leftToPi = true;
+		return undefined;
 	});
 
 	pi.on("session_compact_failed", (event, ctx) => {

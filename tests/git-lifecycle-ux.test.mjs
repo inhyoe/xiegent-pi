@@ -252,9 +252,10 @@ test("R1-9 lead gate: unconfirmed linked-worktree lease blocks mutating tools un
 	const handlers = wire({ exec: fakeExec(), lockTimeoutMs: 60, lockPollMs: 5 });
 	const { ctx } = makeCtx(wtRace, "S-race");
 	await startSession(handlers, ctx);
+	await st.inFlight;
 	assert.equal(st.cwdLeaseConfirmed, false);
-	assert.equal(st.inFlight, undefined, "no supplemental reap before the cwd lease is confirmed");
-	for (const toolName of ["edit", "write", "bash", "bg_run", "task", "parallel_plan"]) {
+	assert.equal(st.sessionReaped, false, "no supplemental reap before the cwd lease is confirmed");
+	for (const toolName of ["edit", "write", "bash", "bg_run", "task"]) {
 		const res = await handlers.tool_call[0]({ toolName, input: {} }, ctx);
 		assert.equal(res?.block, true, `${toolName} must be held while the lease is unconfirmed: ${JSON.stringify(res)}`);
 		for (const part of ["lifecycle-lock-busy", lockPath, "XIEGENT_GIT_LIFECYCLE=off"])
@@ -333,6 +334,7 @@ test("R1-9 lead gate (#83): a confirmed-dead lock with createdAt:1 is reclaimed 
 	const handlers = wire({ exec: fakeExec(), lockTimeoutMs: 40, lockPollMs: 5, pidAlive: (p) => p !== 999999 });
 	const { ctx } = makeCtx(wtStale, "S-stale");
 	await startSession(handlers, ctx);
+	await st.inFlight;
 	assert.equal(st.cwdLeaseConfirmed, true, `lease confirmed after reclaim: ${st.cwdLeaseBlockReason}`);
 	assert.equal(await handlers.tool_call[0]({ toolName: "edit", input: {} }, ctx), undefined);
 	await st.inFlight;
@@ -360,10 +362,56 @@ test("R1-9 lead gate: a fresh confirmed-dead lock blocks with stale-lifecycle-lo
 	fs.unlinkSync(lockPath);
 });
 
-test("#88 lead gate: invalid createdAt (future, 0, string) advises manual deletion instead of 'not old enough'", async () => {
+test("session_start and the first eligible prompt never wait for the lease or the scan; the drift block goes with the first prompt after a scan result", async () => {
+	const st = resetShared();
+	const repo = makeRepo();
+	const wt = addWt(repo, "slow", "feat/slow");
+	fs.writeFileSync(path.join(wt, "dirty.txt"), "x\n");
+	let releaseGit;
+	const gate = new Promise((r) => (releaseGit = r));
+	const inner = fakeExec();
+	const handlers = wire({ exec: async (bin, args, opts) => (await gate, inner(bin, args, opts)) });
+	const { ctx } = makeCtx(wt, "S-nowait");
+	const race = (p) => Promise.race([p.then(() => "done"), new Promise((r) => setTimeout(() => r("waited"), 200))]);
+	assert.equal(await race(handlers.session_start[0]({ reason: "startup" }, ctx)), "done", "session_start does not wait for git");
+	const first = handlers.before_agent_start[0]({ prompt: ELIGIBLE, messageType: "user" }, ctx);
+	assert.equal(await race(first), "done", "the first prompt does not wait for the scan");
+	assert.equal(await first, undefined, "no scan result yet: nothing injected");
+	releaseGit();
+	await st.inFlight;
+	assert.ok(st.drift?.contextBlock, "the scan found the dirty worktree");
+	const second = await handlers.before_agent_start[0]({ prompt: ELIGIBLE, messageType: "user" }, ctx);
+	assert.equal(second?.message?.content, st.drift.contextBlock, "the next eligible prompt gets the block");
+	assert.equal(await handlers.before_agent_start[0]({ prompt: ELIGIBLE, messageType: "user" }, ctx), undefined, "once per session");
+});
+
+test("held tool_calls: parallel calls share the session_start attempt, later calls retry without a lock wait, and the first call after release runs", async () => {
+	const st = resetShared();
+	const repo = makeRepo();
+	const wt = addWt(repo, "held", "feat/held");
+	const lockPath = placeLock(repo.root, process.pid, Date.now());
+	const handlers = wire({ exec: fakeExec(), lockTimeoutMs: 400, lockPollMs: 5 });
+	const { ctx } = makeCtx(wt, "S-held");
+	await startSession(handlers, ctx);
+	const round = async () => {
+		const t = performance.now();
+		const rs = await Promise.all([0, 1, 2].map(() => handlers.tool_call[0]({ toolName: "bash", input: {} }, ctx)));
+		for (const r of rs) assert.equal(r?.block, true, JSON.stringify(r));
+		return performance.now() - t;
+	};
+	const firstMs = await round();
+	assert.ok(firstMs < 1000, `three parallel calls share one 400 ms wait, took ${firstMs} ms`);
+	const secondMs = await round();
+	assert.ok(secondMs < 200, `no lock wait once the session_start attempt failed, took ${secondMs} ms`);
+	assert.equal(st.cwdLeaseConfirmed, false);
+	fs.unlinkSync(lockPath);
+	assert.equal(await handlers.tool_call[0]({ toolName: "bash", input: {} }, ctx), undefined, "heals on the next call");
+	await st.inFlight;
+});
+
+test("#88 lead gate: invalid createdAt (0, string) advises manual deletion instead of 'not old enough'", async () => {
 	const NOW = 1_800_000_000_000;
 	for (const [label, badCreatedAt] of [
-		["future", NOW + 60_000],
 		["zero", 0],
 		["string", "1"],
 	]) {

@@ -176,11 +176,12 @@ test("inherited path: per-task thinking sets a level the session did not provide
 	assert.deepEqual(spawns().slice(before), [{ model: "p/m", thinking: "medium" }]);
 });
 
-test("the tool schema documents thinking, with every level, on the single-task fields and on batch items", async () => {
+test("single tasks and batch items share one description of all thinking levels", async () => {
 	const t = await instance();
 	const json = JSON.stringify(t.tools.task.parameters);
-	assert.ok(json.split("Reasoning effort for this task only").length - 1 >= 2, `thinking must be documented twice (single fields + batch items): ${json.slice(0, 400)}`);
-	assert.ok(json.includes("off, minimal, low, medium, high, xhigh, max"), "the schema must list every level");
+	assert.equal(json.split('"thinking":').length - 1, 2, "single tasks and batch items both expose thinking");
+	assert.match(json, /Items use the matching call fields/);
+	assert.equal(json.split("Override reasoning effort: off, minimal, low, medium, high, xhigh or max.").length - 1, 1);
 });
 
 // execute must build every spec (validating the thinking level of every item) before starting any

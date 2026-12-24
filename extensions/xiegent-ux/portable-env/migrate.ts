@@ -38,7 +38,7 @@ export const GITIGNORE_PATTERNS: string[] = [
 
 /** Personal packages kept in the overlay even when the (not yet narrowed) public list has them. */
 function isForcedPersonal(id: string): boolean {
-	return id === "npm:@llblab/pi-telegram" || id === "git:github.com/inhyoe/pi-stereo-view" || /^npm:(?:@[^/]+\/)?opensec-/.test(id);
+	return id === "git:github.com/inhyoe/pi-stereo-view" || /^npm:(?:@[^/]+\/)?opensec-/.test(id);
 }
 
 export interface MigrationFile {

@@ -19,13 +19,20 @@ const withOpenaiRefs = (t) => {
 };
 const REAL = JSON.parse(fs.readFileSync(path.join(ROOT, "config", "role-model-table.json"), "utf8"));
 const TABLE = withOpenaiRefs(structuredClone(REAL));
+const LEGACY_55 = { ...structuredClone(TABLE), roles: JSON.parse(JSON.stringify(TABLE.roles).replaceAll("claude-opus-5-6", "claude-opus-5-5").replaceAll("claude-sonnet-5-6", "claude-sonnet-5-5")) };
 
-const OPUS = "anthropic/claude-opus-5-5";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const OPUS = "anthropic/claude-opus-5-6";
+const SONNET = "anthropic/claude-sonnet-5-6";
+// Opus 5.5 is a separate model from 5.6; agy Opus still runs 5.5. LEGACY_55 is the shipped table with its roles back on 5.5,
+// so the Max 5.5 / agy 5.5 / second-account identity keeps its own proof.
+const OPUS_55 = "anthropic/claude-opus-5-5";
+const SONNET_55 = "anthropic/claude-sonnet-5-5";
 const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.3-astra";
 const SOL = "openai/gpt-6.2-sol";
 const NEON = "google-ai-ultra/gemini-4-neon";
+/** Neon's agy twin (owner request 2026-12-22): directly behind native Neon, in its place while Neon rests after a limit. */
+const AGY_NEON = "agy/gemini-4-neon-xhigh";
 const AGY_OPUS = "agy/claude-opus-5-5-high";
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 
@@ -44,18 +51,18 @@ const models = (route) => (route.ok ? route.candidates.map((c) => c.model) : [])
 
 test("the shipped reviewer and verifier lists are Opus, Astra and Neon, for hard and other work alike", () => {
 	for (const role of ["reviewer", "verifier"]) {
-		assert.deepEqual(REAL.roles[role].hard, ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"], `${role}.hard`);
-		assert.deepEqual(REAL.roles[role].other, ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"], `${role}.other`);
+		assert.deepEqual(REAL.roles[role].hard, ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"], `${role}.hard`);
+		assert.deepEqual(REAL.roles[role].other, ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"], `${role}.other`);
 		assert.equal(REAL.roles[role].selection, "company-pair", `${role} is still picked by the pair rules`);
 		assert.deepEqual(REAL.roles[role].effort, {
 			rule: "range",
 			min: "high",
 			max: "xhigh",
-			byModel: { "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
+			byModel: { "claude-opus-5-6": { min: "high", max: "high" }, "claude-opus-5-5": { min: "high", max: "high" }, "gpt-6.3-astra": { min: "xhigh", max: "xhigh" }, "gemini-4-neon": { min: "xhigh", max: "xhigh" } },
 		});
 	}
-	assert.deepEqual(REAL.roles.reviewer.rotation, { "claude-opus-5-5": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 });
-	assert.deepEqual(Object.keys(REAL.roles.reviewer.rotation), ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-neon"]);
+	assert.deepEqual(REAL.roles.reviewer.rotation, { "claude-opus-5-6": 1, "gpt-6.3-astra": 1, "gemini-4-neon": 1 });
+	assert.deepEqual(Object.keys(REAL.roles.reviewer.rotation), ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"]);
 	assert.equal(REAL.roles.verifier.rotation, undefined);
 	assert.match(REAL._comment, /2026-12-11/);
 	assert.match(REAL._comment, /reviewer or verifier is Opus, Astra or Neon/);
@@ -68,10 +75,8 @@ test("B1: a Sonnet implementation rotates Astra and Neon, falls back when limite
 	const r = review(SONNET);
 	assert.equal(r.ok, true);
 	assert.equal(r.model, ASTRA);
-	assert.deepEqual(models(r), [ASTRA, NEON, OPUS]);
-	assert.equal(r.candidates[0].low, undefined);
-	assert.equal(r.candidates[1].low, undefined);
-	assert.equal(r.candidates[2].low, true);
+	assert.deepEqual(models(r), [ASTRA, NEON, AGY_NEON, OPUS]);
+	assert.deepEqual(r.candidates.map((c) => c.low), [undefined, undefined, undefined, true]);
 	assert.equal(r.thinking, "xhigh");
 	assert.deepEqual(r.thinkingRange, { min: "xhigh", max: "xhigh" });
 	assert.match(r.line, /turn 1\/2/);
@@ -79,18 +84,18 @@ test("B1: a Sonnet implementation rotates Astra and Neon, falls back when limite
 	setTurn(1);
 	const r2 = review(SONNET);
 	assert.equal(r2.model, NEON);
-	assert.deepEqual(models(r2), [NEON, ASTRA, OPUS]);
+	assert.deepEqual(models(r2), [NEON, AGY_NEON, ASTRA, OPUS]);
 	assert.equal(r2.thinking, "xhigh");
 	assert.match(r2.line, /turn 2\/2/);
 
 	setTurn(0);
 	const limited = review(SONNET, usable({ resting: [NEON] }));
 	assert.equal(limited.model, ASTRA);
-	assert.deepEqual(models(limited), [ASTRA, OPUS]);
+	assert.deepEqual(models(limited), [ASTRA, AGY_NEON, OPUS]);
 	assert.deepEqual(limited.skipped.map((s) => [s.id, s.reason]), [["gemini-4-neon", "limit-rest"]]);
 
 	setTurn(0);
-	const bothLimited = review(SONNET, usable({ resting: [NEON, ASTRA] }));
+	const bothLimited = review(SONNET, usable({ resting: [NEON, AGY_NEON, ASTRA] }));
 	assert.equal(bothLimited.ok, true);
 	assert.equal(bothLimited.model, OPUS);
 	assert.deepEqual(models(bothLimited), [OPUS]);
@@ -104,32 +109,41 @@ test("B1: a Sonnet implementation rotates Astra and Neon, falls back when limite
 	setTurn(0);
 	const shipped = review(SONNET, usable(), { table: REAL });
 	assert.equal(shipped.ok, true);
-	assert.deepEqual(models(shipped), [codexAstra, NEON, OPUS]);
+	assert.deepEqual(models(shipped), [codexAstra, NEON, AGY_NEON, OPUS]);
 
 	setTurn(0);
 	const noLogin = review(SONNET, usable({ noLogin: [codexAstra] }), { table: REAL });
 	assert.equal(noLogin.ok, true);
-	assert.deepEqual(models(noLogin), [NEON, OPUS]);
-	assert.equal(noLogin.candidates[1].low, true);
+	assert.deepEqual(models(noLogin), [NEON, AGY_NEON, OPUS]);
+	assert.equal(noLogin.candidates[2].low, true);
 });
 
 test("B2: an Opus implementation is reviewed by Neon and Astra only, on every path and account; both resting leaves NO_REVIEWER", () => {
-	for (const impl of [OPUS, AGY_OPUS, "anthropic-work/claude-opus-5-5"]) {
-		const accounts = new Map([["anthropic-work", "anthropic"]]);
+	for (const [table, impls] of [[TABLE, [OPUS, "anthropic-work/claude-opus-5-6"]], [LEGACY_55, [OPUS_55, AGY_OPUS, "anthropic-work/claude-opus-5-5"]]]) {
+		for (const impl of impls) {
+			const accounts = new Map([["anthropic-work", "anthropic"]]);
+			setTurn(0);
+			const r = review(impl, usable(), { accounts, table });
+			assert.equal(r.ok, true, impl);
+			assert.deepEqual(models(r), [ASTRA, NEON, AGY_NEON], impl);
+			assert.equal(r.candidates.some((c) => c.low), false, impl);
+			// Both independent models resting: Opus itself is excluded on every path/account, so there is no reviewer.
+			setTurn(0);
+			const none = review(impl, usable({ resting: [NEON, AGY_NEON, ASTRA] }), { accounts, table });
+			assert.equal(none.ok, false, `${impl}: both Neon and Astra resting`);
+			assert.match(none.line, /no usable upper model/);
+		}
+	}
+	// Distinct versions: an Opus 5.5 implementation (Max or agy) may be reviewed by Opus 5.6, but only as low independence.
+	for (const impl of [OPUS_55, AGY_OPUS]) {
 		setTurn(0);
-		const r = review(impl, usable(), { accounts });
-		assert.equal(r.ok, true, impl);
-		assert.deepEqual(models(r), [ASTRA, NEON], impl);
-		assert.equal(r.candidates.some((c) => c.low), false, impl);
-		// Both independent models resting: Opus itself is excluded on every path/account, so there is no reviewer.
-		setTurn(0);
-		const none = review(impl, usable({ resting: [NEON, ASTRA] }), { accounts });
-		assert.equal(none.ok, false, `${impl}: both Neon and Astra resting`);
-		assert.match(none.line, /no usable upper model/);
+		const r = review(impl);
+		assert.deepEqual(models(r), [ASTRA, NEON, AGY_NEON, OPUS], impl);
+		assert.equal(r.candidates[3].low, true, impl);
 	}
 	// A Fable implementation still rotates Neon and Astra independently, with Opus as low-independence fallback.
 	setTurn(0);
-	assert.deepEqual(models(review(FABLE)), [ASTRA, NEON, OPUS]);
+	assert.deepEqual(models(review(FABLE)), [ASTRA, NEON, AGY_NEON, OPUS]);
 });
 
 test("B3: an Astra, Sol or Neon implementation is reviewed by independent companies via rotation, skipping resting models", () => {
@@ -137,20 +151,18 @@ test("B3: an Astra, Sol or Neon implementation is reviewed by independent compan
 	setTurn(0);
 	const rAstra = review(ASTRA);
 	assert.equal(rAstra.ok, true);
-	assert.deepEqual(models(rAstra), [OPUS, NEON]);
+	assert.deepEqual(models(rAstra), [OPUS, NEON, AGY_NEON]);
 	assert.equal(rAstra.candidates.some((c) => c.low), false, "Astra: only other companies");
 	setTurn(0);
-	assert.deepEqual(models(review(ASTRA, usable({ resting: [OPUS] }))), [NEON], "Astra: Opus at its limit");
+	assert.deepEqual(models(review(ASTRA, usable({ resting: [OPUS] }))), [NEON, AGY_NEON], "Astra: Opus at its limit");
 
 	setTurn(0);
 	const rSol = review(SOL);
 	assert.equal(rSol.ok, true);
-	assert.deepEqual(models(rSol), [OPUS, NEON, ASTRA]);
-	assert.equal(rSol.candidates[0].low, undefined);
-	assert.equal(rSol.candidates[1].low, undefined);
-	assert.equal(rSol.candidates[2].low, true, "Sol: Astra is same-company low independence");
+	assert.deepEqual(models(rSol), [OPUS, NEON, AGY_NEON, ASTRA]);
+	assert.deepEqual(rSol.candidates.map((c) => c.low), [undefined, undefined, undefined, true], "Sol: Astra is same-company low independence");
 	setTurn(0);
-	assert.deepEqual(models(review(SOL, usable({ resting: [OPUS] }))), [NEON, ASTRA], "Sol: Opus at its limit");
+	assert.deepEqual(models(review(SOL, usable({ resting: [OPUS] }))), [NEON, AGY_NEON, ASTRA], "Sol: Opus at its limit");
 
 	setTurn(0);
 	const rNeon = review(NEON);
@@ -164,16 +176,16 @@ test("B3: an Astra, Sol or Neon implementation is reviewed by independent compan
 test("B3b: an implementation model the table does not know takes equal turns Opus, Astra, Neon", () => {
 	setTurn(0);
 	const r0 = review("local/custom-model");
-	assert.deepEqual(models(r0), [OPUS, ASTRA, NEON]);
+	assert.deepEqual(models(r0), [OPUS, ASTRA, NEON, AGY_NEON]);
 	assert.match(r0.line, /turn 1\/3/);
 	assert.equal(r0.thinking, "high", "Opus reviews at high");
 	setTurn(1);
 	const r1 = review(undefined);
-	assert.deepEqual(models(r1), [ASTRA, NEON, OPUS]);
+	assert.deepEqual(models(r1), [ASTRA, NEON, AGY_NEON, OPUS]);
 	assert.match(r1.line, /turn 2\/3/);
 	setTurn(2);
 	const r2 = review(undefined);
-	assert.deepEqual(models(r2), [NEON, OPUS, ASTRA]);
+	assert.deepEqual(models(r2), [NEON, AGY_NEON, OPUS, ASTRA]);
 	assert.match(r2.line, /turn 3\/3/);
 	// The cycle repeats from a preset counter: Opus, Astra, Neon, Opus, ...
 	setTurn(3);
@@ -184,9 +196,9 @@ test("B3b: an implementation model the table does not know takes equal turns Opu
 
 // ---------------------------------------------------------------- criterion 4: nothing else is ever picked
 
-test("B4: with Opus, Neon and Astra all at their limit (or not logged in) there is no reviewer, whatever the implementation", () => {
+test("B4: with Opus, Neon (agy Neon too) and Astra all at their limit (or not logged in) there is no reviewer, whatever the implementation", () => {
 	for (const impl of [SONNET, OPUS, FABLE, ASTRA, SOL, NEON, AGY_OPUS, DEEPSEEK, "local/custom-model", undefined]) {
-		for (const check of [usable({ resting: [OPUS, NEON, ASTRA] }), usable({ noLogin: [OPUS, NEON, ASTRA] })]) {
+		for (const check of [usable({ resting: [OPUS, NEON, AGY_NEON, ASTRA] }), usable({ noLogin: [OPUS, NEON, ASTRA] })]) {
 			for (const lastResort of [false, true]) {
 				setTurn(0);
 				const r = review(impl, check, { lastResort });
@@ -197,8 +209,8 @@ test("B4: with Opus, Neon and Astra all at their limit (or not logged in) there 
 	}
 });
 
-test("B4b: no agy, Fable, Sonnet, Sol, Terra or DeepSeek model is ever a reviewer or verifier candidate, hard or not", () => {
-	const allowed = new Set([OPUS, NEON, ASTRA]);
+test("B4b: no agy model but Neon's twin, and no Fable, Sonnet, Sol, Terra or DeepSeek model is ever a reviewer or verifier candidate, hard or not", () => {
+	const allowed = new Set([OPUS, NEON, AGY_NEON, ASTRA]);
 	for (const impl of [SONNET, OPUS, FABLE, ASTRA, SOL, NEON, AGY_OPUS, DEEPSEEK, "local/custom-model", undefined]) {
 		for (const hard of [true, false]) {
 			for (const lastResort of [false, true]) {
@@ -231,22 +243,23 @@ test("B5: Sonnet implementation: verifier picks the third company first (Astra a
 
 	const afterAstra = verify(SONNET, ASTRA);
 	assert.equal(afterAstra.ok, true);
-	assert.deepEqual(models(afterAstra), [NEON, OPUS]);
-	assert.equal(afterAstra.candidates[0].low, undefined);
-	assert.equal(afterAstra.candidates[1].low, true);
+	assert.deepEqual(models(afterAstra), [NEON, AGY_NEON, OPUS]);
+	assert.deepEqual(afterAstra.candidates.map((c) => c.low), [undefined, undefined, true]);
 
 	const afterOpus = verify(SONNET, OPUS);
 	assert.equal(afterOpus.ok, true);
-	assert.deepEqual(models(afterOpus), [NEON, ASTRA]);
+	assert.deepEqual(models(afterOpus), [NEON, AGY_NEON, ASTRA]);
 	assert.match(afterOpus.line, /low independence/);
 });
 
 test("B5: the verifier never lands on the reviewer's model or the implementation's, on any path or account", () => {
 	const accounts = new Map([["anthropic-work", "anthropic"]]);
-	for (const reviewerModel of [OPUS, AGY_OPUS, "anthropic-work/claude-opus-5-5"]) {
-		assert.deepEqual(models(verify(SONNET, reviewerModel, usable(), { accounts })), [NEON, ASTRA], reviewerModel);
+	for (const [table, impl, reviewers] of [[TABLE, SONNET, [OPUS, "anthropic-work/claude-opus-5-6"]], [LEGACY_55, SONNET_55, [OPUS_55, AGY_OPUS, "anthropic-work/claude-opus-5-5"]]]) {
+		for (const reviewerModel of reviewers) assert.deepEqual(models(verify(impl, reviewerModel, usable(), { accounts, table })), [NEON, AGY_NEON, ASTRA], reviewerModel);
 	}
-	assert.deepEqual(models(verify(ASTRA, OPUS)), [NEON], "Astra implementation, Opus reviewer");
+	// Distinct versions: after an agy Opus 5.5 reviewer, Opus 5.6 stays a verifier candidate.
+	assert.ok(models(verify(SONNET, AGY_OPUS)).includes(OPUS));
+	assert.deepEqual(models(verify(ASTRA, OPUS)), [NEON, AGY_NEON], "Astra implementation, Opus reviewer");
 	assert.deepEqual(models(verify(ASTRA, NEON)), [OPUS], "Astra implementation, Neon reviewer");
 	assert.deepEqual(models(verify(NEON, OPUS)), [ASTRA], "Neon implementation, Opus reviewer");
 	assert.deepEqual(models(verify(OPUS, NEON)), [ASTRA], "Opus implementation, Neon reviewer");
@@ -256,8 +269,8 @@ test("B5: the verifier never lands on the reviewer's model or the implementation
 });
 
 test("B5: shipped Codex Astra verifies Opus + Neon; no remaining candidate (including when Astra lacks a ref) sets noCandidate", () => {
-	for (const impl of [OPUS, AGY_OPUS, "anthropic-work/claude-opus-5-5"]) {
-		const r = verify(impl, NEON, usable({ resting: [ASTRA] }), { accounts: new Map([["anthropic-work", "anthropic"]]) });
+	for (const [table, impl] of [[TABLE, OPUS], [TABLE, "anthropic-work/claude-opus-5-6"], [LEGACY_55, OPUS_55], [LEGACY_55, AGY_OPUS], [LEGACY_55, "anthropic-work/claude-opus-5-5"]]) {
+		const r = verify(impl, NEON, usable({ resting: [ASTRA] }), { accounts: new Map([["anthropic-work", "anthropic"]]), table });
 		assert.equal(r.ok, false, impl);
 		assert.equal(r.noCandidate, true, `${impl}: the caller can tell nothing could be picked from a bad request`);
 		assert.match(r.line, /no usable candidate/);
@@ -273,7 +286,7 @@ test("B5: shipped Codex Astra verifies Opus + Neon; no remaining candidate (incl
 	assert.equal(none.noCandidate, true);
 
 	// Every remaining model at its limit leaves nothing too: still the no-candidate case.
-	const limited = verify(SONNET, OPUS, usable({ resting: [NEON, ASTRA] }));
+	const limited = verify(SONNET, OPUS, usable({ resting: [NEON, AGY_NEON, ASTRA] }));
 	assert.equal(limited.ok, false);
 	assert.equal(limited.noCandidate, true);
 });
@@ -291,13 +304,13 @@ test("B5: the verifier failures other than no candidate stay as they were (the c
 	assert.equal(wrong.noCandidate, undefined);
 	// a reviewer failure is not marked either: the caller already treats every reviewer failure as no reviewer
 	setTurn(0);
-	assert.equal(review(SONNET, usable({ resting: [OPUS, NEON, ASTRA] })).noCandidate, undefined);
+	assert.equal(review(SONNET, usable({ resting: [OPUS, NEON, AGY_NEON, ASTRA] })).noCandidate, undefined);
 });
 
 test("B5: a verifier whose reviewer model the table does not know still excludes the implementation and picks from Opus, Neon and Astra", () => {
 	const r = verify(OPUS, "local/unknown-reviewer");
 	assert.equal(r.ok, true);
-	assert.deepEqual(models(r), [NEON, ASTRA]);
+	assert.deepEqual(models(r), [NEON, AGY_NEON, ASTRA]);
 	assert.match(r.line, /low independence/);
 });
 

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { redactText } from "../shared/redact.ts";
 import { isProtectedPath } from "../xiegent-guard/design-gate/gate.ts";
 import { isSecretPath } from "../xiegent-memory/secret-paths.ts";
-import { ADOPT_IDENTITY, applyAgyReviewChanges, reportPaths, runControlledGit, validAgyTaskId, type ReviewApplyOptions, type ReviewApplyResult, type RunGit } from "./agy-acceptance.ts";
+import { ADOPT_IDENTITY, APPLY_LOCK_BUSY, applyAgyReviewChanges, reportPaths, runControlledGit, validAgyTaskId, type ReviewApplyOptions, type ReviewApplyResult, type RunGit } from "./agy-acceptance.ts";
 import { isAgyModel, runAgyChild, type AgyRunOpts } from "./agy-child.ts";
 import { runAgyCloneRound } from "./agy-clone-round.ts";
 import { agyTableIdOf } from "./agy-write-route.ts";
@@ -63,6 +63,7 @@ export async function makeReviewBase({ top, taskId, runGit = runControlledGit, f
 export function agyReviewFixReport(r: ReviewApplyResult, cleanup: string): string {
 	const lines = [r.ok ? (r.paths.length ? `agy review fix applied: applied ${r.paths.length} ${r.paths.length === 1 ? "file" : "files"} to review worktree without committing.` : "no agy review fix: no changes to apply.") : (r.reason === "rollback incomplete" ? `agy review fix rollback failed: ${r.reason}` : `agy review fix applied 0 changes: ${r.reason}`)];
 	if (r.paths?.length) lines.push(`${r.ok ? "Changed files" : "Related paths"}: ${reportPaths(r.paths.map(p => redactText(p)))}`);
+	if (!r.ok && r.reason === APPLY_LOCK_BUSY) lines.push("That lock file holds the pid of the process that applies a review fix. A crash can leave it behind: delete it only when that process is gone.");
 	lines.push(`Clone cleanup: ${cleanup}`);
 	return redactText(lines.join("\n"));
 }

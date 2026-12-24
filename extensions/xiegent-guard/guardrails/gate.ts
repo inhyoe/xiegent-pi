@@ -380,6 +380,11 @@ function segmentHeadRaw(segment: BashSegment): string {
 	return nl === -1 ? segment.raw : segment.raw.slice(0, nl);
 }
 
+/** True when bash fills something into this text before it runs it: a `$` or a backtick outside single quotes and not escaped. */
+function bashFillsIn(raw: string): boolean {
+	return !/^(?:[^\\'"$`]|\\[\s\S]|'[^']*'|"(?:[^\\"$`]|\\[\s\S])*")*$/.test(raw);
+}
+
 /** cd/pushd argument words recovered from a segment's raw text, when the segment is a cd. */
 function rawCdArgs(segment: BashSegment): string[] | undefined {
 	const toks = rawWordTexts(segmentHeadRaw(segment));
@@ -466,6 +471,8 @@ export interface SegmentVisit {
 	scope: object;
 	/** How this walk came about when it is nested: a `$(...)` substitution or code the shell re-reads (`sh -c`). */
 	via?: "substitution" | "code";
+	/** The segment stands in code another program reads again (`sh -c`, `eval`, `cmd /c`, a pipe into a shell). */
+	nested?: boolean;
 }
 
 const MAX_WALK_DEPTH = 4;
@@ -503,6 +510,7 @@ export function walkSegments(
 	scope: object = {},
 	via?: "substitution" | "code",
 	sharedParse = false,
+	nested = false,
 ): void {
 	try {
 		if (typeof command !== "string" || command.trim() === "" || depth > MAX_WALK_DEPTH) return;
@@ -522,8 +530,8 @@ export function walkSegments(
 				const base0 = commandWords.length > 0 ? baseName(commandWords[0].text) : "";
 				const base = (commandWords.length > 0 ? deletingBase(commandWords[0].text) : undefined) ?? base0;
 				const pipeBefore = idx > 0 && isPipeBefore(decoded, segments, idx);
-				visit({ segment, words, commandWords, base, cwd: curDir, pipeBefore, depth, scope, via });
-				for (const sub of segment.substitutions) walkSegments(sub, curDir, visit, depth + 1, false, scope, "substitution", sharedParse);
+				visit({ segment, words, commandWords, base, cwd: curDir, pipeBefore, depth, scope, via, nested });
+				for (const sub of segment.substitutions) walkSegments(sub, curDir, visit, depth + 1, false, scope, "substitution", sharedParse, nested);
 				const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
 				let codes: string[] = [];
 				if (
@@ -539,9 +547,9 @@ export function walkSegments(
 						codes = [];
 					}
 				}
-				for (const code of codes) walkSegments(code, curDir, visit, depth + 1, false, { parent: scope, fed: pipeBefore }, "code", sharedParse);
+				for (const code of codes) walkSegments(code, curDir, visit, depth + 1, false, { parent: scope, fed: pipeBefore }, "code", sharedParse, true);
 				// `cmd /c "cd /d x && echo y > z"`: cmd.exe runs the string, read here as one more command line (its `&`, `&&` and `>` read alike).
-				for (const code of cmdStringCodes(base, commandWords)) walkSegments(code, curDir, visit, depth + 1, false, {}, undefined, sharedParse);
+				for (const code of cmdStringCodes(base, commandWords)) walkSegments(code, curDir, visit, depth + 1, false, {}, undefined, sharedParse, true);
 				if (base === "cd" || base === "pushd" || base === "chdir") {
 					const args = rawCdArgs(segment) ?? commandWords.slice(1).map((w) => w.text);
 					const next = cdTargetDir(args, curDir, prevDir);
@@ -576,10 +584,13 @@ export const GH_PR_MERGE_AUTO_GUIDE =
 	"node <절대 경로>/scripts/pr-merge-ready.mjs <n> --repo <owner/name> && gh pr merge <n> --repo <owner/name> --squash\n" +
 	`  ${GH_PR_MERGE_JQ_GUIDE}`;
 
-function helperMergeLine(helperPath: string, pr: string, repo: string): string {
+function helperRun(helperPath: string): string {
 	const norm = helperPath.replaceAll("\\", "/");
-	const word = /^[A-Za-z0-9_./:-]+$/.test(norm) ? norm : `'${norm.replaceAll("'", "'\\''")}'`;
-	return `node ${word} ${pr} --repo ${repo} && gh pr merge ${pr} --repo ${repo} --squash`;
+	return `node ${/^[A-Za-z0-9_./:-]+$/.test(norm) ? norm : `'${norm.replaceAll("'", "'\\''")}'`} `;
+}
+
+function helperMergeLine(helperPath: string, pr: string, repo: string): string {
+	return `${helperRun(helperPath)}${pr} --repo ${repo} && gh pr merge ${pr} --repo ${repo} --squash`;
 }
 
 function formatGhPrMergeGuide(helperPath?: string): string {
@@ -587,12 +598,13 @@ function formatGhPrMergeGuide(helperPath?: string): string {
 	return `${helperMergeLine(helperPath, "<n>", "<owner/name>")}\n  ${GH_PR_MERGE_JQ_GUIDE}`;
 }
 
-/** Only the exact documented line reads the installed helper without writing its checkout.
- * Keep inspecting the merge itself, and inspect every byte of any other command as before. */
+/** A line that starts with the documented helper run only reads the installed checkout there. The run is known by its literal text
+ * at the very start, so nothing before it can change what `node` means and every shell reads the same words.
+ * Every byte after it, and every byte of any other command, is inspected as before. */
 export function liveScanMergeCommand(command: string, helperPath: string): string {
-	const match = / && (gh pr merge ([1-9][0-9]*) --repo ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+) --squash)$/.exec(command);
-	if (!match || command !== helperMergeLine(helperPath, match[2], match[3])) return command;
-	return match[1];
+	const run = helperRun(helperPath);
+	const args = command.startsWith(run) ? /^[1-9][0-9]* --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?= && |$)/.exec(command.slice(run.length)) : null;
+	return args === null ? command : `true${command.slice(run.length + args[0].length)}`;
 }
 
 export function buildGhPrMergeAutoReason(): string {
@@ -2014,6 +2026,32 @@ function parallelParse(args: string[]): { start: number | undefined; end: number
 
 const INTERPRETERS = new Set(["python", "python3", "node", "ruby", "perl", "deno", "bun", "php"]);
 
+/**
+ * Interpreter code that starts a process: what that process does is not in the text, so a guarded path the code names may be its
+ * target. A backtick runs a command in Perl, Ruby and PHP; in JavaScript only a tagged template does (`` $`rm x` `` in zx), so a plain
+ * template literal run by a JavaScript runtime is no process.
+ */
+const PROCESS_START_RE = /exec|spawn|subprocess|child_process|popen|fork|passthru|proc_open|\bsystem\b|\bqx\b|%x[({[]|\bpty\b|Deno\.Command|Bun\.\$/i;
+const JS_RUNTIMES = new Set(["node", "deno", "bun"]);
+function codeStartsProcess(body: string, runner: string): boolean {
+	if (PROCESS_START_RE.test(body)) return true;
+	if (!JS_RUNTIMES.has(runner)) return body.includes("`");
+	// A tag is a name or a call right before an opening backtick; backticks pair up in order (one inside `${...}` counts as a fresh pair).
+	let opening = true;
+	for (let at = body.indexOf("`"); at !== -1; at = body.indexOf("`", at + 1)) {
+		if (at > 0 && body[at - 1] === "\\") continue;
+		if (opening && at > 0 && /[\w$)\]]/.test(body[at - 1])) return true;
+		opening = !opening;
+	}
+	return false;
+}
+
+/**
+ * Code that lists or matches files by pattern, itself or through a module that expands patterns: only there (or in a command a started
+ * process runs, where the shell expands it) a word with `*`, `?` or `[` is a path pattern and not, say, a regex.
+ */
+const LISTING_CALL_RE = /glob|fnmatch|readdir|listdir|scandir|walk|iterdir|opendir|minimatch|micromatch|picomatch|wildcard|shelljs|rimraf|copyfiles|["'`](?:del|cpy|cpx|trash|zx)["'`]|\bDir\s*\[|\bDir\.(?:children|entries|each_child|foreach)/i;
+
 /** How a program body (a heredoc a shell, pwsh or an interpreter runs) is read: as shell commands, by the PowerShell reading, or as code. */
 type ProgramLang = "shell" | "pwsh" | "code";
 
@@ -2388,6 +2426,8 @@ interface BashScanOptions {
 	budget?: { left: number; until: number };
 	/** The command lines already read in a folder (shared like the budget). */
 	seen?: Set<string>;
+	/** Another program runs the command (a shell, `xargs`, `find -exec`, a `!` alias), or bash fills something into the PowerShell code it stands in: see SegmentVisit. */
+	nested?: boolean;
 }
 
 /** Variables that move git's work tree, git dir, index or object store. Always tracked across a line, whatever the cap. Names are upper-case: Windows reads environment names without case. */
@@ -2669,9 +2709,9 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
  * folder change spelled in it does not make the words that start with the name count by the name.
  * Every part is bounded (distinct words, look-ups, pattern tests), and the answer for the same folders and text is kept.
  */
-function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false): string | undefined {
+function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false, patterns = true): string | undefined {
 	const folders = [...new Set(dirs.length === 0 ? [""] : dirs)];
-	const key = `${foldersFollowed ? "f" : "s"}\u0001${folders.join("\0")}\u0001${text}`;
+	const key = `${foldersFollowed ? "f" : "s"}${patterns ? "p" : ""}\u0001${folders.join("\0")}\u0001${text}`;
 	if (memo.answers.has(key)) return memo.answers.get(key);
 	let scan = memo.byText.get(text);
 	if (scan === undefined) {
@@ -2707,8 +2747,10 @@ function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matc
 				if (abs !== "" && matcher.matchesAbs(abs)) return word;
 			}
 			if (dir === "") continue;
-			if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
-			for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+			if (patterns) {
+				if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
+				for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+			}
 			for (const word of scan.pathWords) {
 				if (memo.lookups >= MAX_SPELLING_LOOKUPS) break;
 				memo.lookups++;
@@ -2859,7 +2901,7 @@ function findBashWriteTarget(
 		seenLines.add(key);
 		// Too many commands run by commands: the rest is read as text (fail closed when the root is named anywhere).
 		if (budget.left-- <= 0 || Date.now() > budget.until) return matcher.rawInterpreterHit(slashedForSpelling(command));
-		return findBashWriteTarget(text, v.cwd, matcher, resolve, aliasResolver, seenAliases, { envTouched, noPowerShell: true, unknownStart: v.cwd === "", depth: depth + 1, budget, seen: seenLines });
+		return findBashWriteTarget(text, v.cwd, matcher, resolve, aliasResolver, seenAliases, { envTouched, noPowerShell: true, unknownStart: v.cwd === "", depth: depth + 1, budget, seen: seenLines, nested: true });
 	};
 	/** A command run by `xargs`, `parallel` or `find -exec`, read again as a command line from each of its first words (the command follows wrappers and their options: `env -u X rm`). */
 	const recurse = (words: string[], v: SegmentVisit): string | undefined => {
@@ -3086,6 +3128,7 @@ function findBashWriteTarget(
 		const isShell = SHELLS.has(v.base) || v.base === "source" || v.base === ".";
 		const runsCode = isShell || isPwsh || INTERPRETERS.has(v.base);
 		const ownLang: ProgramLang = isShell ? "shell" : isPwsh ? "pwsh" : "code";
+		const nested = scan.nested === true || v.nested === true;
 		/**
 		 * A program body judged the way the program that runs it reads it: commands for a shell, the PowerShell reading for pwsh (it
 		 * knows `$HOME`, `~`, `$env:USERPROFILE` and the folder it runs in), and for an interpreter its raw text; code that writes a file
@@ -3094,11 +3137,13 @@ function findBashWriteTarget(
 		 */
 		const programHit = (body: string, lang: ProgramLang): string | undefined => {
 			if (lang === "shell") return recurseText(body, v);
-			if (lang === "pwsh") return powershellWriteTarget(body, v.cwd, matcher, resolve, aliasResolver, seenAliases, envTouched, undefined, { budget, seen: seenLines });
+			if (lang === "pwsh") return powershellWriteTarget(body, v.cwd, matcher, resolve, aliasResolver, seenAliases, envTouched, undefined, { budget, seen: seenLines, nested: true });
 			const label = matcher.rawInterpreterHit(slashedForSpelling(body));
 			if (label !== undefined || !codeWrites(body)) return label;
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
-			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve);
+			// A word with `*`, `?` or `[` is a path pattern only in code that lists files or starts a process (and in Perl's `<.g*>`).
+			const patterns = v.base === "perl" || LISTING_CALL_RE.test(body) || codeStartsProcess(body, v.base);
+			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve, false, patterns);
 		};
 		// An interpreter's own heredoc (`python - <<'EOF'`, `node <<'EOF' && echo ok`) is its program; the bodies a pipe brings a program are too.
 		const programBodies =
@@ -3207,7 +3252,7 @@ function findBashWriteTarget(
 		}
 		if (v.commandWords.length === 0) return;
 		if (v.base === "git") {
-			const hit = gitSegmentWriteTarget(v, matcher, resolve, aliasResolver, seenAliases, envBefore, envSoFar);
+			const hit = gitSegmentWriteTarget({ ...v, nested }, matcher, resolve, aliasResolver, seenAliases, envBefore, envSoFar);
 			if (hit !== undefined) found = hit;
 			return;
 		}
@@ -3240,8 +3285,11 @@ function findBashWriteTarget(
 					return;
 				}
 			}
-			for (const tail of [...pwshInvocationTails(segmentHeadRaw(v.segment)), decodedTail]) {
-				const hit = powershellWriteTarget(tail, v.cwd, matcher, resolve, aliasResolver, seenAliases, envInFront, new Map([...(envSoFar ?? []), ...segmentEnvMap(v)]), { budget, seen: seenLines });
+			const headRaw = segmentHeadRaw(v.segment);
+			// Where bash fills something in first, what this reading makes of a `$` or a backtick may not be the word git gets.
+			const share = { budget, seen: seenLines, nested: nested || bashFillsIn(headRaw) };
+			for (const tail of [...pwshInvocationTails(headRaw), decodedTail]) {
+				const hit = powershellWriteTarget(tail, v.cwd, matcher, resolve, aliasResolver, seenAliases, envInFront, new Map([...(envSoFar ?? []), ...segmentEnvMap(v)]), share);
 				if (hit !== undefined) {
 					found = hit;
 					return;
@@ -3549,7 +3597,7 @@ function powershellWriteTarget(
 	seenAliases: Set<string>,
 	envTouched = false,
 	bashEnv?: Map<string, string>,
-	share?: { budget: { left: number; until: number }; seen: Set<string> },
+	share?: { budget: { left: number; until: number }; seen: Set<string>; nested?: boolean },
 ): string | undefined {
 	let found: string | undefined;
 	const spellingCache = newSpellingMemo();
@@ -3587,6 +3635,7 @@ function powershellWriteTarget(
 						depth: 1,
 						budget,
 						seen,
+						nested: share?.nested,
 					});
 				} catch (err) {
 					threw = true;
@@ -3899,8 +3948,29 @@ function matchesSpellingWithBoundary(rawNorm: string, allRoots: string[]): boole
 	return false;
 }
 
+/** Characters that end a path word in code text (a `$` stays in: it marks a variable part). */
+const CODE_WORD_STOP_RE = /[\s'"`,;()[\]{}<>=|&+]/;
+
+/**
+ * True when the name at `idx` of `text` belongs to an absolute literal path without `..` whose folder is not called like the
+ * guarded folder's parent (`parents`): a worktree under `.../workspaces/<name>/`. Such a path cannot lead back through a `..` written
+ * elsewhere in the code; an absolute path into the guarded folder is found by its own spelling.
+ */
+function isPlainRootedPlace(text: string, idx: number, parents: ReadonlySet<string>): boolean {
+	let start = idx;
+	while (start > 0 && !CODE_WORD_STOP_RE.test(text[start - 1])) start--;
+	let end = idx + 1;
+	while (end < text.length && !CODE_WORD_STOP_RE.test(text[end])) end++;
+	// A `..` after the name in the same word (`.../workspaces/<name>/../../..`) climbs back out of the place.
+	if (text.slice(idx + 1, end).split("/").some((p) => /^\.+$/.test(p))) return false;
+	const parts = text.slice(start, idx).split("/");
+	if (!/^(?:[a-z]:)?$/i.test(parts[0]) || parts.length < 3) return false;
+	return parts.slice(1).every((p) => /^[\w.@-]+$/.test(p) && !/^\.+$/.test(p)) && !parents.has(parts[parts.length - 1].toLowerCase());
+}
+
 function hasDotDotRootReentry(rawNorm: string, allRoots: string[]): boolean {
 	if (!rawNorm.includes("/..") && !rawNorm.includes("../")) return false;
+	const parents = new Set(allRoots.map((r) => (r.replace(/\/+$/, "").split("/").at(-2) ?? "").toLowerCase()));
 	const rootBases = [
 		...new Set(
 			allRoots
@@ -3911,11 +3981,21 @@ function hasDotDotRootReentry(rawNorm: string, allRoots: string[]): boolean {
 	for (const base of rootBases) {
 		const needle = `/${base}`;
 		let pos = 0;
+		let exempted = false;
 		for (;;) {
 			const idx = rawNorm.indexOf(needle, pos);
 			if (idx === -1) break;
-			if (!isNameContinuation(rawNorm, idx + needle.length)) return true;
+			if (!isNameContinuation(rawNorm, idx + needle.length)) {
+				if (!isPlainRootedPlace(rawNorm, idx, parents)) return true;
+				exempted = true;
+			}
 			pos = idx + 1;
+		}
+		// A `..` elsewhere can climb from an exempted place up to the guarded folder's parent, where a relative `<name>/...` reaches it.
+		if (exempted) {
+			for (let at = rawNorm.indexOf(base); at !== -1; at = rawNorm.indexOf(base, at + 1)) {
+				if ((at === 0 || CODE_WORD_STOP_RE.test(rawNorm[at - 1])) && !isNameContinuation(rawNorm, at + base.length)) return true;
+			}
 		}
 	}
 	return false;
@@ -4690,7 +4770,7 @@ function gitSegmentWriteTarget(
 				for (const base of bases) {
 					if (base === "") continue;
 					// The body runs in sh, so it is not read as PowerShell too.
-					const hit = findBashWriteTarget(expanded.body, base, matcher, resolve, aliasResolver, aliasSeen, { noPowerShell: true });
+					const hit = findBashWriteTarget(expanded.body, base, matcher, resolve, aliasResolver, aliasSeen, { noPowerShell: true, nested: true });
 					if (hit !== undefined) return hit;
 				}
 				return undefined;
@@ -4782,22 +4862,66 @@ function gitGlobalsPlain(globals: string[]): boolean {
 	return true;
 }
 
+/** A plain branch name for `fetch origin`: no refspec (`:`, `+`), no option, no `~`/`^` suffix. */
+const LIVE_GIT_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+/** `fetch` with nothing, or with `origin`, plain branch names after it and one `-q`/`--quiet` before or after `origin`. */
+function fetchArgsPlain(args: string[]): boolean {
+	const quiet = args.findIndex((a) => a === "-q" || a === "--quiet");
+	const [remote, ...branches] = args.filter((_, i) => i !== quiet);
+	// `tag <name>` is a refspec of two words that writes a local tag.
+	return args.length === 0 || (remote === "origin" && branches.every((b) => b !== "tag" && LIVE_GIT_BRANCH_RE.test(b)));
+}
+
+/**
+ * True when the words the parser shows are the very words git gets. In nested code the program in front may add or fill in
+ * words, so nothing there counts. Typed directly, the parser blanks a substitution before the words exist and drops an empty
+ * word (`''`); a variable, arithmetic, a glob or a brace list still shows in its word, quoted or not, and an extended glob
+ * (`@(x)`) only in the raw text.
+ */
+function gitWordsLiteral(v: SegmentVisit, rawToks: string[]): boolean {
+	if (v.nested === true || v.segment.substitutions.length > 0 || rawToks.includes("")) return false;
+	return !/[@+!]\(/.test(segmentHeadRaw(v.segment)) && !v.commandWords.some((w) => /[$`*?[\]{}]/.test(w.text));
+}
+
+/**
+ * Git's words after its subcommand the way bash hands them on: the raw words, which keep the backslash the parser drops
+ * inside double quotes (`"C:\wt"`, `"\origin"`), without the redirection targets among them. Undefined when they do not
+ * line up with the parsed words.
+ */
+function rawGitArgs(v: SegmentVisit, rawToks: string[], sub: string, args: string[]): string[] | undefined {
+	const bare = (w: string): string => w.replace(/\\/g, "");
+	const out = rawToks.slice(rawToks.indexOf(sub) + 1);
+	for (const { op, target } of v.segment.redirects) {
+		// `2>&1` names no file, and the raw words leave it out already.
+		if (op.endsWith("&") && /^[0-9-]+$/.test(target)) continue;
+		const exact = out.indexOf(target);
+		const at = exact === -1 ? out.findIndex((w) => bare(w) === bare(target)) : exact;
+		if (at !== -1) out.splice(at, 1);
+	}
+	return out.length === args.length && out.every((w, i) => bare(w) === bare(args[i])) ? out : undefined;
+}
+
 /**
  * The words after `worktree add`, when they are exactly a new folder path,
- * optionally `-b <name>` (before or after it) and one start point.
+ * optionally `-b <name>`, `-q` and `--detach` (before or after it) and one start point.
  */
 function worktreeAddPath(words: string[]): string | undefined {
 	let folder: string | undefined;
+	let named = false;
 	let startPoint = false;
 	for (let i = 0; i < words.length; i++) {
 		const w = words[i];
-		if (w === "-b") {
+		if (w === "-b" && !named) {
 			const name = words[i + 1];
 			if (name === undefined || !LIVE_GIT_REF_RE.test(name)) return undefined;
+			named = true;
 			i++;
 			continue;
 		}
-		if (w.startsWith("-") || w === "") return undefined;
+		if (w === "-q" || w === "--detach") continue;
+		// resolveCandidatePath drops a leading `@` or blank and reads `~` as the home. Git keeps the first two as part of the name, and the `~` too unless the shell expanded it.
+		if (/^(?:[-@~\s]|$)/.test(w)) return undefined;
 		if (folder === undefined) folder = w;
 		else if (!startPoint && LIVE_GIT_REF_RE.test(w)) startPoint = true;
 		else return undefined;
@@ -4813,13 +4937,14 @@ function worktreeAddPath(words: string[]): string | undefined {
  * inside the root, git's own writes count and only three kinds pass:
  * - a read: the git words are read-only for `isReadOnlyBash` (redirections
  *   are judged apart), with no environment change before or in front of git;
- * - an update: exactly `fetch` or `pull --ff-only`;
+ * - an update: exactly `fetch`, `fetch [-q|--quiet] origin [<branch>...]`
+ *   or `pull --ff-only`;
  * - a new workspace: `worktree add <folder outside the root> [-b <name>]
- *   [<start point>]`.
- * Updates and new workspaces also need plain globals (no `-c`,
- * `--config-env`, `--git-dir`, `--exec-path`, ...) and no environment
- * change, since config and environment can run programs (core.hooksPath,
- * core.fsmonitor, core.sshCommand). For all three kinds the
+ *   [-q] [--detach] [<start point>]`.
+ * Updates and new workspaces also need literal words (gitWordsLiteral),
+ * plain globals (no `-c`, `--config-env`, `--git-dir`, `--exec-path`, ...)
+ * and no environment change, since config and environment can run programs
+ * (core.hooksPath, core.fsmonitor, core.sshCommand). For all three kinds the
  * LIVE_GIT_NONINTERACTIVE_FLAGS pairs are read as absent. Subcommands are judged after alias
  * expansion; a shell alias or an alias the guard cannot read is a write.
  * Everything else returns the aimed-at folder (a write, fail closed).
@@ -4850,15 +4975,16 @@ function liveGitWriteTarget(
 	if (!envSet && isReadOnlyBash(gitLine)) return undefined;
 	// An empty expansion is a subcommand git resolves outside its builtins and aliases (`stage`, an external `git-lfs`, an empty alias): nothing proves it is a fetch, so it is a write.
 	if (envSet || !gitGlobalsPlain(plain.words.slice(0, plain.globalCount)) || expanded.kind !== "commands" || expanded.commands.length === 0) return aimed;
+	const typed = gitWordsLiteral(v, rawToks) ? rawGitArgs(v, rawToks, parsed.subcommand ?? "", parsed.rest) : undefined;
 	for (const exp of expanded.commands) {
-		if (exp.sub === "fetch" && exp.rest.length === 0) continue;
-		if (exp.sub === "pull" && exp.rest.length === 1 && exp.rest[0] === "--ff-only") continue;
 		if (exp.sub === "worktree" && exp.rest[0] === "list" && exp.rest.slice(1).every((a) => a === "--porcelain" || a === "-z" || a === "-v" || a === "--verbose")) continue;
-		if (exp.sub === "worktree" && exp.rest[0] === "add") {
-			// Prefer the raw words: they keep a quoted Windows path's backslashes.
-			const rawAdd = rawToks.findIndex((t, i) => t === "worktree" && rawToks[i + 1] === "add");
-			const words = exp.rawWords.length === 0 && rawAdd !== -1 ? rawToks.slice(rawAdd + 2) : exp.rest.slice(1);
-			const folder = worktreeAddPath(words);
+		if (typed === undefined) return aimed;
+		// An alias puts its own words in front of the ones typed.
+		const args = [...exp.rest.slice(0, exp.rest.length - typed.length), ...typed];
+		if (exp.sub === "fetch" && fetchArgsPlain(args)) continue;
+		if (exp.sub === "pull" && args.length === 1 && args[0] === "--ff-only") continue;
+		if (exp.sub === "worktree" && args[0] === "add") {
+			const folder = worktreeAddPath(args.slice(1));
 			if (folder !== undefined && bases.every((base) => {
 				if (base === "" && !isRootedPath(folder)) return false;
 				const abs = resolve(folder, base);
@@ -5130,13 +5256,15 @@ export function detectRequiredCommands(input: {
 	return [];
 }
 
-/** Pre-push block reason listing the missing commands. */
-export function buildPrePushReason(head: string, missing: string[]): string {
+/** Pre-push block reason: the missing commands as one ready bash call in the repository root. */
+export function buildPrePushReason(head: string, missing: string[], root: string): string {
+	const dir = /^[\w@%+=:,./-]+$/.test(root) ? root : `'${root.replace(/'/g, "'\\''")}'`;
 	return (
 		`${GUARDRAILS_TAG} git push blocked: no successful pre-push verification recorded for HEAD ${head.slice(0, 12)}. ` +
-		`Run these commands first (they must exit 0), then push again. Run each one in its own bash call, without a timeout argument and not in the same message as the push, or the result is not recorded:\n` +
-		missing.map((c) => `- ${c}`).join("\n") +
-		`\nOr run /skip-verify-once to bypass the next push.`
+		`Run this as one bash call. It must exit 0, with no pipe and no timeout argument, or it is not recorded:\n` +
+		`cd ${[dir, ...missing].join(" && ")}\n` +
+		`It may end with \`&& git push ...\`: the push then runs only after every check passed.\n` +
+		`Or run /skip-verify-once to bypass the next push.`
 	);
 }
 

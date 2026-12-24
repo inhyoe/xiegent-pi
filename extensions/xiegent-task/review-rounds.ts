@@ -1,6 +1,6 @@
 /**
  * Two lead-facing notices for the task tool's background start message (see ./index.ts):
- * a part that keeps failing review, and a session that has spent a lot of child minutes.
+ * a part that keeps failing review, and a session whose children have been running for another hour.
  *
  * Both are plain text lines, never blocks: the lead reads them in the start result and decides.
  * Pure on purpose — no runtime imports and no timers — so tests drive them with plain state objects.
@@ -65,17 +65,32 @@ export function reviewRoundNotice(states: ChildState[], startingItems: ChildStat
 	return lines;
 }
 
+/** Time during which at least one child ran: parallel children count once. */
+function busyMs(states: ChildState[], now: number): number {
+	const spans = states
+		.map((s) => ({ start: s.startedAt ?? s.runStartedAt, end: s.endedAt ?? now }))
+		.filter((span): span is { start: number; end: number } => span.start !== undefined)
+		.sort((a, b) => a.start - b.start);
+	let total = 0;
+	let reached = -Infinity;
+	for (const { start, end } of spans) {
+		total += Math.max(0, end - Math.max(start, reached));
+		reached = Math.max(reached, end);
+	}
+	return total;
+}
+
 /**
- * The time notice, at most once per hour: fires when the whole session's child wall time crosses the next
+ * The time notice, at most once per hour the user waited: fires when the time with a child running crosses the next
  * full hour above `lastNoticedHours`. Returns the line plus the hour count to remember.
  */
 export function timeNotice(states: ChildState[], now: number, lastNoticedHours: number): { line: string; hours: number } | undefined {
-	const total = states.reduce((sum, s) => sum + wallMs(s, now), 0);
-	const minutes = Math.floor(total / 60_000);
+	const minutes = Math.floor(busyMs(states, now) / 60_000);
 	const hours = Math.floor(minutes / 60);
 	if (hours < 1 || hours <= lastNoticedHours) return undefined;
+	const added = Math.floor(states.reduce((sum, s) => sum + wallMs(s, now), 0) / 60_000);
 	return {
-		line: `notice: child tasks have run ${minutes} min in total this session. Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.`,
+		line: `notice: child tasks have been running for ${minutes} min this session (${added} min added up over parallel ones). Restate done / remaining / blocked in plain words, then the time budget and remaining estimate to the user.`,
 		hours,
 	};
 }

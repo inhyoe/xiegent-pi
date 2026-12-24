@@ -1,6 +1,6 @@
 # Xiegent harness: claude-harness 이식 설계 (오버엔지니어링 제거)
 
-> 상태: 대체됨(2026-11-05 확인). 이 문서의 `/harness`, `.xiegent/plan.json`, `harness check/lock/commit` 은 구현되지 않았고, `xiegent-gate`의 `parallel_plan`, `skills/dev-team`, `skills/tdd` 가 그 역할을 맡는다. 기록으로만 남긴다.
+> 상태: 대체됨(2026-11-05 확인). 이 문서의 `/harness`, `.xiegent/plan.json`, `harness check/lock/commit` 은 구현되지 않았고, `skills/dev-team`, `skills/tdd` 가 그 역할을 맡는다(`xiegent-gate`의 `parallel_plan`도 맡았으나 2026-12-22에 없앴다). 기록으로만 남긴다.
 
 근거: Gemini 조사 C-overeng + explore t4(prompts), t5(hooks/skills), t6(CLI/worker), t7(lifecycle). 원본은 비공개 claude-harness 저장소의 f26bcb1.
 

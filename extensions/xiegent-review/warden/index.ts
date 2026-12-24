@@ -3,7 +3,8 @@
  * project's pi-warden.md (each `#` heading is one rule; a `paths:` line scopes it to
  * matching files). One bool question per applicable rule asks whether the change violates
  * it, and the verdict is appended to the tool result so the writer sees it and fixes
- * violations. Advisory, fail-open: never blocks, never throws.
+ * violations. Advisory, fail-open: never blocks, never throws, and adds nothing when
+ * the judge fails.
  * `XIEGENT_WARDEN=off` disables it.
  */
 import * as fs from "node:fs";
@@ -16,6 +17,7 @@ import { redactText } from "../../shared/redact.ts";
 import { buildJudgeInput, findWardenFile, formatVerdict, parseWardenRules, rulesForFile, selectRules } from "./rules.ts";
 import type { WardenRule } from "./rules.ts";
 
+/** Total wait for the whole provider chain, not per provider: the tool result waits on it. */
 const JUDGE_TIMEOUT_MS = 10_000;
 const JUDGE_INPUT_CHARS = 6000;
 const VERDICT_THRESHOLD = 0.7;
@@ -64,8 +66,6 @@ function appendLog(entry: Record<string, unknown>): void {
 	}
 }
 
-const short = (s: unknown, max = 100): string => String(s ?? "").split("\n")[0].slice(0, max).trim() || "unknown";
-
 export default function xiegentWarden(pi: ExtensionAPI): void {
 	pi.on("tool_result", async (event: any, ctx: any) => {
 		if (isOff("XIEGENT_WARDEN")) return undefined;
@@ -91,8 +91,7 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 				: masked;
 			const registry = ctx?.modelRegistry;
 			const started = Date.now();
-			const fail = (reason: string): any => withNote(event, `Jev warden: skipped (${reason}).`);
-			if (!registry) return fail("no classifier");
+			if (!registry) return undefined;
 			// One call answers all questions (docs/codemode.md#classify); one bool question per rule.
 			const questions: Record<string, unknown> = {};
 			selected.forEach((rule, i) => {
@@ -102,13 +101,13 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 					criteria: { true: "The change violates the rule.", false: "The change does not violate the rule." },
 				};
 			});
-			let res: any;
-			try {
-				res = await classifyJev(registry, { state: { file: rel, change }, questions }, { timeoutMs: JUDGE_TIMEOUT_MS, maxRetries: 0 });
-			} catch (e) {
-				return fail(short((e as Error)?.message ?? e));
-			}
-			if (!res || res.stopReason !== "stop") return fail(short(res?.errorMessage ?? "classifier error"));
+			// One signal for the chain: a provider that ignores it still loses the race at the deadline.
+			const deadline = AbortSignal.timeout(JUDGE_TIMEOUT_MS);
+			const res: any = await Promise.race([
+				classifyJev(registry, { state: { file: rel, change }, questions }, { timeoutMs: JUDGE_TIMEOUT_MS, maxRetries: 0, signal: deadline }),
+				new Promise((resolve) => deadline.addEventListener("abort", () => resolve(undefined), { once: true })),
+			]);
+			if (!res || res.stopReason !== "stop") return undefined;
 			const results = selected.flatMap((rule, i) => {
 			const p = res.answers?.[`rule${i}`]?.probability;
 			return typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1
@@ -128,7 +127,7 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 				provider: res.provider ?? "unknown",
 				ms: Date.now() - started,
 			});
-			if (results.length === 0) return fail(`no usable answers; 0/${selected.length} rules checked`);
+			if (results.length === 0) return undefined;
 			const verdict = formatVerdict(results, VERDICT_THRESHOLD);
 			return withNote(event, unchecked ? `${verdict}\nJev warden: ${unchecked} rule(s) unchecked (missing or invalid answers).` : verdict);
 		} catch {

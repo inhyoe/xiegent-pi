@@ -291,12 +291,15 @@ test("T24: raw-failed followed by a successful wiki-log.jsonl entry still surfac
 });
 
 // ---------------------------------------------------------------- T27
-test("T27: all four exits put evidence label first and escape </wiki-text>; U+2028 in title rejected; </source> escaped in ingest prompt", async () => {
-	// 1. U+2028 in title rejected by R2
-	const withLineSep = makePage({ title: "Bad\u2028Title" });
-	const v = validateWikiPage("wiki/decisions/commit-policy.md", withLineSep, { hasRawInRun: false });
-	assert.equal(v.ok, false);
-	assert.match(v.error, /title has a forbidden character/);
+test("T27: all four exits put evidence label first and escape </wiki-text>; U+2028 in title never reaches the page; </source> escaped in ingest prompt", async () => {
+	// 1. U+2028 in title is replaced by R2; in a source it is refused
+	const check = (page) => validateWikiPage("wiki/topics/commit-policy.md", makePage({ type: "topic", ...page }), { hasRawInRun: false });
+	const v = check({ title: "Bad\u2028Title" });
+	assert.equal(v.ok, true, JSON.stringify(v));
+	assert.equal(v.finalText, check({ title: "Bad Title" }).finalText);
+	const badSource = check({ sources: ['"notes/a\\u2028b.md"'] });
+	assert.equal(badSource.ok, false);
+	assert.match(badSource.error, /source item has a forbidden character/);
 
 	// 2. </source> inside raw is escaped to &lt;/source&gt; in ingest prompt
 	const prompt = buildIngestPrompt({

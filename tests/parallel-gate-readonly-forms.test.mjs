@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tokenizeWords } from "../extensions/shared/bash-parse.ts";
-import { emptyGateState, gateToolCall, isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
+import { isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
 
 const MUST_BE_TRUE = [
 	"cd C:/Users/alice/.pi/agent/npm/node_modules/@example && ls -la --time-style=full-iso pi-provider-x/package.json | awk '{print $6, $7, $9}'; grep -n '\"version\"' provider-x-core/package.json",
@@ -166,9 +166,7 @@ test("additional wordIsStatic and git config boundaries", () => {
 	}
 });
 
-test("gateToolCall allows read-only forms and blocks mutating/unsafe forms without a plan", () => {
-	const state = emptyGateState();
-	const cwd = "/repo";
+test("the classifier distinguishes read-only forms from mutating/unsafe forms", () => {
 	for (const command of [
 		MUST_BE_TRUE[0],
 		MUST_BE_TRUE[3],
@@ -182,7 +180,7 @@ test("gateToolCall allows read-only forms and blocks mutating/unsafe forms witho
 		"ls -la # it's fine",
 		"cat <<'EOF'\ntouch x\nEOF",
 	]) {
-		assert.equal(gateToolCall("bash", { command }, state, cwd), undefined, `expected allowed: ${command}`);
+		assert.equal(isReadOnlyBash(command), true, `expected allowed: ${command}`);
 	}
 	for (const command of [
 		MUST_BE_FALSE[0],
@@ -198,6 +196,6 @@ test("gateToolCall allows read-only forms and blocks mutating/unsafe forms witho
 		"where node # '\ntouch x",
 		"ls # <<EOF\ntouch x\nEOF",
 	]) {
-		assert.ok(gateToolCall("bash", { command }, state, cwd)?.block, `expected blocked: ${command}`);
+		assert.equal(isReadOnlyBash(command), false, `expected blocked: ${command}`);
 	}
 });

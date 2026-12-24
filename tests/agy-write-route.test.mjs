@@ -123,7 +123,7 @@ test("a pass-list that no longer admits the model at the spawn starts no agy, an
 	const policy = { deps: policyDeps(), get list() { return reads++ === 0 ? pass : { version: 1, entries: [] }; } };
 	const { source, fake, logs, piBefore } = await runBackend({ policy, plan: { actions: [{ write: { path: "a.txt", content: "new\n" } }] } });
 	await until(() => piSpawns().length > piBefore, "the pi fallback child");
-	assert.equal(piSpawns().at(-1).model, "anthropic/claude-sonnet-5-5");
+	assert.equal(piSpawns().at(-1).model, "anthropic/claude-sonnet-5-6");
 	assert.deepEqual(fake.readLog(), [], "no agy spawn after the refusal");
 	assert.deepEqual(agyRefs(source), []);
 	assert.ok(logs.some((l) => l === "agy-write: agy/gemini-4-neon-medium not started: agy-write-not-enabled (empty pass list)"), logs.join("\n"));

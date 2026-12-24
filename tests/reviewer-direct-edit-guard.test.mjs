@@ -22,6 +22,7 @@ import {
 	TASK_MAILBOX_ENV,
 	TASK_MUST_READ_ENV,
 	TASK_MUST_REPORT_ENV,
+	TASK_TEMP_FILES_ENV,
 } from "../extensions/shared/task-env.ts";
 import { tmpDir } from "./tmp.mjs";
 
@@ -184,5 +185,6 @@ test("R7: existing fields encode exactly as before", () => {
 		[TASK_MUST_REPORT_ENV]: JSON.stringify(["s"]),
 		[TASK_MAILBOX_ENV]: "",
 		[TASK_EDIT_LIMIT_ENV]: "",
+		[TASK_TEMP_FILES_ENV]: "",
 	});
 });

@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type CommitOverlayPath, noteOnce } from "../shared/portable-env.ts";
 import {
@@ -23,7 +24,7 @@ import {
 } from "../shared/secret-scan.ts";
 import { checkRemote } from "./remote-guard.ts";
 import { isSecretPath } from "./secret-paths.ts";
-import { acquireLock, GIT_IDENTITY, git, gitAsync, gitTimeoutForArgs, releaseLock, runGitSyncText, settleGitTimeoutCleanups, waitForWriteTurn } from "./store.ts";
+import { acquireLock, GIT_IDENTITY, gitAsync, gitTimeoutForArgs, releaseLock, runGitAsyncText, settleGitTimeoutCleanups, waitForWriteTurn } from "./store.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,7 +32,7 @@ const DEFAULT_PUSH_TIMEOUT_MS = 15_000;
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 
-export interface PushMemoryOptions {
+interface PushMemoryOptions {
 	agentDir: string;
 	sessionKey: string;
 	ghIsPrivate?: (normalizedRemote: string) => Promise<boolean | undefined>;
@@ -39,18 +40,18 @@ export interface PushMemoryOptions {
 	timeoutMs?: number;
 }
 
-export interface PushMemoryResult {
+interface PushMemoryResult {
 	status: "local-only" | "pushed" | "up-to-date" | "blocked" | "offline" | "failed";
 	notice?: string;
 }
 
-export interface CommitOverlayPathOptions extends PushMemoryOptions {
+interface CommitOverlayPathOptions extends PushMemoryOptions {
 	home: string;
 	lockWaitMs?: number;
 }
 
 type CandidateCheck =
-	| { kind: "ready" }
+	| { kind: "ready"; commit: string }
 	| { kind: "up-to-date" }
 	| { kind: "blocked"; relPath: string; rule: string };
 
@@ -60,28 +61,89 @@ interface TreeEntry {
 	sha: string;
 }
 
-function gitRaw(home: string, args: string[], maxBuffer = GIT_MAX_BUFFER): string {
-	return runGitSyncText([...GIT_IDENTITY, ...args], {
+// The scan reads the objects a push sends: a push ignores `git replace` refs, so the scan must too.
+const GIT_ENV = { ...process.env, GIT_LITERAL_PATHSPECS: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
+
+// Every git call of the pre-push scan is asynchronous: a push runs in the background during a turn, and a first
+// push of a few hundred files spent seconds in synchronous spawns.
+function gitRaw(home: string, args: string[], maxBuffer = GIT_MAX_BUFFER): Promise<string> {
+	return runGitAsyncText([...GIT_IDENTITY, ...args], {
 		cwd: home,
 		stdio: ["ignore", "pipe", "pipe"],
 		maxBuffer,
 		timeout: gitTimeoutForArgs(args),
-		env: { ...process.env, GIT_LITERAL_PATHSPECS: "1", GIT_TERMINAL_PROMPT: "0" },
+		env: GIT_ENV,
 	});
 }
 
-function tryRevParse(home: string, ref: string): boolean {
+async function resolveCommit(home: string, ref: string): Promise<string | undefined> {
 	try {
-		git(home, ["rev-parse", "--verify", "--quiet", ref]);
-		return true;
+		return (await gitRaw(home, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim() || undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
-function readHeadTree(home: string): Map<string, TreeEntry> {
+/** `git cat-file <mode>` fed every sha on stdin: one process for all objects. */
+async function catFileBatch(home: string, mode: "--batch-check" | "--batch", shas: string[], maxBuffer: number): Promise<Buffer> {
+	const run = execFileAsync("git", [...GIT_IDENTITY, "cat-file", mode], {
+		cwd: home,
+		encoding: "buffer",
+		maxBuffer,
+		timeout: gitTimeoutForArgs(["cat-file"]),
+		windowsHide: true,
+		env: GIT_ENV,
+	});
+	run.child.stdin?.on("error", () => {
+		/* git ended before it read the whole list: its exit code tells */
+	});
+	run.child.stdin?.end(`${shas.join("\n")}\n`);
+	return (await run).stdout;
+}
+
+/**
+ * Size of every object and the text of every blob up to MAX_SCAN_BYTES: one `--batch-check` for the sizes, then
+ * one `--batch` for the objects that fit, so an oversized object is refused without being read. A missing or
+ * unexpected object throws (the push fails closed).
+ */
+async function readObjects(home: string, shas: string[]): Promise<Map<string, { size: number; text?: string }>> {
+	const objects = new Map<string, { size: number; text?: string }>();
+	const unique = [...new Set(shas)];
+	if (unique.length === 0) return objects;
+	const checks = (await catFileBatch(home, "--batch-check", unique, GIT_MAX_BUFFER)).toString("latin1").split("\n");
+	const fit: string[] = [];
+	let total = 0;
+	unique.forEach((sha, i) => {
+		const m = /^([0-9a-f]+) [a-z]+ (\d+)$/.exec(checks[i] ?? "");
+		if (!m || m[1] !== sha) throw new Error("xiegent-memory: git cat-file --batch-check: unexpected output");
+		const size = Number(m[2]);
+		objects.set(sha, { size });
+		if (size <= MAX_SCAN_BYTES) {
+			fit.push(sha);
+			total += size + 128;
+		}
+	});
+	if (fit.length === 0) return objects;
+	const out = await catFileBatch(home, "--batch", fit, total + 1024 * 1024);
+	let at = 0;
+	for (const sha of fit) {
+		const nl = out.indexOf(0x0a, at);
+		const size = objects.get(sha)?.size ?? 0;
+		// The header must be the one the sizes came from, or every later text would be read at a wrong offset.
+		if (nl < 0 || !new RegExp(`^${sha} [a-z]+ ${size}$`).test(out.toString("latin1", at, nl))) {
+			throw new Error("xiegent-memory: git cat-file --batch: unexpected output");
+		}
+		at = nl + 1;
+		objects.set(sha, { size, text: out.subarray(at, at + size).toString("utf8") });
+		at += size + 1; // the batch protocol puts one newline after each object's data
+	}
+	if (at !== out.length) throw new Error("xiegent-memory: git cat-file --batch: unexpected output");
+	return objects;
+}
+
+async function readHeadTree(home: string, commit: string): Promise<Map<string, TreeEntry>> {
 	const map = new Map<string, TreeEntry>();
-	const raw = gitRaw(home, ["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"]);
+	const raw = await gitRaw(home, ["-c", "core.quotePath=false", "ls-tree", "-r", "-z", commit]);
 	for (const rec of raw.split("\0")) {
 		if (!rec) continue;
 		const tab = rec.indexOf("\t");
@@ -117,6 +179,11 @@ function checkRelPathAndSymlink(home: string, relPath: string): { relPath: strin
 	return undefined;
 }
 
+/** True for an entry whose object is read and scanned (checkGitObjectSafety refuses every other one unread). */
+function isScannedObject(mode: string, type: string): boolean {
+	return type === "blob" && mode !== "160000";
+}
+
 function checkGitObjectSafety(
 	home: string,
 	relPath: string,
@@ -124,22 +191,23 @@ function checkGitObjectSafety(
 	type: string,
 	sha: string,
 	seen: Set<string>,
+	objects: Map<string, { size: number; text?: string }>,
 ): { relPath: string; rule: string } | undefined {
 	const key = `${mode}:${sha}:${relPath}`;
 	if (seen.has(key)) return undefined;
 	seen.add(key);
 
-	if (type !== "blob" || mode === "160000") {
+	if (!isScannedObject(mode, type)) {
 		return { relPath, rule: "unsupported-git-object" };
 	}
 
-	const sizeRaw = gitRaw(home, ["cat-file", "-s", sha], 64 * 1024).trim();
-	const size = Number.parseInt(sizeRaw, 10);
-	if (!Number.isFinite(size) || size > MAX_SCAN_BYTES) {
+	const object = objects.get(sha);
+	if (!object) throw new Error("xiegent-memory: object not read before the push scan");
+	if (object.text === undefined) {
 		return { relPath, rule: "too-large" };
 	}
 
-	const blobText = gitRaw(home, ["cat-file", "blob", sha], MAX_SCAN_BYTES + 1024 * 1024);
+	const blobText = object.text;
 	if (mode === "120000") {
 		if (symlinkTargetEscapes(home, relPath, blobText)) {
 			return { relPath, rule: "symlink-escape" };
@@ -187,19 +255,23 @@ function checkWorkingTreeFileIfPresent(home: string, relPath: string): { relPath
 	return undefined;
 }
 
-function checkPushCandidates(home: string): CandidateCheck {
-	if (!tryRevParse(home, "HEAD")) return { kind: "up-to-date" };
-	const headTree = readHeadTree(home);
+async function checkPushCandidates(home: string): Promise<CandidateCheck> {
+	// One commit id for the whole scan and the push: a commit that lands while the scan yields is not pushed unscanned.
+	// It stays local until the push its own commit schedules (store.ts afterMemoryCommit) or `ahead` at the next start.
+	const head = await resolveCommit(home, "HEAD");
+	if (head === undefined) return { kind: "up-to-date" };
+	const headTree = await readHeadTree(home, head);
 	const seenObjects = new Set<string>();
 
-	if (tryRevParse(home, "refs/remotes/origin/main")) {
-		const count = git(home, ["rev-list", "--count", "refs/remotes/origin/main..HEAD"]);
+	const remote = await resolveCommit(home, "refs/remotes/origin/main");
+	if (remote !== undefined) {
+		const count = (await gitRaw(home, ["rev-list", "--count", `${remote}..${head}`])).trim();
 		if (count === "0") return { kind: "up-to-date" };
 
-		const shas = git(home, ["rev-list", "refs/remotes/origin/main..HEAD"]).split(/\r?\n/).filter(Boolean);
-		const headPaths = new Set<string>();
+		const shas = (await gitRaw(home, ["rev-list", `${remote}..${head}`])).split(/\r?\n/).filter(Boolean);
+		const changes: Array<{ relPath: string; mode: string; sha: string }> = [];
 		for (const sha of shas) {
-			const raw = gitRaw(home, ["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--no-renames", "-m", "-r", "-z", "--root", sha]);
+			const raw = await gitRaw(home, ["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--no-renames", "-m", "-r", "-z", "--root", sha]);
 			const parts = raw.split("\0");
 			for (let i = 0; i + 1 < parts.length; i += 2) {
 				const meta = parts[i];
@@ -207,40 +279,46 @@ function checkPushCandidates(home: string): CandidateCheck {
 				if (!meta) break;
 				const match = meta.match(/^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/);
 				if (!match) continue;
-				const newMode = match[2];
-				const newSha = match[4];
-				const status = match[5];
-				if (status === "D") continue;
-
-				const pathHit = checkRelPathAndSymlink(home, relPath);
-				if (pathHit) return { kind: "blocked", ...pathHit };
-
-				const objHit = checkGitObjectSafety(home, relPath, newMode, "blob", newSha, seenObjects);
-				if (objHit) return { kind: "blocked", ...objHit };
-
-				headPaths.add(relPath);
+				if (match[5] === "D") continue;
+				changes.push({ relPath, mode: match[2], sha: match[4] });
 			}
+		}
+		const objects = await readObjects(home, changes.filter((c) => isScannedObject(c.mode, "blob")).map((c) => c.sha));
+
+		const headPaths = new Set<string>();
+		for (const { relPath, mode, sha } of changes) {
+			await yieldToLoop();
+			const pathHit = checkRelPathAndSymlink(home, relPath);
+			if (pathHit) return { kind: "blocked", ...pathHit };
+
+			const objHit = checkGitObjectSafety(home, relPath, mode, "blob", sha, seenObjects, objects);
+			if (objHit) return { kind: "blocked", ...objHit };
+
+			headPaths.add(relPath);
 		}
 
 		for (const relPath of headPaths) {
 			if (!headTree.has(relPath)) continue;
+			await yieldToLoop();
 			const wtHit = checkWorkingTreeFileIfPresent(home, relPath);
 			if (wtHit) return { kind: "blocked", ...wtHit };
 		}
-		return { kind: "ready" };
+		return { kind: "ready", commit: head };
 	}
 
+	const objects = await readObjects(home, [...headTree.values()].filter((e) => isScannedObject(e.mode, e.type)).map((e) => e.sha));
 	for (const [relPath, entry] of headTree) {
+		await yieldToLoop();
 		const pathHit = checkRelPathAndSymlink(home, relPath);
 		if (pathHit) return { kind: "blocked", ...pathHit };
 
-		const objHit = checkGitObjectSafety(home, relPath, entry.mode, entry.type, entry.sha, seenObjects);
+		const objHit = checkGitObjectSafety(home, relPath, entry.mode, entry.type, entry.sha, seenObjects, objects);
 		if (objHit) return { kind: "blocked", ...objHit };
 
 		const wtHit = checkWorkingTreeFileIfPresent(home, relPath);
 		if (wtHit) return { kind: "blocked", ...wtHit };
 	}
-	return { kind: "ready" };
+	return { kind: "ready", commit: head };
 }
 
 type RawPushOutcome =
@@ -250,9 +328,10 @@ type RawPushOutcome =
 	| { kind: "offline" }
 	| { kind: "failed" };
 
-async function runGitPush(home: string, timeoutMs: number): Promise<RawPushOutcome> {
+async function runGitPush(home: string, timeoutMs: number, commit: string): Promise<RawPushOutcome> {
 	try {
-		const { stderr } = await execFileAsync("git", [...GIT_IDENTITY, "push", "--", "origin", "HEAD:main"], {
+		// The scanned commit id, not HEAD; a full ref name because a bare `main` fails when the remote has none yet.
+		const { stderr } = await execFileAsync("git", [...GIT_IDENTITY, "push", "--", "origin", `${commit}:refs/heads/main`], {
 			cwd: home,
 			timeout: timeoutMs,
 			windowsHide: true,
@@ -286,7 +365,7 @@ function onceNotice(sessionKey: string, kind: string, message: string): string |
 }
 
 /**
- * Validates the remote and pre-push candidate files, then runs `git push -- origin HEAD:main`.
+ * Validates the remote and pre-push candidate files, then runs `git push -- origin <scanned commit>:refs/heads/main`.
  * Handles non-fast-forward once via `pullAndMerge` + one retry, and suppresses duplicate notices
  * per kind per session using `noteOnce`.
  */
@@ -306,7 +385,7 @@ export async function pushMemory(home: string, opts: PushMemoryOptions): Promise
 
 	let check: CandidateCheck;
 	try {
-		check = checkPushCandidates(home);
+		check = await checkPushCandidates(home);
 	} catch {
 		return {
 			status: "failed",
@@ -323,7 +402,7 @@ export async function pushMemory(home: string, opts: PushMemoryOptions): Promise
 	}
 
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
-	let pushRes = await runGitPush(home, timeoutMs);
+	let pushRes = await runGitPush(home, timeoutMs, check.commit);
 
 	if (pushRes.kind === "non-fast-forward") {
 		if (!opts.pullAndMerge) {
@@ -338,22 +417,26 @@ export async function pushMemory(home: string, opts: PushMemoryOptions): Promise
 		} catch {
 			merged = false;
 		}
+
+		try {
+			check = await checkPushCandidates(home);
+		} catch {
+			return {
+				status: "failed",
+				notice: merged
+					? onceNotice(opts.sessionKey, "push-failed", "xiegent-memory: failed to inspect commits after merge")
+					: onceNotice(opts.sessionKey, "push-failed", "xiegent-memory: pull-and-merge failed before push retry; local commits kept"),
+			};
+		}
+		// The pull fetched even when it could not merge (another session of this home holding the lock): when that
+		// session already pushed every local commit, nothing failed.
+		if (check.kind === "up-to-date") return { status: "up-to-date" };
 		if (!merged) {
 			return {
 				status: "failed",
 				notice: onceNotice(opts.sessionKey, "push-failed", "xiegent-memory: pull-and-merge failed before push retry; local commits kept"),
 			};
 		}
-
-		try {
-			check = checkPushCandidates(home);
-		} catch {
-			return {
-				status: "failed",
-				notice: onceNotice(opts.sessionKey, "push-failed", "xiegent-memory: failed to inspect commits after merge"),
-			};
-		}
-		if (check.kind === "up-to-date") return { status: "up-to-date" };
 		if (check.kind === "blocked") {
 			const reason = formatBlockReason(check.relPath, check.rule);
 			return {
@@ -361,7 +444,7 @@ export async function pushMemory(home: string, opts: PushMemoryOptions): Promise
 				notice: onceNotice(opts.sessionKey, "push-blocked-secret", `xiegent-memory: ${reason}`),
 			};
 		}
-		pushRes = await runGitPush(home, timeoutMs);
+		pushRes = await runGitPush(home, timeoutMs, check.commit);
 	}
 
 	if (pushRes.kind === "pushed") return { status: "pushed" };

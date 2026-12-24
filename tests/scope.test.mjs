@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { withScopes } from "../extensions/xiegent-task/pre-guards.ts";
+import { unscopedParallelItems, withScopes } from "../extensions/xiegent-task/pre-guards.ts";
 import { tmpDir } from "./tmp.mjs";
 
 const work = tmpDir("xg-scopes-");
@@ -30,30 +30,50 @@ test("a single editing task with files and scope gets a scope block", () => {
 	assert.equal(before.files, undefined);
 });
 
-test("two editing tasks without files and scope throw and name them", () => {
-	assert.throws(
-		() => withScopes([item(), item({ description: "Change B" })], [[spec()], [spec()]]),
-		(e) => {
-			assert.match(e.message, /Parallel editing tasks need files and scope each/);
-			assert.ok(e.message.includes('"Change A"') && e.message.includes('"Change B"'), e.message);
-			return true;
-		},
-	);
+test("two editing tasks without files and scope are told of each other; the lead's own text stays in ownPrompt", () => {
+	const items = [item(), item({ description: "Change B" })];
+	const specs = [[spec()], [spec()]];
+	assert.deepEqual(unscopedParallelItems(items, specs), ["Change A", "Change B"]);
+	for (const [s] of withScopes(items, specs)) {
+		assert.equal(s.prompt, "Do the change.\n\nOther tasks edit the same repository at the same time. Files they named: none.");
+		assert.equal(s.ownPrompt, "Do the change.");
+		assert.equal(s.files, undefined);
+	}
 });
 
-test("only the part missing files or scope is named", () => {
-	assert.throws(
-		() =>
-			withScopes(
-				[item({ files: ["a.ts"], scope: "A." }), item({ description: "Change B", files: ["b.ts"] })],
-				[[spec()], [spec()]],
-			),
-		(e) => {
-			assert.ok(e.message.includes('"Change B"'), e.message);
-			assert.ok(!e.message.includes('"Change A"'), e.message);
-			return true;
-		},
-	);
+test("only parts that may reach the same files are named", () => {
+	const b = (over) => item({ description: "Change B", ...over });
+	const named = (items, cwd = {}) => unscopedParallelItems(items, items.map((_, i) => [spec(cwd[i] ? { cwd: cwd[i] } : {})]));
+	const a = item({ files: ["lib/a.ts"] });
+	assert.deepEqual(named([a, b({ files: ["lib/b.ts"] })]), [], "separate files");
+	assert.deepEqual(named([a, b({ files: ["lib/a.ts.md", "lib/a/"] })]), [], "a longer name is another path");
+	assert.deepEqual(named([a, b({ files: ["lib/a.ts"] })]), ["Change A", "Change B"], "one file, no scope");
+	assert.deepEqual(named([a, b({ files: ["lib/"] })]), ["Change A", "Change B"], "a folder around it");
+	assert.deepEqual(named([a, b({ files: [path.join(work, "lib", "x", "..", "a.ts")], scope: "Footer." })]), ["Change A"], "the part that says nothing");
+	assert.deepEqual(named([a, b({ files: ["a.ts"] })], { 1: path.join(work, "lib") }), ["Change A", "Change B"], "each entry resolves in its own cwd");
+	assert.deepEqual(named([a, b({}), item({ description: "Change C", files: ["c.ts"] })]), ["Change B"], "no files");
+	assert.deepEqual(named([a, b({ worktree: true })]), [], "a worktree of its own");
+	assert.deepEqual(named([a, b({ worktree: true }), item({ description: "Change C" })]), ["Change C"]);
+});
+
+test("files without a scope: the block lists the peers", () => {
+	const items = [item({ files: ["a.ts"], scope: "A." }), item({ description: "Change B", files: ["b.ts"] })];
+	const specs = [[spec()], [spec()]];
+	assert.deepEqual(unscopedParallelItems(items, specs), []);
+	const out = withScopes(items, specs);
+	assert.ok(!out[0][0].prompt.includes("Other tasks edit"), out[0][0].prompt);
+	assert.ok(out[0][0].prompt.includes("- backend: b.ts"), out[0][0].prompt);
+	// Files without a scope: the block lists the peers, so no second peer line, and no empty "Your part".
+	assert.ok(!out[1][0].prompt.includes("Other tasks edit"), out[1][0].prompt);
+	assert.ok(out[1][0].prompt.includes("Other workers are changing these parts at the same time:\n- backend: A."), out[1][0].prompt);
+	assert.ok(!out[1][0].prompt.includes("Your part"), out[1][0].prompt);
+	assert.ok(out[0][0].prompt.includes("Your part: A."), out[0][0].prompt);
+	assert.deepEqual(out[1][0].files, [path.join(work, "b.ts")]);
+});
+
+test("an editing task without files still gets the peer line next to a scoped one", () => {
+	const out = withScopes([item({ files: ["a.ts"], scope: "A." }), item({ description: "Change B" })], [[spec()], [spec()]]);
+	assert.equal(out[1][0].prompt, "Do the change.\n\nOther tasks edit the same repository at the same time. Files they named: a.ts.");
 });
 
 test("two scoped tasks see each other as peers", () => {

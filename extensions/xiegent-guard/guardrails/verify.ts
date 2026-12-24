@@ -7,8 +7,8 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { detectRequiredCommands, normalizeCommandText } from "./gate.ts";
-import { canonicalPathForCompare } from "./repo.ts";
+import { detectRequiredCommands, matchVerifyExecution, normalizeCommandText, parseVerifyExecution } from "./gate.ts";
+import { canonicalPathForCompare, normalizeRealPath } from "./repo.ts";
 import type { RepoInfo } from "./repo.ts";
 
 /**
@@ -46,6 +46,38 @@ export function loadRequiredCommands(root: string): string[] {
 		hasPubspec = false;
 	}
 	return detectRequiredCommands({ verifyConfigText, hasPubspec, packageJsonText });
+}
+
+/**
+ * Required commands of every folder at or above `dir`, spelled as given and as its real path: the repository root is one of them
+ * unless GIT_DIR or GIT_WORK_TREE move it. A run that matches none of them cannot be a verify run of its repository.
+ */
+export function requiredCommandsAbove(dir: string): string[] {
+	const all = new Set<string>();
+	for (const start of new Set([path.resolve(dir), normalizeRealPath(dir)])) {
+		for (let d = start; ; d = path.dirname(d)) {
+			for (const c of loadRequiredCommands(d)) all.add(c);
+			if (path.dirname(d) === d) break;
+		}
+	}
+	return [...all];
+}
+
+/**
+ * True when the push is the last step of a verify run: `[cd <root> &&] <required> && ... && git push ...`, in the repository root,
+ * joined by `&&` alone (parseVerifyExecution's shape: no `;`, `|`, `||`, `&`, subshell or later `cd`), with every missing command
+ * in it. Then the push runs only after each of them exited 0 at this HEAD.
+ */
+export function pushEndsVerifyRun(command: string, cwd: string, repo: RepoInfo, required: string[], missing: string[]): boolean {
+	// No redirection, group, substitution or separator other than `&&` anywhere, quoted or not (parseVerifyExecution reads past some).
+	if (/[()<>{}`$|;&\n]/.test(command.replace(/&&/g, ""))) return false;
+	const run = parseVerifyExecution(command, cwd);
+	if (run === undefined || canonicalPathForCompare(run.dir) !== canonicalPathForCompare(repo.root)) return false;
+	const push = run.commandWords[run.commandWords.length - 1];
+	const checks = run.commandWords.slice(0, -1);
+	if (push[0] !== "git" || push[1] !== "push" || checks.length === 0) return false;
+	const ran = matchVerifyExecution({ dir: run.dir, commandWords: checks }, required);
+	return ran !== undefined && missing.every((c) => ran.includes(c));
 }
 
 /** Where the verify records for a repo's worktree live. */

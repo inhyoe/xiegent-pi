@@ -60,6 +60,7 @@ import {
 	canonicalPathForCompare,
 	findPackageRoot,
 	gitAliasResolvesToPush,
+	hasGitRepoOverrideEnv,
 	mainWorktreeVerdict,
 	normalizeRealPath,
 	type GitProbeFn,
@@ -67,7 +68,7 @@ import {
 	resolveRepo,
 	resolveToolPath,
 } from "./repo.ts";
-import { loadRequiredCommands, missingVerifyCommands, recordVerify } from "./verify.ts";
+import { loadRequiredCommands, missingVerifyCommands, pushEndsVerifyRun, recordVerify, requiredCommandsAbove } from "./verify.ts";
 
 export interface GuardrailsOptions {
 	/** Live package root override (tests point this at a temp repo). */
@@ -110,8 +111,22 @@ function stringField(input: unknown, key: string): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
-/** Alias lookup for the git write-target scan: `alias.<name>` as git config reports it there. */
-const aliasValueIn = (name: string, dir: string) => readGitAliasValue(dir, name);
+/**
+ * Alias lookup for the git write-target scans and the push check: `alias.<name>` as git config reports it there, asked once per folder
+ * and name in one tool call (the git-dir scan, the live scan and the push check ask the same ones; each answer is a git spawn).
+ */
+function aliasLookupForOneCall(): (name: string, dir: string) => ReturnType<typeof readGitAliasValue> {
+	const answers = new Map<string, ReturnType<typeof readGitAliasValue>>();
+	return (name, dir) => {
+		const key = `${dir}\0${name}`;
+		let answer = answers.get(key);
+		if (answer === undefined) {
+			answer = readGitAliasValue(dir, name);
+			answers.set(key, answer);
+		}
+		return answer;
+	};
+}
 
 export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: GuardrailsOptions = {}): void {
 	const child = opts.child ?? isChild();
@@ -235,6 +250,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			const toolName = call.toolName;
 			const input: unknown = call.input;
 			const cwd = call.cwd ?? ctxCwd;
+			const aliasValueIn = aliasLookupForOneCall();
 
 			if (toolName === "bash") {
 				const command = stringField(input, "command");
@@ -336,7 +352,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 					const pushes = collectGitPushes(command, cwd).filter(
 						(push) =>
 							push.alias === undefined ||
-							gitAliasResolvesToPush(push.dir, push.alias, { gitDir: push.gitDir, workTree: push.workTree }),
+							gitAliasResolvesToPush(push.dir, push.alias, { gitDir: push.gitDir, workTree: push.workTree }, undefined, aliasValueIn),
 					);
 					if (pushes.length > 0) {
 						if (state.skipVerifyOnce) {
@@ -353,8 +369,8 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 							const required = loadRequiredCommands(repo.root);
 							if (required.length === 0) continue;
 							const missing = missingVerifyCommands(repo, required);
-							if (missing.length > 0) {
-								return { block: true, reason: buildPrePushReason(repo.head, missing) };
+							if (missing.length > 0 && !pushEndsVerifyRun(command, cwd, repo, required, missing)) {
+								return { block: true, reason: buildPrePushReason(repo.head, missing, repo.root) };
 							}
 						}
 					}
@@ -379,6 +395,8 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			// judged from the parsed command words, and it exited 0.
 			const execution = parseVerifyExecution(command, cwd);
 			if (execution === undefined) return undefined;
+			// Asking git for the repository is a spawn: only a run that matches the required commands of a folder above it may record.
+			if (!hasGitRepoOverrideEnv() && matchVerifyExecution(execution, requiredCommandsAbove(execution.dir)) === undefined) return undefined;
 			const repo = resolveRepo(execution.dir);
 			if (repo === undefined) return undefined;
 			const matched = matchVerifyExecution(execution, loadRequiredCommands(repo.root));

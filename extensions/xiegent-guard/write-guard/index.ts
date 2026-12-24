@@ -1,8 +1,10 @@
 /**
  * Xiegent write guard: blocks a `write` that would replace an existing file
  * this session has not read (`read`), created (`write`), or changed
- * (`edit`) yet. New files pass, `edit` is never blocked here, and there is
- * no bypass flag — the fix is always one read away. Nested `write` calls
+ * (`edit`) yet, unless an earlier tool result showed the complete current
+ * text. The basename must be a whole path component in that result or its
+ * call's arguments, ignoring case on Windows and macOS.
+ * New files pass and `edit` is never blocked here. Nested `write` calls
  * are checked too, but only top-level results count as having read a file
  * (a nested read's content never reached the model). Reads in the same
  * assistant response as the write do not count either (registry.ts batch
@@ -13,7 +15,8 @@
  * write check — an unreadable target, an unexpected exception — blocks.
  * The reason is a fixed string: it echoes no path or content.
  */
-import type * as fs from "node:fs";
+import * as fs from "node:fs";
+import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { MalformedFileUrlError, classifyTarget, resolvePiToolPath } from "./identity.ts";
@@ -66,6 +69,58 @@ function rootCallId(event: any): string | undefined {
 	}
 }
 
+function namesFile(value: unknown, name: RegExp): boolean {
+	if (typeof value === "string") return name.test(value);
+	return value !== null && typeof value === "object" && Object.values(value).some((item) => namesFile(item, name));
+}
+
+function shownBeforeCall(
+	ctx: { sessionManager: { getBranch(): unknown } },
+	resolved: string,
+	callId: string | undefined,
+	platform = process.platform,
+): boolean {
+	if (!callId) return false;
+	const maxBytes = 256 * 1024;
+	if (fs.statSync(resolved).size > maxBytes) return false;
+	const bytes = fs.readFileSync(resolved);
+	if (bytes.length > maxBytes) return false;
+	const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes).replaceAll("\r\n", "\n");
+	if (!/\S(?:\s*\S){15}/u.test(text)) return false;
+	let end = text.length;
+	while (text[end - 1] === "\n") end--;
+	const lines = `\n${text.slice(0, end)}\n`;
+
+	const branch = ctx.sessionManager.getBranch();
+	if (!Array.isArray(branch)) return false;
+	const literal = basename(resolved).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const flags = platform === "win32" || platform === "darwin" ? "iu" : "u";
+	const name = new RegExp(String.raw`(?<![\p{L}\p{Nd}._-])${literal}(?![\p{L}\p{Nd}._-])`, flags);
+	const matchingResults = new Set<string>();
+	// Sibling results can already be on the branch, but the model has not seen them yet.
+	let beforeCall = false;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (entry.type === "compaction") break;
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (!Array.isArray(message.content)) continue;
+		if (!beforeCall && message.role === "assistant") {
+			beforeCall = message.content.some((part) => part.type === "toolCall" && part.id === callId);
+		} else if (beforeCall && message.role === "toolResult") {
+			if (!message.content.some((part) => part.type === "text" && `\n${part.text.replaceAll("\r\n", "\n")}\n`.includes(lines))) continue;
+			if (message.content.some((part) => part.type === "text" && name.test(part.text))) return true;
+			if (typeof message.toolCallId === "string" && message.toolCallId) matchingResults.add(message.toolCallId);
+		} else if (beforeCall && message.role === "assistant") {
+			for (const part of message.content) {
+				if (part.type === "toolCall" && matchingResults.has(part.id) && namesFile(part.arguments, name)) return true;
+			}
+			matchingResults.clear();
+		}
+	}
+	return false;
+}
+
 export default function xiegentWriteGuard(pi: ExtensionAPI, opts?: WriteGuardOptions): void {
 	const env = opts?.env ?? process.env;
 	const off = (): boolean => isOff("XIEGENT_WRITE_GUARD", env);
@@ -106,9 +161,10 @@ export default function xiegentWriteGuard(pi: ExtensionAPI, opts?: WriteGuardOpt
 			if (res.kind === "unreadable") return { block: true, reason: WRITE_GUARD_REASON };
 			if (res.kind !== "file") return undefined;
 			const sessionKey = sessionKeyOf(ctx);
-			// No overflow check here: files known from earlier turns stay writable
-			// during an overflow; only writes outside the known set block.
-			if (!isKnown(sessionKey, res.key, batchOf(sessionKey, rootCallId(event)))) return { block: true, reason: WRITE_GUARD_REASON };
+			const callId = rootCallId(event);
+			if (!isKnown(sessionKey, res.key, batchOf(sessionKey, callId)) && !shownBeforeCall(ctx, resolved, callId, opts?.platform)) {
+				return { block: true, reason: WRITE_GUARD_REASON };
+			}
 			return undefined;
 		} catch {
 			return isWrite ? { block: true, reason: WRITE_GUARD_REASON } : undefined;

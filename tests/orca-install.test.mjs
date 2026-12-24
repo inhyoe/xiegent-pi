@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import {
 	findOrcaBin,
+	hasOrcaManagedCopy,
 	isOrcaAvailable,
 	isOrcaInstalled,
 	isOrcaSessionActive,
@@ -236,6 +237,7 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 			"XIEGENT_ORCA_BIN",
 			"ORCA_PI_STATUS_OWNED",
 			"ORCA_PI_TITLE_MARKER_OWNED",
+			"PI_CODING_AGENT_DIR",
 		];
 		const saved = new Map();
 		for (const k of keys) {
@@ -302,5 +304,71 @@ describe("Orca standalone extensions gate on BOTH Orca session env AND isOrcaIns
 				assert.ok(f.handlers.size > 0, `${name}: must register handlers when inside Orca with orca installed`);
 			}
 		});
+	});
+
+	test("each stays silent when Orca's own copy is in the agent dir, so one pi process reports a status event once", () => {
+		const dir = mkTmp("xg-orca-ext-");
+		const bin = makeFile(dir, process.platform === "win32" ? "orca.exe" : "orca", 0o755);
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
+		for (const [name, factory] of extensions) {
+			const copy = path.join(agentDir, "extensions", name);
+			const registered = () =>
+				withEnv({ ORCA_PANE_KEY: "test-orca-install-pane", XIEGENT_ORCA_BIN: bin, PI_CODING_AGENT_DIR: agentDir }, () => {
+					const f = fakePi();
+					factory(f.api);
+					return f.handlers.size;
+				});
+			assert.ok(registered() > 0, `${name}: no copy in the agent dir`);
+			fs.writeFileSync(copy, "export default function () {}\n");
+			assert.ok(registered() > 0, `${name}: a file of that name that Orca did not write`);
+			fs.writeFileSync(copy, "// @orca-managed-pi-extension\nexport default function () {}\n");
+			assert.equal(registered(), 0, `${name}: Orca's own copy is loaded by pi already`);
+			for (const entry of [`-extensions/${name}`, `!${path.join(agentDir, "extensions", name)}`]) {
+				fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ extensions: [entry] }));
+				assert.ok(registered() > 0, `${name}: switched off by ${entry}, so the package's copy takes over`);
+			}
+			fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ extensions: ["-extensions/other.ts", `+extensions/${name}`] }));
+			assert.equal(registered(), 0, `${name}: entries about other files or that enable it change nothing`);
+			fs.rmSync(path.join(agentDir, "settings.json"));
+		}
+	});
+
+	test("the package's status copy leaves the shared queue to Orca's own copy, and joins it when it is the one that reports", async () => {
+		const dir = mkTmp("xg-orca-queue-");
+		const bin = makeFile(dir, process.platform === "win32" ? "orca.exe" : "orca", 0o755);
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
+		const saved = globalThis.__orcaPiStatusPostQueue;
+		const orcasDrain = () => {};
+		/** Loads a fresh package copy after Orca's copy set up the queue, as pi does, and returns who drains the queue then. */
+		const drainAfterLoad = async (copy) => {
+			globalThis.__orcaPiStatusPostQueue = { activePost: null, pendingPost: null, latestPost: null, finalPosts: [], finalRetryTimer: null, postRevision: 0, retryTimer: null, drain: orcasDrain };
+			const { default: factory } = await import(`../extensions/orca-agent-status.ts?queue=${copy}`);
+			withEnv({ ORCA_PANE_KEY: "test-orca-install-pane", XIEGENT_ORCA_BIN: bin, PI_CODING_AGENT_DIR: agentDir }, () => factory(fakePi().api));
+			return globalThis.__orcaPiStatusPostQueue.drain;
+		};
+		try {
+			assert.notEqual(await drainAfterLoad(1), orcasDrain, "no copy of Orca's: this one reports, so it drains");
+			fs.writeFileSync(path.join(agentDir, "extensions", "orca-agent-status.ts"), "// @orca-managed-pi-extension\nexport default function () {}\n");
+			assert.equal(await drainAfterLoad(2), orcasDrain, "Orca's copy reports, with its own subagent list");
+		} finally {
+			if (saved === undefined) delete globalThis.__orcaPiStatusPostQueue;
+			else globalThis.__orcaPiStatusPostQueue = saved;
+		}
+	});
+
+	test("hasOrcaManagedCopy expands a leading ~ like pi does", () => {
+		const home = os.homedir();
+		const dir = fs.mkdtempSync(path.join(home, "xg-orca-home-"));
+		dirs.push(dir);
+		fs.mkdirSync(path.join(dir, "extensions"));
+		fs.writeFileSync(path.join(dir, "extensions", "orca-prefill.ts"), "// @orca-managed-pi-extension\n");
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", { PI_CODING_AGENT_DIR: `~/${path.basename(dir)}` }), true);
+	});
+
+	test("hasOrcaManagedCopy: a missing folder or a hostile env is no copy", () => {
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", { PI_CODING_AGENT_DIR: path.join(mkTmp(), "none") }), false);
+		assert.equal(hasOrcaManagedCopy("orca-prefill.ts", new Proxy({}, { get: () => { throw new Error("boom"); } })), false);
 	});
 });

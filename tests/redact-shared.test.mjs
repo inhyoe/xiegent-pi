@@ -83,6 +83,19 @@ for (const [label, input, expected, count] of [
 	});
 }
 
+test("standard private envelope labels are masked and public envelopes are preserved", () => {
+	for (const [label, privateLabel] of [
+		["PGP PRIVATE KEY BLOCK", true],
+		["TSS2 PRIVATE KEY", true],
+		["PGP PUBLIC KEY BLOCK", false],
+		["CERTIFICATE", false],
+	]) {
+		const block = [`-----BEGIN ${label}-----`, "synthetic fixture only", `-----END ${label}-----`].join("\n");
+		const input = `before\n${block}\nafter`;
+		assert.deepEqual(redact(input), privateLabel ? { text: `before\n${maskedKey}\nafter`, count: 1 } : { text: input, count: 0 });
+	}
+});
+
 test("redact handles 1 MiB of invalid BEGIN candidates before one tail", (t) => {
 	const line = "-----BEGIN " + "x\n";
 	const tail = "PRIVA" + "TE KEY-----";
@@ -93,6 +106,66 @@ test("redact handles 1 MiB of invalid BEGIN candidates before one tail", (t) => 
 	t.diagnostic(`1 MiB: ${ms.toFixed(1)} ms`);
 	assert.deepEqual(result, { text: input, count: 0 });
 	assert.ok(ms < 300, `expected under 300 ms, took ${ms.toFixed(1)} ms`);
+});
+
+test("redact handles 100 KB of overlapping JWT starts in linear time and masks the same spans", (t) => {
+	const input = ("ey" + "Ja-").repeat(20_000);
+	let best = Infinity;
+	for (let i = 0; i < 3; i++) {
+		const start = performance.now();
+		assert.deepEqual(redact(input), { text: input, count: 0 });
+		best = Math.min(best, performance.now() - start);
+	}
+	t.diagnostic(`100 KB: ${best.toFixed(1)} ms`);
+	assert.ok(best < 50, `expected under 50 ms, took ${best.toFixed(1)} ms`);
+
+	const seg = "k".repeat(10);
+	const e = "ey" + "J";
+	// A later start inside a failed first segment is skipped; one after the run still counts.
+	const nested = `${e}ab-${e}${seg}.${seg}.${seg}`;
+	assert.deepEqual(redact(`x ${nested} y`), { text: `x ${mark("jwt")} y`, count: 1 });
+	assert.deepEqual(redact(`${e}ab.${e}${seg}.${seg}.${seg}`), { text: `${e}ab.${mark("jwt")}`, count: 1 });
+	// A first segment under 10 characters or only two segments is not a JWT.
+	for (const text of [`${e}abc.${seg}.${seg}`, `${e}${seg}.${seg}`, `a${e}${seg}.${seg}.${seg}`]) {
+		assert.deepEqual(redact(text), { text, count: 0 }, text);
+	}
+	assert.deepEqual(redact(`${jwt} ${jwt}`), { text: `${mark("jwt")} ${mark("jwt")}`, count: 2 });
+});
+
+test("an env name ending in _FILE, _PATH, _DIR or _RE is not a secret by its name; its key-shaped value still is", () => {
+	for (const text of [
+		"OPENAI_API_KEY_FILE=/run/secrets/openai",
+		"GH_TOKEN_PATH: /etc/gh/hosts.yml",
+		"SECRET_DIR = /etc/app/secrets",
+		"const TOKEN_RE = /[A-Za-z0-9]{40}/g;",
+	]) {
+		assert.deepEqual(redact(text), { text, count: 0 }, text);
+		assert.equal(hasContextCredential(text), false, text);
+	}
+	for (const name of ["OPENAI_API_KEY", "API_KEY_FILES", "TOKEN_PATHNAME", "SECRET_DIRECTORY", "TOKEN_REF", "RE_TOKEN", "FILE_SECRET"]) {
+		const text = `${name}=${envValue}`;
+		assert.deepEqual(redact(text), { text: `${name}=${mark("secret")}`, count: 1 }, text);
+	}
+	// Under such a name only a value that starts like a path is left alone.
+	for (const value of ["~/keys/openai.txt", "./keys/openai.txt", "../keys/openai.txt", "C:\\keys\\openai.txt", "D:/keys/openai.txt", "/run/secrets/openai", "/openai.key"]) {
+		const text = `const API_KEY_FILE = "${value}`;
+		assert.deepEqual(redact(text), { text, count: 0 }, text);
+	}
+	// Everything else under it is masked as before the exemption: a base64 key may start with `/`, `.` or `~`.
+	for (const value of ["/9j4AAQSkZJRgABAQ", "/abcdefghij", "path.join(home,", ".Abc123xyz", "~~~~~~~~~~", "Z:abcdefgh"]) {
+		const text = `const API_KEY_FILE = "${value}`;
+		assert.deepEqual(redact(text), { text: `const API_KEY_FILE = "${mark("secret")}`, count: 1 }, text);
+		assert.equal(hasContextCredential(text), true, text);
+	}
+	for (const name of ["DB_PASSWORD_FILE", "GH_TOKEN_PATH", "SECRET_DIR", "TOKEN_RE"]) {
+		for (const join of ["=", ": ", " = '"]) {
+			const text = `${name}${join}${envValue}`;
+			assert.deepEqual(redact(text), { text: `${name}${join}${mark("secret")}`, count: 1 }, text);
+			assert.equal(hasContextCredential(text), true, text);
+		}
+	}
+	assert.deepEqual(redact(`OPENAI_API_KEY_FILE=${apiKey}`), { text: `OPENAI_API_KEY_FILE=${mark("api-key")}`, count: 1 });
+	assert.deepEqual(redact(`GH_TOKEN_PATH: ${ghClassic}`), { text: `GH_TOKEN_PATH: ${mark("github-token")}`, count: 1 });
 });
 
 test("Scenario 12-4: redact masks a Context7-shaped key but leaves a short look-alike", () => {

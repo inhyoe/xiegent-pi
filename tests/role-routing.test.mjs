@@ -300,7 +300,7 @@ test("BM1-2: ordinary backend with the pass-list open: Neon (write effort medium
 
 const codingTable = () => withOpenaiRefs(JSON.parse(fs.readFileSync(path.join(ROOT, "config", "role-model-table.json"), "utf8")));
 const ROLE_TURN = Symbol.for("xiegent.roleTurn.v1");
-const SOL = "gpt-6.2-sol", NEON = "gemini-4-neon", SONNET = "claude-sonnet-5-5";
+const SOL = "gpt-6.2-sol", NEON = "gemini-4-neon", SONNET = "claude-sonnet-5-6";
 
 test("coding turns: each role alternates across stages and module copies, with the picked model's effort and handoff order", async () => {
 	const table = codingTable();

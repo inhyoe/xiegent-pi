@@ -3,7 +3,7 @@
  *
  * Owns the background task map and id sequence, the rest-map handoff across /reload, completion
  * batching, the settle/verify ordering, and the task_output / task_cancel / /tasks text building.
- * Everything environment-specific (pi.sendMessage, the reviewer Jev check, the TUI widget) comes
+ * Everything environment-specific (pi.sendMessage, the settle-time verify step, the TUI widget) comes
  * through hooks, so this module has no @earendil-works runtime imports and tests can drive it
  * directly with fake hooks.
  */
@@ -17,6 +17,7 @@ import { type WorktreeInfo, type WorktreeReport, worktreeNote } from "./worktree
 import { CHECK_KEY, type ChecksResult, abortChecksFor, checksAttrValue, formatChecksFailureBlock, formatChecksSummary, getCheckSemaphore, harnessErrorResult, isCheckTarget, leadText, runTaskChecks } from "./checks.ts";
 import { autoReviewPhaseLabel, getAutoReviewState, sanitizeRelay } from "./auto-review.ts";
 import { formatReviewerTaskRow } from "./session-view.ts";
+import type { TaskUsageCheckpoint } from "./task-usage.ts";
 
 export interface BgTask {
 	id: string;
@@ -30,7 +31,7 @@ export interface BgTask {
 	awaited: number;
 	/** onSettled already ran (finish called, queued for delivery). */
 	settled?: boolean;
-	/** Reviewer Jev check in flight / finished; at most one check runs per task, even across /reload. */
+	/** verifyReviewer in flight / finished; at most one runs per task, even across /reload. */
 	verifying?: boolean;
 	verified?: boolean;
 	/** Formatted working-tree block for the completion notification (implementer roles only). */
@@ -41,8 +42,13 @@ export interface BgTask {
 	worktreeCollected?: number;
 	/** Run generation; bumped on reopen so a stale verify/collect settles nothing. */
 	run?: number;
+	usageCheckpoint?: TaskUsageCheckpoint;
+	/** A child ended before the active registry could record its usage (e.g. during handoff). */
+	usagePending?: boolean;
 	/** Hard time limit of one run (spec.timeoutMs); the pre-timeout grace steer is timed from it. */
 	timeoutMs?: number;
+	/** The child has bash: its clock line then names `date`. */
+	bash?: boolean;
 	/** Deterministic check commands stored verbatim; re-run on every run of this task. */
 	checks?: string[];
 	checksResult?: ChecksResult;
@@ -50,6 +56,8 @@ export interface BgTask {
 	checksCollected?: number;
 	/** Repository roots captured at call time; revalidation never re-reads the git worktree list. */
 	checksRoots?: string[];
+	/** Original trusted project, not the generated worktree. Survives reopen and adoption. */
+	checksProject?: string;
 	checksExtraRoots?: string[];
 	/** Abort handle of the in-flight check stage (also registered in the globalThis semaphore state). */
 	checksAbort?: AbortController;
@@ -101,7 +109,8 @@ export interface RegistryLoopAdapter {
 export interface RegistryHooks {
 	/** Delivers one batched completion message (pi.sendMessage in the extension). */
 	send: (msg: { content: string; tasks: ChildState[]; quiet?: boolean }) => void;
-	/** Advisory reviewer Jev check; runs before settle, at most once per task. Never throws. */
+	recordUsage?: (t: BgTask) => void;
+	/** Settle-time bookkeeping that must finish before the notice (the extension's end-review record); at most once per task. Never throws. */
 	verifyReviewer?: (t: BgTask) => Promise<void>;
 	/**
 	 * Runs `git status --short --branch` in a finished implementer child's cwd; the output is appended
@@ -168,7 +177,7 @@ export interface TaskRegistry {
 	 */
 	nextId(): string;
 	/** Registers one started background child: assigns the id (or keeps a reserved one), stamps state.id, and tracks it. */
-	register(parts: { state: ChildState; controller: AbortController; done: Promise<void>; finish: () => void; id?: string; timeoutMs?: number; checks?: string[]; checksRoots?: string[]; checksExtraRoots?: string[]; hidden?: boolean; sessionId?: string }): BgTask;
+	register(parts: { state: ChildState; controller: AbortController; done: Promise<void>; finish: () => void; id?: string; timeoutMs?: number; bash?: boolean; checks?: string[]; checksRoots?: string[]; checksProject?: string; checksExtraRoots?: string[]; hidden?: boolean; sessionId?: string }): BgTask;
 	/** Settles a finished task here, or in the instance that adopted it after /reload. */
 	settle(t: BgTask): void;
 	/**
@@ -230,7 +239,7 @@ export {
 } from "./task-notify.ts";
 export type { GraceFiredStore, GraceScheduler, GraceTimer, GraceTimerStore } from "./task-notify.ts";
 /** Roles whose completion notification carries the real working-tree state: the ones that change files. */
-const IMPLEMENTER_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:devops", "agent:planner"]);
+export const IMPLEMENTER_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:devops", "agent:planner"]);
 
 /** Tasks that will still wake the lead: queued/running, or finished (not cancelled) with their completion undelivered. */
 export function pendingWakeCount(tasks: readonly BgTask[]): number {
@@ -258,6 +267,8 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 	// ---- notification delivery: batch everything that arrives within 500 ms into one message.
 	// Completions, child questions and child reports share one queue so a single flush carries
 	// them together; onDelivered reports only the completion ids (index feeds idle-closer.notified).
+	// A completion with no other visible task queued or running goes out at once: nothing can join it.
+	// A send that throws puts its entries back and retries after 500 ms; it never throws out of the timer.
 	type PendingEntry =
 		| { kind: "completion"; task: BgTask }
 		| { kind: "question"; task: BgTask; questionId: string; question: string; target?: string }
@@ -338,12 +349,13 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		if (loudParts.length > 0) {
 			try {
 				hooks.send({ content: loudParts.join("\n\n"), tasks: loudStates });
-			} catch (err) {
+			} catch {
 				for (const t of completedTasks) {
 					if (t.queuedRun === (t.run ?? 0)) t.queuedRun = undefined;
 				}
 				pending = [...due, ...pending];
-				throw err;
+				armFlush(500);
+				return;
 			}
 			const completedIds: string[] = [];
 			for (const t of completedTasks) {
@@ -357,23 +369,27 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		if (quietParts.length > 0) {
 			try {
 				hooks.send({ content: quietParts.join("\n\n"), tasks: quietStates, quiet: true });
-			} catch (err) {
+			} catch {
 				pending = [...quietDue, ...pending];
-				throw err;
+				armFlush(500);
 			}
 		}
 	};
+	/** Arms the flush timer unless one is armed; false when no timer could be armed. */
+	const armFlush = (ms: number): boolean => {
+		if (flushTimer !== undefined) return true;
+		try {
+			flushTimer = setTimer(flush, ms);
+		} catch {
+			flushTimer = undefined;
+		}
+		return flushTimer !== undefined;
+	};
+	/** True when a visible task other than `t` is queued or running, so its completion may still join the batch. */
+	const othersActive = (t: BgTask): boolean => [...bg.values()].some((o) => o !== t && !o.hidden && !isDone(o.state));
 	const enqueue = (e: PendingEntry): boolean => {
 		if (closed) return false;
-		if (flushTimer === undefined) {
-			try {
-				flushTimer = setTimer(flush, 500);
-			} catch {
-				flushTimer = undefined;
-				return false;
-			}
-			if (flushTimer === undefined) return false;
-		}
+		if (!armFlush(e.kind === "completion" && !othersActive(e.task) ? 0 : 500)) return false;
 		if (e.kind === "completion" && pending.some((p) => p.kind === "completion" && p.task === e.task)) {
 			return true;
 		}
@@ -483,6 +499,8 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 				else result = await runTaskChecks({
 					checks: [...t.checks], cwd: t.state.cwd, taskId: t.id, run,
 					roots: t.checksRoots, extraRoots: t.checksExtraRoots ?? [],
+					// Without a session hook there is no way to revalidate project trust.
+					isAuthorized: t.checksProject === undefined ? undefined : () => false,
 					isStale: () => (t.run ?? 0) !== run,
 				});
 			} catch {
@@ -498,7 +516,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			if ((t.run ?? 0) === run && t.checksAbort !== undefined && t.checksCollected === run) t.checksAbort = undefined;
 		}
 	};
-	/** Background settle path: Jev mark first (reviewer only, once per task), then checks, then the git block, then the usual delivery. A reopen during the await drops the stale result silently; the follow-up settles on its own. */
+	/** Background settle path: verifyReviewer first (once per task), then checks, then the git block, then the usual delivery. A reopen during the await drops the stale result silently; the follow-up settles on its own. */
 	const verifyThenSettle = (t: BgTask) => {
 		if (hooks.loop?.interceptSettle?.(t)) { hooks.loop.onLoopSettle?.(t); return; }
 		if (t.hidden) { t.verifying = false; t.verified = true; t.settled = true; t.finish(); try { hooks.onChange?.(); } catch { /* isolated */ } return; }
@@ -539,10 +557,18 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 		t.queuedRun = run;
 		return true;
 	};
+	const recordEndedRun = (t: BgTask) => {
+		if (!t.usagePending) return;
+		t.usagePending = false;
+		hooks.recordUsage?.(t);
+	};
 	/** Settles a finished task here, or in the instance that adopted it after /reload. */
 	const settle = (t: BgTask) => {
 		if (retired) retired.settle?.(t);
-		else if (!closed) verifyThenSettle(t);
+		else if (!closed) {
+			recordEndedRun(t);
+			verifyThenSettle(t);
+		}
 	};
 
 	return {
@@ -561,7 +587,11 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			return t;
 		},
 
-		settle,
+		settle: (t) => {
+			// cancel() releases waiters before the child exits; count only at actual run end.
+			if (isDone(t.state)) t.usagePending = true;
+			settle(t);
+		},
 
 		reopen: (id) => {
 			const t = bg.get(id);
@@ -646,6 +676,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			seq = Math.max(seq, h.seq);
 			for (const t of h.tasks) {
 				bg.set(t.id, t);
+				recordEndedRun(t);
 				if (!isDone(t.state)) hooks.track?.(t.state);
 				else if (!t.settled) verifyThenSettle(t);
 				else if (!t.hidden && !t.delivered && !t.holdDelivery && t.state.status !== "cancelled") queue(t);
@@ -774,6 +805,7 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 			if (listed.length === 0) return undefined;
 			const shown = listed.slice(-12); // newest tasks; older ones fold into the count line below
 			const lines = [`Background tasks (${all.length}) — live status:`];
+			let undelivered = false;
 			for (const t of shown) {
 				const s = t.state;
 				const phase = (hooks.loop?.phaseLabel ?? autoReviewPhaseLabel)(t.id);
@@ -788,12 +820,13 @@ export function createTaskRegistry(hooks: RegistryHooks): TaskRegistry {
 					if (hooks.isOpen?.(t.id)) status += " idle-open";
 				}
 				const delivered = !isDone(s) || Boolean(phase) ? "result pending" : t.delivered ? "result delivered" : "result NOT delivered yet";
+				if (!t.delivered && isDone(s) && !phase) undelivered = true;
 				const label = leadText(s.label.replace(/\s+/g, " ").slice(0, 60));
 				lines.push(`- ${t.id} "${label}" [${s.target}] ${status}, ${delivered}`);
 			}
 			if (folded > 0) lines.push(`- +${folded} finished task(s) with results delivered (not listed)`);
 			if (listed.length > shown.length) lines.push(`- … +${listed.length - shown.length} earlier task(s) not shown`);
-			lines.push("A task listed completed/failed has finished even if its <task-notification> has not reached you yet; check with task_output instead of assuming it still runs.");
+			if (undelivered) lines.push("A task listed completed/failed has finished even if its <task-notification> has not reached you yet; check with task_output instead of assuming it still runs.");
 			return leadText(lines.join("\n"));
 		},
 	};

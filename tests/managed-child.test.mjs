@@ -1,9 +1,8 @@
 // Managed-child opt-in IPC terminal contract (extensions/xiegent-task/managed-child.ts, child-run.ts,
 // retry.ts, account-hooks.ts): only pi children selected by globalThis[ACCOUNT_HOOKS_KEY].managesRetry(model)
 // open a Node IPC channel, exchange {version:1,type:'prepare'|'ready',runId} before each prompt, and
-// report {version:1,runId,retryable:false,reason} before non-retryable failures. Managed failures (including
-// missing/late ready, lost terminal, forged stdout, invalid channel) must never fall through to retries or
-// model fallback, while unmanaged children keep their existing behavior.
+// report {version:1,runId,retryable:false,reason} before non-retryable failures. Only a confirmed identity
+// failure or the parent's ready timeout may switch accounts, and only before the prompt.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -14,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { ACCOUNT_HOOKS_KEY, managesRetry } from "../extensions/xiegent-task/account-hooks.ts";
 import { createChildState, runChild } from "../extensions/xiegent-task/child-run.ts";
-import { createRetrier } from "../extensions/xiegent-task/retry.ts";
+import { createRetrier, LIMIT_COOLDOWN_MS } from "../extensions/xiegent-task/retry.ts";
 
 const PROBE_EXT = fileURLToPath(new URL("./fixtures/synthetic-managed-ext.ts", import.meta.url));
 const LOCAL_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
@@ -399,6 +398,249 @@ test("managed warm reuse (two prompts): each prompt issues a fresh runId and ign
 	}
 });
 
+const accounts = ["synth-4/m", "synth/m", "synth-2/m"];
+const refOf = (rec) => rec.args[rec.args.indexOf("--model") + 1];
+
+async function managedChain(t, models, stops, {
+	table = true, resume, steer, heads, rests = new Map(), unconfirmed, maskModel = (m) => m,
+	fallback = models.slice(1), siblings = accounts, route, agy, advanceClock = false,
+} = {}) {
+	const fx = makeFixture();
+	t.after(fx.cleanup);
+	const ac = new AbortController();
+	const notes = [];
+	const agyPrompts = [];
+	let now = 100;
+	let session;
+	const { spawnFn, spawns } = createFakePi({
+		onPrepare(rec, { runId }) {
+			if (advanceClock && spawns.length === 2) now += LIMIT_COOLDOWN_MS + 1;
+			const reason = stops[spawns.length - 1];
+			if (steer && spawns.length === 1) {
+				assert.equal(session.steer("one"), true);
+				assert.equal(session.steer("two"), true);
+			}
+			if (reason === "ready_timeout") return;
+			if (reason === "disconnect") return rec.disconnectIpc();
+			if (reason === "identity_unknown") rec.emitStderr("private account details: person@example.invalid");
+			if (reason === "cancel") return ac.abort();
+			const terminal = { version: 1, runId, retryable: false, reason: "identity_unknown" };
+			if (reason === "wrong-run") rec.sendIpc({ ...terminal, runId: `${runId}-wrong` });
+			else if (reason === "stdout") rec.emitStdout(terminal);
+			else if (reason) return rec.sendIpc({ ...terminal, reason });
+			rec.sendIpc({ version: 1, type: "ready", runId });
+		},
+		onPrompt(rec) {
+			const [provider, model] = refOf(rec).split("/");
+			if (provider === "ordinary") rec.failAnswer("429 rate limit", model, provider);
+			else rec.answer("ok", model, provider);
+		},
+	});
+	const spec = makeSpec(fx, {
+		model: models[0], fallback: fallback.length ? fallback : undefined,
+		limitRoute: route ?? (table ? { candidates: models.map((model) => ({ model, company: model.startsWith("other/") ? "other" : "synth" })) } : undefined),
+		session: resume ? { dir: fx.cwd, resume: path.join(fx.cwd, "continued.jsonl") } : undefined,
+	});
+	const retrier = createRetrier({
+		async runChild(...args) {
+			const [attempt, state] = args;
+			if (attempt.model.startsWith("agy/")) {
+				agyPrompts.push(attempt.prompt);
+				return Object.assign(state, { status: agy ? "error" : "completed", error: agy });
+			}
+			const result = await runChild(...args);
+			// Simulate a child result without IPC confirmation at the retrier boundary.
+			if (unconfirmed && result.managedTerminal) result.managedTerminal.confirmed = false;
+			return result;
+		},
+		rests, maskModel, note: (line) => notes.push(line), now: () => now,
+		accountGroup: (m) => siblings.includes(m) ? siblings[0] : undefined,
+		headOf: () => heads?.shift(),
+	});
+	const state = await withHooks({ managesRetry: (m) => m !== "ordinary/m" && m !== "unmanaged/m" }, () =>
+		retrier.runWithRetry(spec, createChildState(spec), 1, 0, ac.signal, () => {}, makeOpts(fx, spawnFn, {
+			onSession: (s) => { session = s; }, managedReadyTimeoutMs: 40,
+		})));
+	const attempts = state.items.map((item) => item.text).filter((text) => text?.startsWith("attempt "));
+	return { state, notes, rests, spawns, attempts, spec, agyPrompts, now };
+}
+
+function checkMoves({ spawns, notes, attempts, rests }, refs, prompts, rested) {
+	assert.deepEqual(spawns.map(refOf), refs);
+	assert.deepEqual(spawns.map((rec) => rec.prompts.length), prompts);
+	assert.deepEqual([...rests], rested.map((ref) => [ref, 100 + LIMIT_COOLDOWN_MS]));
+	assert.equal(attempts.length, refs.length - 1);
+	for (let i = 0; i < attempts.length; i++) {
+		assert.ok(attempts[i].startsWith(`attempt ${i + 1} failed (`));
+		for (const line of [notes[i], attempts[i]]) {
+			assert.ok(line.includes(refs[i]) && line.includes(refs[i + 1]), line);
+		}
+	}
+}
+
+test("managed pre-prompt A1: two confirmed dead accounts move immediately without retries", async (t) => {
+	const result = await managedChain(t, [...accounts, "other/n"], ["identity_unknown", "identity_unknown"]);
+	checkMoves(result, accounts, [0, 0, 1], accounts.slice(0, 2));
+	assert.equal(result.state.status, "completed");
+	assert.equal(result.state.managedTerminal, undefined);
+	assert.equal(result.notes.length, 2);
+});
+
+test("G1: two ready timeouts reach the third account without a rest", async (t) => {
+	const result = await managedChain(t, accounts, ["ready_timeout", "ready_timeout"], { table: false });
+	checkMoves(result, accounts, [0, 0, 1], []);
+	assert.equal(result.state.status, "completed");
+});
+
+test("G1: all accounts time out once and never cross companies", async (t) => {
+	const result = await managedChain(t, [...accounts, "other/n"], accounts.map(() => "ready_timeout"));
+	checkMoves(result, accounts, [0, 0, 0], []);
+	assert.equal(result.notes.length, 2);
+	assert.equal(result.state.managedTerminal.reason, "ready_timeout");
+});
+
+test("G1: timeout then identity_unknown reaches a healthy table sibling", async (t) => {
+	const result = await managedChain(t, accounts, ["ready_timeout", "identity_unknown"], { fallback: [] });
+	checkMoves(result, accounts, [0, 0, 1], [accounts[1]]);
+	assert.equal(result.state.status, "completed");
+});
+
+test("G1: a left ref stays excluded even after its shared cooldown expires", async (t) => {
+	const result = await managedChain(t, [...accounts, accounts[0]], ["identity_unknown", "ready_timeout", "ready_timeout"], { advanceClock: true });
+	assert.ok(result.now > result.rests.get(accounts[0]));
+	checkMoves(result, accounts, [0, 0, 0], [accounts[0]]);
+	assert.equal(result.state.status, "error");
+});
+
+for (const configured of [true, false]) {
+	test(`G2: resting Neon hands over to Sol and its table sibling (configured fallback: ${configured})`, async (t) => {
+		const neon = "google-ai-ultra/gemini-4-neon";
+		const sol = ["openai-codex/gpt-6.2-sol", "openai-codex-2/gpt-6.2-sol"];
+		const sonnet = "anthropic/claude-sonnet-5-6";
+		const result = await managedChain(t, [neon, ...sol, sonnet], ["ready_timeout"], {
+			fallback: configured ? [sonnet] : [], siblings: sol, rests: new Map([[neon, 100 + LIMIT_COOLDOWN_MS]]),
+		});
+		assert.deepEqual(result.spawns.map(refOf), sol);
+		assert.deepEqual(result.spawns.map((r) => r.prompts.length), [0, 1]);
+		assert.equal(result.state.status, "completed");
+		assert.deepEqual([...result.rests.keys()], [neon]);
+		assert.match(result.notes.at(-1), /ready_timeout.*openai-codex-2/);
+	});
+}
+
+test("G2: earlier table sibling precedes route fallback, then chain", async (t) => {
+	const refs = [...accounts, "synth-3/m"];
+	const route = { candidates: [{ model: refs[1] }, { model: refs[0] }], fallback: [{ model: refs[2] }] };
+	const result = await managedChain(t, [refs[0], refs[3]], refs.slice(1).map(() => "ready_timeout"), { route, siblings: refs });
+	checkMoves(result, refs, [0, 0, 0, 1], []);
+	assert.equal(result.state.status, "completed");
+});
+
+for (const agy of ["agy-usage-low", "failed", undefined, "unmanaged"]) {
+	test(`G3: buffered steers survive handover once (${agy ?? "agy completed"})`, async (t) => {
+		const models = agy === "unmanaged" ? [accounts[0], "unmanaged/m"] : [accounts[0], "agy/neon", accounts[1]];
+		const result = await managedChain(t, models, ["identity_unknown"], { steer: true, agy });
+		assert.equal(result.state.status, "completed");
+		assert.deepEqual(result.spawns[0].commands, []);
+		assert.deepEqual(result.agyPrompts, agy === "unmanaged" ? [] : ["hello\n\none\n\ntwo"]);
+		assert.deepEqual(result.spawns.map(refOf), agy ? [accounts[0], models.at(-1)] : [accounts[0]]);
+		if (agy) assert.deepEqual(result.spawns[1].commands.map(({ type, message }) => [type, message]), [
+			["prompt", "hello"], ["steer", "one"], ["steer", "two"],
+		]);
+	});
+}
+
+test("managed pre-prompt A4: continued session keeps its file and finishes on the new account", async (t) => {
+	const result = await managedChain(t, accounts, ["identity_unknown"], { resume: true, table: false });
+	checkMoves(result, accounts.slice(0, 2), [0, 1], [accounts[0]]);
+	for (const rec of result.spawns) assert.equal(rec.args[rec.args.indexOf("--session") + 1], result.spec.session.resume);
+	assert.equal(result.state.status, "completed");
+	assert.equal(result.state.model, accounts[1], "the account pin is taken from the final state");
+});
+
+test("managed pre-prompt A5: all accounts dead, each tried once and the last names the login", async (t) => {
+	const result = await managedChain(t, [...accounts, accounts[0]], accounts.map(() => "identity_unknown"));
+	checkMoves(result, accounts, [0, 0, 0], accounts);
+	assert.equal(result.state.status, "error");
+	assert.match(result.state.error, /\/login synth-2\b/);
+	assert.equal(result.state.managedTerminal.confirmed, true);
+	assert.doesNotMatch([result.state.error, ...result.notes, ...result.attempts].join("\n"), /private account|@/);
+});
+
+test("managed pre-prompt A5: table moves and stops use only the display names", async (t) => {
+	const refs = ["private-first/m", "private-last/m"];
+	const maskModel = (m) => accounts[refs.indexOf(m)];
+	const result = await managedChain(t, refs, ["identity_unknown", "identity_unknown"], { maskModel });
+	assert.deepEqual(result.spawns.map(refOf), refs);
+	assert.deepEqual(result.spawns.map((rec) => rec.prompts.length), [0, 0]);
+	assert.deepEqual([...result.rests.keys()], refs);
+	assert.match(result.state.error, /\/login synth\b/);
+	for (const line of [result.notes[0], result.attempts[0]]) assert.ok(line.includes(accounts[0]) && line.includes(accounts[1]), line);
+	assert.doesNotMatch([result.state.error, ...result.notes, ...result.state.items.map((item) => item.text)].join("\n"), /private-/);
+});
+
+test("managed pre-prompt A1: without a sibling take the next open table model", async (t) => {
+	const refs = ["solo/m", "other/n"];
+	const result = await managedChain(t, refs, ["identity_unknown"]);
+	checkMoves(result, refs, [0, 1], [refs[0]]);
+	assert.equal(result.state.status, "completed");
+});
+
+test("managed pre-prompt A2: a timeout skips a resting sibling but never crosses companies", async (t) => {
+	const rests = new Map([[accounts[1], 100 + LIMIT_COOLDOWN_MS]]);
+	const result = await managedChain(t, [...accounts, "other/n"], ["ready_timeout"], { rests });
+	checkMoves(result, [accounts[0], accounts[2]], [0, 1], [accounts[1]]);
+	assert.equal(result.state.status, "completed");
+	const alone = await managedChain(t, [accounts[0], "other/n"], ["ready_timeout"]);
+	checkMoves(alone, [accounts[0]], [0], []);
+	assert.equal(alone.notes.length, 0);
+	assert.equal(alone.state.managedTerminal.reason, "ready_timeout");
+});
+
+test("managed pre-prompt A3: other terminals and cancellation never move", async (t) => {
+	for (const stop of ["exhausted", "scope_unknown", "unsafe_resume", "disconnect", "cancel"]) {
+		const result = await managedChain(t, accounts, [stop]);
+		checkMoves(result, [accounts[0]], [0], []);
+		assert.equal(result.notes.length, 0);
+		assert.equal(result.state.status, stop === "cancel" ? "cancelled" : "error");
+		if (stop !== "cancel") assert.equal(result.state.managedTerminal.reason, stop === "disconnect" ? "channel_unavailable" : stop);
+	}
+});
+
+test("managed pre-prompt A3: an unconfirmed identity_unknown cannot move a child", async (t) => {
+	const result = await managedChain(t, accounts, ["identity_unknown"], { unconfirmed: true });
+	checkMoves(result, [accounts[0]], [0], []);
+	assert.equal(result.notes.length, 0);
+	assert.equal(result.state.managedTerminal.confirmed, false);
+	assert.equal(result.state.managedTerminal.promptNotSent, true);
+});
+
+test("managed pre-prompt A3: wrong runId or stdout identity_unknown cannot move a child", async (t) => {
+	for (const stop of ["wrong-run", "stdout"]) {
+		const result = await managedChain(t, accounts, [stop]);
+		checkMoves(result, [accounts[0]], [1], []);
+		assert.equal(result.notes.length, 0);
+		assert.equal(result.state.status, "completed");
+	}
+});
+
+test("managed pre-prompt A1: a previous commit prevents switching company", async (t) => {
+	const refs = ["ordinary/m", accounts[0]];
+	const result = await managedChain(t, [...refs, "other/n"], [null, "identity_unknown"], { heads: ["before", "after", "after"] });
+	checkMoves(result, refs, [1, 0], refs);
+	assert.equal(result.state.status, "error");
+	assert.match(result.state.error, /\/login synth-4\b/);
+});
+
+test("managed pre-prompt move carries buffered steers once after the new prompt", async (t) => {
+	const result = await managedChain(t, accounts, ["identity_unknown"], { steer: true });
+	checkMoves(result, accounts.slice(0, 2), [0, 1], [accounts[0]]);
+	assert.deepEqual(result.spawns[0].commands, []);
+	assert.deepEqual(result.spawns[1].commands.map(({ type, message }) => [type, message]), [
+		["prompt", "hello"], ["steer", "one"], ["steer", "two"],
+	]);
+});
+
 test("managed limit with table fallback: explicit IPC terminal stops with spawn count 1 and no next candidate", async () => {
 	const fx = makeFixture();
 	try {
@@ -433,6 +675,7 @@ test("managed limit with table fallback: explicit IPC terminal stops with spawn 
 				const state = await retrier.runWithRetry(spec, createChildState(spec), 4, 3, undefined, () => {}, makeOpts(fx, spawnFn));
 
 				assert.equal(spawns.length, 1, `reason=${reason}: spawn count must be 1`);
+				assert.equal(spawns[0].prompts.length, 1);
 				assert.equal(state.status, "error");
 				assert.equal(state.failures, 0);
 				assert.equal(rests.size, 0, "managed terminal must not pollute parent rests");
@@ -443,6 +686,7 @@ test("managed limit with table fallback: explicit IPC terminal stops with spawn 
 					retryable: false,
 					reason,
 					confirmed: true,
+					promptNotSent: false,
 				});
 			}
 		});

@@ -29,7 +29,7 @@ function hermeticRoot() {
 
 function collectHandlers() {
 	const saved = { XIEGENT_RETRO: process.env.XIEGENT_RETRO, PI_TASK_DEPTH: process.env.PI_TASK_DEPTH };
-	delete process.env.XIEGENT_RETRO;
+	process.env.XIEGENT_RETRO = "on";
 	delete process.env.PI_TASK_DEPTH;
 	try {
 		const handlers = {};
@@ -123,6 +123,39 @@ test("Scenario 1-2: inherited GIT_DIR/GIT_CONFIG_COUNT/KEY_0/VALUE_0 are cleared
 	} finally {
 		if (!fakeGitDirWasThere) fs.rmSync(fakeGitDir, { recursive: true, force: true });
 	}
+});
+
+// ---------- Scenario 1-4: the run context (child-agent contract, user switches) does not leak in ----------
+
+const RUN_CONTEXT = {
+	PI_TASK_DEPTH: "1",
+	PI_TASK_MUST_READ: "[]",
+	XIEGENT_RETRO: "off",
+	XIEGENT_COLAB_JUDGE_MODE: "shadow",
+	XIEGENT_CHECKPOINT_STORE: path.join(os.tmpdir(), "xg-not-a-real-store"),
+	XIEGENT_CHECKPOINT_TURN: "3",
+};
+const ENV_PROBE = `console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(Object.keys(RUN_CONTEXT))}.map((k) => [k, process.env[k] !== undefined]))));`;
+const none = Object.fromEntries(Object.keys(RUN_CONTEXT).map((k) => [k, false]));
+const all = Object.fromEntries(Object.keys(RUN_CONTEXT).map((k) => [k, true]));
+
+test("Scenario 1-4: a top-level test process drops inherited PI_TASK_* and user switches; a nested child keeps the test's values", () => {
+	const dir = tmpDir("xg-hermetic-1-4-");
+	const probe = path.join(dir, "probe.mjs");
+	fs.writeFileSync(probe, ENV_PROBE);
+	const topLevel = { ...process.env, ...RUN_CONTEXT };
+	delete topLevel.XIEGENT_TEST_HERMETIC_ROOT;
+	const run = (env) => {
+		const r = spawnSync(process.execPath, ["--import", HERMETIC_ENV, probe], { env, encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout.trim().split("\n").at(-1));
+	};
+	assert.deepEqual(run(topLevel), none, "a test started from a child agent or a configured shell sees none of them");
+	// A child node that a test spawns re-runs the preload with XIEGENT_TEST_HERMETIC_ROOT set: the test's values stay.
+	assert.deepEqual(run({ ...topLevel, XIEGENT_TEST_HERMETIC_ROOT: hermeticRoot() }), all);
+	// Control: without the preload the inherited values are all there.
+	const control = spawnSync(process.execPath, [probe], { env: topLevel, encoding: "utf8" });
+	assert.deepEqual(JSON.parse(control.stdout.trim().split("\n").at(-1)), all);
 });
 
 // ---------- Scenario 1-3: a test's own tmpHome() wins ----------

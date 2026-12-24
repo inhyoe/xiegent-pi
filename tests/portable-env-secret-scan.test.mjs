@@ -121,6 +121,30 @@ test("scanSecrets: runtime-object reads assigned to UPPER_CASE names are not sec
 	}
 });
 
+test("scanSecrets: a 100 KB UPPER_CASE name runs in linear time; a long name with a hint is still exempt or found", (t) => {
+	const longName = "TOKEN".repeat(20_000);
+	let best = Infinity;
+	for (let i = 0; i < 3; i++) {
+		const start = performance.now();
+		assert.deepEqual(scanSecrets(`const ${longName} x`), { found: false, rules: [] });
+		best = Math.min(best, performance.now() - start);
+	}
+	t.diagnostic(`100 KB name: ${best.toFixed(1)} ms`);
+	assert.ok(best < 100, `expected under 100 ms, took ${best.toFixed(1)} ms`);
+
+	const name = "A".repeat(300) + "_TOKEN_" + "B".repeat(100);
+	assert.deepEqual(scanSecrets(`const ${name} = window.app.value;`), { found: false, rules: [] });
+	assert.deepEqual(scanSecrets(`const ${name} = "${"v".repeat(12)}";`), { found: true, rules: ["redact"] });
+});
+
+test("scanSecrets: an env name ending in _FILE or _PATH is clean; a key-shaped value under it is found", () => {
+	for (const text of ["OPENAI_API_KEY_FILE=/run/secrets/openai", "GH_TOKEN_PATH=/etc/gh/hosts.yml"]) {
+		assert.deepEqual(scanSecrets(text), { found: false, rules: [] }, text);
+	}
+	assert.deepEqual(scanSecrets("OPENAI_API_KEY" + "=/run/secrets/openai"), { found: true, rules: ["redact"] });
+	assert.deepEqual(scanSecrets(`OPENAI_API_KEY_FILE=${fakeSk}`), { found: true, rules: ["api-key"] });
+});
+
 // Review FAIL counterexamples (2026-11-23, t26): each was found before the exemption and must stay found.
 test("scanSecrets: a value continuing on the next line, a non-line-shaped read, or a token in the chain stays found", () => {
 	const probes = [

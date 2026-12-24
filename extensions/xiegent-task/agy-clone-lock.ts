@@ -19,6 +19,9 @@ export function checkDirectory(dir: string) {
 	if (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o022))) throw new Error(`not a host-controlled directory: ${dir}`);
 }
 
+/** Where the lock of one task's clone lives. */
+export const cloneLockFile = (root: string, repoId: string, taskId: string): string => path.join(root, repoId, `.${taskId}.lock`);
+
 /** The exclusive file is outside the clone. Never infer permission to steal it from PID or age. */
 export async function acquireCloneLock({ root = defaultRoot(), repoId, taskId }: {
 	root?: string; repoId: string; taskId: string;
@@ -35,7 +38,7 @@ export async function acquireCloneLock({ root = defaultRoot(), repoId, taskId }:
 		checkDirectory(root);
 		await fs.promises.mkdir(parent, { mode: 0o700, recursive: true });
 		checkDirectory(parent);
-		const file = path.join(parent, `.${taskId}.lock`);
+		const file = cloneLockFile(root, repoId, taskId);
 		try {
 			await fs.promises.writeFile(file, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
 		} catch (err) {

@@ -22,6 +22,7 @@ import {
 	readNote,
 	readRules,
 	serializeRules,
+	unmergedLegacyNotice,
 } from "../extensions/xiegent-memory/store.ts";
 import { tmpDir } from "./tmp.mjs";
 
@@ -280,6 +281,29 @@ test("an unproven same-slug legacy dir is not merged and is still reported by th
 	assert.ok(noticeMsg, "the notice is returned as an xiegent-memory:notice message");
 	assert.match(noticeMsg.content, new RegExp(`unmerged legacy dirs look like this project: ${name}`));
 	assert.doesNotMatch(event.systemPromptOptions.sections.memory, /unmerged legacy/, "the notice is not in the memory section");
+});
+
+test("the unmerged-legacy notice starts no git while no same-slug dir exists, and still finds one that does", async () => {
+	const home = freshStore();
+	const repo = initRepo("https://github.com/Owner/Atlas.git");
+	const name = `${slugOf(repo)}-${legacySha8("/elsewhere/Atlas")}`; // warms the identity, as the session's earlier hooks do
+	const calls = [];
+	const orig = cjs.spawnSync;
+	cjs.spawnSync = function (file, argv, ...rest) {
+		if (file === "git") calls.push(argv.join(" "));
+		return orig.call(this, file, argv, ...rest);
+	};
+	syncBuiltinESMExports();
+	try {
+		assert.equal(unmergedLegacyNotice(home, repo), undefined);
+		assert.deepEqual(calls, [], "git ran with no same-slug dir");
+		legacyDir(home, name);
+		assert.match(unmergedLegacyNotice(home, repo) ?? "", new RegExp(`look like this project: ${name}`));
+		assert.ok(calls.length > 0, "a same-slug dir is judged with git");
+	} finally {
+		cjs.spawnSync = orig;
+		syncBuiltinESMExports();
+	}
 });
 
 test("a child session (PI_TASK_DEPTH >= 1) does not migrate", async () => {

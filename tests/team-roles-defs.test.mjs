@@ -176,8 +176,8 @@ test("A1-2: the new roles' final-format patterns accept and reject the specified
 // Decision D6 of docs/specs/2026-11-29-agy-pi-split.md (Xiegent-Pi split, 2026-11-29): the shipped mapping
 // is the live overlay's of 2026-11-27, Anthropic plus Command Code DeepSeek only. Other provider models
 // left it: the live pi has no such provider package.
-const OPUS = "anthropic/claude-opus-5-5";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const OPUS = "anthropic/claude-opus-5-6";
+const SONNET = "anthropic/claude-sonnet-5-6";
 const DEEPSEEK = "commandcode/deepseek/deepseek-v4.1-flash-fast";
 const MODELS = {
 	"security-reviewer": { model: "anthropic/claude-fable-5-2", thinking: "xhigh", fallback: [OPUS] },
@@ -230,21 +230,22 @@ test("A2-1: the shipped config has no modelRules, so every role and fallback kee
 	}
 });
 
-test("A2-1: the shipped config uses native Neon for cross-review and agy only for multimodal", () => {
+test("A2-1: the shipped config uses native Neon for cross-review with agy Neon as its first fallback, and agy otherwise only for multimodal", () => {
 	// Catches: a provider the live pi does not have reintroduced anywhere in agents or categories (model,
 	// fallback, route.simple, panel): a child would fail on it, or wait out a 30-minute rest after a 403.
 	const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "xiegent-task.json"), "utf8"));
 	const { config } = parseTaskConfig(raw);
 	// `agy/` ids are not pi provider ids: they start the installed agy CLI headless and move to the fallback once on
-	// failure (extensions/xiegent-task/agy-child.ts), so D6's reasons do not apply. Only multimodal uses agy;
-	// every other id, both categories' fallbacks included,
-	// stays under the pi provider assertions below.
+	// failure (extensions/xiegent-task/agy-child.ts), so D6's reasons do not apply. Only multimodal starts
+	// on agy, and cross-review falls back to agy Neon (owner request 2026-12-22); every other id, both categories'
+	// last fallbacks included, stays under the pi provider assertions below.
 	const ids = configuredModelIds(config).filter((id) => !id.startsWith("agy/"));
 	const agyIds = configuredModelIds(config).filter((id) => id.startsWith("agy/"));
 	const agyModels = Object.entries(config.categories ?? {}).filter(([, c]) => c.model?.startsWith("agy/")).map(([name, c]) => `${name}=${c.model}`).sort();
 	assert.deepEqual(agyModels, ["multimodal=agy/gemini-4-hydrogen-medium"], "agy/ ids are only the model of the multimodal category");
-	assert.deepEqual(agyIds.sort(), ["agy/gemini-4-hydrogen-medium"], "no agy/ id in agents, fallback, route.simple or panel");
-	assert.ok(ids.includes(config.categories.multimodal.fallback[0]) && ids.includes(config.categories["cross-review"].fallback[0]), "the two categories' fallbacks stay under the pi provider assertions");
+	assert.deepEqual(agyIds.sort(), ["agy/gemini-4-hydrogen-medium", "agy/gemini-4-neon-xhigh"], "no other agy/ id in agents, fallback, route.simple or panel");
+	assert.deepEqual(config.categories["cross-review"].fallback, ["agy/gemini-4-neon-xhigh", "commandcode/deepseek/deepseek-v4.1-flash-fast"]);
+	assert.ok(ids.includes(config.categories.multimodal.fallback[0]) && ids.includes(config.categories["cross-review"].fallback[1]), "the two categories' last fallbacks stay under the pi provider assertions");
 	assert.equal(config.categories["cross-review"].model, "google-ai-ultra/gemini-4-neon");
 	assert.deepEqual(ids.filter((id) => id.startsWith("google-ai-ultra/")), ["google-ai-ultra/gemini-4-neon"]);
 	for (const id of ids.filter((id) => id !== "google-ai-ultra/gemini-4-neon")) {
@@ -374,8 +375,8 @@ test("the setup skill and the models.json template name only the providers the r
 // backend stopped routing to DeepSeek, the Gemini providers left the roles). Each role named in
 // config.agents must be the primary role of exactly one row, and that row's model name must match the id.
 const MODEL_NAMES = {
-	"claude-opus-5-5": "Claude Opus 5.5",
-	"claude-sonnet-5-5": "Claude Sonnet 5.5",
+	"claude-opus-5-6": "Claude Opus 5.6",
+	"claude-sonnet-5-6": "Claude Sonnet 5.6",
 	"claude-fable-5-2": "Claude Fable 5.2",
 	"deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
 };

@@ -17,7 +17,7 @@
  * - `isPipeBefore`: true when segment `idx` is fed by a `|` / `|&` pipe
  *   from the previous segment.
  * - Supporting exports used by the guards: `baseName`, `SHELLS`,
- *   `COMMAND_*` / `WRAPPER_*` tables, `CODE_RUNNER_BASES`,
+ *   `COMMAND_*` / `WRAPPER_*` tables,
  *   `shellInvocation`, `findExecCodes`, `findEnvSplit`, `producerCodes`,
  *   `decodeAnsiCEscapes`, `decodeAnsiCQuoting`.
  *
@@ -94,7 +94,7 @@ export const WRAPPER_LONG_ARG_OPTIONS = new Set([
  * command-string runners and awk always take a program (`eval` and
  * `sudo -s`/`-i` are judged by their chain scanners at the call site).
  */
-export const CODE_RUNNER_BASES = new Set([...SHELLS, "fish", "script", "su", "flock", "watch", "parallel", "awk", "gawk", "mawk", "nawk"]);
+const CODE_RUNNER_BASES = new Set([...SHELLS, "fish", "script", "su", "flock", "watch", "parallel", "awk", "gawk", "mawk", "nawk"]);
 
 /** True when the invocation sees (part of) one of its words as code. */
 export function isCodeRunnerInvocation(cmdWords: BashWord[]): boolean {
@@ -708,9 +708,7 @@ function parallelCodes(cmdWords: BashWord[]): string[] {
  * sudo passes the remaining words to a shell's `-c`, so they are a
  * command string. Plain `sudo CMD...` stays an argv for the wrapper scan.
  */
-function sudoShellCodes(words: BashWord[], precomputedLimit?: number): string[] {
-	const limit = precomputedLimit ?? scanCommandWords(words).index;
-	if (limit === 0) return [];
+function sudoShellCodes(words: BashWord[], limit: number): string[] {
 	let sudoPos = -1;
 	for (let i = 0; i < limit; i++) {
 		if (baseName(words[i].text) === "sudo") {
@@ -836,6 +834,27 @@ const PIPE_OFFSET_CACHE = new WeakMap<readonly BashSegment[], PipeOffsets>();
  */
 export function isPipeBefore(command: string, segments: readonly BashSegment[], idx: number): boolean {
 	if (idx <= 0) return false;
+	const between = separatorBefore(command, segments, idx);
+	if (between !== undefined) return between === "|" || between === "|&";
+	const entry = pipeOffsets(command, segments);
+	entry.shellFallback ??= /\|[^;|&\n]*\b(?:sh|bash|zsh|dash|ksh)\b/.test(command);
+	return entry.shellFallback;
+}
+
+/**
+ * The operator between segment `idx - 1` and segment `idx` (`;` for a line break), undefined when the text of one of them is not found
+ * in the command in order.
+ */
+export function separatorBefore(command: string, segments: readonly BashSegment[], idx: number): string | undefined {
+	const entry = pipeOffsets(command, segments);
+	const prevAt = entry.offsets[idx - 1];
+	const at = entry.offsets[idx];
+	if (!(prevAt >= 0 && at >= 0)) return undefined;
+	const between = command.slice(prevAt + entry.lengths[idx - 1], at);
+	return between.trim() || (between.includes("\n") ? ";" : "");
+}
+
+function pipeOffsets(command: string, segments: readonly BashSegment[]): PipeOffsets {
 	let entry = PIPE_OFFSET_CACHE.get(segments);
 	if (entry === undefined || entry.command !== command || entry.count !== segments.length) {
 		let pos = 0;
@@ -858,15 +877,7 @@ export function isPipeBefore(command: string, segments: readonly BashSegment[], 
 		entry = { command, count: segments.length, offsets, lengths, shellFallback: undefined };
 		PIPE_OFFSET_CACHE.set(segments, entry);
 	}
-	const prev = segments[idx - 1];
-	const prevAt = entry.offsets[idx - 1];
-	const at = entry.offsets[idx];
-	if (prev !== undefined && prevAt >= 0 && at >= 0) {
-		const between = command.slice(prevAt + entry.lengths[idx - 1], at).trim();
-		return between === "|" || between === "|&";
-	}
-	entry.shellFallback ??= /\|[^;|&\n]*\b(?:sh|bash|zsh|dash|ksh)\b/.test(command);
-	return entry.shellFallback;
+	return entry;
 }
 
 /**

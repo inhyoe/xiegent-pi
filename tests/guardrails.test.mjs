@@ -752,13 +752,13 @@ test("prepush: a run outside the repo root never satisfies the root; an &&-chain
 	h.result("cd app && flutter analyze --no-fatal-infos", repo);
 	const missing = h.bash("git push", repo);
 	assertBlocked(missing, /dart format --output=none --set-exit-if-changed \./, "dart format still missing");
-	assert.ok(String(missing.reason).includes("- flutter analyze"), "a subdir flutter analyze does not record for the root");
+	assert.ok(String(missing.reason).includes("&& flutter analyze"), "a subdir flutter analyze does not record for the root");
 
 	h.result("cd app && cd .. && flutter analyze --no-fatal-infos", repo);
-	assert.ok(String(h.bash("git push", repo).reason).includes("- flutter analyze"), "a multi-step cd chain is not an accepted verify shape");
+	assert.ok(String(h.bash("git push", repo).reason).includes("&& flutter analyze"), "a multi-step cd chain is not an accepted verify shape");
 
 	h.result("flutter analyze --no-fatal-infos", repo);
-	assert.ok(!String(h.bash("git push", repo).reason).includes("- flutter analyze"), "the same run in the root records");
+	assert.ok(!String(h.bash("git push", repo).reason).includes("&& flutter analyze"), "the same run in the root records");
 
 	const repo2 = makeRepo(t, {
 		"pubspec.yaml": "name: app\n",

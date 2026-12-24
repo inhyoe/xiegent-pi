@@ -16,6 +16,14 @@ const agentDir =
 const backupRoot = process.env.XIEGENT_BACKUP_ROOT ? process.env.XIEGENT_BACKUP_ROOT : path.join(homedir, ".xiegent", "backups");
 const apply = process.argv.slice(2).includes("--apply");
 
+// One-time migration: rerunning it on another PC would overwrite the owner's overlay with that PC's
+// settings and drop its `-` removals, so it refuses once the overlay settings exist.
+const existingOverlay = path.join(privateDir, "overlay", "settings.overlay.json");
+if (fs.existsSync(existingOverlay)) {
+	console.error(`refused: ${existingOverlay} already exists - the migration already ran; edit the overlay in the private repo instead`);
+	process.exit(1);
+}
+
 try {
 	const plan = planMigration({ agentDir, homedir, repoDir, privateDir });
 	for (const file of plan.files) {

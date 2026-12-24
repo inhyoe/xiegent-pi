@@ -1,5 +1,4 @@
-// Guard judgment corpus: the parts that do not depend on the platform (the same bytes in xiegent-agy and xiegent-pi,
-// parity/manifest.json `scripts-lib-guard-corpus-core`). The platform's own runner (scripts/guard-corpus.mjs) builds the
+// Guard judgment corpus: the parts that do not depend on the platform. The runner (scripts/guard-corpus.mjs) builds the
 // fixture and judges a case through its entry points; this file reads the corpus, checks results against `expect`,
 // compares two refs and writes the Markdown table, and unpacks a git ref into a folder without touching the checkout.
 import { spawnSync } from "node:child_process";

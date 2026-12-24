@@ -11,7 +11,7 @@ import * as crypto from "node:crypto";
 import { tokenize } from "./bm25.ts";
 import type { BatchResult, Hashes, NoteStat, Proposal, Scope } from "./store.ts";
 import { NEAR_CAP_BYTES, parseRules, replaceOnce, rulesTextBytes, SCOPE_CAP, serializeRules } from "./store.ts";
-import { buildTidyPrompt } from "./tidy-run.ts";
+import { buildTidyPrompt, TIDY_NO_NOTES, tidyNoteLine } from "./tidy-run.ts";
 import { capNotifyText, logSafeText } from "./child-text.ts";
 
 /** One note as described to the tidy child; body only for mechanically chosen candidates. */
@@ -227,6 +227,7 @@ export interface TidyDeps {
 	/** One display line for the user (no model turn). */
 	notify(line: string): void;
 	readLastTidy(): number | null;
+	/** 0 clears the stamp: readLastTidy then returns null. */
 	writeLastTidy(nowMs: number): void;
 	/** Appends one JSON line to the tidy log. */
 	appendLog(line: string): void;
@@ -285,10 +286,28 @@ function candidateBodyPreview(rawBody: string, mask: (text: string) => string): 
 const STALE_RETENTION = 0.2;
 const STALE_AGE_DAYS = 90;
 const JACCARD_THRESHOLD = 0.5;
+const SLICE_MS = 20;
 
-function jaccard(a: string, b: string): number {
-	const sa = new Set(tokenize(a));
-	const sb = new Set(tokenize(b));
+/**
+ * Tidy and wiki ingest run on the lead's event loop while it may stream an
+ * answer. Their long loops await the returned function between steps; it
+ * yields one turn (setImmediate) once the current slice has run SLICE_MS, so
+ * a slice stays near SLICE_MS plus one step.
+ */
+export function createPause(): () => Promise<void> | undefined {
+	let start = performance.now();
+	return () => {
+		if (performance.now() - start < SLICE_MS) return undefined;
+		return new Promise<void>((resolve) =>
+			setImmediate(() => {
+				start = performance.now();
+				resolve();
+			}),
+		);
+	};
+}
+
+function jaccard(sa: ReadonlySet<string>, sb: ReadonlySet<string>): number {
 	if (sa.size === 0 && sb.size === 0) return 0;
 	let inter = 0;
 	for (const t of sa) if (sb.has(t)) inter++;
@@ -359,7 +378,10 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 	// only shown once until a run succeeds.
 	let lastFailureLine: string | undefined;
 
-	function collectInputs(nowMs: number): { inputs: TidyNoteInput[]; rules: { scope: string; text: string }[]; candidates: Set<string>; candidateReasons: Map<string, Set<string>> } {
+	async function collectInputs(
+		nowMs: number,
+		pause: () => Promise<void> | undefined,
+	): Promise<{ inputs: TidyNoteInput[]; rules: { scope: string; text: string }[]; candidates: Set<string>; candidateReasons: Map<string, Set<string>> }> {
 		const globalRules = deps.readRules("global");
 		const projectRules = deps.readRules("project");
 		const recall = parseRecallLog(deps.readRecallLog());
@@ -378,6 +400,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 		const bodies = new Map<string, string>();
 		const hashes = new Map<string, string[]>();
 		for (const c of cands) {
+			await pause();
 			let body: string | undefined;
 			try {
 				body = deps.readNote(c.scope, c.stat.name);
@@ -403,11 +426,18 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			candidateReasons.set(key, rs);
 		};
 		for (const key of dupes) addCandidate(key, "dupe");
+		// Each description is tokenized once: the pair loop below is quadratic.
+		const tokenSets = cands.map((c) => new Set(tokenize(c.stat.description)));
 		for (let i = 0; i < cands.length; i++) {
+			await pause();
 			for (let j = i + 1; j < cands.length; j++) {
+				const sa = tokenSets[i];
+				const sb = tokenSets[j];
+				// Jaccard is at most min/max of the set sizes, so such a pair cannot reach the threshold.
+				if (Math.min(sa.size, sb.size) < JACCARD_THRESHOLD * Math.max(sa.size, sb.size)) continue;
 				const a = cands[i];
 				const b = cands[j];
-				if (jaccard(a.stat.description, b.stat.description) >= JACCARD_THRESHOLD) {
+				if (jaccard(sa, sb) >= JACCARD_THRESHOLD) {
 					addCandidate(`${a.scope}/notes/${a.stat.name}`, "dupe");
 					addCandidate(`${b.scope}/notes/${b.stat.name}`, "dupe");
 				}
@@ -502,20 +532,23 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 				if (typeof p.reason === "string") out.reason = logSafeText(deps.mask(p.reason), 200);
 				return out;
 			});
-		// writeLastTidy fires once per model execution: empty results, parse /
-		// validation / apply failures, and success all record it, so the
-		// automatic-run cooldown applies. Gate skips and already-running
-		// ignores never reach the model and record nothing.
+		// The run is claimed (writeLastTidy) right before the model call, so a
+		// second session's gate sees the cooldown while this run waits for its
+		// model. The claim stands for every model execution: empty results,
+		// model / parse / validation / apply failures, and success. An abort or
+		// shutdown records nothing, so finally restores the previous stamp. Gate
+		// skips and already-running ignores never reach the model or claim.
 		let modelRan = false;
 		let droppedCandidates = 0;
+		let claim: { previous: number | null } | undefined;
 		let recorded = false;
 		const recordRun = () => {
-			if (recorded) return;
 			recorded = true;
-			deps.writeLastTidy(nowMs);
 		};
 		try {
-			const { inputs, rules, candidates, candidateReasons } = collectInputs(nowMs);
+			const pause = createPause();
+			const { inputs, rules, candidates, candidateReasons } = await collectInputs(nowMs, pause);
+			if (signal.aborted || shut) return;
 			// The whole prompt (instructions + full rules + note list + bodies)
 			// must fit maxBytes: drop non-candidate list entries largest-first,
 			// then (with several candidates) shrink oversized candidate bodies
@@ -532,25 +565,52 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 				capGoal === undefined
 					? ""
 					: `\n\nCAP OVERRIDE: the ${capGoal.scope} rules are ${capGoal.bytes} bytes, over the store limit (the ${capGoal.scope}-rules block above). This run must bring the ${capGoal.scope} rules below ${NEAR_CAP_BYTES} bytes in total: merge overlapping ${capGoal.scope} lines, or move their details into a note and leave a short pointer, until the total is under ${NEAR_CAP_BYTES}. Every limit and ban above still applies. Answer with the JSON array now.`;
+			const maskedRules = rules.map((r) => ({ scope: r.scope, text: deps.mask(r.text) }));
+			const maskNote = (n: TidyNoteInput): TidyNoteInput => ({
+				...n,
+				description: deps.mask(n.description),
+				body: n.body === undefined ? undefined : deps.mask(n.body),
+			});
 			const buildPrompt = (ns: TidyNoteInput[]) =>
 				`${buildTidyPrompt({
-					rules: rules.map((r) => ({ scope: r.scope, text: deps.mask(r.text) })),
-					notes: ns.map((n) => ({ ...n, description: deps.mask(n.description), body: n.body === undefined ? undefined : deps.mask(n.body) })),
+					rules: maskedRules,
+					notes: ns.map(maskNote),
 					maxArchivePerRun: opts.config.maxArchivePerRun,
 					maxProposals: MAX_PROPOSALS,
 				})}${capLine}`;
-			let prompt = buildPrompt(view);
-			const overBudget = () => Buffer.byteLength(prompt, "utf8") > effectiveMax;
+			// The prompt is built once, after trimming. Its size is the empty-list
+			// prompt with TIDY_NO_NOTES swapped for the kept lines joined by "\n";
+			// lineBytes holds each kept note's masked line size, updated as notes
+			// drop or lose their bodies.
+			const emptyBytes = Buffer.byteLength(buildPrompt([]), "utf8");
+			const listBaseBytes = emptyBytes - Buffer.byteLength(TIDY_NO_NOTES, "utf8");
+			const lineBytes = new Map<TidyNoteInput, number>();
+			let lineSum = 0;
+			const sizeLine = (n: TidyNoteInput) => {
+				const b = Buffer.byteLength(tidyNoteLine(maskNote(n)), "utf8");
+				lineSum += b - (lineBytes.get(n) ?? 0);
+				lineBytes.set(n, b);
+			};
+			const dropLine = (n: TidyNoteInput) => {
+				lineSum -= lineBytes.get(n) ?? 0;
+				lineBytes.delete(n);
+			};
+			for (const n of view) {
+				await pause();
+				sizeLine(n);
+			}
+			const overBudget = () =>
+				(lineBytes.size === 0 ? emptyBytes : listBaseBytes + lineSum + lineBytes.size - 1) > effectiveMax;
 			const keyOf = (n: TidyNoteInput) => `${n.scope}/notes/${n.name}`;
 			if (overBudget()) {
 				const droppable = view
 					.filter((n) => !candidates.has(keyOf(n)))
 					.sort((a, b) => b.bytes - a.bytes);
 				for (const n of droppable) {
-					view = view.filter((x) => x !== n);
-					prompt = buildPrompt(view);
+					dropLine(n);
 					if (!overBudget()) break;
 				}
+				view = view.filter((n) => lineBytes.has(n));
 			}
 			if (overBudget() && candidates.size > 1) {
 				const oversized = view
@@ -559,7 +619,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 				for (const n of oversized) {
 					if (n.body === undefined) continue;
 					n.body = candidateBodyPreview(n.body, deps.mask);
-					prompt = buildPrompt(view);
+					sizeLine(n);
 					if (!overBudget()) break;
 				}
 			}
@@ -569,7 +629,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 					.sort((a, b) => Buffer.byteLength(b.body ?? "", "utf8") - Buffer.byteLength(a.body ?? "", "utf8"));
 				for (const n of bodied) {
 					n.body = undefined;
-					prompt = buildPrompt(view);
+					sizeLine(n);
 					if (!overBudget()) break;
 				}
 			}
@@ -591,12 +651,13 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 					.filter((n) => candidates.has(keyOf(n)))
 					.sort((a, b) => rankOf(a) - rankOf(b) || b.ageDays - a.ageDays);
 				for (const n of droppable) {
-					view = view.filter((x) => x !== n);
+					dropLine(n);
 					droppedCandidates += 1;
-					prompt = buildPrompt(view);
 					if (!overBudget()) break;
 				}
+				view = view.filter((n) => lineBytes.has(n));
 			}
+			const prompt = buildPrompt(view);
 			if (Buffer.byteLength(prompt, "utf8") > maxBytes) {
 				throw new Error(`tidy: prompt still over ${maxBytes} bytes after trimming; giving up`);
 			}
@@ -608,9 +669,8 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			const expect: Hashes = deps.hashes(rels);
 			// Everything sent to the child is masked; the hashes above stay based on the original file bytes.
 			modelRan = true;
-			if (Buffer.byteLength(prompt, "utf8") > maxBytes) {
-				throw new Error(`tidy: prompt still over ${maxBytes} bytes after trimming; giving up`);
-			}
+			claim = { previous: deps.readLastTidy() };
+			deps.writeLastTidy(nowMs);
 			let text: string;
 			try {
 				text = await deps.run(prompt, signal);
@@ -654,11 +714,16 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 				["project", rules[1].text],
 			]);
 			let v = validateTidyProposals(proposals, { rulesTextByScope }, opts.config);
-			if (!retryUsed && !v.ok && (v.error.includes("too many archives") || v.error.includes("too many proposals"))) {
-				const archives = proposals.filter((p) => isArchiveAction(p.action)).length;
-				const limitSuffix = buildLimitSuffix(archives, proposals.length, opts.config.maxArchivePerRun, MAX_PROPOSALS);
-				const retryPrompt = `${prompt}${limitSuffix}`;
-				if (Buffer.byteLength(retryPrompt, "utf8") <= maxBytes) {
+			if (!retryUsed && !v.ok) {
+				let suffix: string | undefined;
+				if (v.error.includes("too many archives") || v.error.includes("too many proposals")) {
+					const archives = proposals.filter((p) => isArchiveAction(p.action)).length;
+					suffix = buildLimitSuffix(archives, proposals.length, opts.config.maxArchivePerRun, MAX_PROPOSALS);
+				} else if (/^tidy: proposal \d+: "old" must occur exactly once \(found \d+, \d+ before this batch\)$/.test(v.error)) {
+					suffix = `\n\nYour previous answer failed validation:\n${v.error}\nCopy "old" exactly from the rules block above or drop that proposal. Output ONLY a JSON array of proposals.`;
+				}
+				const retryPrompt = suffix === undefined ? undefined : `${prompt}${suffix}`;
+				if (retryPrompt !== undefined && Buffer.byteLength(retryPrompt, "utf8") <= maxBytes) {
 					let retryText: string;
 					try {
 						retryUsed = true;
@@ -704,13 +769,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			deps.appendLog(JSON.stringify({ t, trigger, proposals: logProposals(proposals), applied: applied.files.length, ...(droppedCandidates > 0 ? { droppedCandidates } : {}) }));
 		} catch (e: unknown) {
 			if (signal.aborted || shut) return;
-			if (modelRan) {
-				try {
-					recordRun();
-				} catch {
-					/* last-run recording is best-effort on failure paths */
-				}
-			}
+			if (modelRan) recordRun();
 			const msg = errorMessage(e);
 			lastError = msg;
 			try {
@@ -722,6 +781,13 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			if (isManual || line !== lastFailureLine) deps.notify(line);
 			lastFailureLine = line;
 		} finally {
+			if (claim && !recorded) {
+				try {
+					deps.writeLastTidy(claim.previous ?? 0);
+				} catch {
+					/* last-run recording is best-effort */
+				}
+			}
 			isRunning = false;
 			if (controller === ac) controller = null;
 			const done = waiters;

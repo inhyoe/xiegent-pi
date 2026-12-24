@@ -4,7 +4,7 @@
 // does not say "read". A peer scope such as "do not touch skills/x/SKILL.md" therefore made an unrelated child
 // require that file and report skill "x". Driven through the real extension factory with stub pi packages and a
 // fake child (the harness from tests/task-batch-cwd.test.mjs), so the child's own PI_TASK_MUST_READ /
-// PI_TASK_MUST_REPORT are what is asserted.
+// PI_TASK_MUST_REPORT and the file text in its first message are what is asserted.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +30,7 @@ stub("typebox", "export const Type = new Proxy({}, { get: () => (...a) => ({ a }
 const agentDir = path.join(tmp, "agent");
 fs.mkdirSync(agentDir);
 fs.writeFileSync(path.join(agentDir, "xiegent-task.json"), JSON.stringify({ agents: { reviewer: { model: "p/m" } }, retries: 0 }));
-// Fake child: records the must-read / must-report environment it was spawned with, then passes. Its cwd names it.
+// Fake child: records the must-read / must-report environment it was spawned with and its prompt, then passes. Its cwd names it.
 const spawnLog = path.join(tmp, "spawns.log");
 process.env.XG_SPAWN_LOG = spawnLog;
 const spawns = () =>
@@ -47,7 +47,28 @@ const spawns = () =>
 const child = path.join(tmp, "fake-pi.mjs");
 fs.writeFileSync(
 	child,
-	`import fs from "node:fs";\nfs.appendFileSync(process.env.XG_SPAWN_LOG, JSON.stringify({ cwd: process.cwd(), mustRead: process.env.PI_TASK_MUST_READ ?? null, mustReport: process.env.PI_TASK_MUST_REPORT ?? null }) + "\\n");\nconst message = { role: "assistant", content: [{ type: "text", text: "Done: change\\nVerified: checked it" }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };\nprocess.stdout.write(JSON.stringify({ type: "message_end", message }) + "\\n");\n`,
+	[
+		'import fs from "node:fs";',
+		'let buf = "";',
+		'process.stdin.setEncoding("utf8");',
+		'process.stdin.on("data", (d) => {',
+		"\tbuf += d;",
+		'\tfor (let i; (i = buf.indexOf("\\n")) !== -1; ) {',
+		"\t\tconst line = buf.slice(0, i);",
+		"\t\tbuf = buf.slice(i + 1);",
+		"\t\tlet cmd;",
+		"\t\ttry { cmd = JSON.parse(line); } catch { continue; }",
+		'\t\tif (cmd.type !== "prompt") continue;',
+		'\t\tfs.appendFileSync(process.env.XG_SPAWN_LOG, JSON.stringify({ cwd: process.cwd(), mustRead: process.env.PI_TASK_MUST_READ ?? null, mustReport: process.env.PI_TASK_MUST_REPORT ?? null, prompt: String(cmd.message ?? "") }) + "\\n");',
+		'\t\tconst message = { role: "assistant", content: [{ type: "text", text: "Done: change\\nVerified: checked it" }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };',
+		'\t\tfs.writeSync(1, JSON.stringify({ type: "message_end", message }) + "\\n");',
+		'\t\tfs.writeSync(1, JSON.stringify({ type: "agent_settled" }) + "\\n");',
+		"\t\tprocess.exit(0);",
+		"\t}",
+		"});",
+		'process.stdin.on("end", () => process.exit(0));',
+		"",
+	].join("\n"),
 );
 process.env.PI_CODING_AGENT_DIR = agentDir;
 delete process.env.PI_TASK_DEPTH;
@@ -89,7 +110,19 @@ function workDir(name) {
 }
 const skillFile = (d, skill) => path.join(d, "skills", skill, "SKILL.md");
 const list = (raw) => JSON.parse(raw ?? "[]");
-const has = (raw, abs) => list(raw).some((f) => path.resolve(f) === path.resolve(abs));
+const sections = (prompt) => [...(prompt ?? "").matchAll(/<<<XG-FILE-([0-9a-f]+) name=("(?:[^"\\]|\\.)*") sha256=[0-9a-f]{12}>>>\n([\s\S]*?)\n<<<XG-END-\1>>>/g)].map((m) => ({ name: JSON.parse(m[2]), body: m[3] }));
+/** True when the child got the file: in PI_TASK_MUST_READ, or as its exact text in the first message. */
+const has = (s, abs) => {
+	if (list(s.mustRead).some((f) => path.resolve(f) === path.resolve(abs))) return true;
+	let text;
+	try {
+		text = fs.readFileSync(abs, "utf8");
+	} catch {
+		return false;
+	}
+	const base = path.basename(abs);
+	return sections(s.prompt).some((x) => (x.name === base || x.name.endsWith(`/${base}`)) && x.body === text);
+};
 const editor = (over) => ({ description: "part", prompt: "change the code", subagent_type: "backend", ...over });
 
 // (1) The bug: a peer's scope (and the child's own scope line) naming a SKILL.md is not an instruction to read.
@@ -109,11 +142,11 @@ test("a scope block naming a SKILL.md does not make it a required read", async (
 	const b = out[db];
 	assert.ok(a && b, `both children must have spawned: ${JSON.stringify(out)}`);
 	// a sees peer b's scope (skills/x) and its own scope (skills/y).
-	assert.equal(has(a.mustRead, skillFile(da, "x")), false, `a must not require the peer's skill file: ${a.mustRead}`);
-	assert.equal(has(a.mustRead, skillFile(da, "y")), false, `a must not require the skill its own scope names: ${a.mustRead}`);
+	assert.equal(has(a, skillFile(da, "x")), false, `a must not require the peer's skill file: ${a.mustRead}`);
+	assert.equal(has(a, skillFile(da, "y")), false, `a must not require the skill its own scope names: ${a.mustRead}`);
 	assert.deepEqual(list(a.mustReport), [], `a must not report a skill name: ${a.mustReport}`);
-	assert.equal(has(b.mustRead, skillFile(db, "y")), false, `b must not require the peer's skill file: ${b.mustRead}`);
-	assert.equal(has(b.mustRead, skillFile(db, "x")), false, `b must not require the skill its own scope names: ${b.mustRead}`);
+	assert.equal(has(b, skillFile(db, "y")), false, `b must not require the peer's skill file: ${b.mustRead}`);
+	assert.equal(has(b, skillFile(db, "x")), false, `b must not require the skill its own scope names: ${b.mustRead}`);
 	assert.deepEqual(list(b.mustReport), [], `b must not report a skill name: ${b.mustReport}`);
 });
 
@@ -130,7 +163,7 @@ test("an item whose own prompt says to read a SKILL.md still requires it", async
 	assert.equal(res.details.children.filter((c) => c.status === "completed").length, 2);
 	const b = spawns()[db];
 	assert.ok(b, `the reading child must have spawned: ${JSON.stringify(spawns())}`);
-	assert.equal(has(b.mustRead, skillFile(db, "x")), true, `its own read line still applies: ${b.mustRead}`);
+	assert.equal(has(b, skillFile(db, "x")), true, `its own read line still applies: ${b.mustRead}`);
 	assert.ok(list(b.mustReport).includes("x"), `the skill it reads is reported: ${b.mustReport}`);
 });
 
@@ -141,7 +174,7 @@ test("a single task's prompt mentioning SKILL.md still requires it", async () =>
 	const res = await t.run(editor({ description: "solo", prompt: "read skills/x/SKILL.md, then change the code", cwd: d, single_reason: "one change in one file; nothing to split", files: ["src/a.ts"] }));
 	assert.equal(res.details.children[0].status, "completed");
 	const s = spawns()[d];
-	assert.equal(has(s.mustRead, skillFile(d, "x")), true, `the single task still reads it: ${s.mustRead}`);
+	assert.equal(has(s, skillFile(d, "x")), true, `the single task still reads it: ${s.mustRead}`);
 	assert.ok(list(s.mustReport).includes("x"), s.mustReport);
 });
 
@@ -161,7 +194,7 @@ test("a lead prompt ending with a literal <scope> example keeps its read instruc
 	assert.equal(res.details.children.filter((c) => c.status === "completed").length, 2);
 	const a = spawns()[da];
 	assert.ok(a, `the documenting child must have spawned: ${JSON.stringify(spawns())}`);
-	assert.equal(has(a.mustRead, skillFile(da, "x")), true, `the lead's own read line still applies: ${a.mustRead}`);
+	assert.equal(has(a, skillFile(da, "x")), true, `the lead's own read line still applies: ${a.mustRead}`);
 	assert.ok(list(a.mustReport).includes("x"), `the skill the lead's text reads is reported: ${a.mustReport}`);
 });
 
@@ -183,9 +216,9 @@ test("a scope field containing the block header adds no must-reads", async () =>
 	const a = out[da];
 	const b = out[db];
 	assert.ok(a && b, `both children must have spawned: ${JSON.stringify(out)}`);
-	assert.equal(has(a.mustRead, skillFile(da, "y")), false, `a's injected scope is not a read: ${a.mustRead}`);
+	assert.equal(has(a, skillFile(da, "y")), false, `a's injected scope is not a read: ${a.mustRead}`);
 	assert.deepEqual(list(a.mustReport), [], `a reports no skill: ${a.mustReport}`);
-	assert.equal(has(b.mustRead, skillFile(db, "y")), false, `the peer's injected scope is not b's read: ${b.mustRead}`);
+	assert.equal(has(b, skillFile(db, "y")), false, `the peer's injected scope is not b's read: ${b.mustRead}`);
 	assert.deepEqual(list(b.mustReport), [], `b reports no skill: ${b.mustReport}`);
 });
 
@@ -215,23 +248,23 @@ test("prompt-extracted docs are capped at five files", async () => {
 	const rels = [1, 2, 3, 4, 5, 6, 7].map((n) => `docs/d${n}.md`);
 	const d = docDir("cap-files", Object.fromEntries(rels.map((r) => [r, 100])));
 	const s = await spawnOne("cap-files", d, { prompt: `${readLines(rels)}\nthen report` });
-	for (const r of rels.slice(0, 5)) assert.equal(has(s.mustRead, path.join(d, r)), true, `${r} is within the cap: ${s.mustRead}`);
-	for (const r of rels.slice(5)) assert.equal(has(s.mustRead, path.join(d, r)), false, `${r} is past the cap: ${s.mustRead}`);
+	for (const r of rels.slice(0, 5)) assert.equal(has(s, path.join(d, r)), true, `${r} is within the cap: ${s.mustRead}`);
+	for (const r of rels.slice(5)) assert.equal(has(s, path.join(d, r)), false, `${r} is past the cap: ${s.mustRead}`);
 });
 
 // (7) A 2000-line spec is skipped (over the line budget) but a later 200-line CRLF doc still fits.
 test("an over-budget prompt doc is skipped and a later smaller doc still applies", async () => {
 	const d = docDir("cap-lines", { "docs/spec.md": 2000, "docs/small.crlf.md": 200 });
 	const s = await spawnOne("cap-lines", d, { prompt: `${readLines(["docs/spec.md", "docs/small.crlf.md"])}\nthen report` });
-	assert.equal(has(s.mustRead, path.join(d, "docs/spec.md")), false, `the 2000-line spec is over budget: ${s.mustRead}`);
-	assert.equal(has(s.mustRead, path.join(d, "docs/small.crlf.md")), true, `the 200-line doc still fits: ${s.mustRead}`);
+	assert.equal(has(s, path.join(d, "docs/spec.md")), false, `the 2000-line spec is over budget: ${s.mustRead}`);
+	assert.equal(has(s, path.join(d, "docs/small.crlf.md")), true, `the 200-line doc still fits: ${s.mustRead}`);
 });
 
 // (8) The same 2000-line spec given explicitly via mustRead is required (the cap covers prompt extraction only).
 test("an explicit mustRead entry is not capped", async () => {
 	const d = docDir("cap-explicit", { "docs/spec.md": 2000 });
 	const s = await spawnOne("cap-explicit", d, { prompt: "read docs/spec.md\nthen report", mustRead: ["docs/spec.md"] });
-	assert.equal(has(s.mustRead, path.join(d, "docs/spec.md")), true, `explicit entry stays required: ${s.mustRead}`);
+	assert.equal(has(s, path.join(d, "docs/spec.md")), true, `explicit entry stays required: ${s.mustRead}`);
 });
 
 // (9) Six SKILL.md files in the prompt are all required and all reported.
@@ -243,7 +276,7 @@ test("prompt SKILL.md reads are not capped", async () => {
 		fs.writeFileSync(path.join(d, "skills", n, "SKILL.md"), `# ${n}\n`);
 	}
 	const s = await spawnOne("cap-skills", d, { prompt: `${readLines(names.map((n) => `skills/${n}/SKILL.md`))}\nthen report` });
-	for (const n of names) assert.equal(has(s.mustRead, path.join(d, "skills", n, "SKILL.md")), true, `${n} stays required: ${s.mustRead}`);
+	for (const n of names) assert.equal(has(s, path.join(d, "skills", n, "SKILL.md")), true, `${n} stays required: ${s.mustRead}`);
 	assert.deepEqual(list(s.mustReport).sort(), names, `all skill names are reported: ${s.mustReport}`);
 });
 
@@ -262,7 +295,7 @@ test("an unreadable prompt doc is still required, and a read-free prompt stays e
 	});
 	assert.equal(res.details.children.filter((c) => c.status === "completed").length, 2);
 	const out = spawns();
-	assert.equal(has(out[da].mustRead, path.join(da, "docs/unreadable.md")), true, `unreadable doc stays required: ${out[da].mustRead}`);
+	assert.equal(has(out[da], path.join(da, "docs/unreadable.md")), true, `unreadable doc stays required: ${out[da].mustRead}`);
 	assert.deepEqual(list(out[db].mustRead), [], `no reads are invented: ${out[db].mustRead}`);
 	assert.deepEqual(list(out[db].mustReport), [], `no reports are invented: ${out[db].mustReport}`);
 });

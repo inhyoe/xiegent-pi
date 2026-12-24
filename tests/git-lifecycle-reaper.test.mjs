@@ -125,7 +125,6 @@ test("shared state is one in-place object across module copies (Symbol.for)", as
 	const a = getGitLifecycleState();
 	assert.ok(Object.is(a, getGitLifecycleState()));
 	assert.equal(a.cwdLeaseConfirmed, false);
-	assert.equal(a.reaping, false);
 	const copy2 = await import(new URL("../extensions/shared/git-lifecycle.ts?instance=2", import.meta.url).href);
 	assert.ok(Object.is(copy2.getGitLifecycleState(), a), "module copy 2 must share the same state object");
 	assert.equal(copy2.GIT_LIFECYCLE_KEY, GIT_LIFECYCLE_KEY);
@@ -165,6 +164,47 @@ test("R1-1: squash-merged worktree with node_modules link is reaped, parent pack
 	assert.ok(inFlightSeen.length >= 2 && inFlightSeen.every((n) => n > 0), `mutating git must run with inFlightMutatingGit>0, saw ${inFlightSeen}`);
 });
 
+/** Moves a standalone branch's reflog 8 days back (#95: past REAP_UNSTARTED_MIN_IDLE_MS). */
+function ageBranchLog(repo, branch, ageMs = 8 * 24 * 60 * 60_000) {
+	const t = new Date(Date.now() - ageMs);
+	fs.utimesSync(path.join(repo.root, ".git", "logs", "refs", "heads", ...branch.split("/")), t, t);
+}
+
+test("#95 Phase B: a standalone branch with no commit of its own waits 7 idle days by its reflog; no reflog keeps it", async () => {
+	resetShared();
+	const repo = makeRepo();
+	git(repo.root, "update-ref", "refs/remotes/origin/main", repo.baseSha);
+	git(repo.root, "branch", "feat/fresh", repo.baseSha);
+	git(repo.root, "branch", "feat/aged", repo.baseSha);
+	git(repo.root, "branch", "feat/nolog", repo.baseSha);
+	ageBranchLog(repo, "feat/aged");
+	fs.rmSync(path.join(repo.root, ".git", "logs", "refs", "heads", "feat", "nolog"));
+	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ ghError: true }) });
+	assert.equal(branchSha(repo, "feat/fresh"), repo.baseSha, JSON.stringify(report));
+	assert.ok(report.skipped.some((s) => s.target === "feat/fresh" && s.reason === "not-started"), JSON.stringify(report.skipped));
+	assert.equal(branchSha(repo, "feat/nolog"), repo.baseSha, "no reflog: unknown, kept");
+	assert.equal(branchSha(repo, "feat/aged"), undefined, "the same branch idle 8 days is reaped");
+	assert.deepEqual(report.reapedBranches, ["feat/aged"]);
+});
+
+test("a failed `gh pr list` is cached for 15 s like a successful one", async () => {
+	resetShared();
+	const repo = makeRepo();
+	let ghCalls = 0;
+	const inner = fakeExec({ ghError: true });
+	const exec = (bin, args, opts) => {
+		if (bin === "gh") ghCalls += 1;
+		return inner(bin, args, opts);
+	};
+	let now = 1_800_000_000_000;
+	await runSafeReaper({ cwd: repo.root, exec, now: () => now });
+	await detectGitDrift({ cwd: repo.root, exec, now: () => now + 14_000 });
+	assert.equal(ghCalls, 1, "second pass within 15 s reuses the failed result");
+	now += 15_000;
+	await runSafeReaper({ cwd: repo.root, exec, now: () => now });
+	assert.equal(ghCalls, 2, "after 15 s gh is asked again");
+});
+
 test("R1-2: gh missing (ENOENT) falls back to origin/main ancestry; fake pi-bolt execPath is irrelevant", async () => {
 	resetShared();
 	const repo = makeRepo();
@@ -179,6 +219,7 @@ test("R1-2: gh missing (ENOENT) falls back to origin/main ancestry; fake pi-bolt
 	git(repo.root, "update-ref", "refs/remotes/origin/main", main2);
 
 	ageWorktrees(repo.root); // #95: past both idle limits, so only the rule under test decides
+	ageBranchLog(repo, "feat/old");
 	const savedArgv1 = process.argv[1];
 	const savedExecPath = process.execPath;
 	process.argv[1] = "/$bunfs/root/pi-bolt";
@@ -484,6 +525,8 @@ test("R1-7: dash-prefixed branch names and worktree paths cannot inject git opti
 	git(repo.root, "worktree", "add", "-q", "-b", "feat/dashpath", dashWt, "HEAD");
 	git(repo.root, "update-ref", "refs/remotes/origin/main", repo.baseSha);
 	ageWorktrees(repo.root); // #95: past both idle limits, so only the rule under test decides
+	ageBranchLog(repo, "-D-inject");
+	ageBranchLog(repo, "--help");
 	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ ghError: true }) });
 	assert.equal(gitOk(repo.root, "show-ref", "--verify", "refs/heads/-D-inject"), false, JSON.stringify(report));
 	assert.equal(gitOk(repo.root, "show-ref", "--verify", "refs/heads/--help"), false, JSON.stringify(report));
@@ -1004,4 +1047,59 @@ test("lease-release input 6b: prune leaves the lease untouched when the active s
 		st.leasedCwd = savedLeasedCwd;
 		resetShared();
 	}
+});
+
+// #7: a branch forcibly checked out twice is not exclusively owned by either tree.
+test("same branch in two worktrees keeps both checkouts and their shared ref", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/shared-ref";
+	const first = addWt(repo, "first", name);
+	const second = path.join(tmp, `wt${++seq}-second`);
+	git(repo.root, "worktree", "add", "--force", second, name);
+	ageWorktrees(repo.root);
+	const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec({ merged: [repo.baseSha] }), processCwd: second });
+	assert.equal(branchSha(repo, name), repo.baseSha, JSON.stringify(report));
+	assert.equal(fs.existsSync(first), true);
+	assert.equal(fs.existsSync(second), true);
+	assert.equal(reasonFor(report, first), "branch-checked-out-elsewhere");
+});
+
+test("a peer checking out the branch after worktree removal keeps its ref", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/new-peer";
+	const first = addWt(repo, "first", name);
+	const second = path.join(tmp, `wt${++seq}-joined`);
+	ageWorktrees(repo.root);
+	const exec = fakeExec({ merged: [repo.baseSha], onGit: async (args, opts) => {
+		if (args[0] !== "worktree" || args[1] !== "remove") return;
+		const result = await defaultExecRunner("git", args, opts);
+		if (result.code === 0) git(repo.root, "worktree", "add", "-q", second, name);
+		return result;
+	} });
+	const report = await runSafeReaper({ cwd: repo.root, exec });
+	assert.ok(hasPath(report.reapedWorktrees, first), JSON.stringify(report));
+	assert.equal(branchSha(repo, name), repo.baseSha, JSON.stringify(report));
+	assert.equal(git(second, "rev-parse", "HEAD"), repo.baseSha);
+	assert.equal(reasonFor(report, name), "branch-checked-out-elsewhere");
+});
+
+test("a new same-ref peer visible at the last pre-remove check keeps both worktrees", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const name = "feat/pre-remove-peer";
+	const first = addWt(repo, "first", name);
+	const peer = path.join(tmp, `wt${++seq}-joined`);
+	let tipReads = 0;
+	const exec = fakeExec({ merged: [repo.baseSha], onGit: (args) => {
+		if (args[0] === "rev-parse" && args.includes(`refs/heads/${name}^{commit}`) && ++tipReads === 2)
+			git(repo.root, "worktree", "add", "--force", peer, name);
+	} });
+	const report = await runSafeReaper({ cwd: repo.root, exec, readActivityMs: () => 1 });
+	assert.equal(tipReads, 2);
+	assert.equal(fs.existsSync(first), true, JSON.stringify(report));
+	assert.equal(git(peer, "rev-parse", "HEAD"), repo.baseSha);
+	assert.equal(branchSha(repo, name), repo.baseSha);
+	assert.equal(reasonFor(report, first), "branch-checked-out-elsewhere");
 });

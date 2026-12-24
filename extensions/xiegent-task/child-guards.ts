@@ -9,7 +9,7 @@
  * The parent passes its per-child values through the environment (see runChild in index.ts); every
  * guard here reads them from the given `env` object instead of process.env directly, so tests can
  * drive the guards with a plain object. Besides registerChildGuards it exports gitWriteSubcommand (tests)
- * and matchesFormat, MAX_FORMAT_CORRECTIONS, toolPath (also used on the lead side in index.ts).
+ * and matchesFormat, MAX_FORMAT_CORRECTIONS (also used on the lead side in child-run.ts) and toolPath (tests).
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -21,8 +21,10 @@ import { baseName, decodeAnsiCQuoting, expandEnvSplitWords, isPipeBefore, reinte
 import { parseGitInvocation } from "../shared/git-invocation.ts";
 import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
-import { fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
+import { resolvePiToolPath } from "../xiegent-guard/write-guard/identity.ts";
+import { UNITTEST_PATTERN, fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
 import { assistantReportText } from "./narration.ts";
+import { isTimeUp } from "../shared/task-mailbox.ts";
 
 /** The surface of pi's ExtensionAPI the in-child guards use: registering handlers. Kept local (instead of importing the pi package) so tests can import this module directly. */
 type GuardPi = {
@@ -173,9 +175,10 @@ export function matchesFormat(pattern: string, text: string): boolean {
 }
 
 /**
- * Enforces the role's output format and the required-reads report in the child: when the run is about to
- * settle and the final message does not match the format, or does not name every skill it was told to read,
- * ask the model to rewrite it (at most MAX_FORMAT_CORRECTIONS times for both checks together).
+ * Enforces the role's output format in the child: when the run is about to settle and the final message does not
+ * match the format, ask the model to rewrite it (at most MAX_FORMAT_CORRECTIONS times). A final message in the
+ * format that only fails to name every skill it was told to read is accepted with one note line for the lead:
+ * rewriting a whole report for that one line costs far more than the line is worth.
  */
 function registerFinalFormatGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
 	const t = readTaskEnv(env);
@@ -198,22 +201,33 @@ function registerFinalFormatGuard(pi: GuardPi, env: Record<string, string | unde
 	// A correction is a rewrite of the final message from what the child already knows; tool calls
 	// after it only re-run the investigation (seen in testing despite the instruction), so block them.
 	pi.on("tool_call", () => (corrections > 0 ? { block: true, reason: "Only rewrite your final message in the required format now; tools are disabled for this step." } : undefined));
+	const missingOf = (text: string): string[] => {
+		try {
+			return reportNames.length ? missingReports(text, reportNames) : [];
+		} catch {
+			return [];
+		}
+	};
+	// The note goes on the message itself: pi applies a message_end replacement before the lead's RPC stream sees the message.
+	pi.on("message_end", (event) => {
+		const m = event?.message;
+		if (m?.role !== "assistant" || m.stopReason !== "stop" || !Array.isArray(m.content) || m.content.some((p: any) => p?.type === "toolCall")) return;
+		const text = assistantReportText(m.content);
+		if (!text || (pattern && !matchesFormat(pattern, text))) return;
+		const missing = missingOf(text);
+		if (!missing.length) return;
+		return { message: { ...m, content: [...m.content, { type: "text", text: `[harness note: the report names no applied rule for the skill(s) ${missing.join(", ")}]` }] } };
+	});
 	pi.on("agent_before_settle", (event) => {
 		if (event.outcome !== "completed" || corrections >= MAX_FORMAT_CORRECTIONS) return;
 		const last = [...event.context.contextMessages].reverse().find((m: any) => m.role === "assistant") as any;
 		const text = assistantReportText(last?.content);
-		const formatOk = !pattern || matchesFormat(pattern, text);
-		let missing: string[] = [];
-		try {
-			missing = reportNames.length ? missingReports(text, reportNames) : [];
-		} catch {
-			missing = [];
-		}
-		if (formatOk && missing.length === 0) return;
+		if (!pattern || matchesFormat(pattern, text)) return;
 		corrections++;
-		const parts: string[] = [];
-		if (!formatOk) parts.push(`Your final message does not follow the required output format${hint ? ` (${hint})` : ""}. The lead reads only your final message, so write the complete final message again in that format. Do not call tools.`);
-		if (missing.length) parts.push(`Your final report must name each skill you were told to read, with one rule you applied from it and the file:line where, or why it did not apply. Missing: ${missing.join(", ")}.`);
+		const missing = missingOf(text);
+		const parts = [`Your final message does not follow the required output format${hint ? ` (${hint})` : ""}. The lead reads only your final message, so write the complete final message again in that format.`];
+		if (missing.length) parts.push(`Also name each skill you were told to read, with one rule you applied from it and the file:line where, or why it did not apply. Missing: ${missing.join(", ")}.`);
+		parts.push("Do not call tools.");
 		return {
 			entries: [
 				...event.entries,
@@ -262,11 +276,17 @@ async function lockFile(file: string): Promise<() => void> {
 	}
 }
 
-/** Resolves a tool's path argument the way pi's file tools do (leading "@", "~/", relative to cwd). */
+/**
+ * A tool's path argument as pi's file tools resolve it (leading "@", "~/", a `file://` URL, relative to cwd): a guard that reads
+ * it otherwise judges another file than the one that is written. A URL pi cannot read makes the tool itself fail.
+ */
 export function toolPath(cwd: string, p: unknown): string {
-	let s = String(p ?? "").replace(/^@/, "");
-	if (s === "~" || s.startsWith("~/")) s = path.join(os.homedir(), s.slice(1));
-	return path.resolve(cwd, s);
+	const raw = String(p ?? "");
+	try {
+		return resolvePiToolPath(raw, cwd);
+	} catch {
+		return path.resolve(cwd, raw);
+	}
 }
 
 /** Path segments (case-folded) a reviewer may never edit or write, even inside its repository. */
@@ -310,6 +330,21 @@ function repoRootOf(dir: string): string {
 }
 
 /**
+ * Whether `target` is a temporary file: under the system's temporary folder, not under `cwd`, and in no git work tree (a
+ * repository or worktree kept under /tmp is project code). Links are followed on both sides.
+ */
+function isTempFile(target: string, cwd: string): boolean {
+	const to = realOrNearest(target);
+	if (to.danglingLink) return false;
+	const isIn = (folder: string): boolean => {
+		const rel = path.relative(foldPath(realOrNearest(folder).path), foldPath(to.path));
+		return rel !== "" && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+	};
+	const temp = process.platform === "win32" ? [os.tmpdir()] : [os.tmpdir(), "/tmp"];
+	return temp.some(isIn) && !isIn(cwd) && !fs.existsSync(path.join(repoRootOf(path.dirname(to.path)), ".git"));
+}
+
+/**
  * Reviewer child (`PI_TASK_EDIT_LIMIT=small`): since 2026-12-07 it fixes what it finds in any file of its repository.
  * Edit and write stay inside the git top-level folder of its cwd, never under `.git`, `.xiegent` or `.pi` there, so a
  * reviewer cannot change hooks, the push-verify list, pi extensions or the agent definitions the next session loads.
@@ -338,10 +373,12 @@ function registerReviewerPathGuard(pi: GuardPi, env: Record<string, string | und
 
 /**
  * Scoped child (the lead gave `files`): edit and write only inside those files, never overwrite an existing file
- * with write (another worker may be editing it), and take the file's lock around each edit.
+ * with write (another worker may be editing it), and take the file's lock around each edit. A temporary file outside every
+ * repository is no worker's part: a child whose bash writes there anyway (PI_TASK_TEMP_FILES) may, for 18 of 20 refusals here
+ * were probe files in /tmp (2026-12-23).
  */
 function registerScopeGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
-	const files = readTaskEnv(env).files;
+	const { files, tempFiles } = readTaskEnv(env);
 	if (files.length === 0) return;
 	// A directory entry ends in "/" (pre-guards appends it even on Windows, where resolved paths use "\"),
 	// so compare against the resolved directory plus the platform separator.
@@ -350,8 +387,10 @@ function registerScopeGuard(pi: GuardPi, env: Record<string, string | undefined>
 	const held = new Map<string, () => void>();
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		const p = toolPath(ctx?.cwd ?? process.cwd(), event.input?.path);
+		const cwd = ctx?.cwd ?? process.cwd();
+		const p = toolPath(cwd, event.input?.path);
 		if (!inScope(p)) {
+			if (tempFiles === true && isTempFile(p, cwd)) return;
 			return { block: true, reason: `${p} is outside the files assigned to you (${files.join(", ")}). Other workers own other files; mention needed changes in your report instead.` };
 		}
 		let release: () => void;
@@ -696,7 +735,7 @@ function rawQuoteBlocks(cmd: string): boolean {
 			continue;
 		}
 		if (c === '"') quote = quote === '"' ? null : '"';
-		else if (c === "'") quote = "'";
+		else if (c === "'" && quote === null) quote = "'"; // an apostrophe inside double quotes is plain text
 	}
 	return quote !== null;
 }
@@ -789,6 +828,264 @@ function shellOperatorIn(cmd: string): boolean {
 	const decoded = decodeAnsiCSpans(cmd);
 	return decoded !== cmd && shellOperatorParsed(decoded);
 }
+
+/**
+ * Plain reads every read-only role (one with a bash allowlist, see DEFAULT_BASH_ALLOW in index.ts) may run besides its
+ * list. They print only what the read, ls and grep tools already show; a bash result passes the same secret redaction
+ * as a read result. readOnlyExtraViolation and gitGrepPagerOption hold the limits.
+ */
+const READ_ONLY_EXTRA: readonly string[] = ["ls", "wc", "cat", "head", "tail", "date", "git grep", "node --version", "node -v", "python --version", "python3 --version"];
+
+/**
+ * Why a command let through only by READ_ONLY_EXTRA is still blocked: a word bash would expand first (`cat $TOKEN` prints
+ * the variable's value in its error, which no read tool shows), `tail` following a file (it never ends), or `date` with
+ * more than its output format (`-s` sets the clock, `-f` reads a file), or part of a line (partLineReason), which `wc
+ * --files0-from` prints too (a file's text as file names, cut at each NUL). `git grep` gets the read-only git checks besides.
+ */
+function readOnlyExtraViolation(cmd: string, entry: string): string | undefined {
+	if (/^(?:node|python3?) /.test(entry)) return shellWords(cmd).length > 2 ? `${entry} takes nothing after it here.` : undefined;
+	if (entry === "git grep") return partLineReason(entry, parseGitInvocation(shellWords(decodeAnsiCQuoting(cmd)).slice(1)).rest);
+	if (entry === "wc" && shellWords(cmd).slice(1).some((a) => a.length > 2 && "--files0-from".startsWith(a.split("=")[0]))) {
+		return "wc --files0-from prints a file's text as file names, which the secret mask cannot judge: use the read tool.";
+	}
+	if (entry === "head" || entry === "tail") {
+		const part = partLineReason(entry, shellWords(cmd).slice(1));
+		if (part !== undefined) return part;
+	}
+	const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+	if (expansion !== undefined) return `${entry} cannot contain shell expansions here, because bash would rewrite the word first: ${expansion}`;
+	// GNU tail reads `-5f` as follow too, and takes any unambiguous abbreviation of --follow.
+	if (entry === "tail" && shellWords(cmd).slice(1).some((a) => /^[-+][^-]*[fF]/.test(a) || (a.length > 2 && "--follow".startsWith(a.split("=")[0])))) {
+		return "tail cannot follow a file here, because it never ends: drop -f, -F or --follow.";
+	}
+	if (entry === "date" && shellWords(cmd).slice(1).some((a) => !/^(?:-u|\+.*)$/s.test(a))) return "date takes only -u and a +FORMAT here.";
+	return undefined;
+}
+
+/**
+ * Why `args` (the words after the program) print part of a line: head or tail counting bytes (`-c`, `--bytes`, BSD's `-b`,
+ * GNU's `-5c`, `+5c`, `-2k`), or grep and git grep printing only the match (`-o`, `--only-matching`) or coloring it inside the
+ * line. The secret mask runs on the output, and a piece of a line can carry a secret too short for it. Words after `--`, and the
+ * value of an option that takes one (`-n -5`, `-e -o`), are not options.
+ */
+function partLineReason(entry: string, args: readonly string[]): string | undefined {
+	const lines = entry === "head" || entry === "tail";
+	const bytes = `${entry} prints whole lines only here: -c, --bytes and a byte count cut a line, which the secret mask cannot judge. Count lines with -n, or use the read tool with offset and limit.`;
+	const only = `${entry} prints whole lines only here: -o, --only-matching and --color print part of a line, which the secret mask cannot judge. Drop the option (-n adds line numbers), or use the read tool.`;
+	const valued = entry === "head" ? "n" : entry === "tail" ? "ns" : entry === "grep" ? "efABCmdD" : "efABCmO";
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--") break;
+		if (a.startsWith("--")) {
+			const [name, value] = a.split("=");
+			if (lines && name.length > 2 && "--bytes".startsWith(name)) return bytes;
+			if (!lines && name.length > 2 && "--only-matching".startsWith(name)) return only;
+			if (!lines && name.length > 5 && ("--color".startsWith(name) || "--colour".startsWith(name)) && value !== "never") return only;
+			continue;
+		}
+		if (a.length < 2 || !(a[0] === "-" || (lines && a[0] === "+"))) continue;
+		const body = a.slice(1);
+		// GNU's old count form: digits, then letters; c, b, k and m count bytes.
+		if (lines && /^[0-9]/.test(body)) {
+			if (/[cbkm]/i.test(body.replace(/^[0-9]+/, ""))) return bytes;
+			continue;
+		}
+		if (a[0] === "+") continue;
+		for (let j = 0; j < body.length; j++) {
+			const f = body[j];
+			if (lines && (f === "c" || f === "b")) return bytes;
+			if (!lines && f === "o") return only;
+			if (valued.includes(f)) {
+				// The rest of the word is the value; a letter at the end takes the next word (git's -O only an attached one).
+				if (j === body.length - 1 && f !== "O") i++;
+				break;
+			}
+		}
+	}
+	return undefined;
+}
+
+/** The `git grep` option that runs a program (`-O[cmd]`, `--open-files-in-pager[=cmd]` or an abbreviation of it), if any. */
+function gitGrepPagerOption(cmd: string): string | undefined {
+	const words = shellWords(decodeAnsiCQuoting(cmd));
+	if (words[0] !== "git") return undefined;
+	const inv = parseGitInvocation(words.slice(1));
+	if (inv.subcommand !== "grep") return undefined;
+	return inv.rest.find((a) => /^-[^-]*O/.test(a) || (a.length > 3 && "--open-files-in-pager".startsWith(a.split("=")[0])));
+}
+
+/**
+ * Why a `git rev-parse` or `git show-ref` command is no lookup in this repository, if it is none. None of the options of
+ * rev-parse, show-ref and merge-base writes a file or runs a program; these three read something else: `--parseopt` turns
+ * standard input into shell code, `--resolve-git-dir` reads a named path anywhere on the disk, and `--exclude-existing` filters
+ * a list of refs from standard input. show-ref also takes an abbreviation (`--exc`); rev-parse compares whole words.
+ */
+function gitLookupViolation(cmd: string): string | undefined {
+	const words = shellWords(decodeAnsiCQuoting(cmd));
+	if (words[0] !== "git") return undefined;
+	const { subcommand, rest } = parseGitInvocation(words.slice(1));
+	const end = rest.indexOf("--");
+	const refused = (end === -1 ? rest : rest.slice(0, end)).find((a) =>
+		subcommand === "rev-parse"
+			? flagOrValued(a, "--parseopt") || flagOrValued(a, "--resolve-git-dir")
+			: subcommand === "show-ref" && a.length > 4 && "--exclude-existing".startsWith(a.split("=")[0]),
+	);
+	return refused === undefined ? undefined : `git ${subcommand} only looks up this repository here: ${reasonWord(refused)} reads standard input or another path. Drop the option.`;
+}
+
+/**
+ * `cd <dir> && rest` with <dir> a plain literal (GIT_DASHC_DIR, not an option) that resolves inside cwd: the rest and the
+ * folder it runs in. Undefined otherwise, so the whole command, which starts with `cd`, is judged and blocked. With
+ * CDPATH set, bash may look a bare name up elsewhere, so only `/`, `.` and `..` names count then.
+ */
+function cdPrefix(cmd: string, cwd: string | undefined, env: Record<string, string | undefined>): { rest: string; cwd: string } | undefined {
+	const m = /^cd[ \t]+([^\s;&|<>()]+)[ \t]*&&[ \t]*([\s\S]*)$/.exec(cmd);
+	if (m === null || cwd === undefined || !GIT_DASHC_DIR.test(m[1]) || m[1].startsWith("-")) return undefined;
+	if (env.CDPATH && !/^(?:\/|\.\.?(?:\/|$))/.test(m[1])) return undefined;
+	if (!isInsideCwd(cwd, m[1])) return undefined;
+	return { rest: m[2], cwd: path.resolve(cwd, m[1]) };
+}
+
+/**
+ * The parts of `a | b | c`, split on each unquoted single `|`; undefined when there is none, or when the command holds
+ * what this split does not read (`||`, `|&`, `>|`, `$'...'`, a substitution or backtick): that command is judged whole.
+ */
+function pipeParts(cmd: string): string[] | undefined {
+	const parts: string[] = [];
+	let quote: string | null = null;
+	let start = 0;
+	for (let i = 0; i < cmd.length; i++) {
+		const c = cmd[i];
+		if (quote === "'") {
+			if (c === "'") quote = null;
+			continue;
+		}
+		if (c === "\\") {
+			i++;
+			continue;
+		}
+		if (c === "`" || (c === "$" && (cmd[i + 1] === "(" || cmd[i + 1] === "'"))) return undefined;
+		if (c === '"') quote = quote === '"' ? null : '"';
+		else if (quote === null && c === "'") quote = "'";
+		else if (quote === null && c === "|") {
+			if (cmd[i + 1] === "|" || cmd[i + 1] === "&" || cmd[i - 1] === ">") return undefined;
+			parts.push(cmd.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	parts.push(cmd.slice(start).trim());
+	return parts.length > 1 ? parts : undefined;
+}
+
+const PIPE_COUNT = /^[0-9]{1,9}$/;
+/** The words each filter after a pipe takes: flags alone, and flags with a value in the next word. Nothing else, no file. */
+const PIPE_FILTERS: ReadonlyMap<string, { flags: readonly string[]; valued: ReadonlyMap<string, RegExp> }> = new Map([
+	["head", { flags: [], valued: new Map([["-n", PIPE_COUNT]]) }],
+	["tail", { flags: [], valued: new Map([["-n", /^\+?[0-9]{1,9}$/]]) }],
+	["wc", { flags: ["-l", "-c", "-w", "-m"], valued: new Map() }],
+	["sort", { flags: ["-n", "-r", "-u", "-h", "-f", "-V"], valued: new Map([["-k", /^[0-9][0-9.,a-zA-Z]{0,20}$/], ["-t", /^.$/su]]) }],
+	["uniq", { flags: ["-c", "-d", "-u", "-i"], valued: new Map() }],
+	["grep", { flags: ["-n", "-i", "-v", "-c", "-E", "-F", "-w", "-x", "-l", "-h"], valued: new Map([["-A", PIPE_COUNT], ["-B", PIPE_COUNT], ["-C", PIPE_COUNT], ["-m", PIPE_COUNT], ["-e", /^/]]) }],
+]);
+
+/** Why one part after a pipe is blocked: it must be a PIPE_FILTERS command with only its listed words; grep also takes its one pattern. */
+function pipeFilterViolation(part: string): string | undefined {
+	const raw = shellRawWords(part);
+	const words = shellWords(part);
+	const spec = PIPE_FILTERS.get(words[0] ?? "");
+	const refuse = `${READ_ONLY_BASH_FORM} Not allowed after the pipe: ${part}`;
+	if (spec === undefined || raw[0] !== words[0] || raw.length !== words.length || shellOperatorIn(part)) return refuse;
+	if (raw.some((w) => w.startsWith("#") || wordHasShellExpansion(w))) return refuse;
+	// Head, tail and grep print whole lines only (no byte count, no -o): the reason names the whole-line form.
+	const partLine = words[0] === "head" || words[0] === "tail" || words[0] === "grep" ? partLineReason(words[0], words.slice(1)) : undefined;
+	if (partLine !== undefined) return partLine;
+	let patterns = 0;
+	let operands = 0;
+	for (let i = 1; i < words.length; i++) {
+		const w = words[i];
+		const value = spec.valued.get(w);
+		// A value attached to its flag (`head -n5`, `grep -A3`, `sort -k2,3`) is the same flag; -e and -t keep theirs apart.
+		const attached = /^(-[nckABCm])(.+)$/.exec(w);
+		const attachedValue = attached === null ? undefined : spec.valued.get(attached[1]);
+		if (attached !== null && attachedValue !== undefined) {
+			if (!attachedValue.test(attached[2])) return refuse;
+		} else if (value !== undefined) {
+			const v = words[++i];
+			if (v === undefined || !value.test(v)) return refuse;
+			if (w === "-e" && words[0] === "grep") patterns++;
+		} else if (spec.flags.includes(w) || (/^-[A-Za-z]{2,}$/.test(w) && [...w.slice(1)].every((f) => spec.flags.includes(`-${f}`))) || ((words[0] === "head" || words[0] === "tail") && /^-[0-9]{1,9}$/.test(w))) {
+			// One listed flag, a cluster of listed flags (`sort -rn`), or `head -20`.
+			continue;
+		} else if (words[0] === "grep" && !w.startsWith("-")) {
+			operands++;
+		} else {
+			return refuse;
+		}
+	}
+	// grep reads a second operand (or one beside -e) as a file.
+	if (words[0] === "grep" && patterns + operands === 0) return refuse;
+	if (operands > (patterns > 0 ? 0 : 1)) return refuse;
+	return undefined;
+}
+
+/** About how long the whole refusal may get: the child model reads it on every blocked call. */
+const READ_ONLY_REASON_MAX = 900;
+
+/**
+ * The words of `commands` as choices grouped by their first word: `npm test`, `npm run test`, `npm run lint` become
+ * `npm test, run test|lint`. First words that take the same words after them share a group (`python|python3 -m pytest`).
+ */
+function commandGroups(commands: readonly string[][]): string[] {
+	const tails = new Map<string, string[][]>();
+	for (const [first, ...rest] of commands) tails.set(first, [...(tails.get(first) ?? []), rest]);
+	const firsts = new Map<string, string[]>();
+	for (const [first, rests] of tails) {
+		// A command that runs with nothing after its word covers the longer ones.
+		const groups = rests.some((rest) => rest.length === 0) ? [] : commandGroups(rests);
+		const tail = groups.join(", ");
+		firsts.set(tail, [...(firsts.get(tail) ?? []), first]);
+	}
+	return [...firsts].map(([tail, names]) => `${names.join("|")} ${tail}`.trim());
+}
+
+/**
+ * The role's allowlist in at most `room` characters, so that a blocked child can pick a command that runs instead of
+ * guessing variants. An entry that runs only with one more word (`npx tsc --noEmit`) shows it. Groups that do not fit are
+ * counted.
+ */
+function allowedCommands(allow: readonly string[], room: number): string {
+	const groups = commandGroups(
+		allow.map((entry) => {
+			const formName = CHECK_FORM_OF.get(entry);
+			const form = formName === undefined ? undefined : CHECK_FORMS[formName];
+			const next = form?.required ?? form?.first?.example;
+			return (next === undefined ? entry : `${entry} ${next}`).split(" ");
+		}),
+	);
+	let shown = groups.length;
+	const text = (): string => [...groups.slice(0, shown), ...(shown < groups.length ? [`and ${groups.length - shown} more`] : [])].join("; ");
+	while (shown > 0 && text().length > room) shown--;
+	return text();
+}
+
+/**
+ * The block reason when a read-only role's command is outside its forms: the allowed form, the commands of the role's own
+ * allowlist, and the fitting tool.
+ */
+function readOnlyBashReason(cmd: string, allow: readonly string[]): string {
+	const first = shellWords(cmd)[0] ?? "";
+	const hint = first === "cd"
+		? "cd works only as `cd <dir> &&` with a plain folder inside the working directory."
+		: /^(?:cat|head|tail|less|more|sed|awk|grep|rg|find|fd|ls|tree|wc|nl|stat|file|sort|uniq|cut|xargs|jq)$/.test(first)
+			? "For files, use the read, grep, find and ls tools."
+			: "Run steps in separate calls; for files, use the read, grep, find and ls tools.";
+	const around = (commands: string): string => `${READ_ONLY_BASH_FORM} Allowed: ${commands}. ${hint}`;
+	return around(allowedCommands(allow, READ_ONLY_REASON_MAX - around("").length));
+}
+
+/** The first sentence of readOnlyBashReason; it states the forms a read-only role's bash runs. */
+const READ_ONLY_BASH_FORM =
+	"This agent's bash runs one allowed check or lookup, or ls, wc, cat, head, tail, date or git grep, optionally after `cd <dir> &&` and piped into head, tail, wc, sort, uniq or grep with plain flags and no file, with no other shell operator.";
 
 /**
  * The gh lookups a read-only role may run, as allowlist prefixes: REVIEW_BASH_ALLOW (index.ts) carries
@@ -967,7 +1264,7 @@ export function nodeTestViolation(cmd: string): string | undefined {
 
 /**
  * Check commands a read-only role may run in a fixed form only. REVIEW_BASH_ALLOW (index.ts) carries
- * these thirty-five entries; a command let through by them alone must also fit the form of its entry
+ * these forty-four entries; a command let through by them alone must also fit the form of its entry
  * (see checkFormViolation). A broader or longer entry (a configured `npm`, `pytest --cov`) keeps a
  * role's use as it was. Each form was checked against the real tool: issue #310 lists what the tools
  * did with the options refused here (npm --node-options ran code from the command line, bun and
@@ -978,13 +1275,17 @@ export function nodeTestViolation(cmd: string): string | undefined {
  * flutter and dart did (a test file outside the working directory ran, flutter test
  * --frontend-server-starter-path and flutter analyze --dart-sdk ran the named program, dart test
  * --configuration, an option missing from its --help, ran an outside test, dart analyze --cache made
- * a folder outside).
+ * a folder outside). unittest imports a name it does not find here from the standard library and calls what
+ * the name ends in (`http.server.test` tried to open a web server, `venv.__main__.py` made a folder), so a
+ * module must be found under the working directory as Python looks it up. uv run --script runs any file it is given: only a test file is taken.
  */
 type CheckFormName =
 	| "paths"
 	| "existing-paths"
 	| "pnpm-run"
 	| "pytest"
+	| "unittest"
+	| "uv-script"
 	| "ruff"
 	| "tsc"
 	| "vitest"
@@ -1002,9 +1303,12 @@ const CHECK_FORM_OF: ReadonlyMap<string, CheckFormName> = new Map<string, CheckF
 	["pnpm run", "pnpm-run"],
 	["pytest", "pytest"], ["python -m pytest", "pytest"], ["python3 -m pytest", "pytest"],
 	["uv run pytest", "pytest"], ["uv run python -m pytest", "pytest"], ["uv run python3 -m pytest", "pytest"],
+	["python -m unittest", "unittest"], ["python3 -m unittest", "unittest"], ["python -W error -m unittest", "unittest"], ["python3 -W error -m unittest", "unittest"],
+	["uv run python -m unittest", "unittest"], ["uv run python3 -m unittest", "unittest"],
+	["uv run --script", "uv-script"], ["uv run -q --script", "uv-script"],
 	["ruff check", "ruff"], ["uv run ruff check", "ruff"],
 	["npx tsc", "tsc"],
-	["npx jest", "paths"], ["npx eslint", "paths"], ["mypy", "paths"], ["uv run mypy", "paths"],
+	["npx jest", "paths"], ["npx eslint", "paths"], ["npx oxlint", "paths"], ["mypy", "paths"], ["uv run mypy", "paths"],
 	["npx vitest", "vitest"],
 	["cargo test", "names"],
 	["cargo check", "nothing"], ["cargo clippy", "nothing"], ["make test", "nothing"], ["make check", "nothing"],
@@ -1015,14 +1319,16 @@ const CHECK_FORM_OF: ReadonlyMap<string, CheckFormName> = new Map<string, CheckF
 export const CHECK_FORM_ENTRIES: readonly string[] = [...CHECK_FORM_OF.keys()];
 
 interface CheckForm {
-	/** The first word after the entry, when the tool reads it as something else than the rest: the words taken there, and what to call it in a block reason. */
-	first?: { values: ReadonlySet<string>; noun: string };
+	/** The first word after the entry, when the tool reads it as something else than the rest: the words taken there, what to call it in a block reason, and one to show in the list of allowed commands. */
+	first?: { accepts: (word: string, cwd: string) => boolean; noun: string; example: string };
+	/** The form of the words after `discover`, which unittest reads as a subcommand in the first place only, in any letter case. */
+	discover?: CheckForm;
 	/** Options without a value. */
 	flags: ReadonlySet<string>;
 	/** Other spellings of an option without a value (pytest's `-qx`, `-rA`). */
 	flagLike?: (word: string) => boolean;
 	/** Options with a value, and whether the whole value is accepted. */
-	valued: ReadonlyMap<string, (value: string) => boolean>;
+	valued: ReadonlyMap<string, (value: string, cwd: string) => boolean>;
 	/** Whether a long option may carry its value after `=` (tsc takes a value as the next word only). */
 	equals: boolean;
 	/** Whether one `--` is taken: a script runner hands the words after it to the script. */
@@ -1034,7 +1340,9 @@ interface CheckForm {
 	 */
 	afterDashDash?: { accepts: (word: string) => boolean; noun: string };
 	/** Whether a word that is not an option is accepted. */
-	positional: (word: string) => boolean;
+	positional: (word: string, cwd: string) => boolean;
+	/** How many such words are taken at most. */
+	most?: number;
 	/**
 	 * Whether such a word must also name a file or folder that exists under the working directory and
 	 * not be `true`/`false`: a script runner hands the word to the script's command, which could read
@@ -1069,6 +1377,57 @@ function pytestTargetOk(word: string): boolean {
 	const at = word.indexOf("::");
 	if (at === -1) return checkInsidePath(word);
 	return checkInsidePath(word.slice(0, at)) && /^[^\u0000-\u001F\u007F-\u009F]{1,200}$/u.test(word.slice(at + 2));
+}
+/** An existing folder under the working directory, links followed. unittest reads a missing one as the name of a module to import (`-s json`). */
+const unittestFolderOk = (word: string, cwd: string): boolean => checkInsidePath(word) && isInsideCwd(cwd, word) && fs.statSync(path.join(cwd, word)).isDirectory();
+/** Read at call time: checks.ts imports this module back, so the pattern may not be set while the forms are built. */
+const unittestPatternOk = (word: string): boolean => UNITTEST_PATTERN.test(word);
+const PYTHON_TEST_FILE = /^(?:test_.*|.*_test)\.py$/;
+/**
+ * An existing Python test file, for a caller that runs what the file holds. The file a link leads to is judged as well: it
+ * must be a test file inside the working directory too.
+ */
+function pythonTestFileOk(word: string, cwd: string): boolean {
+	if (!checkInsidePath(word) || !PYTHON_TEST_FILE.test(path.basename(word)) || !isInsideCwd(cwd, word)) return false;
+	const real = fs.realpathSync(path.join(cwd, word));
+	return PYTHON_TEST_FILE.test(path.basename(real)) && fs.statSync(real).isFile();
+}
+/**
+ * One module as a dotted name or a `.py` path, found the way Python finds it from the working directory. What this does not
+ * find, Python takes from its own library, and an installed package also wins over a bare folder of the same name, so the first
+ * part is never a bare folder. Names are read from the folder listing: a disk that ignores letter case would find files that
+ * Python does not. unittest calls whatever the names after the module end in, so only a test file takes names, and only test names.
+ */
+function unittestModuleOk(word: string, cwd: string): boolean {
+	if (!checkInsidePath(word)) return false;
+	const file = word.endsWith(".py") ? path.posix.normalize(word) : undefined;
+	const parts = file === undefined ? word.split(".") : file.slice(0, -".py".length).split("/");
+	if (!parts.every((part) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(part))) return false;
+	const isFile = (name: string): boolean => fs.statSync(path.join(cwd, name), { throwIfNoEntry: false })?.isFile() === true;
+	let folder = "."; // where the next part is looked up
+	let module = ""; // the file the parts so far lead to; none for a bare folder
+	let used = 0;
+	while (used < parts.length) {
+		const listed = fs.readdirSync(path.join(cwd, folder));
+		const base = path.posix.join(folder, parts[used]);
+		const isFolder = listed.includes(parts[used]) && fs.statSync(path.join(cwd, base)).isDirectory();
+		const isPackage = isFolder && isFile(`${base}/__init__.py`);
+		if (!isPackage && listed.includes(`${parts[used]}.py`) && isFile(`${base}.py`)) {
+			module = `${base}.py`;
+			used++;
+			break;
+		}
+		if (!isPackage && (!isFolder || folder === ".")) break;
+		module = isPackage ? `${base}/__init__.py` : "";
+		// Python runs the __init__.py of every package on the way.
+		if (isPackage && !isInsideCwd(cwd, module)) return false;
+		folder = base;
+		used++;
+	}
+	if (module === "" || !isInsideCwd(cwd, module)) return false;
+	if (file !== undefined) return module === file;
+	const names = parts.slice(used).join(".");
+	return names === "" || (pythonTestFileOk(module, cwd) && /^(?:[A-Z][A-Za-z0-9_]*(?:\.test_[A-Za-z0-9_]*)?|test_[A-Za-z0-9_]*)$/.test(names));
 }
 const RUFF_CODES = checkMatches(/^[A-Z][A-Z0-9]{0,9}(,[A-Z][A-Z0-9]{0,9}){0,49}$/);
 
@@ -1107,6 +1466,20 @@ const CHECK_PATHS_FORM: CheckForm = {
 	positional: checkInsidePath,
 	allowed: (entry) => `Allowed: ${entry} [--] [paths inside the working directory], no options.`,
 };
+/** `python -m unittest` with modules; the form of its `discover` subcommand adds the folder options. */
+const UNITTEST_FORM: CheckForm = {
+	flags: new Set(["-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-b", "--buffer", "-c", "--catch", "--locals"]),
+	valued: new Map<string, (value: string) => boolean>([
+		["-k", checkMatches(CHECK_TEXT)],
+		["--durations", checkMatches(/^(0|[1-9][0-9]{0,3})$/)],
+	]),
+	equals: true,
+	dashDash: false,
+	positional: unittestModuleOk,
+	noun: "test",
+	allowed: (entry) =>
+		`Allowed: ${entry} discover -s <folder> [-p 'test_x.py'] [-t <folder>], or ${entry} [test_x.py or module[.Class[.test_x]], where every folder on the way has an __init__.py]; both take [-v] [-q] [-f] [-b] [-c] [--locals] [-k text] [--durations n].`,
+};
 const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 	paths: CHECK_PATHS_FORM,
 	"existing-paths": {
@@ -1118,13 +1491,13 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 		...CHECK_PATHS_FORM,
 		existing: true,
 		// `pnpm run <anything>` would run any script of the package: only the four names npm run is listed with.
-		first: { values: PNPM_RUN_SCRIPTS, noun: "script" },
+		first: { accepts: (word) => PNPM_RUN_SCRIPTS.has(word), noun: "script", example: "test" },
 		allowed: () => "Allowed: pnpm run test|lint|typecheck|build [--] [paths that exist inside the working directory], no options.",
 	},
 	vitest: {
 		...CHECK_PATHS_FORM,
 		// vitest reads its first word as a subcommand (init <project>, watch, bench): after `run` every word is a filter.
-		first: { values: new Set(["run"]), noun: "subcommand" },
+		first: { accepts: checkOneOf("run"), noun: "subcommand", example: "run" },
 		allowed: () => "Allowed: npx vitest run [--] [paths inside the working directory], no options.",
 	},
 	// `cargo test [options] [testname] [-- test-options]`: the name only filters the tests of the package.
@@ -1173,6 +1546,39 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 		allowed: (entry) =>
 			`Allowed: ${entry} [-q -v -x -s -l] [--lf] [--ff] [--co] [--no-header] [--no-summary] [--strict-markers] [-rA] [-k expr] [-m expr] [--tb=style] [--maxfail=n] [--durations=n] [--color=yes|no|auto] [-p no:plugin] [paths or node ids inside the working directory].`,
 	},
+	unittest: {
+		...UNITTEST_FORM,
+		discover: {
+			...UNITTEST_FORM,
+			valued: new Map<string, (value: string, cwd: string) => boolean>([
+				...UNITTEST_FORM.valued,
+				["-s", unittestFolderOk],
+				["--start-directory", unittestFolderOk],
+				["-t", unittestFolderOk],
+				["--top-level-directory", unittestFolderOk],
+				["-p", unittestPatternOk],
+				["--pattern", unittestPatternOk],
+			]),
+			// The next words would be the pattern and the top folder.
+			most: 1,
+			positional: unittestFolderOk,
+			noun: "folder",
+		},
+	},
+	"uv-script": {
+		// uv hands every word after the file to the script: only the pytest options that name no file or module.
+		first: { accepts: pythonTestFileOk, noun: "test file", example: "test_x.py" },
+		flags: new Set(["-q", "-v", "-x", "-s"]),
+		valued: new Map<string, (value: string) => boolean>([
+			["-k", checkMatches(CHECK_TEXT)],
+			["-m", checkMatches(CHECK_TEXT)],
+		]),
+		equals: false,
+		dashDash: false,
+		positional: () => false,
+		noun: "argument",
+		allowed: (entry) => `Allowed: ${entry} <file> [-q] [-v] [-x] [-s] [-k text] [-m text], where <file> is an existing test_*.py or *_test.py inside the working directory.`,
+	},
 	ruff: {
 		flags: new Set(["--no-fix", "--no-cache", "--statistics", "--exit-zero", "--quiet", "-q", "--verbose", "-v", "--preview", "--no-preview"]),
 		valued: new Map<string, (value: string) => boolean>([
@@ -1190,7 +1596,8 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 			`Allowed: ${entry} [--no-fix] [--no-cache] [--statistics] [--exit-zero] [-q] [-v] [--preview] [--select codes] [--ignore codes] [--extend-select codes] [--output-format name] [--target-version py3xx] [--line-length n] [paths inside the working directory].`,
 	},
 	tsc: {
-		flags: new Set(["--noEmit", "--pretty"]),
+		// --incremental writes only tsc's own cache file, as `npm run typecheck` of such a project does here too.
+		flags: new Set(["--noEmit", "--pretty", "--incremental"]),
 		valued: new Map<string, (value: string) => boolean>([
 			["-p", checkInsidePath],
 			["--project", checkInsidePath],
@@ -1201,7 +1608,7 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
 		positional: (word) => checkInsidePath(word) && /\.(ts|tsx|mts|cts)$/.test(word),
 		// Without it tsc writes a .js file next to every source file.
 		required: "--noEmit",
-		allowed: () => "Allowed: npx tsc --noEmit [--pretty] [-p path] [source files inside the working directory].",
+		allowed: () => "Allowed: npx tsc --noEmit [--incremental] [--pretty] [-p path] [source files inside the working directory].",
 	},
 	// No option whose value is a file, a folder, a program, a port or a device: those ran outside code or wrote outside (issue #321).
 	"flutter-test": {
@@ -1267,15 +1674,15 @@ const CHECK_FORMS: Record<CheckFormName, CheckForm> = {
  * judged words are the words the tool gets. Every word after the entry is judged, wherever it stands:
  * these tools read an option after a path as an option. Anything that cannot be judged is refused.
  */
-export function checkFormViolation(cmd: string, entry: string, exists?: (word: string) => boolean): string | undefined {
+export function checkFormViolation(cmd: string, entry: string, exists?: (word: string) => boolean, cwd: string = process.cwd()): string | undefined {
 	const formName = typeof entry === "string" ? CHECK_FORM_OF.get(entry) : undefined;
 	if (formName === undefined) return `${typeof entry === "string" && entry !== "" ? reasonWord(entry) : "command"} is limited for this agent: unparseable command.`;
-	const form = CHECK_FORMS[formName];
+	let form = CHECK_FORMS[formName];
 	const refuse = (why: string): string => `${entry} is limited for this agent: ${why}. ${form.allowed(entry)}`;
 	// A failed existence check (the given function throwing included) reads as "not there", not as unjudgeable.
 	const wordExists = (word: string): boolean => {
 		try {
-			return exists !== undefined ? exists(word) : fs.existsSync(path.join(process.cwd(), word));
+			return exists !== undefined ? exists(word) : fs.existsSync(path.join(cwd, word));
 		} catch {
 			return false;
 		}
@@ -1291,15 +1698,20 @@ export function checkFormViolation(cmd: string, entry: string, exists?: (word: s
 		if (form.first !== undefined) {
 			const firstWord = args[0];
 			if (firstWord === undefined) return refuse(`${form.first.noun} name is missing`);
-			if (!form.first.values.has(firstWord)) return refuse(`${form.first.noun} ${reasonWord(firstWord)}`);
+			if (!form.first.accepts(firstWord, cwd)) return refuse(`${form.first.noun} ${reasonWord(firstWord)}`);
 			args = args.slice(1);
 		}
+		if (form.discover !== undefined && args[0]?.toLowerCase() === "discover") {
+			form = form.discover;
+			args = args.slice(1);
+		}
+		let positionals = 0;
 		let dashes = 0;
 		let requiredSeen = form.required === undefined;
 		for (let i = 0; i < args.length; i++) {
 			const word = args[i];
 			if (!word.startsWith("-")) {
-				if (!form.positional(word) || (form.existing === true && (word.toLowerCase() === "true" || word.toLowerCase() === "false" || !wordExists(word)))) return refuse(`${form.noun ?? "path"} ${reasonWord(word)}`);
+				if (++positionals > (form.most ?? Infinity) || !form.positional(word, cwd) || (form.existing === true && (word.toLowerCase() === "true" || word.toLowerCase() === "false" || !wordExists(word)))) return refuse(`${form.noun ?? "path"} ${reasonWord(word)}`);
 				continue;
 			}
 			if (word === "--" && form.afterDashDash !== undefined) {
@@ -1319,7 +1731,7 @@ export function checkFormViolation(cmd: string, entry: string, exists?: (word: s
 			const accepts = form.valued.get(name);
 			if (!accepts) return refuse(`option ${reasonWord(word)}`);
 			const value = eq === -1 ? args[++i] : word.slice(eq + 1);
-			if (value === undefined || !accepts(value)) return refuse(`value for ${name}`);
+			if (value === undefined || !accepts(value, cwd)) return refuse(`value for ${name}`);
 		}
 		if (!requiredSeen) return refuse(`${form.required} is required`);
 		return undefined;
@@ -1338,67 +1750,95 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 		const input = event.input as { command?: unknown; timeout?: unknown };
 		if (input.timeout === undefined || input.timeout === null) input.timeout = CHILD_BASH_TIMEOUT_S;
 		const cmd = String(input.command ?? "").trim();
+		// The one command the allowlist checks judge (cmd without a leading `cd <dir> &&` and without the filters piped after
+		// it), and the folder it runs in. The git-write floor and the full-suite guard below still read the whole cmd.
+		let one = cmd;
+		let oneCwd: string | undefined;
 		if (allow.length) {
-			const shellOperator = shellOperatorIn(cmd);
-			const words = shellWords(decodeAnsiCQuoting(cmd));
+			try {
+				oneCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+			} catch {
+				oneCwd = undefined; // no cwd to resolve -C or cd against: fail closed
+			}
+			const cd = cdPrefix(cmd, oneCwd, env);
+			if (cd !== undefined) ({ rest: one, cwd: oneCwd } = cd);
+			const parts = pipeParts(one);
+			if (parts !== undefined) {
+				for (const part of parts.slice(1)) {
+					const filterReason = pipeFilterViolation(part);
+					if (filterReason !== undefined) return { block: true, reason: filterReason };
+				}
+				one = parts[0];
+			}
+			const shellOperator = one === "" || shellOperatorIn(one);
+			const words = shellWords(decodeAnsiCQuoting(one));
+			const prefixes = [...allow, ...READ_ONLY_EXTRA];
 			// A git command with global options gets no prefix credit: only the scoped -C form
 			// (scopedGitDashCCanonical) may pass, checked via its plain equivalent. Env-assignment
 			// prefixes (GIT_DIR=...) never start with an allowed prefix and stay rejected as before.
 			const gitGlobals = words[0] === "git" && words[1]?.startsWith("-") === true;
-			let allowed = allow.some((p) => cmd === p || cmd.startsWith(`${p} `));
+			let allowed = prefixes.some((p) => one === p || one.startsWith(`${p} `));
 			if (gitGlobals) {
-				let cwd: string | undefined;
-				try {
-					cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-				} catch {
-					cwd = undefined; // no cwd to resolve -C against: fail closed
-				}
-				const canonical = scopedGitDashCCanonical(cmd, cwd);
-				allowed = canonical !== undefined && allow.some((p) => canonical === p || canonical.startsWith(`${p} `));
+				const canonical = scopedGitDashCCanonical(one, oneCwd);
+				allowed = canonical !== undefined && prefixes.some((p) => canonical === p || canonical.startsWith(`${p} `));
 			}
 			if (!allowed || shellOperator) {
 				return {
 					block: true,
-					reason: gitGlobals && !shellOperator ? "git global options are not allowed for this agent, except a single -C <dir> inside the working directory before an allowed read-only git subcommand" : `bash is limited to single commands starting with: ${allow.join(", ")} (no shell operators) for this agent`,
+					reason: gitGlobals && !shellOperator ? "git global options are not allowed for this agent, except a single -C <dir> inside the working directory before an allowed read-only git subcommand" : readOnlyBashReason(one, allow),
 				};
 			}
 			// A raw word that starts with # begins a shell comment: bash drops it and the rest of the line, so
 			// the command that would run is not the one judged here. Quoted or mid-word # is not a comment.
-			if (shellRawWords(cmd).some((word) => word.startsWith("#"))) {
+			if (shellRawWords(one).some((word) => word.startsWith("#"))) {
 				return { block: true, reason: "a word that starts with # begins a shell comment: bash drops it and the rest of the line, so the command that runs is not the one that was checked. Quote the word or remove it." };
 			}
 			// A command that passed on the gh read prefixes alone gets no credit beyond their exact forms.
 			// When a broader entry matches too (librarian's `gh`, a configured `gh pr`), the role keeps what it had.
-			const matched = allow.filter((p) => cmd === p || cmd.startsWith(`${p} `));
+			const matched = allow.filter((p) => one === p || one.startsWith(`${p} `));
+			// A command let through only by READ_ONLY_EXTRA gets that list's limits, judged in its plain form so that
+			// `git -C <dir> grep` counts as `git grep`.
+			const plain = gitGlobals ? scopedGitDashCCanonical(one, oneCwd) : one;
+			if (plain !== undefined && !allow.some((p) => plain === p || plain.startsWith(`${p} `))) {
+				const extra = READ_ONLY_EXTRA.find((p) => plain === p || plain.startsWith(`${p} `));
+				const extraReason = extra === undefined ? undefined : readOnlyExtraViolation(plain, extra);
+				if (extraReason !== undefined) return { block: true, reason: extraReason };
+			}
 			if (matched.length > 0 && matched.every((p) => GH_READ_PREFIXES.includes(p))) {
-				const ghReason = ghReadViolation(cmd);
+				const ghReason = ghReadViolation(one);
 				if (ghReason !== undefined) return { block: true, reason: ghReason };
 			}
 			// The same for the test runner: a command that passed on `node --test` alone may use only the listed
 			// options, a preload file and test paths under the working directory.
 			if (matched.length > 0 && matched.every((p) => p === NODE_TEST_PREFIX)) {
-				const nodeReason = nodeTestViolation(cmd);
+				const nodeReason = nodeTestViolation(one);
 				if (nodeReason !== undefined) return { block: true, reason: nodeReason };
 			}
-			// And for the check commands with a fixed form (npm scripts, bun test, pytest, ruff, tsc, flutter, dart):
+			// And for the check commands with a fixed form (npm scripts, bun test, pytest, unittest, ruff, tsc, flutter, dart):
 			// no entry of these starts with another one, so a command passes on one of them at most. A flutter or
 			// dart command with a write option is left to the write-option check below, which blocks it with its own reason.
-			if (matched.length > 0 && matched.every((p) => CHECK_FORM_OF.has(p)) && flutterDartWriteOption(cmd) === undefined) {
-				const formCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+			if (matched.length > 0 && matched.every((p) => CHECK_FORM_OF.has(p)) && flutterDartWriteOption(one) === undefined) {
+				const formCwd = oneCwd ?? process.cwd();
 				for (const entry of matched) {
-					const formReason = checkFormViolation(cmd, entry, (word) => fs.existsSync(path.join(formCwd, word)));
+					const formReason = checkFormViolation(one, entry, undefined, formCwd);
 					if (formReason !== undefined) return { block: true, reason: formReason };
 				}
 			}
 		}
-		const writeOpt = allow.length > 0 ? (flutterDartWriteOption(cmd) ?? gitReadOnlyWriteOption(cmd)) : undefined;
+		const writeOpt = allow.length > 0 ? (flutterDartWriteOption(one) ?? gitReadOnlyWriteOption(one)) : undefined;
 		if (writeOpt) {
 			return { block: true, reason: `read-only role cannot use file-writing options (${writeOpt})` };
 		}
+		const pager = allow.length > 0 ? gitGrepPagerOption(one) : undefined;
+		if (pager !== undefined) {
+			return { block: true, reason: `git grep cannot open a pager or program here (${pager}): drop -O and --open-files-in-pager.` };
+		}
+		const lookup = allow.length > 0 ? gitLookupViolation(one) : undefined;
+		if (lookup !== undefined) return { block: true, reason: lookup };
 		// After the write-option check (so a quoted `--output` keeps its specific reason), a read-only
 		// git command must not contain a word bash would rewrite first: the checks judge decoded words,
 		// so a brace/glob/parameter/tilde/backslash expansion could turn a judged word into another one.
-		const expansion = allow.length > 0 && shellWords(decodeAnsiCQuoting(cmd))[0] === "git" ? gitShellExpansion(cmd) : undefined;
+		const expansion = allow.length > 0 && shellWords(decodeAnsiCQuoting(one))[0] === "git" ? gitShellExpansion(one) : undefined;
 		if (expansion !== undefined) {
 			return { block: true, reason: `read-only git commands cannot contain shell expansions, because bash would rewrite the word before git runs: ${expansion}` };
 		}
@@ -1423,12 +1863,20 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 	});
 }
 
+/** The last turn of a run that hit its time limit (child-run.ts onRunLimit) only writes the report: every tool call in it is blocked. */
+function registerWrapUpGuard(pi: GuardPi, env: Record<string, string | undefined>): void {
+	const { mailbox } = readTaskEnv(env);
+	if (!mailbox) return;
+	pi.on("tool_call", () => (isTimeUp(mailbox) ? { block: true, reason: "Time is up: tools are off. Write your final report now." } : undefined));
+}
+
 /**
  * Registers every guard that runs inside a child task process: the bash timeout/allowlist/git-write
  * guard first, the final-format/required-reads guard second, and the scope/edit-lock guard last (a call
  * blocked by an earlier guard never takes a file lock). `env` carries the child's PI_TASK_* values.
  */
 export function registerChildGuards(pi: GuardPi, env: Record<string, string | undefined> = process.env): void {
+	registerWrapUpGuard(pi, env);
 	registerReviewerPathGuard(pi, env);
 	registerBashGuard(pi, env);
 	registerFinalFormatGuard(pi, env);

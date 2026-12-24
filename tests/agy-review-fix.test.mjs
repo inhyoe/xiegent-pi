@@ -184,6 +184,13 @@ test('RW4-5: 반영 락이 사용 중이면 반영하지 않는다',async t=>{
  const c=await scanned(t);put(c.clone,'a.txt','fix');const lock=await acquireCloneLock({root:c.root,repoId:keyOf(real(path.join(c.top,'.git'))),taskId:'apply-'+keyOf(c.top)});assert.ok(lock.ok);
  try{assert.equal((await c.apply()).reason,'apply lock busy');assert.equal(read(c.top,'a.txt'),'old');}finally{lock.release();}
 });
+test('RW4-5b: 비정상 종료가 남긴 반영 락은 지울 파일을 보고서에 적고, 그 파일을 지우면 반영된다',async t=>{
+ const c=await scanned(t);put(c.clone,'a.txt','fix');const repoId=keyOf(real(path.join(c.top,'.git'))),taskId='apply-'+keyOf(c.top);
+ assert.ok((await acquireCloneLock({root:c.root,repoId,taskId})).ok);
+ const report=agyReviewFixReport(await c.apply(),'kept');const file=path.join(c.root,repoId,`.${taskId}.lock`);
+ assert.ok(exists(c.root,path.join(repoId,`.${taskId}.lock`)));assert.match(report,/apply lock busy/);assert.ok(report.includes(path.basename(file)),report);assert.match(report,/delete it only when that process is gone/);
+ fs.unlinkSync(file);const r=await c.apply();assert.equal(r.ok,true);assert.equal(read(c.top,'a.txt'),'fix');assert.doesNotMatch(agyReviewFixReport(r,'removed'),/delete it/);
+});
 test('RW4-6: info/exclude가 숨기는 경로로의 반영은 되돌린다',async t=>{
  const c=await scanned(t,({top})=>put(top,'.git/info/exclude','.vscode/\n'));put(c.clone,'.vscode/tasks.json','hidden');put(c.clone,'a.txt','fix');const r=await c.apply();assert.equal(r.reason,'change not visible to the tree fingerprint');assert.ok(!exists(c.top,'.vscode'));assert.equal(read(c.top,'a.txt'),'old');
 });

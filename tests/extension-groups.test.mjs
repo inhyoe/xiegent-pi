@@ -26,14 +26,12 @@ after(() => {
 		if (key.startsWith("ORCA_") && !SAVED_ENV.has(key)) delete process.env[key];
 	}
 	for (const [key, value] of SAVED_ENV) process.env[key] = value;
-	delete process.env.XIEGENT_PARALLEL_GATE;
-	if (SAVED_ENV.has("XIEGENT_PARALLEL_GATE")) process.env.XIEGENT_PARALLEL_GATE = SAVED_ENV.get("XIEGENT_PARALLEL_GATE");
 });
 
 const GROUPS = {
 	"xiegent-review/index.ts": ["redact/index.ts", "jev/index.ts", "warden/index.ts", "lead-429/index.ts", "replycheck/index.ts", "continue/index.ts", "completion-gate/index.ts"],
 	"xiegent-memory/group.ts": ["recall-carry.ts", "index.ts", "retro/index.ts", "skilldraft/index.ts"],
-	"xiegent-ux/index.ts": ["language/index.ts", "visual/index.ts", "clarify/index.ts", "question-hub/index.ts", "notify/index.ts", "bg/index.ts", "handoff/index.ts", "git-lifecycle/index.ts", "thinking-pin/index.ts", "colab-status/index.ts", "model-notes/index.ts", "three-tier/index.ts", "agy-spec/index.ts", "portable-env/index.ts", "env-sync/index.ts", "auto-reload/index.ts", "skill-commands/index.ts", "cache-warm-identity/index.ts", "skill-dedupe/index.ts"],
+	"xiegent-ux/index.ts": ["language/index.ts", "visual/index.ts", "clarify/index.ts", "question-hub/index.ts", "notify/index.ts", "bg/index.ts", "handoff/index.ts", "git-lifecycle/index.ts", "thinking-pin/index.ts", "colab-status/index.ts", "model-notes/index.ts", "three-tier/index.ts", "agy-spec/index.ts", "portable-env/index.ts", "env-sync/index.ts", "auto-reload/index.ts", "skill-commands/index.ts", "cache-warm-identity/index.ts", "skill-dedupe/index.ts", "tool-guidelines/index.ts"],
 	"xiegent-guard/index.ts": ["noninteractive/index.ts", "longcall/index.ts", "gate/index.ts", "reads/index.ts", "design-gate/index.ts", "guardrails/index.ts", "write-guard/index.ts"],
 };
 
@@ -305,38 +303,16 @@ test("runGroup keeps loading after a sub throws, resolves, and reports the failu
 	assert.equal(clean.handlers.get("session_start"), undefined);
 });
 
-test("XIEGENT_PARALLEL_GATE=off drops parallel_plan from the guard group while the reads guard still registers", async () => {
-	try {
-		const guardOn = await load("xiegent-guard/index.ts");
-		process.env.XIEGENT_PARALLEL_GATE = "off";
-		const guardOff = await load("xiegent-guard/index.ts");
-
-		assert.deepEqual(names(guardOn.tools), ["parallel_plan"]);
-		assert.deepEqual(names(guardOff.tools), [], "the gate sub registered no tool when switched off");
-		// Only the gate sub's own three handlers went away; the other four subs registered as before.
-		const on = countsByEvent(guardOn.handlers);
-		const off = countsByEvent(guardOff.handlers);
-		const dropped = {};
-		for (const event of new Set([...Object.keys(on), ...Object.keys(off)])) {
-			const delta = (on[event] ?? 0) - (off[event] ?? 0);
-			if (delta !== 0) dropped[event] = delta;
-		}
-		assert.deepEqual(dropped, { before_agent_start: 1, tool_call: 1, tool_result: 1 });
-	} finally {
-		delete process.env.XIEGENT_PARALLEL_GATE;
-	}
-
-	// The reads guard is what makes the difference observable, so prove it still runs: an unread required
-	// file stops an edit, and dropping the requirement lets the same edit through.
+test("the guard group registers no tool and still blocks edits before required reads", async () => {
 	const root = tmpDir("xg-group-");
 	try {
 		const required = path.join(root, "MUST-READ.md");
 		fs.writeFileSync(required, "line one\nline two\n");
 		const event = { toolName: "write", toolCallId: "1", input: { path: path.join(root, "out.txt"), content: "x" } };
 
-		process.env.XIEGENT_PARALLEL_GATE = "off";
 		process.env.PI_TASK_MUST_READ = JSON.stringify([required]);
 		const guard = await load("xiegent-guard/index.ts");
+		assert.deepEqual(names(guard.tools), []);
 		const blocked = [];
 		for (const handler of guard.handlers.get("tool_call") ?? []) {
 			const result = await handler(event, { cwd: root });
@@ -355,6 +331,5 @@ test("XIEGENT_PARALLEL_GATE=off drops parallel_plan from the guard group while t
 		assert.deepEqual(stillBlocked, [], `with no required reads nothing blocks: ${JSON.stringify(stillBlocked)}`);
 	} finally {
 		delete process.env.PI_TASK_MUST_READ;
-		delete process.env.XIEGENT_PARALLEL_GATE;
 	}
 });

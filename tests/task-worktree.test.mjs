@@ -12,7 +12,7 @@ import { SLOW } from "./slow.mjs";
 import { pathToFileURL } from "node:url";
 import { defaultExecRunner, getGitLifecycleState, pruneSessionLease } from "../extensions/shared/git-lifecycle.ts";
 import { gitLifecycleExtension } from "../extensions/xiegent-ux/git-lifecycle/index.ts";
-import { createWorktree, inspectWorktree, remapPath, worktreeNote } from "../extensions/xiegent-task/worktree.ts";
+import { createWorktree, git, inspectWorktree, remapPath, worktreeNote } from "../extensions/xiegent-task/worktree.ts";
 import { tmpHome } from "./tmp.mjs";
 import { ageWorktrees } from "./worktree-idle.mjs";
 
@@ -282,24 +282,184 @@ test("a worktree task whose cwd is not a git repository fails closed and starts 
 	await inst.stop();
 });
 
-test("a branch that already exists fails closed instead of reusing it", async () => {
-	const { root } = repo("existing");
-	execFileSync("git", ["branch", "xiegent/task-t5"], { cwd: root, stdio: "pipe" });
-	const res = await createWorktree({ cwd: root, taskId: "t5" });
-	assert.equal(res.ok, false);
-	assert.match(res.error, /branch xiegent\/task-t5 already exists/);
-	assert.ok(!fs.existsSync(worktreePath(root, "t5")), "no worktree is left behind");
+test("an existing branch keeps its SHA and the task starts on a fresh suffixed branch", async () => {
+	const { root, g } = repo("existing");
+	const stale = g("rev-parse", "HEAD");
+	g("branch", "xiegent/task-t5", stale);
+	g("branch", "xiegent/task-t1", stale);
+	g("commit", "--allow-empty", "-qm", "advance the source");
+	const base = g("rev-parse", "HEAD");
+	const res = await createWorktree({ cwd: root, taskId: "t5", randomSuffix: () => "ac01e5f7" });
+	assert.equal(res.ok, true, res.ok ? "" : res.error);
+	assert.equal(g("rev-parse", "xiegent/task-t5"), stale);
+	assert.equal(res.info.branch, "xiegent/task-t5-ac01e5f7");
+	assert.equal(res.info.path, worktreePath(root, "t5-ac01e5f7"));
+	assert.equal(g("rev-parse", res.info.branch), base);
+	assert.ok(!fs.existsSync(worktreePath(root, "t5")), "the original name was not used");
 
-	// Through the tool: a fresh instance reserves t1 first, so the pre-existing branch collides.
-	execFileSync("git", ["branch", "xiegent/task-t1"], { cwd: root, stdio: "pipe" });
+	// The real tool reserves t1 first and uses the production randomness.
 	const inst = await instance(root);
-	const before = spawns().length;
-	await assert.rejects(inst.run({ description: "reuse", prompt: "try", subagent_type: "backend", worktree: true }), (e) => {
-		assert.match(e.message, /branch xiegent\/task-t1 already exists/);
-		return true;
+	try {
+		const before = spawns().length;
+		const started = await inst.run({ description: "collision", prompt: "try", subagent_type: "backend", worktree: true });
+		assert.equal(started.details.background[0], "t1");
+		const spawned = await nextSpawn(before);
+		const name = path.basename(spawned.cwd);
+		assert.match(name, /^t1-[0-9a-f]{8}$/);
+		assert.equal(spawned.cwd, worktreePath(root, name));
+		assert.ok((await completion(inst)).includes(`worktree: ${spawned.cwd} branch: xiegent/task-${name}`));
+		assert.equal(g("rev-parse", `xiegent/task-${name}`), base);
+		assert.equal(g("rev-parse", "xiegent/task-t1"), stale);
+		assert.ok(!fs.existsSync(worktreePath(root, "t1")));
+	} finally {
+		await inst.stop();
+	}
+});
+
+test("an occupied folder is left alone and a suffixed worktree keeps the requested subdirectory", async () => {
+	const { root, sub } = repo("existing folder");
+	const oldPath = worktreePath(root, "t5");
+	fs.mkdirSync(oldPath, { recursive: true });
+	const marker = path.join(oldPath, "keep.txt");
+	fs.writeFileSync(marker, "keep me\n");
+	const res = await createWorktree({ cwd: sub, taskId: "t5", randomSuffix: () => "ac01e5f7" });
+	assert.equal(res.ok, true, res.ok ? "" : res.error);
+	assert.equal(res.info.branch, "xiegent/task-t5-ac01e5f7");
+	assert.equal(res.info.path, worktreePath(root, "t5-ac01e5f7"));
+	assert.equal(res.info.cwd, path.join(res.info.path, "sub"));
+	assert.equal(fs.readFileSync(marker, "utf8"), "keep me\n");
+	assert.deepEqual(fs.readdirSync(oldPath), ["keep.txt"]);
+	assert.ok(!branches(root).includes("xiegent/task-t5"));
+});
+
+test("a cwd reached through a symlink (macOS /tmp, /var) gets its worktree and keeps the requested subdirectory", async () => {
+	const { root } = repo("symlinked cwd");
+	const link = path.join(tmp, "symlinked-cwd-link");
+	fs.symlinkSync(root, link, "junction");
+	const res = await createWorktree({ cwd: path.join(link, "sub"), taskId: "t9" });
+	assert.equal(res.ok, true, res.ok ? "" : res.error);
+	assert.equal(res.info.path, worktreePath(root, "t9"));
+	assert.equal(res.info.cwd, path.join(res.info.path, "sub"));
+	assert.deepEqual(fs.readdirSync(path.dirname(res.info.path)), ["t9"], "nothing is made outside the worktree");
+});
+
+for (const kind of ["branch", "folder"]) {
+	test(`a ${kind} created just before add is left alone and the next name is leased`, async () => {
+		const { root, g } = repo(`add-race-${kind}`);
+		const baseBranch = "xiegent/task-t5";
+		const base = g("rev-parse", "HEAD");
+		const marker = path.join(worktreePath(root, "t5"), "keep.txt");
+		const leases = path.join(root, ".git", "xiegent-leases");
+		const res = await createWorktree({
+			cwd: root, taskId: "t5", randomSuffix: () => "ac01e5f7",
+			async addGit(cwd, args, timeoutMs) {
+				const file = fs.readdirSync(leases).find((name) => name.endsWith(".json"));
+				const lease = JSON.parse(fs.readFileSync(path.join(leases, file), "utf8"));
+				assert.ok(lease.branches.includes(args[3]), "the candidate branch is leased before add");
+				assert.ok(lease.paths.includes(args[4]), "the candidate folder is leased before add");
+				if (args[3] !== baseBranch) return git(cwd, args, timeoutMs);
+				if (kind === "folder") {
+					fs.mkdirSync(path.dirname(marker));
+					fs.writeFileSync(marker, "race winner\n");
+					// Real git can leave a ref on failure; isolate the path-only collision here.
+					return { code: 1, stdout: "", stderr: "simulated diagnostic with no collision wording" };
+				}
+				g("branch", baseBranch, base);
+				const add = await git(cwd, args, timeoutMs);
+				assert.notEqual(add.code, 0, "the real add lost the race");
+				return { ...add, stderr: "simulated diagnostic with no collision wording" };
+			},
+		});
+		assert.equal(res.ok, true, res.ok ? "" : res.error);
+		assert.equal(res.info.branch, "xiegent/task-t5-ac01e5f7");
+		assert.equal(res.info.path, worktreePath(root, "t5-ac01e5f7"));
+		if (kind === "branch") {
+			assert.equal(g("rev-parse", baseBranch), base);
+			assert.ok(!fs.existsSync(path.dirname(marker)));
+		} else {
+			assert.ok(!branches(root).includes(baseBranch));
+			assert.equal(fs.readFileSync(marker, "utf8"), "race winner\n");
+			assert.deepEqual(fs.readdirSync(path.dirname(marker)), ["keep.txt"]);
+		}
 	});
-	assert.equal(spawns().length, before, "no child may be spawned when the branch exists");
-	await inst.stop();
+}
+
+test("a later candidate's pre-lease refusal stops before add or another name", async () => {
+	const { root, g } = repo("later-pre-lease");
+	g("branch", "xiegent/task-t5");
+	const suffixes = ["ac01e5f7", "f0fab123"];
+	const res = await createWorktree({
+		cwd: root, taskId: "t5", randomSuffix: () => suffixes.shift(),
+		exec: async () => ({ code: 1, stdout: "", stderr: "cannot resolve the lease directory" }),
+	});
+	assert.equal(res.ok, false);
+	assert.match(res.error, /worktree activation held.*git worktree add was not run/);
+	assert.ok(res.error.includes(worktreePath(root, "t5-ac01e5f7")), res.error);
+	assert.deepEqual(suffixes, ["f0fab123"]);
+	assert.deepEqual(branches(root).sort(), ["main", "xiegent/task-t5"]);
+	assert.ok(!fs.existsSync(path.dirname(worktreePath(root, "t5"))), "no candidate folder was created");
+});
+
+test("activation lease refusal rolls back only the successfully added candidate", async () => {
+	const { root, g } = repo("activation-rollback");
+	const stale = g("rev-parse", "HEAD");
+	g("branch", "xiegent/task-t5", stale);
+	const picked = worktreePath(root, "t5-ac01e5f7");
+	const suffixes = ["ac01e5f7", "f0fab123"];
+	const before = worktreeList(root);
+	const res = await createWorktree({
+		cwd: root, taskId: "t5", randomSuffix: () => suffixes.shift(),
+		exec: (bin, args, opts) => {
+			if (opts.cwd !== picked) return defaultExecRunner(bin, args, opts);
+			assert.ok(fs.existsSync(path.join(picked, ".git")), "the add succeeded before activation");
+			assert.equal(g("rev-parse", "xiegent/task-t5-ac01e5f7"), stale);
+			return Promise.resolve({ code: 1, stdout: "", stderr: "cannot resolve the lease directory" });
+		},
+	});
+	assert.equal(res.ok, false);
+	assert.match(res.error, /worktree activation held.*the task was NOT started/);
+	assert.doesNotMatch(res.error, /add was not run/);
+	assert.ok(res.error.includes(picked), res.error);
+	assert.deepEqual(suffixes, ["f0fab123"]);
+	assert.equal(g("rev-parse", "xiegent/task-t5"), stale);
+	assert.deepEqual(branches(root).sort(), ["main", "xiegent/task-t5"]);
+	assert.equal(worktreeList(root), before);
+	assert.ok(!fs.existsSync(picked));
+});
+
+test("exhausting four names reports already exists and the last add stderr", async () => {
+	const { root, g } = repo("exhausted");
+	const base = g("rev-parse", "HEAD");
+	g("branch", "xiegent/task-t5", base);
+	g("branch", "xiegent/task-t5-f0fab123", base);
+	const last = worktreePath(root, "t5-e3a72094");
+	fs.mkdirSync(last, { recursive: true });
+	const suffixes = ["ac01e5f7", "f0fab123", "e3a72094"];
+	const res = await createWorktree({
+		cwd: root, taskId: "t5", randomSuffix: () => suffixes.shift(),
+		async addGit(cwd, args, timeoutMs) {
+			g("branch", "xiegent/task-t5-ac01e5f7", base);
+			const add = await git(cwd, args, timeoutMs);
+			assert.notEqual(add.code, 0);
+			return { ...add, stderr: "last add diagnostic" };
+		},
+	});
+	assert.equal(res.ok, false);
+	assert.match(res.error, /already exists.*tried 4 names.*last git stderr: last add diagnostic/);
+	for (const name of ["t5", "t5-ac01e5f7", "t5-f0fab123"]) assert.equal(g("rev-parse", `xiegent/task-${name}`), base);
+	assert.deepEqual(fs.readdirSync(path.dirname(last)), [path.basename(last)]);
+	assert.deepEqual(fs.readdirSync(last), []);
+});
+
+test("an add error without a competing ref or folder is not a collision even if stderr says so", async () => {
+	const { root } = repo("noncollision-add-error");
+	const res = await createWorktree({
+		cwd: root, taskId: "t5", randomSuffix: () => assert.fail("must not try a suffix"),
+		addGit: async () => ({ code: 1, stdout: "", stderr: "unrelated item already exists" }),
+	});
+	assert.deepEqual(res, { ok: false, error: "git worktree add failed: unrelated item already exists" });
+	assert.deepEqual(branches(root), ["main"]);
+	assert.ok(!fs.existsSync(worktreePath(root, "t5")));
 });
 
 test("the e2e harness spawns the fake child from the temp copy, never from the live worktree", () => {

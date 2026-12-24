@@ -40,6 +40,7 @@ const LEAD_ONLY = new Set([
 	"pi-ask-user",
 	"opensec-pi-subagents",
 	"opensec-pi-todo",
+	"rpiv-todo",
 	"opensec-pi-fff",
 ]);
 const LEAD_ONLY_PREFIXES = ["orca-"];

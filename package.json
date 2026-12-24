@@ -14,7 +14,6 @@
     "typecheck": "tsc --noEmit --incremental",
     "lint": "oxlint",
     "deadcode": "knip",
-    "parity:check": "node scripts/parity-check.mjs --platform pi",
     "public:check": "node scripts/public-check.mjs"
   },
   "pi": {
@@ -66,8 +65,8 @@
     "@earendil-works/pi-ai": "^1.10.0",
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@types/node": "^24.0.0",
-    "knip": "^6.55.0",
-    "oxlint": "^1.97.0",
+    "knip": "^6.56.2",
+    "oxlint": "^1.98.0",
     "typescript": "^7.0.2"
   }
 }

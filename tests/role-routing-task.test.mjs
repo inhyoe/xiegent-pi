@@ -3,6 +3,7 @@
 // (find + hasConfiguredAuth) and the repository's real config files. The mode, the table path and the log sink are
 // arguments (testDeps.roleRouting), not environment variables.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -190,6 +191,7 @@ async function run(args) {
 					...(job.impl_model !== undefined ? { impl_model: job.impl_model } : {}),
 					...(job.reviewer_model !== undefined ? { reviewer_model: job.reviewer_model } : {}),
 					...(job.resume !== undefined ? { resume: job.resume } : {}),
+					...(job.worktree ? { worktree: true, cwd: job.cwd } : {}),
 					single_reason: "one prompt check of one task; nothing to split",
 				},
 				undefined,
@@ -219,6 +221,9 @@ async function run(args) {
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5-5";
+// The frozen fixture table above routes 5.5; the shipped config/role-model-table.json and xiegent-task.json mapping use 5.6.
+const CURRENT_OPUS = "anthropic/claude-opus-5-6";
+const CURRENT_SONNET = "anthropic/claude-sonnet-5-6";
 const FABLE = "anthropic/claude-fable-5-2";
 const ASTRA = "openai/gpt-6.2-astra";
 const SOL = "openai/gpt-6.2-sol";
@@ -326,10 +331,10 @@ test("T6: modes C and D (as the mode function reads the env) keep the config map
 
 test("T7: no registry auth API (older pi, test stub) keeps the mapping and logs nothing", async () => {
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }], registry: { find: () => ({}) } });
-	assert.equal(spawned[0].model, OPUS);
+	assert.equal(spawned[0].model, CURRENT_OPUS);
 	assert.deepEqual(logs, []);
 	const none = await run({ jobs: [{ role: "backend", hard: true }], registry: undefined });
-	assert.equal(none.spawned[0].model, OPUS);
+	assert.equal(none.spawned[0].model, CURRENT_OPUS);
 	assert.deepEqual(none.logs, []);
 });
 
@@ -342,7 +347,7 @@ test("T8: a missing table, broken JSON and an unknown version keep the mapping a
 	]) {
 		if (body !== undefined) fs.writeFileSync(bad, body);
 		const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }, { role: "planner" }], providers: WITH_OPENAI, tablePath });
-		assert.deepEqual(spawned.map((s) => s.model), [OPUS, OPUS], name);
+		assert.deepEqual(spawned.map((s) => s.model), [CURRENT_OPUS, CURRENT_OPUS], name);
 		assert.equal(logs.length, 1, `${name}: one warning for two tasks`);
 		assert.match(logs[0], /role-model-table/, name);
 	}
@@ -354,7 +359,7 @@ test("T9: a role missing from the table keeps its mapping, the others still rout
 	const p = path.join(tmp, "no-backend-table.json");
 	fs.writeFileSync(p, JSON.stringify(t));
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }, { role: "frontend" }], providers: WITH_OPENAI, tablePath: p });
-	assert.deepEqual(spawned.map((s) => s.model), [OPUS, SONNET]);
+	assert.deepEqual(spawned.map((s) => s.model), [CURRENT_OPUS, SONNET]);
 	assert.match(logs[0], /backend \(hard\): role not in the table/);
 });
 
@@ -368,11 +373,11 @@ test("T10: the owner's own xiegent-task.json for a role wins over the table; oth
 
 test("T11: every candidate skipped (no logins at all) keeps the mapping", async () => {
 	const { spawned, logs } = await run({ jobs: [{ role: "backend", hard: true }], providers: [] });
-	assert.equal(spawned[0].model, OPUS);
+	assert.equal(spawned[0].model, CURRENT_OPUS);
 	assert.match(logs[0], /no usable candidate/);
 });
 
-test("T12: the cross-review and multimodal categories are not routed by the table (only multimodal uses agy)", async () => {
+test("T12: the cross-review and multimodal categories are not routed by the table (only multimodal starts on agy)", async () => {
 	const src = fs.readFileSync(new URL("extensions/xiegent-task/index.ts", REPO), "utf8");
 	// routeRole is called from the subagent_type branch and for a resumed role child's limit candidates (attachSession, limitRoute only)
 	assert.equal((src.match(/routeRole\(/g) ?? []).length, 2, "two calls");
@@ -381,7 +386,7 @@ test("T12: the cross-review and multimodal categories are not routed by the tabl
 	const cfg = JSON.parse(SHIPPED_CONFIG);
 	assert.equal(cfg.categories["cross-review"].model, "google-ai-ultra/gemini-4-neon");
 	assert.equal(cfg.categories["cross-review"].thinking, "xhigh");
-	assert.deepEqual(cfg.categories["cross-review"].fallback, [DEEPSEEK]);
+	assert.deepEqual(cfg.categories["cross-review"].fallback, ["agy/gemini-4-neon-xhigh", DEEPSEEK]);
 	assert.equal(cfg.categories.multimodal.model, "agy/gemini-4-hydrogen-medium");
 	return (async () => {
 		const { spawned, agySpawned, logs } = await run({ jobs: [{ category: "cross-review" }, { category: "multimodal" }], registry: registryFor(["google-ai-ultra"], { extraKnown: ["google-ai-ultra"] }) });
@@ -467,7 +472,7 @@ test("T14: openai table candidates require isUsingOAuth (API-key-only and regist
 		jobs: [{ role: "backend", hard: true }, { role: "backend" }, { role: "debugger", hard: true }],
 		registry: registryFor(NO_ANTHROPIC, { oauth: ["commandcode"] }),
 	});
-	assert.deepEqual(apiKeyOnly.spawned.map((s) => s.model), [OPUS, OPUS, OPUS]);
+	assert.deepEqual(apiKeyOnly.spawned.map((s) => s.model), [CURRENT_OPUS, CURRENT_OPUS, CURRENT_OPUS]);
 	assert.match(apiKeyOnly.logs.join("\n"), /gpt-6\.2-astra: no-subscription/);
 	assert.match(apiKeyOnly.logs.join("\n"), /gpt-6\.2-sol: no-subscription/);
 
@@ -489,7 +494,7 @@ test("T14b (share-env R5.4): the shipped table's official openai-codex refs run 
 		tablePath: shippedTable,
 		registry: registryFor(providers, { extraKnown: ["openai-codex"], oauth: ["anthropic", "commandcode"] }),
 	});
-	assert.deepEqual(keyOnly.spawned.map((s) => s.model), [SONNET]);
+	assert.deepEqual(keyOnly.spawned.map((s) => s.model), [CURRENT_SONNET]);
 	assert.match(keyOnly.logs.join("\n"), /gpt-6\.2-sol: no-subscription/);
 
 	const oauth = await run({
@@ -533,10 +538,48 @@ test("T16: Jev difficulty routing does not overwrite table-fixed effort, while e
 		{ model: ASTRA, thinking: "xhigh" },
 		{ model: ASTRA, thinking: "medium" },
 		{ model: OPUS, thinking: "xhigh" },
-		{ model: OPUS, thinking: "xhigh" },
+		{ model: CURRENT_OPUS, thinking: "xhigh" },
 		{ model: SONNET, thinking: "low" },
 		{ model: ASTRA, thinking: "low" },
 	]);
+});
+
+/** A Jev answer with the level `thinking`; `calls` collects the texts it was asked about. */
+const jevSays = (thinking, { risky = false, calls = [] } = {}) => async (text) => {
+	calls.push(text);
+	const hard = thinking === "max" ? 0.9 : 0;
+	return { thinking, tier: hard ? "hard" : "mechanical", confidence: 0.9, risky, tierProbs: { mechanical: 1 - hard, ordinary: 0, hard }, hardReported: true, log: `jev: mock -> ${thinking}` };
+};
+
+test("T16c: a level in the role config is a ceiling: Jev lowers it, never raises it, and is not asked when there is nothing to lower", async () => {
+	const jobs = [{ role: "explore" }, { role: "qa" }];
+	for (const [level, thinking] of [["low", ["low", "low"]], ["medium", ["medium", "low"]], ["max", ["high", "low"]]]) {
+		const calls = [];
+		const { spawned } = await run({ providers: WITH_OPENAI, difficulty: jevSays(level, { calls }), jobs });
+		assert.deepEqual(spawned.map((s) => s.thinking), thinking, `explore is configured high and qa low; Jev says ${level}`);
+		assert.equal(calls.length, 1, "qa is at low already");
+	}
+	const { thinking: _unset, ...backend } = JSON.parse(SHIPPED_CONFIG).agents.backend;
+	const free = await run({ providers: WITH_OPENAI, difficulty: jevSays("low"), config: JSON.stringify({ agents: { backend } }), jobs: [{ role: "backend" }] });
+	assert.equal(free.spawned[0].thinking, "low", "a role with no configured level takes Jev's");
+	// A task in its own worktree runs from a copy of its item, which must carry the ceiling.
+	const repo = path.join(tmp, "ceiling-repo");
+	fs.mkdirSync(repo);
+	fs.writeFileSync(path.join(repo, "a.txt"), "x\n");
+	for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "a"]]) execFileSync("git", args, { cwd: repo });
+	const inTree = await run({ providers: WITH_OPENAI, difficulty: jevSays("max"), config: JSON.stringify({ agents: { backend: { ...backend, thinking: "medium" } } }), jobs: [{ role: "backend" }, { role: "backend", worktree: true, cwd: repo }] });
+	assert.deepEqual(inTree.spawned.map((s) => s.thinking), ["medium", "medium"], "with and without a worktree");
+});
+
+test("T16d: a config that names Opus: hard work runs at high, risky work at the configured xhigh; planner keeps its level", async () => {
+	const agents = Object.fromEntries(["backend", "planner"].map((r) => [r, { model: OPUS, thinking: "xhigh", fallback: [SONNET] }]));
+	const levels = async (difficulty) => (await run({ providers: WITH_OPENAI, difficulty, config: JSON.stringify({ agents }), jobs: [{ role: "backend" }, { role: "planner" }] })).spawned;
+	assert.deepEqual(await levels(jevSays("max")), [{ model: OPUS, thinking: "high" }, { model: OPUS, thinking: "xhigh" }]);
+	assert.deepEqual(await levels(jevSays("max", { risky: true })), [{ model: OPUS, thinking: "xhigh" }, { model: OPUS, thinking: "xhigh" }]);
+	assert.deepEqual(await levels(jevSays("medium")), [{ model: OPUS, thinking: "medium" }, { model: OPUS, thinking: "xhigh" }]);
+	assert.deepEqual(await levels(async () => null), [{ model: OPUS, thinking: "xhigh" }, { model: OPUS, thinking: "xhigh" }], "no answer from Jev leaves the configured level");
+	const sonnet = await run({ providers: WITH_OPENAI, difficulty: jevSays("max"), config: JSON.stringify({ agents: { backend: { model: SONNET, thinking: "xhigh" } } }), jobs: [{ role: "backend" }] });
+	assert.deepEqual(sonnet.spawned, [{ model: SONNET, thinking: "xhigh" }], "only Opus has the lower level for hard work");
 });
 
 test("T16b: a reviewer whose first model is agy (Gemini) and fails moves to Opus at xhigh, not at the Gemini cap (high)", async () => {
@@ -572,7 +615,7 @@ test("T18: unknown gpt-6.2 catalog ids fall back via unknown-model and docs/role
 			find: (provider, id) => (provider === "openai" && id.startsWith("gpt-6.2-") ? undefined : { provider, id }),
 		}),
 	});
-	assert.deepEqual(builtinOnly.spawned.map((s) => s.model), [OPUS, OPUS]);
+	assert.deepEqual(builtinOnly.spawned.map((s) => s.model), [CURRENT_OPUS, CURRENT_OPUS]);
 	assert.match(builtinOnly.logs.join("\n"), /gpt-6\.2-astra: unknown-model/);
 	assert.match(builtinOnly.logs.join("\n"), /gpt-6\.2-sol: unknown-model/);
 

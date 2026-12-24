@@ -36,7 +36,7 @@ return (
    - Visually distinct from the page (high-contrast pill, subtle shadow).
    - Hidden in production: gate on `process.env.NODE_ENV !== 'production'` or equivalent.
 5. **Hand over.** Give the URL and the `?variant=` keys. The best feedback is usually "the header from B with the sidebar from C".
-6. **Capture and clean up** as in [SKILL](SKILL.md): record which variant won and why. A: fold the winner into the existing page. B: promote it to a real route. In both, drop the switcher and the losing variants from main; the full variant set goes to the throwaway branch as the primary source, since leftovers in main rot.
+6. **Capture and clean up** as in SKILL.md rule 6: record which variant won and why. A: fold the winner into the existing page. B: promote it to a real route. In both, drop the switcher and the losing variants from main; the full variant set goes to the throwaway branch as the primary source, since leftovers in main rot.
 
 ## Anti-patterns
 

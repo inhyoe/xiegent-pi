@@ -6,10 +6,8 @@
  * warning and the field falls back to its default, so a typo in the config file surfaces once
  * (the session_start notification in index.ts) instead of silently changing behaviour, and a
  * broken value can never crash the extension. No pi imports, so tests import this directly.
- * The guard defaults stay in pre-guards.ts, whose pure guard functions also default with them;
- * here they are only merged into the parsed config.
  */
-import { PARALLEL_GUARD_DEFAULTS, SPLIT_GUARD_DEFAULTS, THINKING_LEVELS } from "./pre-guards.ts";
+import { THINKING_LEVELS } from "./pre-guards.ts";
 
 export interface ModelRef {
 	model?: string;
@@ -41,15 +39,7 @@ export interface ModelRuleConfig {
 	maxConcurrent: number;
 	thinking?: string;
 }
-export interface SplitGuardConfig {
-	/** Agents the guard applies to (default backend, frontend). */
-	roles: string[];
-	/** Most `files` entries one task may list (default 4). */
-	maxFiles: number;
-	/** Longest prompt one task may have, in characters (default 5000). */
-	maxPromptChars: number;
-}
-/** The normalised config: every field present and valid; the guards are merged objects or false (off). */
+/** The normalised config: every field present and valid. */
 export interface TaskConfig {
 	agents: Record<string, RoleConfig>;
 	categories: Record<string, CategoryConfig>;
@@ -61,21 +51,15 @@ export interface TaskConfig {
 	maxEffortTimeoutMinutes: number;
 	/** Automatic retries of a failed child (default 2). */
 	retries: number;
-	/** Refuses oversized implementation tasks for one worker (see splitGuardViolations). false turns it off. */
-	splitGuard: SplitGuardConfig | false;
-	/** Refuses a lone task unless its role is exempt or it carries a single_reason (see parallelGuardViolation). false turns it off. */
-	parallelGuard: { exemptRoles: string[] } | false;
-	/** Refuses a delegation prompt with a missing or empty required field (see briefGuardViolations). false turns it off. */
+	/** Notes a delegation prompt with a missing or empty required field (see briefGuardViolations). false turns it off. */
 	briefGuard: Record<string, never> | false;
 }
 
-const TOP_KEYS = new Set(["_comment", "agents", "categories", "maxConcurrent", "modelRules", "timeoutMinutes", "maxEffortTimeoutMinutes", "retries", "splitGuard", "parallelGuard", "briefGuard", "roleSkills", "providerPackages"]);
+const TOP_KEYS = new Set(["_comment", "agents", "categories", "maxConcurrent", "modelRules", "timeoutMinutes", "maxEffortTimeoutMinutes", "retries", "briefGuard", "roleSkills", "providerPackages"]);
 const ROLE_KEYS = new Set(["model", "thinking", "fallback", "bashAllow", "panel", "route", "timeoutMinutes"]);
 const CATEGORY_KEYS = new Set([...ROLE_KEYS, "description", "prompt_append", "tools"]);
 const PANEL_KEYS = new Set(["model", "thinking"]);
 const ROUTE_KEYS = new Set(["simple", "threshold"]);
-const SPLIT_GUARD_KEYS = new Set(["roles", "maxFiles", "maxPromptChars"]);
-const PARALLEL_GUARD_KEYS = new Set(["exemptRoles"]);
 const MODEL_RULE_KEYS = new Set(["match", "maxConcurrent", "thinking"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -96,6 +80,7 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 	}
 	const src = raw as Record<string, unknown>;
 	for (const key of Object.keys(src)) {
+		if ((key === "splitGuard" || key === "parallelGuard") && src[key] === false) continue;
 		if (!TOP_KEYS.has(key)) warn("config", `unknown key "${key}" (ignored)`);
 	}
 
@@ -252,29 +237,6 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 		categories[name] = cat;
 	}
 
-	const splitGuard = ((): SplitGuardConfig | false => {
-		const v = src.splitGuard;
-		if (v === false) return false;
-		if (v === undefined) return { ...SPLIT_GUARD_DEFAULTS, roles: [...SPLIT_GUARD_DEFAULTS.roles] };
-		if (!isRecord(v)) {
-			warn("config.splitGuard", `expected an object or false (using defaults)`);
-			return { ...SPLIT_GUARD_DEFAULTS, roles: [...SPLIT_GUARD_DEFAULTS.roles] };
-		}
-		for (const key of Object.keys(v)) {
-			if (!SPLIT_GUARD_KEYS.has(key)) warn("config.splitGuard", `unknown key "${key}" (ignored)`);
-		}
-		const out: SplitGuardConfig = { ...SPLIT_GUARD_DEFAULTS, roles: [...SPLIT_GUARD_DEFAULTS.roles] };
-		const roles = strings("config.splitGuard.roles", v.roles);
-		if (roles !== undefined) out.roles = roles;
-		for (const key of ["maxFiles", "maxPromptChars"] as const) {
-			const n = v[key];
-			if (n === undefined) continue;
-			if (typeof n === "number" && Number.isFinite(n)) out[key] = n;
-			else warn(`config.splitGuard.${key}`, `expected a number, got ${JSON.stringify(n)} (using ${SPLIT_GUARD_DEFAULTS[key]})`);
-		}
-		return out;
-	})();
-
 	/** A rule's match is a model-id fragment: non-empty, no whitespace. An invalid entry goes through the usual warning path. */
 	const modelRules = ((): ModelRuleConfig[] => {
 		const v = src.modelRules;
@@ -304,22 +266,6 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 		return out;
 	})();
 
-	const parallelGuard = ((): { exemptRoles: string[] } | false => {
-		const v = src.parallelGuard;
-		if (v === false) return false;
-		const dflt = { exemptRoles: [...PARALLEL_GUARD_DEFAULTS.exemptRoles] };
-		if (v === undefined) return dflt;
-		if (!isRecord(v)) {
-			warn("config.parallelGuard", `expected an object or false (using defaults)`);
-			return dflt;
-		}
-		for (const key of Object.keys(v)) {
-			if (!PARALLEL_GUARD_KEYS.has(key)) warn("config.parallelGuard", `unknown key "${key}" (ignored)`);
-		}
-		const exempt = strings("config.parallelGuard.exemptRoles", v.exemptRoles);
-		return exempt === undefined ? dflt : { exemptRoles: exempt };
-	})();
-
 	const briefGuard = ((): Record<string, never> | false => {
 		const v = src.briefGuard;
 		if (v === false) return false;
@@ -338,8 +284,6 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 			timeoutMinutes: num("timeoutMinutes", 20, 1),
 			maxEffortTimeoutMinutes: num("maxEffortTimeoutMinutes", 30, 1),
 			retries: num("retries", 2, 0),
-			splitGuard,
-			parallelGuard,
 			briefGuard,
 		},
 		warnings,
@@ -349,19 +293,4 @@ export function parseTaskConfig(raw: unknown): { config: TaskConfig; warnings: s
 /** The normalised role config for a named agent, or undefined when the file maps none. */
 export function roleConfig(config: TaskConfig, name: string): RoleConfig | undefined {
 	return config.agents[name];
-}
-
-/** The merged split-guard config, or undefined when the guard is turned off. */
-export function splitGuardConfig(config: TaskConfig): SplitGuardConfig | undefined {
-	return config.splitGuard === false ? undefined : config.splitGuard;
-}
-
-/** The brief-guard config, or undefined when the guard is turned off. */
-export function briefGuardConfig(config: TaskConfig): Record<string, never> | undefined {
-	return config.briefGuard === false ? undefined : config.briefGuard;
-}
-
-/** The merged parallel-guard config, or undefined when the guard is turned off. */
-export function parallelGuardConfig(config: TaskConfig): { exemptRoles: string[] } | undefined {
-	return config.parallelGuard === false ? undefined : config.parallelGuard;
 }

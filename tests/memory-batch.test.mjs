@@ -67,6 +67,24 @@ test("relPath maps scope/target/cwd to repo-relative paths", async () => {
 	assert.equal(res.file, relPath("global", "rules:all", cwd));
 });
 
+test("an unmerged overlay path without MERGE_HEAD refuses the write: git commit -- <paths> would only warn 'needs merge'", async () => {
+	const cwd = freshWork();
+	const home = freshHome();
+	const before = head(home);
+	const sha = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: home, input: "{}\n", encoding: "utf8" }).trim();
+	// Conflict stages 1-3 for one overlay file, as a merge leaves them; no MERGE_HEAD (removed, or a stash pop).
+	execFileSync("git", ["update-index", "--index-info"], {
+		cwd: home,
+		input: [1, 2, 3].map((stage) => `100644 ${sha} ${stage}\toverlay/settings.overlay.json\n`).join(""),
+	});
+	assert.equal(fs.existsSync(path.join(home, ".git", "MERGE_HEAD")), false);
+	await assert.rejects(
+		applyWrite(home, { scope: "global", target: "notes/unmerged.md", action: "add", text: "note while overlay is unmerged", cwd }),
+		/refusing to write; the memory store has uncommitted changes/,
+	);
+	assert.equal(head(home), before, "nothing was committed");
+});
+
 test("fileHashes returns sha256 hex, null when missing", () => {
 	const home = freshHome();
 	const cwd = freshWork();
@@ -596,6 +614,19 @@ test("a case-flipped target commits under the tracked spelling", { skip: caseIns
 		git(home, "ls-files").split("\n").filter((f) => f.toLowerCase() === "global/notes/case.md").length,
 		1,
 	);
+	assert.equal(status(home), "");
+});
+
+test("a flipped letter outside ASCII is mapped to the tracked spelling too: git's icase folds ASCII only", { skip: caseInsensitiveFs() ? false : "case-sensitive filesystem" }, async () => {
+	const home = freshHome();
+	const cwd = freshWork();
+	const lower = "\u0436\u0443\u043a.md"; // Cyrillic, one code point per letter in every normalization form
+	const upper = "\u0416\u0443\u043a.md";
+	await applyWrite(home, { scope: "global", target: `notes/${lower}`, action: "add", text: "Beetle\nbase body", cwd });
+	await applyWrite(home, { scope: "global", target: `notes/${upper}`, action: "replace", old: "base body", text: "flipped body", cwd });
+	const tracked = git(home, "-c", "core.quotePath=false", "ls-files").split("\n").filter((f) => f.toLowerCase() === `global/notes/${lower}`);
+	assert.deepEqual(tracked, [`global/notes/${lower}`]);
+	assert.match(git(home, "show", `HEAD:global/notes/${lower}`), /flipped body/);
 	assert.equal(status(home), "");
 });
 

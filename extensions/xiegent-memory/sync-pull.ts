@@ -1,8 +1,9 @@
 /**
  * Session-start memory pull & conflict resolution (docs/specs/2026-11-23-portable-env-design.md, R2).
  *
- * Non-blocking: checks remote safety, acquires the store lock with waitMs=0, fetches origin,
- * fast-forwards or merges origin/main, post-processes rules.md (dedup within sections, warn
+ * Non-blocking: checks remote safety, fetches origin without the store lock (a memory write must not wait for the
+ * network), then only when origin/main is not already in HEAD acquires the store lock with waitMs=0, checks again
+ * under it, and fast-forwards or merges origin/main, post-processes rules.md (dedup within sections, warn
  * once over SCOPE_CAP without truncating), merges overlay/env-lock.json via injected 3-way
  * merger, and preserves local stage-2 copies for other conflicts before completing the merge.
  */
@@ -32,9 +33,9 @@ const GIT_IDENTITY = ["-c", `user.name=${GIT_NAME}`, "-c", `user.email=${GIT_EMA
 const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 
-export type RemoteCheckResult = { ok: true } | { ok: false; reason: string; localOnly?: true };
+type RemoteCheckResult = { ok: true } | { ok: false; reason: string; localOnly?: true };
 
-export type LockMergeResult = { ok: true; text: string } | { ok: false };
+type LockMergeResult = { ok: true; text: string } | { ok: false };
 
 export interface PullMemoryOptions {
 	sessionKey: string;
@@ -45,7 +46,7 @@ export interface PullMemoryOptions {
 	timeoutMs?: number;
 }
 
-export type PullStatus =
+type PullStatus =
 	| "local-only"
 	| "blocked"
 	| "skipped-locked"
@@ -55,10 +56,12 @@ export type PullStatus =
 	| "fast-forward"
 	| "merged";
 
-export interface PullResult {
+interface PullResult {
 	status: PullStatus;
 	notice?: string;
 	keptCopies: string[];
+	/** Set after an up-to-date or merged pull when HEAD has commits origin/main lacks: the caller pushes them. */
+	ahead?: true;
 }
 
 class PullBlockedError extends Error {
@@ -93,6 +96,9 @@ function gitEnv(): NodeJS.ProcessEnv {
 		GIT_COMMITTER_EMAIL: GIT_EMAIL,
 		GIT_TERMINAL_PROMPT: "0",
 		GIT_LITERAL_PATHSPECS: "1",
+		// English messages: the fetch failure is classified by its text.
+		LC_ALL: "C",
+		LANGUAGE: "C",
 	};
 }
 
@@ -158,14 +164,59 @@ function isAncestor(home: string, ancestor: string, descendant: string): boolean
  * refExists() and isAncestor() without blocking the event loop. Right after the asynchronous fetch at session start,
  * the usual "already up to date" answer took three more synchronous git calls (about 0.1 s each on Windows).
  */
-async function refExistsAsync(home: string, ref: string): Promise<boolean> {
+async function revParseAsync(home: string, ref: string): Promise<string | undefined> {
 	const args = ["rev-parse", "--verify", "--quiet", ref];
-	return (await gitStatusAsync(home, args, gitTimeoutForArgs(args))).ok;
+	const r = await gitStatusAsync(home, args, gitTimeoutForArgs(args));
+	return r.ok ? r.stdout.trim() : undefined;
 }
 
 async function isAncestorAsync(home: string, ancestor: string, descendant: string): Promise<boolean> {
 	const args = ["merge-base", "--is-ancestor", "--", ancestor, descendant];
 	return (await gitStatusAsync(home, args, gitTimeoutForArgs(args))).ok;
+}
+
+/**
+ * Nothing to pull (no origin/main, or HEAD already contains it), and then whether HEAD has commits the remote lacks:
+ * the caller pushes those (PullResult.ahead).
+ */
+async function pullState(home: string): Promise<{ upToDate: boolean; ahead: boolean; hasHead: boolean }> {
+	const remote = await revParseAsync(home, "refs/remotes/origin/main");
+	const head = await revParseAsync(home, "HEAD");
+	const hasHead = head !== undefined;
+	if (remote === undefined) return { upToDate: true, ahead: hasHead, hasHead };
+	if (!hasHead) return { upToDate: false, ahead: false, hasHead };
+	if (head === remote) return { upToDate: true, ahead: false, hasHead };
+	const contains = await isAncestorAsync(home, "refs/remotes/origin/main", "HEAD");
+	return { upToDate: contains, ahead: contains, hasHead };
+}
+
+/** A ref lock older than this is a crashed git's leftover, not another fetch of this home in flight. */
+const STALE_REF_LOCK_MS = 10 * 60_000;
+
+/** True when the existing `file` lies in `dir`, by real path (macOS reports /private/var for /var). */
+function isInside(dir: string, file: string): boolean {
+	try {
+		const rel = path.relative(fs.realpathSync(dir), fs.realpathSync(file));
+		return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+	} catch {
+		return false;
+	}
+}
+
+/** The once-per-session notice naming a leftover ref lock that makes every fetch fail; undefined for a young lock. */
+function staleRefLockNotice(home: string, stderr: string, sessionKey: string): string | undefined {
+	const gitDir = resolveGitDir(home);
+	const named = /Unable to create '([^'\r\n]+\.lock)'/.exec(stderr)?.[1];
+	// The remote's own text lands in this stderr too: only a lock inside the git folder is ever named.
+	const lockFile = named !== undefined && isInside(gitDir, path.resolve(home, named)) ? named : path.join(gitDir, "refs", "remotes", "origin", "main.lock");
+	let mtimeMs: number;
+	try {
+		mtimeMs = fs.statSync(lockFile).mtimeMs;
+	} catch {
+		return undefined;
+	}
+	if (Date.now() - mtimeMs < STALE_REF_LOCK_MS || !noteOnce(sessionKey, "memory-stale-ref-lock")) return undefined;
+	return `xiegent: memory pull skipped — a crashed git left ${sanitizeOneLine(lockFile, 400)}; remove that file to sync again`;
 }
 
 function resolveGitDir(home: string): string {
@@ -317,8 +368,10 @@ function conflictNotice(sessionKey: string, keptCopies: string[]): string | unde
 	return `xiegent: memory sync conflict — kept ${keptCopies.length} local ${keptCopies.length === 1 ? "copy" : "copies"} (${shown}${extra})`;
 }
 
-function makeResult(status: PullStatus, keptCopies: string[], notice?: string): PullResult {
-	return notice !== undefined ? { status, notice, keptCopies } : { status, keptCopies };
+function makeResult(status: PullStatus, keptCopies: string[], notice?: string, ahead = false): PullResult {
+	const res: PullResult = notice !== undefined ? { status, notice, keptCopies } : { status, keptCopies };
+	if (ahead) res.ahead = true;
+	return res;
 }
 
 function dirtyNotice(sessionKey: string): string | undefined {
@@ -445,6 +498,23 @@ export async function pullMemory(home: string, opts: PullMemoryOptions): Promise
 		return makeResult("blocked", [], notice);
 	}
 
+	const fetchTimeout = opts.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+	const fetched = await gitStatusAsync(home, ["fetch", "--prune", "--", "origin"], fetchTimeout);
+	if (!fetched.ok) {
+		// Another fetch of this home (a second session, or a push updating origin/main) holds a ref lock: that
+		// process pulls, so this one skips silently as it does on a held store lock. Messages are in the C locale.
+		if (/cannot lock ref|unable to update local ref/i.test(fetched.stderr)) {
+			return makeResult("skipped-locked", [], staleRefLockNotice(home, fetched.stderr, opts.sessionKey));
+		}
+		const notice = noteOnce(opts.sessionKey, "memory-offline")
+			? "xiegent: memory remote offline — continuing with local memory"
+			: undefined;
+		return makeResult("offline", [], notice);
+	}
+	// The same answer is checked again under the lock: a commit or another pull may land in between.
+	const before = await pullState(home);
+	if (before.upToDate) return makeResult("up-to-date", [], rulesOverCapNotice(home, opts.sessionKey), before.ahead);
+
 	let lockToken: string | undefined;
 	// Marked before the lock is taken: acquireLock yields after creating the lock file, and a write of this
 	// process starting in that gap must already see the pull (store.ts markPullHoldingLock).
@@ -462,23 +532,8 @@ export async function pullMemory(home: string, opts: PullMemoryOptions): Promise
 	}
 
 	try {
-		const fetchTimeout = opts.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
-		const fetched = await gitStatusAsync(home, ["fetch", "--prune", "--", "origin"], fetchTimeout);
-		if (!fetched.ok) {
-			const notice = noteOnce(opts.sessionKey, "memory-offline")
-				? "xiegent: memory remote offline — continuing with local memory"
-				: undefined;
-			return makeResult("offline", [], notice);
-		}
-
-		if (!(await refExistsAsync(home, "refs/remotes/origin/main"))) {
-			return makeResult("up-to-date", [], rulesOverCapNotice(home, opts.sessionKey));
-		}
-
-		const hasHead = await refExistsAsync(home, "HEAD");
-		if (hasHead && (await isAncestorAsync(home, "refs/remotes/origin/main", "HEAD"))) {
-			return makeResult("up-to-date", [], rulesOverCapNotice(home, opts.sessionKey));
-		}
+		const { upToDate, ahead, hasHead } = await pullState(home);
+		if (upToDate) return makeResult("up-to-date", [], rulesOverCapNotice(home, opts.sessionKey), ahead);
 
 		if (hasMergeInProgress(home)) {
 			return makeResult("skipped-dirty", [], dirtyNotice(opts.sessionKey));
@@ -642,7 +697,7 @@ export async function pullMemory(home: string, opts: PullMemoryOptions): Promise
 				conflictNotice(opts.sessionKey, keptCopies),
 				rulesOverCapNotice(home, opts.sessionKey),
 			]);
-			return makeResult("merged", keptCopies, notice);
+			return makeResult("merged", keptCopies, notice, true);
 		} catch (err) {
 			if (!hadMergeBefore && hasMergeHead(home)) {
 				gitStatus(home, ["merge", "--abort"]);

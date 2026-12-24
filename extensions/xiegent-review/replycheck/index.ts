@@ -16,9 +16,7 @@
  * - 드리프트 알림: 보이는 assistant 텍스트가 영어면(message_end) 다음 `tool_result`에
  *   결과 언어와 무관하게 KOREAN_DRIFT_NOTICE를 붙인다(같은 실행에서도 drift마다 1회). 같은 실행의 두 번째
  *   drift부터는 repeatedDriftNotice를 결과 맨 앞에 붙이고 직전 영어 글을 인용한다(개수는 agent_start마다 초기화).
- * - 긴 응답 경고: assistant 응답 하나가 120초 또는 출력 5,000토큰을 넘으면(message_end의 durationMs·usage.output)
- *   다음 `tool_result` 맨 앞에 LONG_TURN_NOTICE를 한 번 붙인다(알림만, 도구 호출은 막지 않는다. agent_start마다 초기화).
- * - 순수 판정은 replycheck.ts·long-turn.ts에 있고, 이 파일은 배선만 한다. 핸들러는 절대 던지지 않는다.
+ * - 순수 판정은 replycheck.ts에 있고, 이 파일은 배선만 한다. 핸들러는 절대 던지지 않는다.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
@@ -28,7 +26,6 @@ import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
 import { anchorUserText } from "../continue/continue.ts";
-import { longTurnNotice } from "./long-turn.ts";
 import {
 	REPLYCHECK_MARKER,
 	branchMessages,
@@ -50,10 +47,7 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 	// 이번 실행에서 감지한 영어 글 수와 마지막 영어 글. 두 번째부터 알림을 결과 맨 앞에 둔다.
 	let driftCount = 0;
 	let lastDriftText = "";
-	// 긴 응답이 남긴 경고. 다음 tool_result가 가져가면 비운다(응답마다 한 번).
-	let longTurn: string | undefined;
 	pi.on("agent_start", () => {
-		longTurn = undefined;
 		noticed = false;
 		drifted = false;
 		driftCount = 0;
@@ -66,7 +60,6 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 		try {
 			if (isOrcaWorker()) return undefined;
 			if (event?.message?.role === "assistant") {
-				longTurn = longTurnNotice(event.message) ?? longTurn;
 				if (getUiLanguage() !== "ko") return undefined;
 				const text = messageText(event.message);
 				if (needsKoreanRewrite(text) || hasEnglishAside(text)) {
@@ -84,10 +77,10 @@ export default function xiegentReplycheck(pi: ExtensionAPI): void {
 		try {
 			if (isOrcaWorker()) return undefined;
 			const out = composeToolResult(
-				{ noticed, drifted, driftCount, lastDriftText, longTurn },
+				{ noticed, drifted, driftCount, lastDriftText },
 				{ language: getUiLanguage(), content: event.content, readAnchor: () => anchorUserText(branchMessages(ctx.sessionManager.getBranch())) },
 			);
-			({ noticed, drifted, driftCount, lastDriftText, longTurn } = out.state);
+			({ noticed, drifted, driftCount, lastDriftText } = out.state);
 			if (!out.content) return undefined;
 			// This only adds guidance. Preserve the typed tool value the SDK otherwise discards.
 			return {

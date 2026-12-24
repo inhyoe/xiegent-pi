@@ -296,6 +296,7 @@ test("R3.3: settings.json fills only missing keys, preserves existing values and
 		assert.deepEqual(parsed, {
 			defaultThinkingLevel: "high",
 			compaction: { thresholdPercent: 60 },
+			retry: { maxRetries: 8 },
 		});
 		assert.equal("defaultProvider" in parsed, false);
 		assert.equal("defaultModel" in parsed, false);
@@ -335,13 +336,14 @@ test("R3.3: settings.json fills only missing keys, preserves existing values and
 		assert.deepEqual(parsed.modelOverrides, { "anthropic/claude-sonnet-5-5": { reasoning: true } });
 		assert.deepEqual(parsed.skills, ["+custom/SKILL.md"]);
 		assert.deepEqual(parsed.compaction, { reserveTokens: 16384, thresholdPercent: 60 });
+		assert.deepEqual(parsed.retry, { maxRetries: 8 });
 	}
 
 	// Both keys already present -> untouched
 	{
 		const { homedir, agentDir } = makeTmpEnv(t);
 		const settingsPath = path.join(agentDir, "settings.json");
-		const original = '{"defaultThinkingLevel":"medium","compaction":{"thresholdPercent":75,"reserveTokens":4096}}';
+		const original = '{"defaultThinkingLevel":"medium","compaction":{"thresholdPercent":75,"reserveTokens":4096},"retry":{"maxRetries":3}}';
 		fs.writeFileSync(settingsPath, original, "utf8");
 		const mtimeBefore = backdateFile(settingsPath);
 
@@ -352,12 +354,57 @@ test("R3.3: settings.json fills only missing keys, preserves existing values and
 	}
 });
 
+test("settings.json retry.maxRetries 8 is filled only when missing and never overrides user retry values", (t) => {
+	const run = (original) => {
+		const { homedir, agentDir } = makeTmpEnv(t);
+		const settingsPath = path.join(agentDir, "settings.json");
+		fs.writeFileSync(settingsPath, original, "utf8");
+		const mtimeBefore = backdateFile(settingsPath);
+		const res = applyPublicDefaults({ repoDir: REPO_DIR, agentDir, homedir });
+		const raw = fs.readFileSync(settingsPath, "utf8");
+		return { res, settingsPath, raw, parsed: JSON.parse(raw), mtimeChanged: fs.lstatSync(settingsPath).mtimeMs !== mtimeBefore };
+	};
+	const base = '"defaultThinkingLevel":"high","compaction":{"thresholdPercent":60}';
+
+	// No retry key -> retry: { maxRetries: 8 }
+	{
+		const r = run(`{${base}}`);
+		assert.ok(r.res.updated.includes(r.settingsPath));
+		assert.deepEqual(r.parsed.retry, { maxRetries: 8 });
+	}
+
+	// retry.enabled false is kept, maxRetries added; other retry keys kept
+	{
+		const r = run(`{${base},"retry":{"enabled":false,"baseDelayMs":500}}`);
+		assert.ok(r.res.updated.includes(r.settingsPath));
+		assert.deepEqual(r.parsed.retry, { enabled: false, baseDelayMs: 500, maxRetries: 8 });
+	}
+
+	// User maxRetries 0 is kept and file not rewritten
+	{
+		const original = `{${base},"retry":{"maxRetries":0}}`;
+		const r = run(original);
+		assert.ok(r.res.kept.includes(r.settingsPath));
+		assert.equal(r.raw, original);
+		assert.equal(r.mtimeChanged, false);
+	}
+
+	// Non-object retry (string, array, null) -> untouched, no throw
+	for (const value of ['"off"', "[1,2]", "null"]) {
+		const original = `{${base},"retry":${value}}`;
+		const r = run(original);
+		assert.equal(r.raw, original);
+		assert.equal(r.mtimeChanged, false);
+		assert.ok(r.res.warnings.some((w) => w.includes("settings.json") && w.includes("retry")));
+	}
+});
+
 test("R3.3: broken settings.json, symlink, non-object compaction, and explicit null leaves preserve original values", (t) => {
 	// Explicit null leaves -> kept without overwriting
 	{
 		const { homedir, agentDir } = makeTmpEnv(t);
 		const settingsPath = path.join(agentDir, "settings.json");
-		const original = '{"defaultThinkingLevel":null,"compaction":{"thresholdPercent":null}}';
+		const original = '{"defaultThinkingLevel":null,"compaction":{"thresholdPercent":null},"retry":{"maxRetries":null}}';
 		fs.writeFileSync(settingsPath, original, "utf8");
 		const mtimeBefore = backdateFile(settingsPath);
 
@@ -371,7 +418,7 @@ test("R3.3: broken settings.json, symlink, non-object compaction, and explicit n
 	{
 		const { homedir, agentDir } = makeTmpEnv(t);
 		const settingsPath = path.join(agentDir, "settings.json");
-		const original = '{"defaultThinkingLevel":"xhigh","compaction":"disabled"}';
+		const original = '{"defaultThinkingLevel":"xhigh","compaction":"disabled","retry":{"maxRetries":5}}';
 		fs.writeFileSync(settingsPath, original, "utf8");
 		const mtimeBefore = backdateFile(settingsPath);
 
@@ -421,7 +468,7 @@ test("R3.3: broken settings.json, symlink, non-object compaction, and explicit n
 
 test("R3.4: shipped config/xiegent-task.json includes categories.writing and preserves existing categories and limits", () => {
 	const task = JSON.parse(fs.readFileSync(path.join(REPO_DIR, "config", "xiegent-task.json"), "utf8"));
-	assert.equal(task.categories.writing.model, "anthropic/claude-sonnet-5-5");
+	assert.equal(task.categories.writing.model, "anthropic/claude-sonnet-5-6");
 	assert.equal(task.categories.writing.thinking, "high");
 	assert.deepEqual(task.categories.writing.tools, ["read", "grep", "find", "ls", "write"]);
 	assert.equal(typeof task.categories.writing.description, "string");

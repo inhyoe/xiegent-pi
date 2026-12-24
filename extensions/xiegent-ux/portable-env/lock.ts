@@ -3,11 +3,12 @@
  * Pure logic + atomic local settings/state helpers; git commit/push and package
  * installation are injected so tests run without network or pi imports.
  */
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import type { CommitOverlayPath, EnvLocalState, PackageEntry } from "../../shared/portable-env.ts";
 import { ENV_STATE_FILE, noteOnce, packageEntrySpec, packageId, readEnvLocalState, updateEnvLocalState } from "../../shared/portable-env.ts";
 import type { ParsedSemver } from "../env-sync/sync.ts";
@@ -28,6 +29,7 @@ const DEFAULT_RELEASE_REPO = "opensec-git/Pi-Bolt";
 const INVALID_SENTINEL = "<invalid version>";
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const execFileAsync = promisify(execFile);
 
 export interface EnvLockPiBolt {
 	version: string;
@@ -63,6 +65,12 @@ export interface PlanLockSyncOptions {
 	pullFailed?: boolean;
 	updatedBy?: string;
 	now?: () => string;
+	/**
+	 * Package ids this PC's effective manifest leaves out (overlay `-` entry, `when` not met). They are never
+	 * published, applied or kept in the per-PC base, so the lock cannot bring back a package the owner removed
+	 * or keep warning about one this OS skips.
+	 */
+	excludedIds?: ReadonlySet<string>;
 }
 
 export interface LockSyncPlan {
@@ -139,7 +147,7 @@ export interface ReadLocalVersionsOptions {
 	settings: Record<string, unknown> | null | undefined;
 	piBoltTxtPaths: readonly string[];
 	readFile?: (filePath: string) => string | undefined;
-	gitShortHead?: (dir: string) => string | undefined;
+	gitShortHead?: (dir: string) => string | undefined | Promise<string | undefined>;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -168,16 +176,11 @@ function defaultReadFile(filePath: string): string | undefined {
 
 // The full SHA, not an abbreviated one: `pi install git:...@<ref>` runs `git fetch origin <ref>`,
 // and GitHub refuses an abbreviated SHA there ("couldn't find remote ref").
-function defaultGitShortHead(dir: string): string | undefined {
+async function defaultGitShortHead(dir: string): Promise<string | undefined> {
 	try {
 		if (!fs.statSync(dir).isDirectory()) return undefined;
-		const out = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
-			encoding: "utf8",
-			timeout: 5000,
-			stdio: ["ignore", "pipe", "pipe"],
-			windowsHide: true,
-		});
-		const trimmed = out.trim();
+		const { stdout } = await execFileAsync("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: 5000, windowsHide: true });
+		const trimmed = stdout.trim();
 		return trimmed === "" ? undefined : trimmed;
 	} catch {
 		return undefined;
@@ -193,9 +196,12 @@ function safeReadFile(reader: (p: string) => string | undefined, filePath: strin
 	}
 }
 
-function safeGitShortHead(getter: (d: string) => string | undefined, dir: string): string | undefined {
+async function safeGitShortHead(
+	getter: (d: string) => string | undefined | Promise<string | undefined>,
+	dir: string,
+): Promise<string | undefined> {
 	try {
-		const res = getter(dir);
+		const res = await getter(dir);
 		if (typeof res !== "string") return undefined;
 		const trimmed = res.trim();
 		return trimmed === "" ? undefined : trimmed;
@@ -287,13 +293,13 @@ function splitPinnedSpec(rawSpec: string): {
 	return null;
 }
 
-function resolveMetadataVersion(
+async function resolveMetadataVersion(
 	agentDir: string,
 	kind: "npm" | "git",
 	targetName: string,
 	readFile: (p: string) => string | undefined,
-	gitShortHead: (d: string) => string | undefined,
-): string {
+	gitShortHead: (d: string) => string | undefined | Promise<string | undefined>,
+): Promise<string> {
 	if (kind === "npm") {
 		const segments = targetName.split("/");
 		if (hasUnsafePathSegments(segments)) return "unpinned";
@@ -314,10 +320,10 @@ function resolveMetadataVersion(
 	const segments = cleanRepo.split("/");
 	if (segments.length < 2 || hasUnsafePathSegments(segments)) return "unpinned";
 	const repoDir = path.join(agentDir, "git", ...segments);
-	return safeGitShortHead(gitShortHead, repoDir) ?? "unpinned";
+	return (await safeGitShortHead(gitShortHead, repoDir)) ?? "unpinned";
 }
 
-export function readLocalVersions(opts: ReadLocalVersionsOptions): LocalVersions {
+export async function readLocalVersions(opts: ReadLocalVersionsOptions): Promise<LocalVersions> {
 	const readFile = opts.readFile ?? defaultReadFile;
 	const gitShortHead = opts.gitShortHead ?? defaultGitShortHead;
 
@@ -356,7 +362,7 @@ export function readLocalVersions(opts: ReadLocalVersionsOptions): LocalVersions
 			const parsed = splitPinnedSpec(trimmed);
 			if (!parsed) continue;
 			packages[parsed.id] =
-				parsed.pinned ?? resolveMetadataVersion(opts.agentDir, parsed.kind, parsed.targetName, readFile, gitShortHead);
+				parsed.pinned ?? (await resolveMetadataVersion(opts.agentDir, parsed.kind, parsed.targetName, readFile, gitShortHead));
 		}
 	}
 
@@ -373,7 +379,7 @@ export function readLocalVersions(opts: ReadLocalVersionsOptions): LocalVersions
 				continue;
 			}
 			piBoltPackages[parsed.id] =
-				parsed.pinned ?? resolveMetadataVersion(opts.agentDir, parsed.kind, parsed.targetName, readFile, gitShortHead);
+				parsed.pinned ?? (await resolveMetadataVersion(opts.agentDir, parsed.kind, parsed.targetName, readFile, gitShortHead));
 		}
 	}
 
@@ -421,12 +427,11 @@ function abbreviates(abbrev: unknown, full: unknown): boolean {
 	);
 }
 
-function validateValueShape(v: unknown, nullIsValue: boolean, kind?: LockItemKind): string | null {
+function validateValueShape(v: unknown, kind?: LockItemKind): string | null {
 	if (v === undefined || v === null) return null;
 	if (typeof v !== "string") return "invalid value type";
 	if (v === "unpinned") return "unpinned item";
 	if (!isValidVersionValue(v, kind)) return `unparseable version "${v}"`;
-	if (!nullIsValue && v === "") return "empty version";
 	return null;
 }
 
@@ -459,15 +464,15 @@ function decideItemCore(
 ): ItemDecision {
 	const nullIsValue = options.nullIsValue ?? options.kind === "piBoltPackage";
 
-	const localErr = validateValueShape(local, nullIsValue, options.kind);
+	const localErr = validateValueShape(local, options.kind);
 	if (localErr) {
 		return { state: "S8", winner: "none", updateBase: false, conflict: false, reason: localErr };
 	}
-	const baseErr = validateValueShape(base, nullIsValue, options.kind);
+	const baseErr = validateValueShape(base, options.kind);
 	if (baseErr) {
 		return { state: "S8", winner: "none", updateBase: false, conflict: false, reason: baseErr };
 	}
-	const remoteErr = validateValueShape(remote, nullIsValue, options.kind);
+	const remoteErr = validateValueShape(remote, options.kind);
 	if (remoteErr) {
 		return { state: "S8", winner: "none", updateBase: false, conflict: false, reason: remoteErr };
 	}
@@ -896,6 +901,7 @@ export function planLockSync(opts: PlanLockSyncOptions): LockSyncPlan {
 		}
 
 		for (const id of sortedKeys(opts.local.packages)) {
+			if (opts.excludedIds?.has(id)) continue;
 			const kind: LockItemKind = id.startsWith("git:") ? "git" : "npm";
 			const d = decideItem(opts.local.packages[id], undefined, undefined, { kind });
 			decisions.packages[id] = d;
@@ -1033,7 +1039,7 @@ export function planLockSync(opts: PlanLockSyncOptions): LockSyncPlan {
 					);
 				}
 				nextBasePiBolt = opts.local.piBolt;
-			} else if (d.state === "S3" || d.state === "S7" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
+			} else if (d.state === "S3" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
 				if (typeof d.publishValue === "string") {
 					publishPiBolt = d.publishValue;
 					nextBasePiBolt = d.publishValue;
@@ -1051,6 +1057,7 @@ export function planLockSync(opts: PlanLockSyncOptions): LockSyncPlan {
 	const basePkgs = hasBase ? baseSeen?.packages ?? {} : {};
 	const remotePkgs = remoteLock.packages ?? {};
 	for (const id of sortedKeys(opts.local.packages, basePkgs, remotePkgs)) {
+		if (opts.excludedIds?.has(id)) continue;
 		const remoteVal = Object.hasOwn(remotePkgs, id) ? extractRemotePackageVal(id, remotePkgs[id]) : undefined;
 		if (!hasBase && remoteVal === undefined) {
 			continue;
@@ -1068,7 +1075,7 @@ export function planLockSync(opts: PlanLockSyncOptions): LockSyncPlan {
 				applyPackages[id] = d.applyValue;
 				nextBasePackages[id] = d.applyValue;
 			}
-		} else if (d.state === "S3" || d.state === "S7" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
+		} else if (d.state === "S3" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
 			if (typeof d.publishValue === "string") {
 				publishPackages[id] = d.publishValue;
 				nextBasePackages[id] = d.publishValue;
@@ -1112,7 +1119,7 @@ export function planLockSync(opts: PlanLockSyncOptions): LockSyncPlan {
 			} else if (baseVal !== undefined) {
 				nextBasePiBoltPackages[id] = baseVal;
 			}
-		} else if (d.state === "S3" || d.state === "S7" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
+		} else if (d.state === "S3" || (d.state === "S5" && !d.conflict && d.winner === "local")) {
 			if (d.publishValue !== undefined) {
 				publishPiBoltPackages[id] = d.publishValue;
 				nextBasePiBoltPackages[id] = d.publishValue;
@@ -1541,12 +1548,13 @@ export interface RunLockSyncOptions {
 	baseState?: EnvLocalState;
 	piBoltTxtPaths?: readonly string[];
 	readFile?: (filePath: string) => string | undefined;
-	gitShortHead?: (dir: string) => string | undefined;
+	gitShortHead?: (dir: string) => string | undefined | Promise<string | undefined>;
 	runtime: "pi-bolt" | "pi";
 	sessionKey?: string;
 	pullFailed?: boolean;
 	updatedBy?: string;
 	now?: () => string;
+	excludedIds?: ReadonlySet<string>;
 	commitOverlayPath: CommitOverlayPath;
 	applyPackages: (versions: Record<string, string>) => Promise<void>;
 }
@@ -1650,7 +1658,7 @@ export async function runLockSync(opts: RunLockSyncOptions): Promise<RunLockSync
 				stateUpdated: false,
 			};
 		}
-		local = readLocalVersions({
+		local = await readLocalVersions({
 			agentDir: opts.agentDir,
 			settings: settingsRead.obj,
 			piBoltTxtPaths: opts.piBoltTxtPaths ?? resolvePiBoltTxtPaths(),
@@ -1683,6 +1691,7 @@ export async function runLockSync(opts: RunLockSyncOptions): Promise<RunLockSync
 		pullFailed,
 		updatedBy: opts.updatedBy,
 		now: opts.now,
+		excludedIds: opts.excludedIds,
 	});
 
 	const notices: string[] = [];
@@ -1728,7 +1737,7 @@ export async function runLockSync(opts: RunLockSyncOptions): Promise<RunLockSync
 
 	// 2. Apply piBolt.packages (pi-bolt runtime only)
 	let appliedPiBoltPackages: Record<string, string | null> = {};
-	if (Object.keys(plan.apply.piBoltPackages).length > 0 && opts.runtime === "pi-bolt") {
+	if (Object.keys(plan.apply.piBoltPackages).length > 0) {
 		const boltRes = syncPiBoltPackages(settingsPath, plan.apply.piBoltPackages, opts.runtime);
 		if (boltRes.error) {
 			anyApplyFailed = true;

@@ -27,6 +27,7 @@ const PACKAGES = [
 	"npm:@example/pi-provider-a",
 	"npm:@example/pi-anthropic-patch",
 	"npm:pi-web-access",
+	"npm:@juicesharp/rpiv-todo",
 ];
 
 /** `providerPackages` of ~/.pi/agent/xiegent-task.json: package name -> the providers it serves. */
@@ -96,7 +97,7 @@ test("a deepseek child skips the lead-only extensions and every provider package
 	const fx = fixture();
 	const args = run(fx, "commandcode/deepseek/deepseek-v4.1-flash-fast");
 	assert.equal(args[0], "--no-extensions", args.join(" "));
-	for (const name of ["pi-telegram", "pi-webfetch", "pi-ask-user", "pi-lsp", "pi-web-access", "opensec-pi-todo", "context-mode"]) {
+	for (const name of ["pi-telegram", "pi-webfetch", "pi-ask-user", "pi-lsp", "pi-web-access", "opensec-pi-todo", "rpiv-todo", "context-mode"]) {
 		assert.ok(!has(args, fx.installed[name]), `${name} must not load in a child: ${args.join(" ")}`);
 	}
 	for (const name of ["pi-provider-c", "pi-provider-b", "pi-provider-a", "pi-anthropic-patch"]) {

@@ -36,8 +36,15 @@ const MIN_GAP_MS = 60_000;
 /** 반복 제한 창과 그 안의 최대 횟수. */
 const WINDOW_MS = 10 * 60_000;
 const MAX_IN_WINDOW = 3;
+/** Longest wait for pi to re-read models.json before a reload (34 to 136 ms measured). */
+const MODELS_READ_MS = 5_000;
 /** ~/.pi/agent에서 감시하는 파일. 토큰 갱신으로 자주 바뀌는 파일(auth.json 등)은 넣지 않는다. */
 export const WATCHED_AGENT_FILES = ["settings.json", "models.json", "mcp.json", "xiegent-task.json", "xiegent-memory.json", "xiegent-clarify.json"];
+/**
+ * settings.json keys pi 1.11 writes by itself while it runs: /model and thinking-level switches (with the scoped-model
+ * addition), start-up records and the device id. A reload needs none of them, so they are left out of the fingerprint.
+ */
+const PI_WRITTEN_SETTINGS = ["defaultProvider", "defaultModel", "defaultThinkingLevel", "enabledModels", "lastChangelogVersion", "radiusIntroShown", "extensionChangelogVersions", "deviceId"];
 
 export interface AutoReloadState {
 	/** 마지막으로 본 코드/설정 지문. */
@@ -75,11 +82,13 @@ export interface AutoReloadDeps {
 	/** pi 에이전트 설정 폴더(기본: PI_CODING_AGENT_DIR 또는 ~/.pi/agent). */
 	agentDir?: string;
 	now?: () => number;
-	/** 파일 mtimeMs, 없거나 읽을 수 없으면 undefined. */
-	statMtime?: (file: string) => number | undefined;
+	/** 파일 mtimeMs와 크기, 없거나 읽을 수 없으면 undefined. */
+	stat?: (file: string) => { mtimeMs: number; size: number } | undefined;
 	/** 공유 상태(기본: globalThis 칸). */
 	state?: AutoReloadState;
 	env?: NodeJS.ProcessEnv;
+	/** Default MODELS_READ_MS. */
+	modelsReadMs?: number;
 }
 
 /** 손상된 칸(다른 판·이상한 값)도 제자리에서 고쳐 쓴다. */
@@ -149,29 +158,57 @@ function resolveDeps(deps: AutoReloadDeps): Required<Omit<AutoReloadDeps, "state
 		codeDir,
 		agentDir,
 		now: deps.now ?? (() => Date.now()),
-		statMtime:
-			deps.statMtime ??
+		stat:
+			deps.stat ??
 			((file: string) => {
 				try {
-					return fs.statSync(file).mtimeMs;
+					return fs.statSync(file);
 				} catch {
 					return undefined;
 				}
 			}),
 		env: deps.env ?? process.env,
+		modelsReadMs: deps.modelsReadMs ?? MODELS_READ_MS,
 		state: deps.state,
 	};
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Last content read per settings.json path, with the mtime and size it was read at. */
+const settingsRead = new Map<string, { mtimeMs: number; size: number; content: string | null }>();
+
+/**
+ * settings.json counts by its content without PI_WRITTEN_SETTINGS, with keys sorted so order and formatting do not
+ * count. It is read only when its mtime or size moved, which keeps a settle at one stat per file. pi writes it in
+ * place, so a file that cannot be read or parsed keeps the last content read until it can be read again.
+ */
+function settingsContent(file: string, mtimeMs: number, size: number): string | null {
+	const last = settingsRead.get(file);
+	if (last !== undefined && last.mtimeMs === mtimeMs && last.size === size) return last.content;
+	try {
+		const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (isRecord(parsed)) for (const key of PI_WRITTEN_SETTINGS) delete parsed[key];
+		const content = JSON.stringify(parsed, (_key, value: unknown) =>
+			isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+		settingsRead.set(file, { mtimeMs, size, content });
+		return content;
+	} catch {
+		return last?.content ?? null;
+	}
+}
+
 /** Sort paths, not timestamps: swapping times or renaming a file is a change. Read each path once. */
 export function currentFingerprint(deps: AutoReloadDeps = {}): string {
-	const { codeDir, agentDir, statMtime } = resolveDeps(deps);
+	const { codeDir, agentDir, stat } = resolveDeps(deps);
 	const files = listCodeFiles(codeDir);
 	for (const name of WATCHED_AGENT_FILES) files.push(path.join(agentDir, name));
+	const settings = path.join(agentDir, "settings.json");
 	return JSON.stringify(files.sort().map(file => {
 		try {
-			const time = statMtime(file);
-			return [file, typeof time === "number" && Number.isFinite(time) ? time : null];
+			const found = stat(file);
+			if (found === undefined || !Number.isFinite(found.mtimeMs)) return [file, null];
+			return [file, file === settings ? settingsContent(file, found.mtimeMs, found.size) : found.mtimeMs];
 		} catch {
 			return [file, null];
 		}
@@ -213,8 +250,17 @@ export function createAutoReload(deps: AutoReloadDeps = {}): (pi: ExtensionAPI) 
 		pi.registerCommand(COMMAND, {
 			get description() { return RELOAD_TEXT[getUiLanguage(resolved.agentDir)].description; },
 			handler: async (_args: string, ctx: any) => {
+				// A reload picks the session's model again before pi has re-read models.json, so an edit there would
+				// reach this session only with the next reload. Read the file first. The signal does not stop pi's read
+				// of the file itself, so the wait ends with it separately.
+				const signal = AbortSignal.timeout(resolved.modelsReadMs);
+				const limit = new Promise((done) => signal.addEventListener("abort", done, { once: true }));
+				try {
+					await Promise.race([ctx.modelRegistry.refresh({ allowNetwork: false, signal }), limit]);
+				} catch {
+					/* the reload itself still runs */
+				}
 				await ctx.reload();
-				return;
 			},
 		});
 

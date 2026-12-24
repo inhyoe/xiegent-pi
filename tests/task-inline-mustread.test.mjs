@@ -1,8 +1,9 @@
-// Children that can end without editing (no edit/write tool at run time, or a review role) get the text of the
-// lead's required-read files before their instruction (extensions/xiegent-task/index.ts: inlineMustReadBlock, text
-// from inline-reads.ts), because the "read before your first edit" rule never stops them. Implementers keep the old
-// rule and get no text. Driven through the real extension factory (tools.task.execute) with stub pi packages and a
-// fake pi child (the harness of tests/task-tdd-mustread.test.mjs) that records the prompt it received.
+// Children get the text of the lead's required-read files before their instruction (extensions/xiegent-task/index.ts:
+// inlineMustReadBlock, text from inline-reads.ts). One that can end without editing (no edit/write tool at run time, or a
+// review role) gets every file; one that edits gets each file whose exact text fits the size caps. A file whose exact
+// text is in the message leaves PI_TASK_MUST_READ; any other stays an ordinary read. Driven through the real extension
+// factory (tools.task.execute) with stub pi packages and a fake pi child (the harness of tests/task-tdd-mustread.test.mjs)
+// that records the prompt and the must-read list it received.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -53,7 +54,7 @@ fs.writeFileSync(
 		"\t\tlet cmd;",
 		"\t\ttry { cmd = JSON.parse(line); } catch { continue; }",
 		'\t\tif (cmd.type !== "prompt") continue;',
-		'\t\tfs.appendFileSync(process.env.XG_SPAWN_LOG, JSON.stringify({ prompt: String(cmd.message ?? ""), tools: process.argv[process.argv.indexOf("--tools") + 1].split(",") }) + "\\n");',
+		'\t\tfs.appendFileSync(process.env.XG_SPAWN_LOG, JSON.stringify({ prompt: String(cmd.message ?? ""), tools: process.argv[process.argv.indexOf("--tools") + 1].split(","), mustRead: JSON.parse(process.env.PI_TASK_MUST_READ ?? "[]") }) + "\\n");',
 		'\t\tconst message = { role: "assistant", content: [{ type: "text", text: "Done: change\\nVerified: checked it\\nPASS" }], stopReason: "stop", provider: "p", model: "m", usage: { input: 1, output: 1 } };',
 		'\t\tfs.writeSync(1, JSON.stringify({ type: "message_end", message }) + "\\n");',
 		'\t\tfs.writeSync(1, JSON.stringify({ type: "agent_settled" }) + "\\n");',
@@ -98,16 +99,17 @@ const write = (rel, text) => {
 	return f;
 };
 
-/** Runs one task and returns the prompt its one child received. */
-async function promptOf(t, item) {
+/** Runs one task and returns what its one child received: prompt, tools and PI_TASK_MUST_READ. */
+async function childOf(t, item) {
 	const before = spawns().length;
 	const res = await t.run({ description: "work", prompt: "do the job", single_reason: "one small change; nothing to split", cwd: workDir(), ...item });
 	assert.equal(res.details.children[0].status, "completed", JSON.stringify(res.content));
 	const fresh = spawns().slice(before);
 	assert.equal(fresh.length, 1, `exactly one child must have spawned: ${JSON.stringify(fresh)}`);
-	return fresh[0].prompt;
+	return fresh[0];
 }
-const INTRO = "Read the required-read file text below in full before you answer; it is the same text as the listed paths.";
+const promptOf = async (t, item) => (await childOf(t, item)).prompt;
+const INTRO = "The required-read file text below is complete and exact: read it here in full instead of reading those files again; `edit` can use it as it stands.";
 const sections = (prompt) => [...prompt.matchAll(/<<<XG-FILE-([0-9a-f]+) name=("(?:[^"\\]|\\.)*") sha256=[0-9a-f]{12}>>>\n([\s\S]*?)\n<<<XG-END-\1>>>/g)].map((m) => ({ name: JSON.parse(m[2]), body: m[3] }));
 
 test("reviewer, security-reviewer and explore children get the required-read text before their instruction", async () => {
@@ -150,12 +152,88 @@ test("a pi fallback after an unavailable agy receives the required read", async 
 	assert.deepEqual(sections(prompt), [{ name: "REQUIRED.md", body: "read even after fallback" }]);
 });
 
-test("a backend child and a child without mustRead get no required-read text", async () => {
+test("a backend child gets a 10 KB required read in its message instead of PI_TASK_MUST_READ; a 60 KB one stays a read", async () => {
 	const t = await instance();
-	const f = write("skills-c/gamma/SKILL.md", "# gamma\nfollow rule G\n");
-	const impl = await promptOf(t, { subagent_type: "backend", mustRead: [f] });
-	assert.equal(impl.includes("XG-FILE-"), false, `an implementer keeps the first-edit read rule: ${impl}`);
-	assert.equal(impl.includes(INTRO), false);
+	const small = write("edit-sizes/SMALL.md", "s".repeat(10 * 1024));
+	const big = write("edit-sizes/BIG.md", "b".repeat(60 * 1024));
+	const c = await childOf(t, { subagent_type: "backend", mustRead: [small, big] });
+	assert.ok(c.tools.includes("edit"), c.tools);
+	assert.ok(c.prompt.startsWith(`${INTRO}\n`), c.prompt.slice(0, 300));
+	assert.deepEqual(sections(c.prompt), [{ name: "SMALL.md", body: "s".repeat(10 * 1024) }]);
+	assert.deepEqual(c.mustRead, [big]);
+	const onlyBig = await childOf(t, { subagent_type: "backend", mustRead: [big] });
+	assert.equal(onlyBig.prompt.includes("XG-FILE-"), false, onlyBig.prompt.slice(0, 300));
+	assert.deepEqual(onlyBig.mustRead, [big]);
+});
+
+test("an edit before the 60 KB required read is still blocked; the inlined 10 KB one blocks nothing", async () => {
+	const t = await instance();
+	const small = write("edit-guard/SMALL.md", "s".repeat(10 * 1024));
+	const big = write("edit-guard/BIG.md", "b".repeat(60 * 1024));
+	const { default: xiegentReads } = await import(pathToFileURL(path.join(tmp, "extensions", "xiegent-guard", "reads", "index.ts")).href);
+	const handlers = {};
+	xiegentReads({ on: (name, h) => ((handlers[name] ??= []).push(h), () => {}) });
+	const editIn = (mustRead) => {
+		const saved = process.env.PI_TASK_MUST_READ;
+		process.env.PI_TASK_MUST_READ = JSON.stringify(mustRead);
+		try {
+			const cwd = workDir();
+			return handlers.tool_call[0]({ toolName: "edit", toolCallId: "e1", input: { path: path.join(cwd, "a.ts") } }, { cwd });
+		} finally {
+			if (saved === undefined) delete process.env.PI_TASK_MUST_READ;
+			else process.env.PI_TASK_MUST_READ = saved;
+		}
+	};
+	const inlined = await childOf(t, { subagent_type: "backend", mustRead: [small] });
+	assert.equal(editIn(inlined.mustRead), undefined, `nothing left to read: ${JSON.stringify(inlined.mustRead)}`);
+	const kept = await childOf(t, { subagent_type: "backend", mustRead: [big] });
+	const blocked = editIn(kept.mustRead);
+	assert.equal(blocked?.block, true);
+	assert.match(blocked.reason, /BIG\.md \(not read\)/);
+});
+
+test("for a backend child the 128 KB total is filled in the lead's order; a file that does not fit stays a read", async () => {
+	const t = await instance();
+	const files = ["A", "B", "C"].map((n) => write(`edit-total/${n}.md`, n.repeat(47 * 1024)));
+	const tail = write("edit-total/D.md", "d".repeat(1024));
+	const c = await childOf(t, { subagent_type: "backend", mustRead: [...files, tail] });
+	assert.deepEqual(sections(c.prompt).map((s) => s.name), ["A.md", "B.md", "D.md"]);
+	assert.deepEqual(c.mustRead, [files[2]]);
+});
+
+test("for a backend child a redacted, secret, control-character or unreadable file stays a read without an error", async () => {
+	const t = await instance();
+	const token = ["ghp", "_", "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8"].join("");
+	const withToken = write("edit-secret/NOTE.md", `token: ${token}\nkeep this line\n`);
+	const env = write("edit-secret/.env", `TOKEN=${token}\n`);
+	const ctl = write("edit-secret/CTL.md", "ok\u0000hidden\n");
+	const png = path.join(tmp, "edit-secret", "shot.png");
+	fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]));
+	const plain = write("edit-secret/PLAIN.md", "plain text\n");
+	const c = await childOf(t, { subagent_type: "backend", mustRead: [withToken, env, ctl, png, plain] });
+	assert.equal(c.prompt.includes("Q1w2E3r4"), false, "no part of the token may reach the child");
+	assert.equal(c.prompt.includes("keep this line"), false, "a redacted file is not sent at all");
+	assert.deepEqual(sections(c.prompt), [{ name: "PLAIN.md", body: "plain text\n" }]);
+	assert.deepEqual(c.mustRead, [withToken, env, ctl, png]);
+});
+
+test("a reviewer gets each required read once: exact text leaves PI_TASK_MUST_READ, a redacted file stays a read", async () => {
+	const t = await instance();
+	const token = ["ghp", "_", "M1n2B3v4C5x6Z7l8K9j0H1g2F3d4S5a6P7o8"].join("");
+	const plain = write("review-once/PLAIN.md", "plain review text\n");
+	const withToken = write("review-once/NOTE.md", `token: ${token}\n`);
+	const whole = await childOf(t, { subagent_type: "reviewer", mustRead: [plain] });
+	assert.ok(whole.prompt.startsWith(`${INTRO}\n`), whole.prompt.slice(0, 300));
+	assert.equal(whole.prompt.split("plain review text").length, 2, "the text is in the message once");
+	assert.deepEqual(whole.mustRead, []);
+	const mixed = await childOf(t, { subagent_type: "reviewer", mustRead: [plain, withToken] });
+	assert.deepEqual(sections(mixed.prompt).map((s) => s.name), ["PLAIN.md", "NOTE.md"]);
+	assert.equal(mixed.prompt.includes("M1n2B3v4"), false);
+	assert.deepEqual(mixed.mustRead, [withToken]);
+});
+
+test("a child without mustRead gets no required-read text", async () => {
+	const t = await instance();
 	for (const role of ["reviewer", "explore"]) {
 		const plain = await promptOf(t, { subagent_type: role });
 		assert.equal(plain.includes("XG-FILE-"), false, `${role} without mustRead gets nothing: ${plain}`);

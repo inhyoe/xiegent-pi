@@ -6,7 +6,7 @@ Find reusable patterns, components, and design tokens, and consolidate them into
 
 Find the design system, component library, or shared UI directory; learn its organization, naming, token structure, and import/export conventions.
 
-**CRITICAL**: If none exists, do not create one. STOP and call the AskUserQuestion tool to learn the preferred location and structure.
+**CRITICAL**: If none exists, do not create one. STOP and call the `ask_user` tool to learn the preferred location and structure.
 
 ## Step 2: Identify patterns
 

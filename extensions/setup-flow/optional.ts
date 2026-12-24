@@ -282,10 +282,19 @@ export function resolveDefaultInstallRoot(): string {
 	return normalizePosixAbsolute(DEFAULT_INSTALL_ROOT);
 }
 
+/**
+ * A plain path: pi loads a skill from a plain settings entry, while a `+` entry only re-enables a path that
+ * a plain entry or auto-discovery already found, so `+<root>/skills/<name>/SKILL.md` alone loads nothing.
+ */
 export function buildManagedSkillEntry(installRoot: string, skillRelPath: string): string {
 	const root = normalizePosixAbsolute(installRoot);
 	const rel = skillRelPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-	return `+${root}/skills/${rel}/SKILL.md`;
+	return `${root}/skills/${rel}/SKILL.md`;
+}
+
+/** The `+` form older setups wrote: it still counts as selected and is replaced by the plain path on apply. */
+function legacyManagedSkillEntry(installRoot: string, skillRelPath: string): string {
+	return `+${buildManagedSkillEntry(installRoot, skillRelPath)}`;
 }
 
 export function buildManagedTelegramEntries(
@@ -339,7 +348,7 @@ export function readManagedOptionalSelection(
 	for (const item of OPTIONAL_ITEMS) {
 		if (item.kind === "skill" && item.skillRelPath) {
 			const entry = buildManagedSkillEntry(installRoot, item.skillRelPath);
-			if (skills.includes(entry)) {
+			if (skills.includes(entry) || skills.includes(legacyManagedSkillEntry(installRoot, item.skillRelPath))) {
 				selected.push(item.id);
 			}
 		} else if (item.kind === "telegram") {
@@ -373,38 +382,29 @@ export function applyOptionalSelection(
 	// 1. Skills
 	const hadSkillsKey = own(settings, "skills") && settings.skills !== undefined;
 	const prevSkills = hadSkillsKey ? [...(settings.skills as string[])] : [];
-	const allManagedSkills = new Map<OptionalSkillId, string>();
+	// Plain and legacy `+` entries of each optional skill, mapped to the plain entry.
+	const managedSkillEntries = new Map<string, { skillId: OptionalSkillId; plain: string }>();
 	for (const skillId of OPTIONAL_SKILL_IDS) {
-		allManagedSkills.set(skillId, buildManagedSkillEntry(installRoot, skillId));
+		const plain = buildManagedSkillEntry(installRoot, skillId);
+		managedSkillEntries.set(plain, { skillId, plain });
+		managedSkillEntries.set(legacyManagedSkillEntry(installRoot, skillId), { skillId, plain });
 	}
-	const wantedSkillEntries = new Set<string>();
-	for (const skillId of OPTIONAL_SKILL_IDS) {
-		if (selectedSet.has(skillId)) {
-			wantedSkillEntries.add(allManagedSkills.get(skillId)!);
-		}
-	}
-	const allManagedSkillEntrySet = new Set(allManagedSkills.values());
 
-	let removedAnySkill = false;
-	let addedAnySkill = false;
+	// A wanted skill keeps its place (a legacy `+` entry becomes the plain path), an unwanted one is dropped,
+	// and every other entry stays as it is.
 	const nextSkills: string[] = [];
 	for (const entry of prevSkills) {
-		if (allManagedSkillEntrySet.has(entry) && !wantedSkillEntries.has(entry)) {
-			removedAnySkill = true;
-			continue;
-		}
-		nextSkills.push(entry);
+		const managed = managedSkillEntries.get(entry);
+		if (managed === undefined) nextSkills.push(entry);
+		else if (selectedSet.has(managed.skillId) && !nextSkills.includes(managed.plain)) nextSkills.push(managed.plain);
 	}
 	for (const skillId of OPTIONAL_SKILL_IDS) {
 		if (!selectedSet.has(skillId)) continue;
-		const entry = allManagedSkills.get(skillId)!;
-		if (!nextSkills.includes(entry)) {
-			nextSkills.push(entry);
-			addedAnySkill = true;
-		}
+		const entry = buildManagedSkillEntry(installRoot, skillId);
+		if (!nextSkills.includes(entry)) nextSkills.push(entry);
 	}
 
-	if (addedAnySkill || removedAnySkill) {
+	if (!isDeepStrictEqual(nextSkills, prevSkills)) {
 		if (nextSkills.length === 0) {
 			delete nextSettings.skills;
 		} else {

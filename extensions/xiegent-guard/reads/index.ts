@@ -8,12 +8,14 @@
  * - <cwd>/.pi/required-reads.json ({ rules: [{ paths: [globs], read: [paths] }] })
  *   applies to edits of files matching the globs, in any process.
  * In child processes, a read spanning more than READ_SIZE_MAX_LINES lines is blocked too.
+ * Source edits through bash are blocked in children whose role does not edit freely (see bashWriteGuarded).
  * `XIEGENT_READS=off` disables it. Handlers never throw (fail-open).
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ENV_KEY, decodeApproval, loadConfig as loadDesignGate } from "../design-gate/gate.ts";
 import { bashWriteViolation } from "./bash-guard.ts";
 import { hintForFailedEditFile } from "./edit-hint.ts";
 import { ReadCoverage, expandBraces, formatBlockReason, missingReads, readRange, requiredByConfig } from "../../shared/reads.ts";
@@ -24,6 +26,21 @@ import type { ReadsConfig } from "../../shared/reads.ts";
 
 /** One coverage map per process. */
 const coverage = new ReadCoverage();
+
+/** The child roles that edit source files as their job: the bash source-edit guard skips them. */
+const BASH_WRITE_ROLES = new Set(["backend", "frontend", "devops"]);
+
+/**
+ * Whether bash source edits are judged in this process: in every child except BASH_WRITE_ROLES (a missing
+ * or unknown PI_TASK_ROLE stays guarded), never in the lead. A design-gate project waiting for the user's
+ * approval keeps the guard for everyone: the design gate itself judges only edit/write. `cwds` are the session
+ * folder and the command's own, which the model picks for bg_run, so either one's gate counts.
+ */
+function bashWriteGuarded(cwds: string[]): boolean {
+	if (isChild() && !BASH_WRITE_ROLES.has(process.env.PI_TASK_ROLE ?? "")) return true;
+	if (isOff("XIEGENT_DESIGN_GATE")) return false;
+	return cwds.some((cwd) => loadDesignGate(cwd) !== undefined) && decodeApproval(process.env[ENV_KEY], Date.now()) === undefined;
+}
 
 /** Max lines a child may read in one read call. Pre-measurement estimate; tune from usage data. */
 const READ_SIZE_MAX_LINES = 300;
@@ -221,7 +238,11 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 			const total = totalLines(abs);
 			if (total === undefined) return undefined;
 			const [from, to] = readRange(event.input ?? {}, total);
-			coverage.mark(abs, from, to);
+			// pi cuts a read at 2,000 lines or 50 KB and reports how many lines it showed; only
+			// those count as read.
+			const truncation = event?.details?.truncation;
+			const shown = truncation?.truncated === true ? Number(truncation.outputLines) : Number.NaN;
+			coverage.mark(abs, from, Number.isSafeInteger(shown) ? Math.min(to, from + shown - 1) : to);
 			return undefined;
 		} catch {
 			return undefined;
@@ -235,6 +256,8 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 				try {
 					if (off()) return undefined;
 					if (isOff("XIEGENT_BASH_WRITE_GUARD")) return undefined;
+					const cwd = ctx?.cwd ?? process.cwd();
+					if (!bashWriteGuarded([cwd, call.cwd ?? cwd])) return undefined;
 					const reason = bashWriteViolation(String((call.input as { command?: unknown } | null)?.command ?? ""));
 					if (typeof reason === "string" && reason !== "") return { block: true, reason };
 				} catch {

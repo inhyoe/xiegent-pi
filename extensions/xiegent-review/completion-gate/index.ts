@@ -1,8 +1,8 @@
 /**
  * Xiegent completion gate for the pi lead (docs/specs/2026-11-29-agy-pi-split.md P1, U3, D10).
  *
- * `completion-gate.ts` and `config/completion-gate.md` are byte copies of Xiegent-Agy's
- * `core/review/completion-gate/completion-gate.ts` and `config/completion-gate.md` (parity `same`):
+ * `completion-gate.ts` and `config/completion-gate.md` were copied from Xiegent-Agy's
+ * `core/review/completion-gate/completion-gate.ts` and `config/completion-gate.md`:
  * the verdict, the `[xiegent-completion-gate]` header and the rewind text all come from them. This file
  * only wires them into pi, as agy's `hooks/ux.mjs` Stop handler does there:
  *
@@ -88,7 +88,7 @@ const DEFAULT_RULE_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 
 /** Built-in and xiegent tools that only read, by exact name: they are not work. */
 const READ_ONLY_TOOL =
-	/^(?:read|grep|find|ls|tool_search|ask_user|session_search|keenable_search|exa_search|brightdata_fetch|web_?fetch|web_?search|html_preview|show_html_page|codegraph_explore|clarify_verdict)$/i;
+	/^(?:read|grep|find|ls|tool_search|ask_user|session_search|keenable_search|exa_search|brightdata_fetch|web_?fetch|web_?search|html_preview|show_html_page|codegraph_explore)$/i;
 const NO_TOOLS: ReadonlySet<string> = new Set();
 
 export interface GateTurn {

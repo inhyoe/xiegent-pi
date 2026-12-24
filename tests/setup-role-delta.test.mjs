@@ -755,6 +755,7 @@ test("R6.3: 무선택·비대화형·자식 세션·손상 표·링크·확인 �
 		assert.equal(resCorrupt.status, "invalid-user-table");
 		assert.equal(uiCorrupt.confirms.length, 0);
 		assert.ok(uiCorrupt.notifications.some((n) => n.message === "역할 표를 저장할 수 없습니다"));
+		assert.equal(uiCorrupt.notifications.some((n) => n.message.includes("연결돼")), false, "a broken file is not called a link");
 		assert.equal(fs.readFileSync(corruptFile, "utf8"), "{broken");
 
 		// 5. 링크 -> 덮지 않고 '역할 표를 저장할 수 없습니다'
@@ -783,6 +784,7 @@ test("R6.3: 무선택·비대화형·자식 세션·손상 표·링크·확인 �
 		assert.equal(resLink.status, "invalid-user-table");
 		assert.equal(uiLink.confirms.length, 0);
 		assert.ok(uiLink.notifications.some((n) => n.message === "역할 표를 저장할 수 없습니다"));
+		assert.ok(uiLink.notifications.some((n) => n.message.includes("연결돼") && n.message.includes(fs.realpathSync(linkFile))), "the user is told which file to edit");
 		assert.equal(fs.readFileSync(targetOutside, "utf8"), JSON.stringify({ roles: {} }));
 
 		// 6. 확인 대기 중 사용자 표 변경 -> 저장하지 않고 다시 실행 안내
@@ -929,8 +931,8 @@ test("기본 배포 표(config/role-model-table.json)를 읽어 추천 및 저�
 				ui: ui.ui,
 				modelRegistry: makeFakeRegistry({
 					"google-ai-ultra/gemini-4-neon": { auth: true },
-					"anthropic/claude-opus-5-5": { auth: true },
-					"anthropic/claude-sonnet-5-5": { auth: true },
+					"anthropic/claude-opus-5-6": { auth: true },
+					"anthropic/claude-sonnet-5-6": { auth: true },
 					"anthropic/claude-fable-5-2": { auth: true },
 					"commandcode/deepseek/deepseek-v4.1-flash-fast": { auth: true },
 				}),

@@ -20,7 +20,6 @@ import {
 	CODEGRAPH_STATE_KEY,
 	CODEGRAPH_TOOL_GLOB,
 	codegraphMcpExcludeEntries,
-	codegraphMcpToolEntries,
 	getCodegraphSlot,
 	maybeInitCodegraphIndex,
 	registerCodegraphMcp,
@@ -570,7 +569,7 @@ test("Scenario 5-4: existing user mcp.json codegraph entry skips extension regis
 	fs.mkdirSync(path.join(projCwd, ".pi"), { recursive: true });
 	fs.writeFileSync(path.join(projCwd, ".pi", "mcp.json"), mcpContent);
 	assert.deepEqual(
-		await codegraphMcpToolEntries("explore", { pathDirs: [emptyBin], agentDir: path.join(base, "clean-agent"), cwd: projCwd }),
+		resolveCodegraphForChildSync("explore", { pathDirs: [emptyBin], agentDir: path.join(base, "clean-agent"), cwd: projCwd }).tools,
 		[],
 	);
 	assert.deepEqual(codegraphMcpExcludeEntries("backend"), [CODEGRAPH_TOOL_GLOB]);
@@ -988,7 +987,7 @@ test("Scenario 6-4(d): final session_shutdown kills process tree and writes shut
 	const gcPid = Number(fs.readFileSync(grandchildPidFile, "utf8").trim());
 	cleanupPids.push(shimPid, gcPid);
 
-	await fake.handlers.session_shutdown[0]({ reason: "exit" });
+	for (const end of fake.handlers.session_shutdown) await end({ reason: "exit" });
 	await until(() => !isPidAlive(shimPid) && !isPidAlive(gcPid), 5000, "6-4d tree killed on exit");
 
 	const markerPath = path.join(repo, ".codegraph", CODEGRAPH_FAILURE_MARKER);

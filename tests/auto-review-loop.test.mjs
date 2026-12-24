@@ -15,7 +15,7 @@ import { tmpDir } from "./tmp.mjs";
 
 import { AUTO_REVIEW_STATE_KEY, computeTreeFingerprint, cutHead, cutTail, diffTreeNames, getAutoReviewState, isBlockedOutput, normalizeRelayText, parseReviewVerdict, renderAutoReviewNotification, runGitSummary, sanitizeRelay } from "../extensions/xiegent-task/auto-review.ts";
 import { RPC_GROUPS_KEY, emptyUsage, killRpcTree, taskkillArgs } from "../extensions/xiegent-task/child-run.ts";
-import { briefGuardViolations, parallelGuardViolation } from "../extensions/xiegent-task/pre-guards.ts";
+import { briefGuardViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { markVerify } from "../extensions/xiegent-task/verify.ts";
 import { expireQuestion, pendingQuestions, postQuestion, postReport } from "../extensions/shared/task-mailbox.ts";
@@ -434,7 +434,6 @@ test("native code-review example reaches a registered reviewer and returns its v
 	assert.equal(item?.subagent_type, "reviewer");
 	assert.equal(item.review_mode, "change", "the implementation example must request only the change rubric");
 	assert.deepEqual(briefGuardViolations([item]), []);
-	assert.equal(parallelGuardViolation([item]), undefined);
 	assert.doesNotMatch(example, /spawn_sub_agent|oh-my-codex|ToolSearch|mcp__/);
 	assert.match(example, /not independent approval/i);
 	const clock = createFakeClock();
@@ -1490,8 +1489,8 @@ for (const [label, request, expected] of [
 	}
 	assert.equal(reviews.length, 3);
 	for (const [i, rec] of reviews.entries()) {
-		const reads = JSON.parse(rec.env.PI_TASK_MUST_READ ?? "[]");
-		assert.deepEqual(reads.map(file => path.basename(path.dirname(file))), expected, `review ${i} reads`);
+		// The skill text is in the message ("inline once" below), so nothing is left to read.
+		assert.deepEqual(JSON.parse(rec.env.PI_TASK_MUST_READ ?? "[]"), [], `review ${i} reads`);
 		assert.deepEqual(JSON.parse(rec.env.PI_TASK_MUST_REPORT ?? "[]"), expected, `review ${i} reports`);
 		for (const name of expected) {
 			assert.equal(rec.prompts[0].split(`The ${name} skill is attached`).length, 2);
@@ -4087,6 +4086,9 @@ test("Finding 1 final-pass regression: autonomous finalization retry recovers fr
 	await inst.fire("session_shutdown", { reason: "exit" });
 });
 
+/** The registry's flush timer: at once when no other task can join the notice, else after 500 ms. */
+const isFlush = (ms) => ms === 0 || ms === 500;
+
 test("Finding 1 final-pass regression: exhausted retry budget (100/250/500ms) surfaces aborted-error, cleans up, and leaves undelivered failure visible in task_output when delivery itself fails", async () => {
 	// Subcase A: persistent batch-wake failure exhausts 3 retries -> bounded (4 total attempts), aborted-error delivered, cleanup + batch release done
 	{
@@ -4167,7 +4169,7 @@ test("Finding 1 final-pass regression: exhausted retry budget (100/250/500ms) su
 			deps: {
 				now: clock.now,
 				setTimer: (fn, ms) => {
-					if (ms === 500) throw new Error("flush timer permanently broken");
+					if (isFlush(ms)) throw new Error("flush timer permanently broken");
 					return clock.setTimer(fn, ms);
 				},
 				clearTimer: clock.clearTimer,
@@ -4209,7 +4211,7 @@ test("Finding 1 final-pass regression: pending finalization retry is cancelled o
 			deps: {
 				now: clock.now,
 				setTimer: (fn, ms) => {
-					if (ms === 500 && flushThrows) throw new Error("transient timer fail");
+					if (isFlush(ms) && flushThrows) throw new Error("transient timer fail");
 					return clock.setTimer(fn, ms);
 				},
 				clearTimer: clock.clearTimer,
@@ -4246,7 +4248,7 @@ test("Finding 1 final-pass regression: pending finalization retry is cancelled o
 		const deps = {
 			now: clock.now,
 			setTimer: (fn, ms) => {
-				if (ms === 500 && timerThrowsRemaining > 0) {
+				if (isFlush(ms) && timerThrowsRemaining > 0) {
 					timerThrowsRemaining--;
 					throw new Error("transient timer fail");
 				}
@@ -4289,7 +4291,7 @@ test("Finding 1 final-pass regression: throw-once 500ms flush timer rolls back e
 			deps: {
 				now: clock.now,
 				setTimer: (fn, ms) => {
-					if (ms === 500 && throwOnce) {
+					if (isFlush(ms) && throwOnce) {
 						throwOnce = false;
 						throw new Error("flush timer transient failure");
 					}
@@ -4358,7 +4360,8 @@ test("Finding 1 final-pass regression: throw-once 500ms flush timer rolls back e
 		// 2) Enqueue completion t1 + report t2, then hooks.send throws during flush -> t1.delivered stays false & both preserved for retry
 		assert.equal(reg.finishDelivery(t1), true);
 		assert.equal(reg.notifyReport(t2.id, "progress"), true);
-		await assert.rejects(async () => { await clock.advance(600); }, /send transient fail/);
+		await clock.advance(600); // the first flush fails; its retry is due 500 ms later
+		assert.equal(sendThrows, false, "hooks.send threw once");
 		assert.equal(t1.delivered, false, "t1.delivered must stay false when hooks.send threw");
 
 		// Retry finishDelivery on t1 -> re-queues cleanly -> flush sends t1 once alongside preserved t2 question & report!
@@ -4387,7 +4390,7 @@ test("Finding 1 stale-owner timer regression: retired instance releasing pending
 	const deps = {
 		now: clock.now,
 		setTimer: (fn, ms) => {
-			if (ms === 500 && failNext500msTimer) {
+			if (isFlush(ms) && failNext500msTimer) {
 				failNext500msTimer = false;
 				throw new Error("transient 500ms flush timer failure on inst2");
 			}

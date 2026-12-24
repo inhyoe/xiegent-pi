@@ -22,6 +22,8 @@ delete process.env.PI_TASK_DEPTH;
 const { default: factory } = await import(EXT);
 const { isAlive, killTree, spawnLoggedJob, resolveBash, WRAPPER } = await import(PROCESS);
 const { getGitLifecycleState } = await import(new URL("../extensions/shared/git-lifecycle.ts", import.meta.url).href);
+const { wakesQueued } = await import(new URL("../extensions/shared/wake-state.ts", import.meta.url).href);
+const { tailLog, CUT_MARK } = await import(new URL("../extensions/xiegent-ux/bg/tail.ts", import.meta.url).href);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, ms, what) => {
@@ -290,6 +292,77 @@ test("a PEM body longer than the lookback leaks nothing (orphan END)", async () 
 	assert.ok(!content.includes(body), "the long key body must never appear in the notice");
 	assert.doesNotMatch(content, /C{15,}/, "no run of key-body characters may leak");
 	assert.match(content, /REDACTED private key/, "the orphan PEM is replaced by the marker");
+});
+
+test("a job that ends while the lead runs asks for a turn too: pi steers it then, or holds it while agent_settled handlers run", async () => {
+	const h = harness();
+	// agent_settled handlers run after pi has marked the run over: a notice without triggerTurn would be stored and wake no one.
+	await h.fire("agent_start", {});
+	const queued = wakesQueued();
+	await h.tools.get("bg_run").execute("c", { command: "true", label: "in-run" }, undefined, undefined, ctx);
+	await until(() => h.notifications().length === 1, 6000, "the completion notice");
+	assert.deepEqual(h.notifications()[0].opts, { triggerTurn: true });
+	assert.equal(wakesQueued(), queued + 1, "the headless hold sees the queued notice");
+});
+
+const token = () => ["ghp", "a".repeat(36)].join("_");
+
+test("tail: a \\r progress log of one line shows its last states and the final error", () => {
+	const log = path.join(dir, "cr-progress.log");
+	fs.writeFileSync(log, Array.from({ length: 60_000 }, (_, i) => `\r[${"#".repeat(i % 40)}] ${i}/60000`).join("") + "\rERROR: build failed at step 9");
+	const lines = tailLog(log).split("\n");
+	assert.equal(lines.length, 30);
+	assert.equal(lines.at(-1), "ERROR: build failed at step 9");
+	assert.match(lines.at(-2), / 59999\/60000$/);
+});
+
+test("tail: wide lines show their end, at most 500 characters each and 4,000 in all, and each cut says so", () => {
+	const log = path.join(dir, "wide.log");
+	fs.writeFileSync(log, Array.from({ length: 2500 }, (_, i) => `${"w".repeat(2040)}#${String(i).padStart(5, "0")}\n`).join(""));
+	const tail = tailLog(log);
+	assert.ok(tail.length <= 4000, String(tail.length));
+	const [mark, ...lines] = tail.split("\n");
+	assert.equal(mark, CUT_MARK, "dropped lines are marked");
+	assert.ok(lines.length >= 7, String(lines.length));
+	for (const line of lines) {
+		assert.equal(Array.from(line).length, 500);
+		assert.ok(line.startsWith(CUT_MARK), "a cut line is marked");
+	}
+	assert.ok(lines.at(-1).endsWith("#02499"), "the newest line is last, with its end");
+	const short = path.join(dir, "short.log");
+	fs.writeFileSync(short, "one\ntwo\n");
+	assert.equal(tailLog(short), "one\ntwo", "a small log is shown whole, without marks");
+});
+
+test("tail: a window with no line break keeps its end, past the lookback; a secret is masked before any cut", () => {
+	const log = path.join(dir, "one-line.log");
+	// A token right at the read start (72 KB from the end) is cut by the read: no part of it may show.
+	fs.writeFileSync(log, `${token()}${"z".repeat(100 * 1024)}${"q".repeat(600)} ${token()} LAST`);
+	const tail = tailLog(log);
+	assert.equal(Array.from(tail).length, 500);
+	assert.ok(tail.startsWith(CUT_MARK));
+	assert.ok(tail.endsWith("LAST"));
+	assert.match(tail, /REDACTED/, "the token in the shown end is masked");
+	assert.doesNotMatch(tail, /a{15,}/);
+	// The line cut falls inside the second token's place: it was masked first, so no fragment is left.
+	const cut = path.join(dir, "cut-line.log");
+	fs.writeFileSync(cut, `${"x".repeat(600)} ${token()} ${"y".repeat(480)}\n`);
+	const line = tailLog(cut);
+	assert.ok(line.startsWith(CUT_MARK));
+	assert.doesNotMatch(line, /a{5,}|ghp/);
+});
+
+test("the notice shows at most 300 characters of the command, masked before the cut", async () => {
+	const h = harness();
+	// The token straddles the 300th character: a cut before masking would leave its head.
+	const command = `true ${"#".repeat(280)} ${token()} ${"#".repeat(400)}`;
+	await h.tools.get("bg_run").execute("c", { command, label: "long-command" }, undefined, undefined, ctx);
+	await until(() => h.notifications().length === 1, 6000, "the completion notice");
+	const line = h.notifications()[0].msg.content.split("\n").find((l) => l.startsWith("command: "));
+	const shown = line.slice("command: ".length);
+	assert.equal(Array.from(shown).length, 300);
+	assert.ok(shown.endsWith("…"));
+	assert.doesNotMatch(shown, /ghp|a{5,}/);
 });
 
 test("session_shutdown during bg_run kills the job and sends no notice", async () => {

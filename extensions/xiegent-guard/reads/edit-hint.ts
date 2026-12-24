@@ -1,10 +1,11 @@
 /**
  * Edit-failure hint for xiegent-reads.
  *
- * When an `edit` call fails with "Could not find edits[N] ...", the agent
- * usually re-reads the file and retries, costing a full extra turn. This
- * module finds the closest matching region of the current file so the tool
- * result can carry a short hint and the agent can fix oldText immediately.
+ * When an `edit` call fails because oldText is not found, the agent usually
+ * re-reads the file and retries, costing a full extra turn. This module finds
+ * the closest matching region of the current file so the tool result can carry
+ * a short hint and the agent can fix oldText immediately. Duplicate, overlap
+ * and no-change errors get line numbers or the identical edit instead.
  *
  * Pure module except for hintForFailedEditFile (stat + read): never throws
  * (fail-open), skips files over MAX_FILE_BYTES, caps output lines.
@@ -22,8 +23,14 @@ export const MAX_HINT_LINES = 15;
 /** Minimum window score (matched old lines / non-empty old lines) for a hint. */
 export const MIN_SCORE = 0.5;
 
-/** Matches the pi edit tool's oldText error; group 1 is the edit index. */
-const EDIT_FAIL_RE = /Could not find edits\[(\d+)\]/;
+/**
+ * pi's edit errors (edit-diff.js). Group 1 is the edit index; pi omits it when the call has
+ * one edit, which is then edit 0.
+ */
+const EDIT_FAIL_RE = /Could not find (?:edits\[(\d+)\]|the exact text) in /;
+const EDIT_DUPLICATE_RE = /Found \d+ occurrences of (?:edits\[(\d+)\]|the text) in /;
+const EDIT_OVERLAP_RE = /edits\[(\d+)\] and edits\[(\d+)\] overlap in /;
+const EDIT_NO_CHANGE_RE = /No changes made to /;
 
 /** Long lines are cut so one hint stays small. */
 const MAX_LINE_CHARS = 300;
@@ -33,14 +40,72 @@ const MAX_FALLBACK_LINE_CHARS = 120;
 
 /** Parse the failed edit index out of an edit error message. */
 export function parseFailedEditIndex(errorText: string): number | undefined {
-	try {
-		const m = EDIT_FAIL_RE.exec(errorText);
-		if (!m) return undefined;
-		const n = Number(m[1]);
-		return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
-	} catch {
-		return undefined;
+	return editIndex(EDIT_FAIL_RE.exec(errorText), 1);
+}
+
+function editIndex(m: RegExpExecArray | null, group: number): number | undefined {
+	if (!m) return undefined;
+	if (m[group] === undefined) return 0;
+	const n = Number(m[group]);
+	return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
+function isHintedEditError(errorText: string): boolean {
+	return [EDIT_FAIL_RE, EDIT_DUPLICATE_RE, EDIT_OVERLAP_RE, EDIT_NO_CHANGE_RE].some((re) => re.test(errorText));
+}
+
+function oldTextAt(edits: unknown, index: number | undefined): string | undefined {
+	if (index === undefined || !Array.isArray(edits)) return undefined;
+	const oldText = (edits[index] as { oldText?: unknown } | undefined)?.oldText;
+	return typeof oldText === "string" && oldText !== "" ? oldText : undefined;
+}
+
+/** 1-based first line of each non-overlapping exact match, as pi counts them; at most `max` + 1. */
+function matchLines(text: string, needle: string, max: number): number[] {
+	const lines: number[] = [];
+	let line = 1;
+	let from = 0;
+	for (let i = text.indexOf(needle); i !== -1 && lines.length <= max; i = text.indexOf(needle, i + needle.length)) {
+		for (let j = from; j < i; j++) if (text.charCodeAt(j) === 10) line++;
+		from = i;
+		lines.push(line);
 	}
+	return lines;
+}
+
+/** Hints that need no closest-window search: line numbers only, so no file text is shown. */
+function otherEditErrorHint(errorText: string, edits: unknown, fileText: string): string | undefined {
+	const lf = (s: string) => s.replace(/\r\n?/g, "\n");
+	const dup = oldTextAt(edits, editIndex(EDIT_DUPLICATE_RE.exec(errorText), 1));
+	if (dup !== undefined) {
+		const lines = matchLines(lf(fileText), lf(dup), MAX_HINT_LINES);
+		if (lines.length < 2) return undefined;
+		const shown = lines.slice(0, MAX_HINT_LINES).join(", ");
+		return `oldText starts at lines ${shown}${lines.length > MAX_HINT_LINES ? ", …" : ""}; add nearby lines so it matches once.`;
+	}
+	const overlap = EDIT_OVERLAP_RE.exec(errorText);
+	if (overlap) {
+		const parts: string[] = [];
+		for (const group of [1, 2]) {
+			const index = editIndex(overlap, group);
+			const oldText = oldTextAt(edits, index);
+			if (oldText === undefined) return undefined;
+			const [start] = matchLines(lf(fileText), lf(oldText), 0);
+			if (start === undefined) return undefined;
+			parts.push(`edits[${index}] covers lines ${start}-${start + lf(oldText).split("\n").length - 1}`);
+		}
+		return `${parts.join(" and ")}; merge them into one edit.`;
+	}
+	if (EDIT_NO_CHANGE_RE.test(errorText) && Array.isArray(edits)) {
+		const same = edits.flatMap((e, i) => {
+			const { oldText, newText } = (e ?? {}) as { oldText?: unknown; newText?: unknown };
+			return typeof oldText === "string" && oldText === newText ? [i] : [];
+		});
+		if (same.length === 0) return undefined;
+		if (edits.length === 1) return "newText is identical to oldText.";
+		return `newText is identical to oldText in ${same.slice(0, MAX_HINT_LINES).map((i) => `edits[${i}]`).join(", ")}.`;
+	}
+	return undefined;
 }
 
 function splitLines(text: string): string[] {
@@ -142,10 +207,9 @@ export function hintForFailedEdit(
 		if (typeof fileText !== "string") return undefined;
 		if (!Number.isFinite(fileBytes) || fileBytes > MAX_FILE_BYTES) return undefined;
 		const index = parseFailedEditIndex(errorText);
-		if (index === undefined) return undefined;
-		const list = Array.isArray(edits) ? edits : undefined;
-		const oldText = list?.[index]?.oldText;
-		if (typeof oldText !== "string" || oldText === "") return undefined;
+		if (index === undefined) return otherEditErrorHint(errorText, edits, fileText);
+		const oldText = oldTextAt(edits, index);
+		if (oldText === undefined) return undefined;
 
 		const first = firstNonEmptyLine(mask(oldText));
 		const fallback = first
@@ -214,7 +278,7 @@ export function hintForFailedEditFile(
 			| { edits?: unknown }
 			| undefined;
 		const errorText = eventText(event);
-		if (parseFailedEditIndex(errorText) === undefined) return undefined;
+		if (!isHintedEditError(errorText)) return undefined;
 		let size: number;
 		try {
 			const st = fs.statSync(absPath);

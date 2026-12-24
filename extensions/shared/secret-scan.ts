@@ -13,19 +13,19 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { redact } from "./redact.ts";
+import { findJwt, redact } from "./redact.ts";
 
 /** R8 §5.2: a single file over this size is refused as too large to scan. */
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
 
 /** Result shape shared by the text and file scans. */
-export interface ScanResult {
+interface ScanResult {
 	found: boolean;
 	rules: string[];
 }
 
 /** One `overlay/mcp.json` env entry holding a literal instead of a `${ENV_VAR}` reference (R8.3). */
-export interface McpEnvViolation {
+interface McpEnvViolation {
 	server: string;
 	key: string;
 }
@@ -41,12 +41,12 @@ const ENV_REFERENCE = /^\$\{[A-Z_][A-Z0-9_]*\}$/;
  * `test()` must not depend on lastIndex. redact() covers the same shapes (plus JWT, URL
  * passwords and UPPER_CASE env assignments), so its count is the fallback detector.
  */
-const RULES: Array<[RegExp, string]> = [
+const RULES: Array<[{ test(text: string): boolean }, string]> = [
 	[/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/, "api-key"],
 	[/\bgithub_pat_[A-Za-z0-9_]{20,}/, "github-token"],
 	[/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/, "github-token"],
 	[/\bctx7sk-[A-Za-z0-9_-]{16,}/, "api-key"],
-	[/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "jwt"],
+	[{ test: (text) => findJwt(text) !== undefined }, "jwt"],
 	[/\bAIza[0-9A-Za-z_-]{35}\b/, "google-key"],
 	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "slack-token"],
 	[/\bAKIA[0-9A-Z]{16}\b/, "aws-key"],
@@ -82,7 +82,9 @@ const REDACT_RULE = "redact";
  * still caught by RULES, which run on the original text.
  */
 const RUNTIME_OBJECT_CHAIN = String.raw`(?:window|globalThis|self|process\.env|import\.meta\.env)(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+`;
-const ENV_STYLE_NAME = String.raw`[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*`;
+// The whole name run with a hint somewhere in it, checked once by the lookahead: a hint between two stars was
+// retried at every split of a long name (quadratic, 100,000 characters of "TOKEN" took 3.3 s).
+const ENV_STYLE_NAME = String.raw`(?=[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY))[A-Z0-9_]+`;
 const RUNTIME_READ_LINES = [
 	new RegExp(String.raw`^([ \t]*)(?:export[ \t]+)?(?:const|let|var)[ \t]+${ENV_STYLE_NAME}[ \t]*=[ \t]*${RUNTIME_OBJECT_CHAIN}[ \t]*;?[ \t]*$`),
 	new RegExp(String.raw`^([ \t]*)${ENV_STYLE_NAME}[ \t]*:[ \t]*${RUNTIME_OBJECT_CHAIN}[ \t]*,[ \t]*$`),
