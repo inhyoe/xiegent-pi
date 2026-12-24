@@ -731,7 +731,8 @@ function hasLink(file: string, tmpDir: string, platform: NodeJS.Platform): boole
 
 export interface CheckOptions extends PathEnv {
 	readFile?: (p: string) => Buffer;
-	writeFile?: (p: string, data: Buffer | string, flag: "wx" | "w") => void;
+	/** A test writer simulating a partial write calls created after exclusive open, before throwing. */
+	writeFile?: (p: string, data: Buffer | string, flag: "wx", created: () => void) => void;
 	/** Replaces `to` with `from` in one step (issue #109: the spec is never left half written). */
 	renameFile?: (from: string, to: string) => void;
 	removeFile?: (p: string) => void;
@@ -783,8 +784,11 @@ function planSpecFile(call: WorkerStartCall, w: ShellWord, opts: CheckOptions, r
 	} catch (e) {
 		return { kind: "block", why: `Could not read \`--spec-file\` file \`${slashed(specPath)}\` (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}). Verify the absolute path and try again.` };
 	}
-	const text = raw.toString("utf8").replace(/^\uFEFF/, "");
-	const units = utf16Length(text);
+	// The on-disk file is pasted with readFile("utf8"), including a leading BOM.
+	// Strip it only for title/marker interpretation, not from the paste budget.
+	const decoded = raw.toString("utf8");
+	const units = utf16Length(decoded);
+	const text = decoded.replace(/^\uFEFF/, "");
 	if (units <= AGY_SPEC_LIMIT) return { kind: "ok" };
 	const tmpDir = opts.tmpDir ?? os.tmpdir();
 	const where = `\`${slashed(specPath)}\` (${units} UTF-16 units)`;
@@ -846,19 +850,34 @@ export function judgeAgyWorkerStart(command: string, opts: CheckOptions): { acti
 	return "reason" in plan ? { action: "block", reason: plan.reason } : { action: "pass" };
 }
 
+function writeExclusive(p: string, data: Buffer | string, flag: "wx", created: () => void): void {
+	const fd = fs.openSync(p, flag);
+	created();
+	try {
+		fs.writeFileSync(fd, data);
+	} catch (error) {
+		try { fs.closeSync(fd); } catch { /* retain the write error */ }
+		throw error;
+	}
+	fs.closeSync(fd);
+}
+
 export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpecVerdict {
-	const writeFile = opts.writeFile ?? ((p: string, data: Buffer | string, flag: "wx" | "w") => fs.writeFileSync(p, data, { flag }));
+	const writeFile = opts.writeFile ?? writeExclusive;
 	const renameFile = opts.renameFile ?? ((from: string, to: string) => fs.renameSync(from, to));
 	const removeFile = opts.removeFile ?? ((p: string) => fs.rmSync(p, { force: true }));
 	const exists = opts.exists ?? ((p: string) => fs.existsSync(p));
 	const sleep = opts.sleep ?? sleepSync;
+	const cleanupFailures: string[] = [];
 	const tryRemove = (p: string): void => {
 		try {
 			removeFile(p);
-		} catch {
-			/* best effort: only a copy or a temp file the guard itself made */
+		} catch (e) {
+			if (errCode(e) !== "ENOENT") cleanupFailures.push(p);
 		}
 	};
+	const cleanupNote = (): string => cleanupFailures.length === 0 ? "" :
+		` Cleanup could not confirm removal of ${cleanupFailures.length} generated file(s): ${cleanupFailures.slice(0, 2).map(slashed).join(", ")}${cleanupFailures.length > 2 ? ", …" : ""}.`;
 	/** renameFile, tried again a few times on Windows while another process holds the spec open; throws the last error. */
 	const replace = (from: string, to: string): void => {
 		for (let n = 0; ; n++) {
@@ -880,7 +899,7 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 	const done: Rewrite[] = [];
 	// A path too long for the 300-unit form falls back to the pass limit, which still fits without BASE DRIFT.
 	const shortFor = (r: (typeof rewrites)[number], fullPath: string): string | undefined => shortSpec(r.text, fullPath) ?? shortSpec(r.text, fullPath, AGY_SPEC_LIMIT);
-	const tooLong = (r: (typeof rewrites)[number]) => ({ action: "block" as const, reason: blockReason(`Even the auto-shortened spec exceeds the limit (path too long): \`${slashed(r.specPath)}\`.`) });
+	const tooLong = (r: (typeof rewrites)[number]) => ({ action: "block" as const, reason: blockReason(`Even the auto-shortened spec exceeds the limit (path too long): \`${slashed(r.specPath)}\`.${cleanupNote()}`) });
 	// Issue #123: every start is checked before the first file is written, so a later start whose short spec cannot fit
 	// leaves the earlier specs as they were (the block says "nothing is written"). The write below still checks the name
 	// it really got, which can differ when another writer took the predicted one.
@@ -898,18 +917,20 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 		for (let n = 1; n <= MAX_FULL_NAMES && fullPath === undefined; n++) {
 			const candidate = fullName(r.specPath, n);
 			if (exists(candidate)) continue;
+			let created = false;
 			try {
-				writeFile(candidate, r.raw, "wx");
+				writeFile(candidate, r.raw, "wx", () => { created = true; });
 				fullPath = candidate;
 			} catch (e) {
 				lastError = e;
-				if (errCode(e) !== "EEXIST") break;
+				if (created) tryRemove(candidate);
+				if (created || errCode(e) !== "EEXIST") break;
 			}
 		}
 		if (fullPath === undefined) {
 			dropStaged(0);
 			const why = lastError === undefined ? `could not find a free name (\`.full\`~\`.full-${MAX_FULL_NAMES}\`)` : (lastError as Error).message;
-			return { action: "block", reason: blockReason(`Could not move full spec beside \`${slashed(fullName(r.specPath, 1))}\`: ${why}.`) };
+			return { action: "block", reason: blockReason(`Could not move full spec beside \`${slashed(fullName(r.specPath, 1))}\`: ${why}.${cleanupNote()}`) };
 		}
 		const short = shortFor(r, fullPath);
 		if (short === undefined) {
@@ -923,13 +944,15 @@ export function checkAgyWorkerStart(command: string, opts: CheckOptions): AgySpe
 	// never leaves a cut spec; on a failure the guard's own files for this and the later starts go and their originals stay.
 	for (const [i, { r, fullPath, short }] of staged.entries()) {
 		const tmpPath = `${r.specPath}.xg-${process.pid}-${Date.now().toString(36)}.tmp`;
+		let created = false;
 		try {
-			writeFile(tmpPath, short, "wx");
+			writeFile(tmpPath, short, "wx", () => { created = true; });
+			created = true; // A successful injected writer also owns its output.
 			replace(tmpPath, r.specPath);
 		} catch (e) {
-			tryRemove(tmpPath);
+			if (created) tryRemove(tmpPath);
 			dropStaged(i);
-			return { action: "block", reason: blockReason(`Could not write short spec to \`${slashed(r.specPath)}\`: ${(e as Error).message}.`) };
+			return { action: "block", reason: blockReason(`Could not write short spec to \`${slashed(r.specPath)}\`: ${(e as Error).message}.${cleanupNote()}`) };
 		}
 		done.push({ specPath: r.specPath, fullPath, units: r.units });
 	}

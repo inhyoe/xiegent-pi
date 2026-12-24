@@ -856,9 +856,10 @@ test("[#109] the spec is replaced by a rename, never written in place; a failed 
 		for (const f of fs.readdirSync(dir)) if (f !== "spec.md") fs.rmSync(path.join(dir, f));
 		const vf = checkAgyWorkerStart(start("antigravity", p), {
 			...opts(dir),
-			writeFile: (f, data, flag) => {
+			writeFile: (f, data, flag, created) => {
 				if (fail === "short" && f !== path.join(dir, "spec.full.md")) {
-					fs.writeFileSync(f, "partial");
+					fs.writeFileSync(f, "partial", { flag });
+					created();
 					throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
 				}
 				fs.writeFileSync(f, data, { flag });
