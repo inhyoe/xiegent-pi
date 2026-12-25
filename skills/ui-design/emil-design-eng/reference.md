@@ -1,5 +1,7 @@
 # Design Engineering — Detailed Reference
 
+`var(--ease-out)` below is the curve defined in [SKILL.md](SKILL.md#3-easing). Define it in the project first: without it the whole `transition` or `animation` declaration is invalid.
+
 ## CSS transforms
 
 - `translate()` percentages are relative to the element's own size: `translateY(100%)` moves one full height whatever the size (Sonner toasts, Vaul drawer). Prefer percentages to pixels.

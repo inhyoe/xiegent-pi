@@ -11,7 +11,7 @@ Run steps 1 to 5 yourself; never delegate or show an uninspected page.
 
 1. Compute at the reader's granularity. Keep the script or SQL behind every number and check the totals against a second source. Compare with bars, trends with lines, distributions with histograms, few-part totals with stacked bars.
 2. Build one standalone page. For screen reconstructions, first tabulate control type, width, height and alignment per button/input; match classes to it. Scope each class under its own chart or block; a short shared name styles both.
-3. Inspect all four `html_preview` screenshots (dark/light × 800/390 px). In each, check the largest bar's height against value ÷ axis maximum × plot height, legend swatches against their series, and that the first and last axis labels are whole. Fix clipping, label overlap, empty charts, contrast, indistinct series and `a11y:` findings (headings, alt text, input names, keyboard focus); preview fixes again.
+3. Inspect all four `html_preview` screenshots (dark/light × 800/390 px). In each, check the largest bar's height against |value − base| ÷ axis range × plot height (base: zero, or the axis end nearest zero when the axis leaves zero out), legend swatches against their series, and that the first and last axis labels are whole. Fix clipping, label overlap, empty charts, contrast, indistinct series and `a11y:` findings (headings, alt text, input names, keyboard focus); preview fixes again.
 4. Open in the browser with `show_html_page`.
 5. Reply only with what the page omits, typically the conclusion and returned path.
 

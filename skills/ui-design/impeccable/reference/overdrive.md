@@ -15,7 +15,7 @@ Push an interface past conventional limits using the full power of the browser: 
 
 ### Verify in the browser
 
-Ambitious effects rarely work on the first try, so verify them rendered, not from code (without browser tools, `sh "<skill-base-dir>/scripts/impeccable" shot` for stills and `motion-capture` for motion, see [animate.md](animate.md)): an effect that technically runs can still stutter, ease wrong, or land on the wrong frame. Check timing, easing, and smoothness, batch the fixes between looks, and keep refining until the effect is extraordinary.
+Ambitious effects rarely work on the first try, so verify them rendered, not from code (without browser tools, `sh "<skill-base-dir>/scripts/impeccable" shot '<page or url>'` for stills and `motion-capture` for motion, see [animate.md](animate.md)): an effect that technically runs can still stutter, ease wrong, or land on the wrong frame. Check timing, easing, and smoothness, batch the fixes between looks, and keep refining until the effect is extraordinary.
 
 ## What "extraordinary" means here
 

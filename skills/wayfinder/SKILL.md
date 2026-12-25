@@ -48,7 +48,7 @@ Human tickets require a live exchange; don't answer on the user's behalf.
 
 ## Work through the map
 
-1. Read the named map, not all the ticket bodies. Choose the user-named ticket or the first frontier ticket; claim it before working. If none remain, ask the user how to turn **Not yet specified** into tickets.
+1. Read the named map, not all the ticket bodies. Choose the user-named ticket or the first frontier ticket; claim it before working. If none is free, see why: tickets claimed or blocked elsewhere, name them to the user and stop; only **Not yet specified** left, ask the user how to turn it into tickets; nothing left, hand off the map.
 2. Resolve it according to its type. Read related tickets only when needed and consult the skills named in Notes.
 3. Record the answer in the ticket, close it, and add its titled link and gist under **Decisions so far**.
 4. Move any newly precise open questions from **Not yet specified** into tickets and wire their blockers. If a live ticket turns out to be outside the destination, close it and link it under **Out of scope** with the reason, not under **Decisions so far**. Reconcile other tickets the answer invalidates.
