@@ -825,7 +825,7 @@ function coerceAskOption(option: unknown): string | undefined {
 	return undefined;
 }
 
-/** The questions exactly as pi-ask-user 0.17 shows them, or undefined when it would reject the call before any UI. */
+/** The questions exactly as pi-ask-user (0.17, 0.18) shows them, or undefined when it would reject the call before any UI. */
 export function remoteQuestionsFromAskInput(input: unknown): { batch: boolean; questions: RemoteQuestion[] } | undefined {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
 	const rec = input as Record<string, unknown>;
@@ -1094,7 +1094,7 @@ export interface RemoteAskHandle {
 
 type UiFn = (...args: any[]) => any;
 
-/** pi-ask-user 0.17's comment setting: call parameter, then PI_ASK_USER_ALLOW_COMMENT, then `<agentDir>/ask-user.json`. */
+/** pi-ask-user's comment setting (0.17, 0.18): call parameter, then PI_ASK_USER_ALLOW_COMMENT, then `<agentDir>/ask-user.json`. */
 function askAllowComment(input: unknown, agentDir: string): boolean {
 	const param = (input as Record<string, unknown>).allowComment;
 	if (typeof param === "boolean") return param;

@@ -24,7 +24,8 @@ import vm from "node:vm";
 import { scanSecrets } from "../extensions/shared/secret-scan.ts";
 
 const PRIVATE_DIRS = ["docs/specs/", "plans/", "bench/", "private-overlay-out/"];
-const TEST_USERS = new Set(["alice", "bob", "u", "x", "test", "user", "someone", "someone-else", "other", "John", "fake-win-user", "FAKE-WIN-USER", "repo", "nobody", "agent", "Public", "..."]);
+// "oai" is the shared user of the ChatGPT sandbox; the impeccable launcher checks for its home folder.
+const TEST_USERS = new Set(["alice", "bob", "u", "x", "test", "user", "someone", "someone-else", "other", "John", "fake-win-user", "FAKE-WIN-USER", "repo", "nobody", "agent", "oai", "Public", "..."]);
 // Exact addresses that identify nobody: the unspecified address and four public DNS resolvers. Exact, not ranges.
 const SHARED_IPS = new Set(["0.0.0.0", "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1"]);
 const SHARED_IPV6 = new Set(["2001:4860:4860::8888", "2001:4860:4860::8844", "2606:4700:4700::1111", "2606:4700:4700::1001"]);

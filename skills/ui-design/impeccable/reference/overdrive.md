@@ -13,9 +13,9 @@ Push an interface past conventional limits using the full power of the browser: 
 2. **STOP and call the `ask_user` tool.** Put each direction's description and trade-offs (browser support, performance cost, complexity) inside the option itself: a structured question blocks the message it rides in, so directions written beside it stay invisible while the user chooses.
 3. Proceed only with the confirmed direction.
 
-### Iterate with browser automation
+### Verify in the browser
 
-You MUST preview with browser automation, visually verify, and iterate through several rounds; ambitious effects rarely work first try, and "technically works" becomes "looks extraordinary" only through visual iteration.
+Ambitious effects rarely work on the first try, so verify them rendered, not from code (without browser tools, `sh "<skill-base-dir>/scripts/impeccable" shot` for stills and `motion-capture` for motion, see [animate.md](animate.md)): an effect that technically runs can still stutter, ease wrong, or land on the wrong frame. Check timing, easing, and smoothness, batch the fixes between looks, and keep refining until the effect is extraordinary.
 
 ## What "extraordinary" means here
 
@@ -29,7 +29,7 @@ Ask what would make a user of THIS interface say "wow, that's nice". The techniq
 
 - **Cinematic transitions:** View Transitions API (same-document: all browsers; cross-document: no Firefox): shared-element morphing, the closest thing to native FLIP. `@starting-style` (all browsers): animate from `display: none` with CSS only. Spring physics (mass, tension, damping instead of cubic-bezier): motion (formerly Framer Motion), GSAP, or your own solver.
 - **Scroll:** scroll-driven animations (`animation-timeline: scroll()`): CSS-only parallax, progress, reveals (Chrome/Edge/Safari; Firefox flag only; always a static fallback).
-- **Beyond CSS:** WebGL (all browsers; Three.js, OGL, regl) for shaders, post-processing, particles; WebGPU (Chrome/Edge; Safari 26+; Firefox on Windows/macOS; flag only on Firefox Linux/Android), always with WebGL2 fallback; Canvas 2D / OffscreenCanvas (move heavy rendering to Workers); SVG filter chains (displacement, turbulence, morphology; CSS-animatable).
+- **Beyond CSS:** WebGL (all browsers; Three.js, OGL, regl) for shaders, post-processing, particles; WebGPU (Chrome/Edge; Safari 26+; Firefox on Windows/macOS; flag only on Firefox Linux/Android), gated behind API detection plus a `navigator.gpu.requestAdapter()` null check so a blocklisted or headless GPU still reaches the WebGL2 fallback; Canvas 2D / OffscreenCanvas (move heavy rendering to Workers); SVG filter chains (displacement, turbulence, morphology; CSS-animatable).
 - **Data:** virtual scrolling (no library for simple cases; TanStack Virtual for complex), Canvas/WebGL charts (deck.gl, regl) for data too big for SVG/DOM, animated chart state transitions (D3 `transition()` or View Transitions).
 - **Complex properties:** `@property` (all browsers) for animating gradients, colors, typed values; Web Animations API (all browsers): composable, cancellable, reversible choreography.
 - **Performance:** Web Workers for heavy processing, OffscreenCanvas rendering in a Worker, WASM for image processing, physics, codecs.
@@ -48,7 +48,7 @@ Progressive enhancement is non-negotiable: every technique degrades gracefully a
 ```
 
 ```javascript
-if ('gpu' in navigator) { /* WebGPU */ }
+if ('gpu' in navigator && await navigator.gpu.requestAdapter()) { /* WebGPU */ }
 else if (canvas.getContext('webgl2')) { /* WebGL2 fallback */ }
 /* CSS-only fallback must still look good */
 ```

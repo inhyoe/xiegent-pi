@@ -11,15 +11,11 @@ function handler() {
 	return handlers[0][1];
 }
 
-// The lines as pi-ask-user 0.17.2, pi-webfetch, pi-lsp 0.49.12 and rpiv-todo 2.16.0 ship them. `true` marks a line that says something its tool does not.
+// The lines as pi-ask-user 0.18.0, pi-webfetch, pi-lsp 0.49.14 and rpiv-todo 2.16.0 ship them. `true` marks a line that says something its tool does not.
 const LINES = {
 	ask_user: [
-		["Before calling ask_user, gather context with tools (read/web/ref) and pass a short summary via the context field."],
-		["Use ask_user when the user's intent is ambiguous, when a decision requires explicit user input, or when multiple valid options exist.", true],
-		["Ask one focused question per ask_user call by default."],
-		["Use questions (2-4 entries) only for independent decisions whose prerequisites are already settled; ask anything that depends on another answer in a later ask_user call.", true],
-		["With questions, put every question inside questions. A top-level question is only shown as the batch heading and is never asked or answered."],
-		["Do not combine multiple numbered, multipart, or unrelated questions into one question's text.", true],
+		["Use ask_user for ambiguous intent, explicit decisions, or real option trade-offs after gathering context; pass a brief summary in context.", true],
+		["Ask one focused question by default (never pack multipart questions into one); use questions (2-4) only for independent decisions, putting every question inside questions (top-level question is only a heading).", true],
 	],
 	webfetch: [["Use webfetch when a specific URL must be retrieved."], ["Prefer markdown format unless raw HTML or plain text is explicitly needed."], ["The tool is read-only and does not modify files."]],
 	lsp_diagnostics: [

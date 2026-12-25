@@ -16,7 +16,7 @@ Quiet design takes precision. Reduce visual intensity in designs that are too lo
 
 If any of this is unclear from the codebase, don't guess: STOP and call the `ask_user` tool.
 
-**CRITICAL**: "Quieter" means refined and easier on the eyes, not boring or generic. Luxury, not laziness. Quiet without intent collapses to generic, so plan first: color approach (desaturate, mute), hierarchy (very few elements stay bold, the rest recede), what to remove entirely, how restraint signals quality.
+**CRITICAL**: "Quieter" means refined and easier on the eyes, not generic: gray text on white, one sans at a uniform weight, a grid of identical cards. Restraint still needs a point of view, so plan first: color approach (desaturate, mute), hierarchy (very few elements stay bold, the rest recede), what to remove entirely, how restraint signals quality.
 
 ## Refine
 
@@ -24,7 +24,7 @@ If any of this is unclear from the codebase, don't guess: STOP and call the `ask
 - Reduce saturation to ~70–85%; replace bright colors with muted tones; use fewer colors.
 - Let neutrals dominate; color as accent (10% rule); high contrast only where it matters most.
 - Use warm or cool tinted grays instead of pure gray (depth without loudness).
-- Never gray text on a colored background: use a darker shade of that color or transparency.
+- Never gray text on a colored background: use a darker shade of that color; transparency ties contrast to whatever sits behind the text.
 
 **Visual weight**
 - Lower font weights (900 → 600, 700 → 500) and sizes where apt; build hierarchy from weight, size, and space rather than color and boldness.
@@ -50,6 +50,6 @@ If any of this is unclear from the codebase, don't guess: STOP and call the `ask
 
 Users can still accomplish tasks; the design still has character; extended reading is easier; the POV survives the cuts (restrained, not absent).
 
-When the result feels right, hand off to `/impeccable polish` for the final pass.
+When the result feels right, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

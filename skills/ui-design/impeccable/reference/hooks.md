@@ -1,111 +1,83 @@
-# /impeccable hooks
+# /skill:impeccable hooks
 
 Manage the **design detector hook** for the current project.
 
-The hook runs the impeccable design detector on direct edits to design-relevant files (`.tsx`, `.jsx`, `.html`, `.vue`, `.svelte`, `.astro`, `.css`, `.scss`, `.sass`, `.less`, `.ts`, `.js`).
+**In pi:** the xiegent package does not ship upstream's hook extension, so edits run no detector here. Follow `MANUAL_DETECTOR_REQUIRED` (one `detect` run at the end). This command still manages the detector config and ignores, and the hooks of other harnesses used on the same project.
 
-- **Claude Code, Codex, GitHub Copilot:** a post-tool-use hook pushes a short system reminder into context after the edit. Findings get a correction prompt, pending issues a re-nudge, clean UI-ish files a short ack unless quiet mode is on (`hook.quiet`). Plain `.ts`/`.js` are scanned but stay quiet unless something is found.
-- **Cursor:** `preToolUse` checks proposed Write/Edit/Shell write content and denies only when the real detector finds an issue; the denial is visible to the agent as the tool error. Silent on clean writes.
-- **Grok Build:** the same PostToolUse scan marks touched files, then findings surface on Stop `additionalContext`. Grok discards per-edit stdout, so expect no per-edit reminder. It also fires an observe-only Stop with `reason: "shutdown"` after `end_turn`; skip it and scan only `end_turn`.
-- **Gemini:** installs session and completion hooks in `.gemini/settings.json`, merged into existing settings (comments tolerated; a commented file is backed up to `settings.json.bak` before rewrite; a file that is not valid JSON is left alone). No per-edit detector hook. `BeforeTool` only rewrites shell commands that run `build-phase`, and only on macOS and Linux; on Windows (PowerShell) no session id reaches the shell, so a comp build is not tied to the session and the completion reminder stays silent.
+The hook runs the design detector on direct edits to UI files (`.tsx`, `.jsx`, `.html`, `.vue`, `.svelte`, `.astro`, `.css`, `.scss`, `.sass`, `.less`, plus `.ts` and `.js` in projects with PRODUCT.md, DESIGN.md, or `.impeccable/`). Rules run in two tiers: per-edit scans flag immediate mechanical defects (broken images, overflow, contrast failures, gradient text, glow shadows, design-system drift), while broader taste and rhythm checks run once in a deduplicated `Stop` deep pass over touched UI files (silent when clean). Set `hook.perEditRules: "all"` in `.impeccable/config.json` to run every rule per edit. On Claude Code, Codex, Hermes Agent (`pre_verify`), Pi with the extension installed (`agent_before_settle`), and DeepSeek Harness (`agent/turn-stopping`), the Stop pass runs automatically; Grok Build and GitHub Copilot run the full detector per edit because their stop events do not return model context. Clean plain `.ts`/`.js` files stay silent unless an issue fires; clean UI files emit a short ack unless `hook.quiet: true`. Reflexes no scanner catches live in [craft-floor.md](craft-floor.md); unwired sessions receive `MANUAL_DETECTOR_REQUIRED` from `impeccable context` for one end-of-session detector run.
 
-Two rule tiers: the per-edit hook surfaces only the immediate tier (mechanical, unambiguous: broken images, overflowing content, contrast and legibility failures, gradient text, glow shadows, design-system drift). Everything else (copy cadence, palette and typography taste, layout rhythm) waits for a deep pass on the `Stop` event, which runs the full rule set over every UI file touched in the session and reports remaining findings once, deduplicated against the per-edit pass; nothing left means a silent stop. `hook.perEditRules: "all"` in `.impeccable/config.json` restores the full set on every edit. The Stop deep pass is wired for Claude Code, Codex, and Grok Build. Cursor gets none (the pre-write gate covers it); GitHub Copilot's stop-style events do not feed context back, so it keeps the full detector per edit.
+**Config and scope.** Shared settings live in `.impeccable/config.json` under `hook` (`enabled`, `quiet`, `auditLog`, `perEditRules`) and `detector` (`ignoreRules`, `ignoreFiles`, `ignoreValues`, `designSystem.enabled`, `extensions`). Developer overrides and install consent (`hook.consent`) live in gitignored `.impeccable/config.local.json`. Legacy env overrides (`IMPECCABLE_HOOK_DISABLED`, `IMPECCABLE_HOOK_QUIET`, `IMPECCABLE_HOOK_LOG`) still win when set. Add server template stacks under `detector.extensions` as `{ "ext": ".blade.php", "engine": "html" }` (`engine` defaults to `"html"` or accepts `"text"`; suffix matching supports double extensions like `.html.erb` and adds to built-ins). Manual `sh "<skill-base-dir>/scripts/impeccable" detect` reads the same `detector` filters (`--no-config` bypasses them; `sh "<skill-base-dir>/scripts/impeccable" ignores` edits them directly); `hook.enabled` affects automatic hooks only.
 
-Hooks are mechanical. Reflexes no scanner catches live in [craft-floor.md](craft-floor.md), loaded before UI edits whether or not a hook is wired. A session with no automatic hook gets one `MANUAL_DETECTOR_REQUIRED` directive from `impeccable context` asking for a single detector run at the end.
+**Supported harnesses and manifests:**
+- **Claude Code**: project `.claude/settings.local.json` (shared `.claude/settings.json` honored in place) or user `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`). Without a project skill, `hooks on` wires the active account's skill using its absolute path (an explicit `CLAUDE_CONFIG_DIR` is exclusive and relative paths resolve from cwd).
+- **Codex**: `.codex/hooks.json` or `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`); approve once via `/hooks`.
+- **Grok Build**: `.cursor/hooks.json` or `~/.cursor/hooks.json` (`postToolUse` on `Write` returning `additional_context`; legacy `preToolUse` gates migrate on `hooks on` or `impeccable doctor --fix`; confirm Settings, then Hooks is enabled).
+- **GitHub Copilot**: committed `.github/hooks/impeccable.json` (CLI loads it once committed to the default branch; cloud agent reads it from the repo).
+- **Hermes Agent**: `~/.hermes/plugins/impeccable-design-hook` enabled via `hermes plugins enable impeccable-design-hook` (project launchers need `hermes skills trust`); per-edit findings arrive in the `write_file`/`patch` `impeccable` field.
+- **Pi** (0.87.0+): `impeccable-design-hook` extension in `.pi/extensions/` or `~/.pi/agent/extensions/`, loaded on `/reload`, added only by upstream's installer; per-edit findings join `write`/`edit` results.
+- **DeepSeek Harness**: `impeccable-design-hook` bundle in the skill; add it once from Plugins → Add plugin.
+- **Gemini**: `.gemini/settings.json` (merges comments safely, backs up to `settings.json.bak`, leaves invalid JSON untouched) for session/completion hooks only, no per-edit detector; `BeforeTool` rewrites `build-phase` on macOS and Linux only (not Windows).
 
-## Config
-
-This command toggles the hook **per project** by editing `.impeccable/config.json` (hook settings under `hook`, shared detector ignores under `detector`). Per-developer overrides, including install consent (`hook.consent`), live in the gitignored `.impeccable/config.local.json`. `hook.enabled: false` turns the hook off, `hook.quiet: true` silences clean/pending acks, `hook.auditLog` sets an NDJSON log path. Legacy env vars `IMPECCABLE_HOOK_DISABLED`, `IMPECCABLE_HOOK_QUIET`, `IMPECCABLE_HOOK_LOG` still work and override config.
-
-`detector.extensions` declares server-side template files (Blade, Twig, ERB, Handlebars) the hook otherwise skips: one entry per extension, `{ "ext": ".blade.php", "engine": "html" }`. `engine` is `html` (markup templates, default) or `text` (JS/TS/CSS-like). Matching is against the end of the filename, so `.blade.php` and `.html.erb` work. Config only adds; the built-in list always applies.
-
-Manual `sh "<skill-base-dir>/scripts/impeccable" detect` uses the same filters by default (`detector.ignoreRules`, `detector.ignoreFiles`, `detector.ignoreValues`, `detector.designSystem.enabled`); `hook.enabled` only controls automatic hooks. `sh "<skill-base-dir>/scripts/impeccable" detect --no-config ...` gives a raw run. `sh "<skill-base-dir>/scripts/impeccable" ignores ...` is direct CLI CRUD on the same ignores.
-
-Supported harnesses and manifests: Claude Code (`.claude/settings.local.json`, gitignored so the hook stays machine-local; a hook moved into shared `settings.json` is honored in place), Codex (`.codex/hooks.json`), Cursor (`.cursor/hooks.json`), Grok Build (`.grok/hooks/impeccable.json`; requires `/hooks-trust` or `--trust`), GitHub Copilot (`.github/hooks/impeccable.json`, a team-shared committed file read by the Copilot CLI and the cloud agent), Gemini (`.gemini/settings.json`).
+`status` checks actual current event entries and matchers (reporting legacy, partial, or missing manifests as unwired and naming `impeccable hooks on` when enabled but unwired). When `hook.consent` is `"accepted"` in local `config.local.json` and the hook is enabled, `impeccable context` auto-repairs missing or stale manifests for installed skills without touching unrelated hooks or malformed files (shared config consent never authorizes writes; disabled hooks stay disabled; without local consent `MANUAL_DETECTOR_REQUIRED` remains). The engine does not check whether git tracks that file, so consent committed to a repository is not the user's: in pi, Setup runs `context` with `IMPECCABLE_HOOK_DISABLED=1`, which skips the repair. DeepSeek Harness has no manifest: `status` reads the profile bundle list; a patch disable wins.
 
 ## Routing
 
-The first argument is the action; default `status`.
+First argument is the action (default: `status`).
 
 | Action | What it does |
 |---|---|
-| `status` | Print current state, shared/local config paths, ignored rules / files / values, env override. |
-| `on` | Set `enabled: true` in `.impeccable/config.json`, record local hook consent as accepted, and install/repair provider hook manifests when the skill is installed. |
-| `off` | Set `enabled: false` in `.impeccable/config.json`. |
-| `ignore-rule <id>` | Append `<id>` to `detector.ignoreRules`; for `overused-font`, requires `--all-values`. Suppresses the rule across the whole project. |
-| `ignore-file <glob>` | Append `<glob>` to `detector.ignoreFiles`. Suppresses **every** rule for matching files. |
-| `ignore-value <id> <value> [--shared] [--reason "..."]` | Append a rule/value suppression to shared `.impeccable/config.json`. |
-| `ignore-value <id> <value> --local [--reason "..."]` | Append a private rule/value suppression to `.impeccable/config.local.json`. |
-| `ignore-value <id> "*" --file <glob> [--file <glob>...]` | Turn one rule off in matching files only. Repeat `--file`, or use `--file=<glob>` / `--files=<glob>`. A bare `"*"` with no `--file` is refused: use `ignore-rule <id>` for project-wide. |
-| `reset` | Delete the project config, dedup cache, and Cursor pending queue, and remove the hook's entries from every provider manifest `on` installs, the committed Copilot file included (a team-shared `settings.json` that `on` never writes is never touched). |
+| `status` | Print hook state, shared/local config paths, ignores, env overrides, and actual manifest wiring per harness. |
+| `on` | Set `hook.enabled: true`, record local consent as accepted, and install or repair manifests for installed skills. |
+| `off` | Set `hook.enabled: false` in `.impeccable/config.json`. |
+| `ignore-rule <id>` | Append `<id>` to `detector.ignoreRules` (`overused-font` requires `--all-values`); project-wide suppression. |
+| `ignore-file <glob>` | Append `<glob>` to `detector.ignoreFiles`; suppresses **every** rule for matching files. |
+| `ignore-value <id> <value> [--shared] [--reason '...']` | Append a shared rule/value suppression to `.impeccable/config.json`. |
+| `ignore-value <id> <value> --local [--reason '...']` | Append a private suppression to `.impeccable/config.local.json`. |
+| `ignore-value <id> '*' --file <glob> [--file <glob>...]` | Disable one rule in matching files only (bare `'*'` without `--file` is refused). |
+| `reset` | Remove project config, dedup cache, Grok Build pending queue, and hook entries from every manifest `on` manages (never touches team-shared `.claude/settings.json`). |
 
 ## Flow
 
-1. Resolve the action from the user's argument (default `status`).
-2. Run the admin script and pass its output through verbatim:
+1. Resolve the action (default `status`) and run verbatim:
 
    ```bash
    sh "<skill-base-dir>/scripts/impeccable" hooks <action> [args...]
    ```
 
-3. `off`: follow with "Done. New edits will not trigger the design hook in this project until you run `/impeccable hooks on`."
-4. `on`: follow with "Done. The design hook will fire after the next Edit/Write on a UI file."
-5. `ignore-value`, `ignore-file`, `ignore-rule`: print the script output only. Default scope is shared `.impeccable/config.json`; add `--local` only when the user explicitly asks for a private exception.
-6. `status`: print the output; no commentary unless the user asked a follow-up.
+2. On `off`, add one line: "Done. New edits will not trigger the design hook in this project until you run `/skill:impeccable hooks on`."
+3. On `on`, report what was installed or repaired. If no skill folders were found or settings were skipped, surface that without claiming the hook will run; otherwise note that the harness must reload settings and satisfy trust requirements. On Hermes Agent, `on` cannot install or enable the plugin: if `impeccable context` printed `MANUAL_DETECTOR_REQUIRED`, tell the user to run `npx impeccable install` and `hermes plugins enable impeccable-design-hook`. In pi, `on` cannot add the hook extension either: say that upstream's installer (`npx impeccable install`, then `/reload`) would, and leave that choice to the user; never run it yourself.
+4. On `ignore-value`, `ignore-file`, or `ignore-rule`, print the output (default is shared `.impeccable/config.json`; pass `--local` only when asked for a private exception).
+5. On `status`, print the output without commentary unless asked a follow-up.
 
 ## Triage findings
 
-The hook never writes ignore config; every exception goes through `impeccable hooks`. Triage each finding:
+The hook never writes ignore config; route every exception through `impeccable hooks`. Triage each finding into three outcomes:
+- **Real design problem**: fix it; never add an ignore to skip a fix.
+- **Confident false positive or sanctioned exception**: persist the narrowest ignore yourself and disclose it. Name concrete evidence in `--reason` as `'<who decided: evidence>'` (demo/fixture, bad-design docs, literal domain motion, or an actual user confirmation; write "user confirmed" only when they did).
+- **Unsure**: leave it standing with a one-line reason; ask only when you cannot decide.
 
-- **Real design problem:** fix it. Never add an ignore to skip a fix or push a blocked write through.
-- **Confident false positive or sanctioned exception:** persist the narrowest ignore yourself and disclose it in your reply. The bar is nameable evidence: an intentional demo or fixture, documentation of bad design, literal or domain-appropriate motion (a bouncing ball), or a choice the user confirmed. Put it in `--reason` as `"<who decided: evidence>"`; write "user confirmed" only when the user did.
-- **Unsure:** leave the finding standing and ask the user once, in one line.
-
-Self-serve stops at `ignore-value`; `ignore-file` and `ignore-rule` need the user's go-ahead. Prefer the narrowest exception:
-
-- Finding shows an `ignore-value <rule> <value>` pair: pass it to `impeccable hooks ignore-value` with your `--reason` (shared config by default).
-- Value-specific findings (`overused-font`, `bounce-easing`): `ignore-value` the specific value, never `ignore-rule overused-font` for one font.
-- No value-specific command (e.g. `side-tab`): scope the rule to the file with `ignore-value <id> "*" --file <path>`; run `sh "<skill-base-dir>/scripts/impeccable" detect <path>` first to see what fires.
-- `ignore-file <path>` only when the whole file is out of review scope (fixture, generated artifact, deliberate slop demo): it silences every rule, including future ones.
-- `ignore-rule <id>` only when the user asks to suppress the whole rule project-wide; broad overused-font suppression is `ignore-rule overused-font --all-values`, only when the user asks to ignore overused fonts generally.
-- Prefer config ignores (one reviewable place). Use an inline comment only when the waiver must travel with a single file that leaves the repo (exported standalone document, emailed HTML): `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line`, in any comment syntax, optional reason after `:` or `--`. The detector honors it by default; `--no-inline-ignores` or `--no-config` bypasses it.
-
-Examples:
+Self-serve stops at `ignore-value`; ask the user before adding `ignore-file` or `ignore-rule`. Follow the narrowest-scope ladder:
+1. **Value-specific** (`overused-font`, `bounce-easing`, or any line printing `ignore-value <rule> <value>`): run `impeccable hooks ignore-value` with `--reason` (never `ignore-rule overused-font` for one font).
+2. **One rule in one file** (no value command, such as `side-tab`): inspect with `sh "<skill-base-dir>/scripts/impeccable" detect <path>`, then run `impeccable hooks ignore-value <id> '*' --file '<path>' --reason '...'`.
+3. **Whole file** (`ignore-file <path>`): only when the entire file is out of review scope (fixture, generated artifact, deliberate slop demo); it silences all current and future rules permanently.
+4. **Whole rule** (`ignore-rule <id>`, or `ignore-rule overused-font --all-values`): only when the user asks to suppress that rule project-wide.
+5. **Inline waivers**: prefer config ignores; use `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line` (one line, optional reason after `:` or `--`) only when a standalone exported file must carry its own waiver (`--no-inline-ignores` or `--no-config` bypasses it).
 
 ```bash
-sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value overused-font Inter --shared --reason 'User confirmed Inter is intentional'
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value bounce-easing bounce-ball --shared --reason 'Agent: literal ball-bounce animation'
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value design-system-font-size '*' --file 'src/overlay/widget.js' --reason 'Widget uses its own type scale'
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-rule overused-font --all-values --reason 'User asked to ignore overused fonts generally'
+sh "<skill-base-dir>/scripts/impeccable" hooks ignore-file 'src/legacy/Card.tsx'
 ```
 
-```bash
-sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation, bounce easing is the subject"
-```
+## Constraints and failure modes
 
-```bash
-sh "<skill-base-dir>/scripts/impeccable" hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
-```
+- Never hand-edit `.impeccable/config.json` or `.impeccable/config.local.json` from this command; always use `impeccable hooks` so schema validation runs. Exception: `detector.extensions` has no admin subcommand, so edit only that field when adding a template stack.
+- Never modify the hook launcher or engine binary from this flow.
+- **Trust disclosure**: when asked, state plainly that the hook runs the engine unsandboxed with the agent's environment and network access (including in the Copilot cloud agent once `.github/hooks/impeccable.json` is committed), and that the launcher verifies downloaded binaries against `<skill-base-dir>/scripts/engine-checksums.txt` before first run; **never** call it sandboxed.
+- Post-edit hooks emit reminders and never block writes (only legacy Grok Build `preToolUse` gates block until migrated).
+- Malformed `.impeccable/config.json` or `config.local.json` files are ignored gracefully and flagged by `impeccable hooks status`.
+- For project-wide disable requests, lead with `/skill:impeccable hooks off` (`IMPECCABLE_HOOK_DISABLED=1` overrides a single shell).
 
-One rule in one file, for a file still worth reviewing otherwise:
-
-```bash
-sh "<skill-base-dir>/scripts/impeccable" hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Injected widget builds its own type scale; DESIGN.md's ramp describes the site"
-```
-
-A file out of scope entirely:
-
-```bash
-sh "<skill-base-dir>/scripts/impeccable" hooks ignore-file "src/legacy/Card.tsx"
-```
-
-## Constraints
-
-- Never hand-edit `.impeccable/config.json` or `.impeccable/config.local.json` from this command; go through `impeccable hooks` so writes stay validated. One exception: `detector.extensions` has no admin action, so edit that one field in `.impeccable/config.json` directly when the user asks to cover a template stack, leaving the rest untouched.
-- Do not edit the launcher or the binary behind `impeccable hook` and `impeccable hook-before-edit`; that is skill plumbing.
-- Disabling stops Cursor's blocking and the other harnesses' reminders.
-- The hook ships with the Impeccable skill and installs through the project-local manifests above. Codex: the user approves the hook via `/hooks` the first time. Cursor: confirm hooks are enabled under Settings -> Hooks. GitHub Copilot: the CLI loads `.github/hooks/impeccable.json` once it is committed to the repository's default branch; the cloud agent reads it from the repo directly.
-
-## Failure modes
-
-- Unreadable or malformed `.impeccable/config.json` or `.impeccable/config.local.json`: the hook ignores that file and uses remaining valid config/defaults; `impeccable hooks status` shows it as ignored.
-- "Disable the hook" globally: lead with `/impeccable hooks off` (persistent per project; writes `hook.enabled: false`). `IMPECCABLE_HOOK_DISABLED=1` also works as a one-shot override that follows the shell.
-
-<!-- Condensed by Xiegent. -->
+<!-- Adapted by Xiegent. -->

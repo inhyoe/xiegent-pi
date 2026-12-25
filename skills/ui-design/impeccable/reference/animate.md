@@ -45,6 +45,10 @@ One strong material idea carried through the focal sequence and quiet supporting
 
 Exit faster than entrance. Use natural deceleration such as `cubic-bezier(0.16, 1, 0.3, 1)` for confident arrivals; no bounce or elastic by reflex. Long feedback feels like latency.
 
+## Hover
+
+Hover motion never moves a neighbor or takes its pointer target. Keep the hovered element still and let a child carry the motion (`.card:hover .card-surface { transform: translateY(-2px) }`); an element that moves itself slides out from under a pointer near its edge and flickers. Optional previews wait for the pointer to settle: for a CSS reveal, set `transition-delay` on the hover state only, so leaving is not delayed.
+
 ## Implement
 
 - CSS transitions and keyframes for declarative state and bounded sequences; Web Animations API or the project's motion library for interruption, sequencing, dynamic values; View Transitions or shared-element techniques when continuity is the point; scroll-driven motion only when the scroll relationship carries meaning, with a robust fallback; no dependency for what the stack already expresses.
@@ -59,6 +63,26 @@ Respect autoplay and sound preferences; stop nonessential loops when offscreen o
 
 The focal motion is specific to the world and surface; each supporting animation explains feedback, state, or relationship; interruption and repeated use behave; desktop, mobile, keyboard paths work; the `prefers-reduced-motion` path reduces movement without erasing meaningful feedback; expensive effects stay smooth on the target device; removing an animation would lose meaning or authored character, not just decoration.
 
-When motion earns its place, hand off to `/impeccable polish` for the final pass.
+On the web, capture implemented motion before calling it smooth: once normally and once with reduced motion, with the same URL, interaction, and region.
+
+```sh
+sh "<skill-base-dir>/scripts/impeccable" motion-capture '<url>' --click '<selector>' --region '<region-selector>' --out-dir .impeccable/review/motion/normal
+sh "<skill-base-dir>/scripts/impeccable" motion-capture '<url>' --click '<selector>' --region '<region-selector>' --reduced-motion --out-dir .impeccable/review/motion/reduced
+```
+
+- Keyboard or multi-step interactions: pass `--steps <json-file>` instead of `--click`, such as `[{"click":"#toggle"},{"press":"Enter"}]`; steps are click, hover, press (navigation keys), and wait (milliseconds).
+- Capture each entrance and exit separately. For an exit, `--setup <json-file>` runs the same kind of steps and lets them settle before the first frame, such as opening the panel whose close is under review.
+- Frames cover before, first animated, evenly spaced middle, last animated, and settled. Inspect each directory's frame PNGs, `filmstrip.png`, and `report.json` before the review: blank, wrong-region, stale, or missing evidence requires recapture. The report's limitations are unmeasured checks, not a clean result. Never judge motion by a single element or a single screenshot.
+
+Then review the evidence in a separate fresh pass from [degraded/motion-reviewer.md](degraded/motion-reviewer.md) (the shipped `impeccable-motion-reviewer` agent is not installed in pi) and disclose the substitution at finish. Its inputs: the original request, the motion thesis above, both capture directories (plus entrance and exit captures where applicable), DESIGN.md's motion rules if any, and the craft-floor path. The pass uses only that evidence and returns a disposition first, then `continuity`, `craft`, `reduced_motion`, `material_fixes`, and `keep`.
+
+Act on the disposition:
+- **recapture:** repair the named evidence and run a full review again; invalid evidence binds no verdict.
+- **fix:** apply the ordered material fixes in one batch, recapture normal and reduced motion over the same files, and run the file's Verdict Pass, scoring each fix resolved, partial, or unresolved.
+- **ship:** report that word at the scope actually checked.
+
+Two rounds maximum (initial review, then post-fix verdict); stop if a round resolves nothing. At the ceiling, report remaining fixes or missing evidence; never turn a partial or unresolved verdict into a claim of smoothness.
+
+When motion earns its place, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

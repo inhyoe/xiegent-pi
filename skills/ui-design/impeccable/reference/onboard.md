@@ -24,7 +24,7 @@ Get users to first value fast. Onboarding's job is not to teach the product but 
 - Core concepts: 1–3, simple language, interactive when possible, progress ("step 1 of 3").
 - First success: guide a real accomplishment with pre-populated examples or templates, celebrate modestly, show next steps.
 
-**Empty states** (every one needs: what will be here, why it matters, how to start, visual interest, contextual help such as "Need help getting started? [Watch 2-min tutorial]"):
+**Empty states** (a first-use state carries all five: what will be here, why it matters, how to start, visual interest, contextual help such as "Need help getting started? [Watch 2-min tutorial]"; the other types need fewer: user-cleared stays light, no-results mostly needs a way out):
 
 ```
 No projects yet
@@ -42,12 +42,13 @@ Types: *first use* (emphasize value, offer a template); *user cleared* (light to
 
 ## Implementation
 
-Tooltips: Tippy.js, Popper.js. Tours: Intro.js, Shepherd.js, React Joyride. Modals: focus trap, backdrop, ESC closes. Track "seen" state in LocalStorage and completion/drop-off in analytics.
+Tooltips: Floating UI, Tippy.js. Tours: Driver.js, React Joyride (both MIT). Modals: focus trap, backdrop, ESC closes. Track "seen" state in LocalStorage and completion/drop-off in analytics.
 
 ```javascript
-// Track which onboarding steps user has seen
-localStorage.setItem('onboarding-completed', 'true');
-localStorage.setItem('feature-tooltip-seen-reports', 'true');
+// Namespace keys by account id + onboarding version, so a shared browser
+// doesn't let one account's progress hide onboarding for another.
+localStorage.setItem('onboarding-completed:v1:' + userId, 'true');
+localStorage.setItem('feature-tooltip-seen-reports:v1:' + userId, 'true');
 ```
 
 **IMPORTANT**: never repeat onboarding; track completion and respect dismissals.
@@ -63,6 +64,6 @@ localStorage.setItem('feature-tooltip-seen-reports', 'true');
 
 Time to completion, comprehension, next action taken, skip rate (high = too long or low value), completion rate (low = simplify), time to value.
 
-When users hit the aha moment fast and don't drop off, hand off to `/impeccable polish` for the final pass.
+When users hit the aha moment fast and don't drop off, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

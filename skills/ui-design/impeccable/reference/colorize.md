@@ -38,7 +38,7 @@ Verify computed pairs: body text 4.5:1, large text 3:1, controls/icons/focus ind
 
 Every color has a stable role or world-specific atmospheric purpose; attention lands on the intended action, content, or state; the palette holds across quiet, dense, interactive, error, and empty states; light and dark are each composed; contrast and non-color cues pass in every state; the result is recognizably this product.
 
-When the palette earns its place, hand off to `/impeccable polish` for the final pass.
+When the palette earns its place, hand off to `/skill:impeccable polish` for the final pass.
 
 ## Live-mode signature params
 

@@ -1,6 +1,6 @@
 # Visualize: Direction Comps & Asset Production
 
-Load this from [new-work.md](new-work.md) on a comp-led build when image generation is available (a harness-native tool or the API fallback `impeccable context` reports). A code-led contract skips this file by design; do not load it then. PRODUCT.md is a precondition; DESIGN.md is one only on an established world (a new or replacement world writes it at the finish). The MODE RULES block (COMPS) that concept-seed printed for this surface governs these comps with this file and wins on conflict; with no roll this session, read the mode's file named in new-work.md.
+Load this from [new-work.md](new-work.md) on a comp-led build when image generation is available (a harness-native tool or the API fallback `impeccable context` reports). A code-led contract skips this file by design; do not load it then. PRODUCT.md is a precondition; DESIGN.md is one only on an established world (a new or replacement world writes it at the finish). The MODE RULES block (COMPS) that concept-seed printed for this surface governs these comps with this file and wins on conflict; with no roll this session, read the mode's file named in [new-work-world.md](new-work-world.md).
 
 A surface-scope structure round that already put three visualized cards before the user (new-work.md, established world) has discharged this round: the locked card's comp is the approved comp, so record the approval and continue at After approval; generate nothing new.
 
@@ -17,7 +17,7 @@ Render three distinct high-fidelity north-star comps of the requested surface un
 - **Authorship:** comps are the build thread's own work, never delegated: the thread that writes the prompts holds the direction's context and has seen every comp when the build starts.
 - **Paths:** open images by workspace-relative path; sandboxed viewers reject absolute ones.
 - **Content:** real content and the surface concepts already developed with the user.
-- **Established world:** capture a screenshot of a representative existing page and pass it as a reference image (the harness image tool's input image, or `impeccable generate-image --ref`). The prompt leads with the new surface's structure; the reference carries palette, type, and component character. Name what it contributes (chrome, palette, type, component character) and what it must not (its own content: a lifted banner, hero, or card is leakage, not fidelity).
+- **Established world:** capture a screenshot of a representative existing page (on a seeded world with no page yet, use the image its DESIGN.md names under `Reference image:`) and pass it as a reference image (the harness image tool's input image, or `impeccable generate-image --ref`). The prompt leads with the new surface's structure; the reference carries palette, type, and component character. Name what it contributes (chrome, palette, type, component character) and what it must not (its own content: a lifted banner, hero, or card is leakage, not fidelity).
 
 Prompt rules (150 to 300 words, only what the image model cannot know; a prompt that pins everything returns a template):
 
@@ -46,9 +46,9 @@ Each comp is a direction test, not a screenshot specification: core UI text, res
 
 Show the three together on the decision page (`impeccable serve-question`, one option per comp with the comp as hero), or in the harness only when it renders images inline; a text-only surface does not count. Ask what should carry forward, what feels false to the world, and whether the concept is approved, combined, revised, or rejected. Then stop and wait. A structured simulated user counts as attended.
 
-No code until the user approves or explicitly delegates. On delegation, choose from the task brief, PRODUCT.md, and DESIGN.md and state the evidence. Approval refines the task concept and never modifies DESIGN.md.
+No code until the user approves or explicitly delegates. On delegation, choose from the task brief, PRODUCT.md, and DESIGN.md (the chosen direction on a new world) and state the evidence. Approval refines the task concept and never modifies DESIGN.md.
 
-This point has no substitute and no skip. When the structured question tool errors, fall back to the decision page; only after both fail treat the choice as delegated, record it exactly as an approval, and disclose it in your first reply. The finish reviewer treats comp-round comps with no recorded approval as a material finding; decision comps under `.impeccable/mocks/decision/` are the direction round's hand and imply no approval.
+This point has no substitute and no skip. When `ask_user` errors, fall back to the decision page; only after both fail treat the choice as delegated, record it exactly as an approval, and disclose it in your first reply. The finish reviewer treats comp-round comps with no recorded approval as a material finding; decision comps under `.impeccable/mocks/decision/` are the direction round's hand and imply no approval.
 
 After approval, put the approved comp's path in the surface brief and add `"approved": true` to its prompt sidecar (image file name plus `.json`: `a.png` gets `a.png.json`; every comp from `impeccable generate-image` has one; create it if a native tool did not). The sidecar travels with the mocks folder and is what `impeccable build-phase advance` reads to close the comps phase. Summarize the composition and the parts that must not be literalized, return to new-work.md, record the direction contract from the approved concept, and build.
 
@@ -56,7 +56,7 @@ After approval, put the approved comp's path in the surface brief and add `"appr
 
 The approved comp is a north star for translation into semantic, responsive, accessible code, never a license to recompose: keeping palette and mood while redrawing topology is a second art direction. Do not rasterize core UI text or controls. Do not substitute a different visual driver after approval without asking.
 
-What the comp shows is measured, not remembered. new-work.md section 6 runs the build as phases (`impeccable build-phase`); the spec phase turns the comp into region boxes with sampled palettes (`impeccable comp-spec`). The medium of each region follows from the pixels, not from what feels buildable:
+What the comp shows is measured, not remembered. [new-work-comp.md](new-work-comp.md) runs the build as phases (`impeccable build-phase`); the spec phase turns the comp into region boxes with sampled palettes (`impeccable comp-spec`). The medium of each region follows from the pixels, not from what feels buildable:
 
 - **Raster (`plate` / `image` / `texture`):** a figure, product object, machinery, any illustration with perspective, shading, or drawing skill, and any texture by name (woven cloth, paper grain, fabric, leather, brushed metal).
 - **Semantic:** text, controls, chrome, diagrams with countable elements, flat shape systems, anything that must move, scale, or respond.
@@ -65,11 +65,11 @@ Writing "CSS" for a sculpted panel's finish, or a many-vertex `clip-path` for a 
 
 ## Plates and provenance
 
-Every raster region's plate is produced in the plates phase, before any page code, by the shipped asset producer or in the current thread: `impeccable comp-spec --crop <id>`, save `impeccable comp-spec --plate-prompt <id>` to a prompt file, pass crop and prompt to the harness image tool, or use `impeccable generate-image --ref <crop.png> --prompt-file <prompt.txt> --out <plate.png> --size <WxH> --quality high`. Cutout (`--background transparent`) and opaque (`--background opaque`) handling, alpha checks, and output directories follow the plates step in new-work.md section 6.
+Every raster region's plate is produced in the plates phase, before any page code, in the current thread following [degraded/asset-producer.md](degraded/asset-producer.md): `impeccable comp-spec --crop <id>`, save `impeccable comp-spec --plate-prompt <id>` to a prompt file, pass crop and prompt to the harness image tool, or use `impeccable generate-image --ref <crop.png> --prompt-file <prompt.txt> --out <plate.png> --size <WxH> --quality high`. Cutout (`--background transparent`) and opaque (`--background opaque`) handling, alpha checks, and output directories follow the plates step in new-work-comp.md.
 
-Generation context is part of the asset: after generating any image with any tool, run `sh "<skill-base-dir>/scripts/impeccable" embed-prompt <image> --prompt "<prompt>"` with the exact string the tool received (`impeccable generate-image` does this itself). `--read` recovers it; `--scan <dir>` lists rasters still missing one. The embedded prompt plus the region's row in the spec is the raster's **provenance**, and every raster the artifact references carries it; a sourced, stock, or pre-existing raster embeds its origin instead. A raster created or replaced later (fix batch, reviewer's rebuild) is produced the same way; a raster a fix abandons is deleted in the same batch.
+Generation context is part of the asset: after generating any image with any tool, run `sh "<skill-base-dir>/scripts/impeccable" embed-prompt <image> --prompt-file <prompt.txt>` holding the exact string the tool received (`impeccable generate-image` does this itself). `--read` recovers it; `--scan <dir>` lists rasters still missing one. The embedded prompt plus the region's row in the spec is the raster's **provenance**, and every raster the artifact references carries it; a sourced, stock, or pre-existing raster embeds its origin instead. A raster created or replaced later (fix batch, reviewer's rebuild) is produced the same way; a raster a fix abandons is deleted in the same batch.
 
-Convert images with a converter `impeccable context` reported at boot (the IMAGE_TOOLS line); probe only when it reported none, at most once per session, never per image.
+Convert images with a converter reported by `impeccable generate-image` or `impeccable embed-prompt` (the `IMAGE_TOOLS` line); probe only when it reported none, at most once per session, never per image.
 
 Return to [new-work.md](new-work.md) for the direction contract, the phased build, and the finishing pass.
 

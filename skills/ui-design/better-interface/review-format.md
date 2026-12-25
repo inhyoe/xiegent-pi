@@ -6,7 +6,7 @@ State the exact scope, stack and styling conventions, convention documents found
 
 | Domain | Evidence inspected | Result |
 | --- | --- | --- |
-| Accessibility | Files, components, states or checks | Findings count or `Clear` |
+| Accessibility | Files, components, states or checks | Findings count, including any the cap excluded, or `Clear` |
 
 One row per domain of step 4 (**Review by domain**). `Clear` = inspected, no actionable finding. `Not reviewed` must say why.
 
@@ -24,7 +24,7 @@ One table, by severity then reach:
 - **Before** / **After**: current implementation and an actionable replacement, each in its own cell.
 - **Why**: violated principle and user impact.
 
-No findings: omit the table and state "No actionable interface findings."
+When the cap excluded findings, say how many under the table. No findings: omit the table and state "No actionable interface findings."
 
 ## Verification
 

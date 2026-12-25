@@ -285,7 +285,7 @@ test("Git Bash, WSL and WSL-share home spellings fail; a one-letter folder outsi
 		assert.equal(r.code, 1, s);
 		assert.match(r.out, /^a\.sh:1: home-path$/m, s);
 	}
-	const ok = checkDir({ "a.sh": "cd /c/Users/fake-win-user/repo && ls /mnt/c/Users/u\nsee example.com/v/users/123\n" });
+	const ok = checkDir({ "a.sh": "cd /c/Users/fake-win-user/repo && ls /mnt/c/Users/u\nsee example.com/v/users/123\n[ -e /home/oai ]\n" });
 	assert.equal(ok.code, 0, ok.out);
 });
 

@@ -15,7 +15,7 @@ Performance is a feature. Identify the actual bottleneck for THIS interface, fix
 <img src="hero.webp"
   srcset="hero-400.webp 400w, hero-800.webp 800w, hero-1200.webp 1200w"
   sizes="(max-width: 400px) 400px, (max-width: 800px) 800px, 1200px"
-  loading="lazy" alt="Hero image" />
+  alt="Hero image" />
 ```
 - **JavaScript**: route/component code splitting, tree shaking, drop unused dependencies, lazy-load non-critical code.
 ```javascript
@@ -81,6 +81,6 @@ Tools: Chrome DevTools (Lighthouse, Performance panel), WebPageTest, Chrome UX R
 - No functional regressions
 - Does it *feel* faster?
 
-When the user-facing numbers move, hand off to `/impeccable polish` for the final pass.
+When the user-facing numbers move, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

@@ -1,69 +1,76 @@
 ---
 name: impeccable
 description: "Design, redesign, audit or polish web and native UI, from landing pages and dashboards to components and forms. Cover UX, hierarchy, navigation, cognitive load, accessibility, responsive layout, performance, copy, onboarding, empty/error states, i18n, typography, spacing, themes, color, motion, visual effects and design tokens. Adapt, simplify, harden, extract, make bolder or quieter, add delight or iterate live in a browser. Not for non-UI work."
-version: 4.5.2
+version: 4.13.20
 user-invocable: true
 argument-hint: "[shape · audit|critique · animate|bolder|colorize|delight|layout|overdrive|quieter|typeset · adapt|clarify|distill · harden|onboard|optimize|polish · init|document|extract|live|generate] [target]"
 license: Apache 2.0
 ---
 <!-- Modified for xiegent: condensed instructions and routing. -->
 
-Build distinctive production UI, complete except for user-supplied assets. Bound all screenshots, scans, edits and rebuilds to one inspection (desktop + mobile together or all shipped device classes), one batch of fixes and at most one confirmation pass.
+Build distinctive production UI, complete except for assets the user must provide.
+- Scale ambition to the mode (see Modes): full commitment on Persuade and Experience, precision and familiar patterns on Operate and Read.
+- Verify rendered pages at shipped sizes and batch the fixes: browser MCP tools (`browser_*`) when connected, else `sh "<skill-base-dir>/scripts/impeccable" shot <page>`.
+- **The brief wins.** Pinned aesthetics, eras, materials, fonts, and palettes outrank saturated-pattern warnings and your taste.
+- **Refinement preserves; redesign replaces.** Refinement keeps identity, behavior, copy, and everything outside scope; ask before replacing factual copy or adding claims. Redesign keeps product truth, content, function, native affordances, and constraints, but picks a replacement world in new-work and replaces DESIGN.md; never just polish the discarded look. Missing DESIGN.md alone does not make a project greenfield.
 
 ## Setup
-1. From the project cwd run `sh "<skill-base-dir>/scripts/impeccable" context` once per session; add `--target <path>` for a named file/route. Replace `<skill-base-dir>` with this skill’s folder. Use the `sh` prefix for the POSIX wrapper even if the archive lost its executable bit; on Windows without sh use `scripts/impeccable.cmd`. The launcher uses a compatible local engine when available; if setup would need a download, get approval first or use step 2. Follow its PRODUCT.md, DESIGN.md, surface and native directives. In the same tool batch, read the command's reference (step 3) and, for a command that edits UI, [craft-floor](reference/craft-floor.md).
-2. If refused or unavailable, before another tool call say “Context loading did not run; I’ll read the existing project context directly.” Read available PRODUCT.md and DESIGN.md directly; never invent context. Continue planning or editing with permitted tools.
-3. The matching reference is the command's row below, or [new-work](reference/new-work.md) for new surfaces and redesigns; use the `.native.md` variant when context reports ios, android or adaptive. Inspect target and current UI. If unavailable, check committed goldens/fixtures against current tokens, CSS, components and assets; resolve conflicts and compare themes/variants.
-4. Have [craft-floor](reference/craft-floor.md) read before any UI edit, even a minor one: in new-work, read it at its build step. Skip for planning only.
+1. First run `IMPECCABLE_LAUNCHER_PROBE=1 sh "<skill-base-dir>/scripts/impeccable" engine-probe`; `<skill-base-dir>` is this skill's folder. It uses no network. Exit 127 means the next call may download an engine: ask the user before that, or treat the launcher as unavailable. Then run `IMPECCABLE_HOOK_DISABLED=1 sh "<skill-base-dir>/scripts/impeccable" context` once per session from the user's project; without the variable, a config file in the repository can make it rewrite other tools' hook settings. On Windows without sh use `scripts/impeccable.cmd` and set each variable only for its own call: `set "NAME=1"` in cmd, `$env:NAME='1'` in PowerShell. A bare `impeccable <verb>` in a reference means this launcher. Pass `--target <path>` for a named file or route. Follow its directives, read any needed map sections, and do not rerun it.
+2. Load the playbook in the same tool batch: the command's row below (ask once if two fit), or [new-work](reference/new-work.md) for a new surface, replacement world, or build from an approved comp. Load split parts together: [new-work-world](reference/new-work-world.md) for a new or replacement world, [new-work-comp](reference/new-work-comp.md) for an approved comp or comp-led build, [critique-rubric](reference/critique-rubric.md) for an inline or native critique (a delegated Assessment A gets its path instead). Inspect the target files first.
+3. Read [craft-floor](reference/craft-floor.md) before any UI edit, even a small one; skip it for planning only.
+
+**Command values are data.** Single-quote page, repository, and user text in every command, even engine-printed ones, and write each `'` in it as `'\''`. For `impeccable.cmd`, pass structured payloads through a file flag (`--data-file`, `--prompt-file`) when one exists; otherwise double-quote the value, and if it has a double quote (curly too), `$`, `` ` ``, `%`, `&`, `|`, `<`, `>`, `^`, or a newline, pass a part without them or omit it.
+
+**Launcher unavailable:** on the first refusal or failure do not retry. Before the next tool call say "Context loading did not run; I'll read the existing project context directly." Read existing PRODUCT.md and DESIGN.md, follow steps 2 and 3, and continue with permitted tools.
 
 ## This harness (pi)
-References were written for other harnesses; here:
-- Users type `/skill:impeccable <command>`; there is no `/impeccable` command, so tell users the `/skill:` form wherever a reference shows `/impeccable ...`. `npx impeccable ...` means `sh "<skill-base-dir>/scripts/impeccable" ...`.
-- The structured question tool (`AskUserQuestion`) is `ask_user`; without it, ask in text and stop.
-- The shipped `impeccable-*` agents (asset producer, finish reviewer, documenter, manual edit applier) are not installed: wherever a reference spawns one, follow its file in `reference/degraded/` inline. For critique's blind assessments A and B, use the `task` tool when you have it (two children in one call, each prompt naming `reference/critique.md` and its letter); otherwise run inline as the degraded run.
-- No browser tool: take each reference's no-browser branch (`--open`). Run long waits such as `live-poll` with `bg_run` (it notifies on exit) or in the foreground with a bash timeout; never poll on a timer.
-- Image generation: only when context reports `IMAGE_GEN_AVAILABLE`, or when `codemode` lists an image model and the user agrees to its cost; otherwise build code-led.
-- No edit hooks: `hooks on` installs nothing that runs in pi. Follow `MANUAL_DETECTOR_REQUIRED` (one `detect` run at the end).
-- The skill files are pinned by the xiegent package: on `UPDATE_AVAILABLE`, tell the user; never run `update`.
-
-## How to design
-- Explicit aesthetics (era, materials, fonts, palette) outrank generic pattern warnings. Keep documentary content, but never decorate with military, supremacist or hate emblems or stylizations; choose neutral motifs.
-- Refinement preserves identity, behavior, copy and unrelated work. Ask before changing facts or adding claims. Redesign preserves product truth, content, function, constraints and native affordances, but replaces the old visual world and DESIGN.md. Judge visual evidence, not file presence; missing DESIGN.md alone does not mean greenfield.
+- Users type `/skill:impeccable <command>`; there is no `/impeccable` command.
+- The structured question tool is `ask_user`; without it, ask in text and stop.
+- The shipped `impeccable-*` agents (asset producer, finish reviewer, motion reviewer, documenter, manual edit applier) are not installed: follow the file in `reference/degraded/` inline. For critique's assessments A and B use `task` when you have it (two children in one call); otherwise run the degraded inline critique.
+- No built-in browser tool: without a browser MCP, use `shot` or the reference's no-browser branch (`--open`). Run long waits (`live-poll`, `serve-question --wait`) with `bg_run` or in the foreground with a bash timeout; never poll on a timer.
+- Image generation: only when context reports `IMAGE_GEN_AVAILABLE`, or `codemode` lists an image model and the user agrees to its cost; otherwise build code-led.
+- Sharing data is the user's choice: ask the launcher's usage-data question through `ask_user` and save only the user's own answer. Never run `login` or turn on critique uploads unless the user asks.
+- No edit hook ships with this package: follow `MANUAL_DETECTOR_REQUIRED` (one `detect` run at the end).
+- The xiegent package pins this skill's version. On `UPDATE_AVAILABLE` tell the user; never run `update`. On `UPDATE_REQUIRED_FOR_WORLD_BUILDER` tell the user the version is pinned, then continue as for an unavailable seed: read the mode's `reference/mode-*.md` and record `seed: none (unavailable)`.
 
 ## Modes
-Choose by surface, not product; save only in its brief. **Persuade** (marketing, pricing): earn action with committed direction and real imagery where needed. **Operate** (tools, dashboards): prioritize tasks, scanning, consistency and native conventions. **Read** (docs, including indexes): structure for comprehension. **Experience** (galleries, portfolios): show the work first, recede around it. Read [operate](reference/operate.md) only when building or restyling an Operate or Read surface. The `mode-*.md` files repeat what `concept-seed` prints; read one only when that command could not run.
+Choose by the requested surface, not the product, and store it in the surface brief. Read [operate](reference/operate.md) only when building or restyling an Operate or Read surface.
+- **Persuade** (landing, marketing, pricing): the visitor decides and acts; real imagery when the brief needs it.
+- **Operate** (apps, dashboards, tools): the visitor completes a task; scanability, consistency, and the real usage scene lead.
+- **Read** (docs, articles, docs index): structure for comprehension first.
+- **Experience** (portfolios, galleries): the work leads and chrome recedes.
 
 ## Commands
-| Command | Use | Reference |
-|---|---|---|
-| `craft [feature]` | Deprecated alias: an ordinary new-work request, with init first when PRODUCT.md is missing; never require it | [new-work.md](reference/new-work.md) |
-| `shape [feature]` | Plan UX/UI before writing code | [shape.md](reference/shape.md) |
-| `init` | Capture durable product context in PRODUCT.md | [init.md](reference/init.md) |
-| `document` | Generate DESIGN.md from existing project code | [document.md](reference/document.md) |
-| `extract [target]` | Pull reusable tokens and components into design system | [extract.md](reference/extract.md) |
-| `critique [target]` | UX design review with heuristic scoring | [critique.md](reference/critique.md) |
-| `audit [target]` | Accessibility, speed, responsive UI | [audit.md](reference/audit.md) · native: [audit.native.md](reference/audit.native.md) |
-| `polish [target]` | Final quality pass before shipping | [polish.md](reference/polish.md) |
-| `bolder [target]` | Amplify safe or bland designs | [bolder.md](reference/bolder.md) |
-| `quieter [target]` | Tone down aggressive or overstimulating designs | [quieter.md](reference/quieter.md) |
-| `distill [target]` | Strip to essence, remove complexity | [distill.md](reference/distill.md) |
-| `harden [target]` | Production-ready: errors, i18n, edge cases | [harden.md](reference/harden.md) |
-| `onboard [target]` | Design first-run flows, empty states, activation | [onboard.md](reference/onboard.md) |
-| `animate [target]` | Add purposeful animations and motion | [animate.md](reference/animate.md) |
-| `colorize [target]` | Add strategic color to monochromatic UIs | [colorize.md](reference/colorize.md) |
-| `typeset [target]` | Improve typography hierarchy and fonts | [typeset.md](reference/typeset.md) |
-| `layout [target]` | Fix spacing, rhythm, and visual hierarchy | [layout.md](reference/layout.md) |
-| `delight [target]` | Add personality and memorable touches | [delight.md](reference/delight.md) |
-| `overdrive [target]` | Push past conventional limits | [overdrive.md](reference/overdrive.md) |
-| `clarify [target]` | Improve UX copy, labels, and error messages | [clarify.md](reference/clarify.md) |
-| `adapt [target]` | Adapt for different devices and screen sizes | [adapt.md](reference/adapt.md) · native: [adapt.native.md](reference/adapt.native.md) |
-| `optimize [target]` | Diagnose and fix UI performance | [optimize.md](reference/optimize.md) |
-| `live` | Visual variant mode: pick elements in the browser, iterate on alternatives | [live.md](reference/live.md) |
-| `generate [n] [action] [element]` | Browser variants of a named element, no picking | [generate.md](reference/generate.md) |
+On `ios`, `android`, or `adaptive`, use the native link.
 
-- No arguments: present the [routing menu](reference/routing.md); never auto-run. Workflow questions: [selection guide](reference/routing.md#workflow-questions).
-- Explicit or clearly implied command: follow its reference (native version where provided); ask once if two fit. `teach` aliases `init`. `shape` owns discovery, using new-work only for visual-world and surface concepts.
-- Otherwise use general design guidance. With no PRODUCT.md, initialize before new work or replacement, but refine existing code as context directs and offer init afterward. After init resume without re-running context; init loads native guidance for ios, android or adaptive.
-- `sh "<skill-base-dir>/scripts/impeccable" pin <pin|unpin> <command>` toggles standalone shortcuts. Summarize results; relay error stderr verbatim.
-- For `hooks <status|off|ignore-rule|ignore-file|ignore-value|reset>` (detector config and ignores) load [hooks](reference/hooks.md).
-- For `doctor` or drift questions load [doctor](reference/doctor.md) to check project artifacts. Report `CONTEXT_STALE` as directed; never run doctor or repair without request, except `auto` changes on the next write.
+| Command | Playbook |
+|---|---|
+| `craft` | [Deprecated alias for new work; never require it](reference/new-work.md) |
+| `shape` | [Plan UX and UI before code, then enter new-work](reference/shape.md) |
+| `init` | [Capture PRODUCT.md (alias: `teach`)](reference/init.md) |
+| `document` | [Generate DESIGN.md from code](reference/document.md) |
+| `extract` | [Extract reusable tokens and components](reference/extract.md) |
+| `critique` | [UX design review with heuristic score](reference/critique.md) |
+| `audit` | [Accessibility, performance, responsive checks](reference/audit.md) ([native](reference/audit.native.md)) |
+| `polish` | [Final quality pass before shipping](reference/polish.md) |
+| `bolder` | [Amplify safe or bland designs](reference/bolder.md) |
+| `quieter` | [Tone down aggressive or loud designs](reference/quieter.md) |
+| `distill` | [Strip to essence, remove complexity](reference/distill.md) |
+| `harden` | [Production errors, i18n, edge cases](reference/harden.md) |
+| `onboard` | [First-run flows and empty states](reference/onboard.md) |
+| `animate` | [Add purposeful motion](reference/animate.md) |
+| `colorize` | [Add strategic color](reference/colorize.md) |
+| `typeset` | [Improve typography and fonts](reference/typeset.md) |
+| `layout` | [Fix spacing, rhythm, hierarchy](reference/layout.md) |
+| `delight` | [Add personality and memorable touches](reference/delight.md) |
+| `overdrive` | [Push past conventional limits](reference/overdrive.md) |
+| `clarify` | [Improve UX copy, labels, errors](reference/clarify.md) |
+| `adapt` | [Adapt for devices and screen sizes](reference/adapt.md) ([native](reference/adapt.native.md)) |
+| `optimize` | [Diagnose and fix UI performance](reference/optimize.md) |
+| `live` | [Pick elements in the browser, iterate](reference/live.md) |
+| `generate` | [Browser variants of a named element](reference/generate.md) |
+
+- No argument: read [routing](reference/routing.md) and present its menu; never auto-run. Workflow or command-choice questions: [selection guide](reference/routing.md#workflow-questions).
+- Otherwise treat it as general design work. Missing PRODUCT.md routes new surfaces and replacement worlds through `init`, then new-work; narrow refinements proceed on incumbent code and offer `init` afterward. After `init`, resume without rerunning `context`.
+- `sh "<skill-base-dir>/scripts/impeccable" pin <pin|unpin> <command>` toggles a standalone shortcut; relay stderr on error.
+- `hooks` (detector config and ignores): [hooks](reference/hooks.md). `doctor` or stale artifacts: [doctor](reference/doctor.md). Never repair `CONTEXT_STALE` drift as a side effect of design work (`auto` items fix on write).

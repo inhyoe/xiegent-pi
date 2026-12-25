@@ -24,7 +24,7 @@ Adapt an existing design to another screen size, device, platform, or use case b
 
 - **Breakpoints:** mobile 320–767px, tablet 768–1023px, desktop 1024px+, or content-driven (where the design breaks; three usually suffice: 640, 768, 1024px). Write mobile-first: base styles for mobile, `min-width` queries layer complexity (desktop-first `max-width` loads unneeded styles on mobile).
 - **Techniques:** Grid/Flexbox reflow, container queries (adapt to container, not viewport), `clamp()` for fluid sizing, media queries, show/hide per context (`display: none` sparingly: it still downloads), progressive enhancement, lazy loading, responsive images.
-- **Navigation:** hamburger/drawer on mobile → compact horizontal on tablet → full labeled on desktop; bottom nav for mobile apps; persistent side nav on desktop; breadcrumbs on small screens.
+- **Navigation:** hamburger/drawer on mobile → compact horizontal on tablet → full labeled on desktop; bottom nav for mobile web; persistent side nav on desktop; breadcrumbs on small screens.
 - **Touch:** touch feedback (ripples, highlights), thumb zones (bottom easier than top), no hover-dependent function.
 - **Tables:** become cards on mobile via `display: block` and `data-label`. **Disclosure:** `<details>/<summary>` for content that collapses on mobile.
 - **Input method, not screen size:** a laptop can have touch, a tablet a keyboard. Never rely on hover for function.
@@ -42,7 +42,7 @@ Adapt an existing design to another screen size, device, platform, or use case b
 
 /* Device supports hover */
 @media (hover: hover) {
-  .card:hover { transform: translateY(-2px); }
+  .card:hover .card-surface { transform: translateY(-2px); }  /* Lift a child; the card stays the hit area */
 }
 
 /* Device doesn't support hover (touch) */
@@ -113,6 +113,6 @@ Test on real devices (at least one real iPhone, one real Android, a tablet if re
 - **Scroll across it**: a swipe along the page's scroll axis across the control scrolls the page or container without activating it; a drag that starts on the control along its axis moves the control, not the page. Neither failure throws an error, so try both.
 - **Evidence**: say what produced it: emulated viewport, synthesized touch through a browser tool, which engine ran it (Chromium is not Safari), or a physical device. Screenshots and resized viewports verify layout, never a gesture. Name what stayed untested and move on; unreachable hardware is a reported gap, not a blocker.
 
-When the adaptation feels native to each context, hand off to `{{command_prefix}}impeccable polish` for the final pass.
+When the adaptation feels native to each context, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->
