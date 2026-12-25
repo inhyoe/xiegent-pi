@@ -1,6 +1,6 @@
 > **Additional context needed**: which section is the target, and what must stay untouched.
 
-While a direction decision is open, "bolder" is the Bolder hand register steer (a fresh deal of foreign forms, see new-work.md), not this command. This command refines a surface whose world already shipped: it raises one existing part to the conviction the rest of the page already implies. The page, its system, and its conventions are the given. More effects is the opposite of bold; reject it first.
+While a direction decision is open, "bolder" is the bolder register (a fresh deal of foreign forms, see new-work.md), not this command. This command refines a surface whose world already shipped: it raises one existing part to the conviction the rest of the page already implies. The page, its system, and its conventions are the given. More effects is the opposite of bold; reject it first.
 
 ## Scope is sovereign
 
@@ -28,6 +28,6 @@ Strip the copy and study the bare structure: do hierarchy and the system's devic
 - Conventions the section carried, including anything that drives an action, work the same way.
 - The section is unmistakably the same brand, only more sure of itself.
 
-When the target holds its own without pulling the page apart, hand off to `/impeccable polish` for the final pass.
+When the target holds its own without pulling the page apart, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

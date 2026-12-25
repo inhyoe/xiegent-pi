@@ -33,7 +33,7 @@ Adapt an existing **native** design (`ios` / `android` / `adaptive`) to another 
 - Respect safe areas and window insets in every new configuration (notch, hinge, status bar, keyboard).
 - Simulators for breadth, then hardware: at least one phone and one tablet per shipped platform, both orientations, split-screen where supported.
 
-When the adaptation feels native to each context, hand off to `{{command_prefix}}impeccable polish` for the final pass.
+When the adaptation feels native to each context, hand off to `/skill:impeccable polish` for the final pass.
 
 **NEVER**: ship a stretched phone layout on a tablet; port one platform's controls or navigation onto the other; hide core functionality on smaller devices; lock orientation to dodge a layout bug; trust simulators alone (posture, gestures, performance need hardware).
 

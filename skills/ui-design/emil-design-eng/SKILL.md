@@ -15,7 +15,7 @@ Reviewing UI code, output a single markdown table with `| Before | After | Why |
 
 | Before | After | Why |
 | --- | --- | --- |
-| `transition: all 300ms` | `transition: transform 200ms ease-out` | Specify exact properties; avoid `all` |
+| `transition: all 300ms` | `transition: transform 200ms var(--ease-out)` | Specify exact properties; avoid `all` |
 | `transform: scale(0)` | `transform: scale(0.95); opacity: 0` | Nothing in the real world appears from nothing |
 | `ease-in` on dropdown | `ease-out` with custom curve | `ease-in` feels sluggish; `ease-out` gives instant feedback |
 | No `:active` state on button | `transform: scale(0.97)` on `:active` | Buttons must feel responsive to press |
@@ -60,6 +60,7 @@ Valid purposes: spatial consistency (toast enters and exits the same way, so swi
 | Tooltips, small popovers | 125-200ms |
 | Dropdowns, selects | 150-250ms |
 | Modals, drawers | 200-300ms by default; up to 500ms for a justified spatial transition |
+| Toasts | 400ms `ease` (Sonner) |
 | Marketing/explanatory | Can be longer |
 
 Use 300ms or less for routine UI animations; the table names the exceptions. Respect reduced-motion settings. Perceived speed counts as much as real speed: faster spinners feel like faster loads; the second tooltip opens instantly (no delay, no animation) so the toolbar feels fast.
@@ -69,17 +70,20 @@ Use 300ms or less for routine UI animations; the table names the exceptions. Res
 Use for drag with momentum, "alive" elements (Dynamic Island), gestures interruptible mid-animation, decorative mouse tracking. Springs keep velocity when interrupted (CSS animations and keyframes restart from zero). Only for decoration: a functional banking graph is better with no animation.
 
 ```jsx
-const springRotation = useSpring(mouseX * 0.1, { stiffness: 100, damping: 10 }); // instead of the raw value
+import { useSpring, useTransform } from 'motion/react';
+// mouseX is a motion value (useMotionValue) updated on pointermove
+const rotation = useTransform(mouseX, (x) => x * 0.1);
+const springRotation = useSpring(rotation, { stiffness: 100, damping: 10 }); // instead of rotation itself
 ```
 
 Config: `{ type: "spring", duration: 0.5, bounce: 0.2 }` (Apple, recommended) or `{ type: "spring", mass: 1, stiffness: 100, damping: 10 }` (physics). Bounce 0.1-0.3 at most; avoid in most UI, use for drag-to-dismiss and playful interactions.
 
 ## Components
 
-- **Pressable:** `:active { transform: scale(0.97) }` (range 0.95-0.98), `transition: transform 160ms ease-out`.
+- **Pressable:** `:active { transform: scale(0.97) }` (range 0.95-0.98), `transition: transform 160ms var(--ease-out)`.
 - **Entry:** never from `scale(0)`; start at `scale(0.9)`+ (e.g. 0.95) with `opacity: 0`.
 - **Popover origin:** `transform-origin: var(--transform-origin)` (Base UI), the trigger location, not center. Modals are exempt: they stay centered.
-- **Tooltip:** delay before first show; once one is open, neighbors open instantly with `transition-duration: 0ms` (e.g. `[data-instant]`). Base: `transition: transform 125ms ease-out, opacity 125ms ease-out`; `[data-starting-style], [data-ending-style] { opacity: 0; transform: scale(0.97) }`.
+- **Tooltip:** delay before first show; once one is open, neighbors open instantly with `transition-duration: 0ms` (e.g. `[data-instant]`). Base: `transition: transform 125ms var(--ease-out), opacity 125ms var(--ease-out)`; `[data-starting-style], [data-ending-style] { opacity: 0; transform: scale(0.97) }`.
 - **Transitions over keyframes** for anything triggered rapidly (toasts, toggles): transitions retarget mid-flight, keyframes restart.
 - **Blur to mask imperfect crossfades:** after easing and duration tweaks fail, add `filter: blur(2px)` (with `opacity: 0.7`) to the content during the transition, e.g. `transition: filter 200ms ease, opacity 200ms ease`. Keep blur under 20px (expensive, especially Safari).
 - **Enter states:** prefer CSS `@starting-style` (`opacity: 0; transform: translateY(100%)` inside the rule, with the matching `transition: opacity 400ms ease, transform 400ms ease`) over a `useEffect` `setMounted(true)`; fall back to `data-mounted={mounted}` when support is missing.
@@ -95,6 +99,6 @@ Check every rule above, plus:
 | Issue | Fix |
 | --- | --- |
 | Hover animation without media query | Add `@media (hover: hover) and (pointer: fine)` |
-| Framer Motion `x`/`y` props under load | Use `transform: "translateX()"` for hardware acceleration |
-| Same enter/exit transition speed | Make exit faster than enter (e.g., enter 2s, exit 200ms) |
-| Elements all appear at once | Add stagger delay (30-80ms between items) |
+| Motion `x`/`y` props under load, `motion` before 14.2 | Upgrade to 14.2+, or use `transform: "translateX()"` |
+| Same enter/exit transition speed | Make exit faster than enter (e.g., enter 250ms, exit 200ms) |
+| Elements all appear at once | Add stagger delay (30-80ms between items, not all equal) |

@@ -1,78 +1,96 @@
 ### Purpose
 
-Resolve one target, run two independent assessments, synthesize a critique, persist a snapshot, ask what to improve next. The chat report is the deliverable; the snapshot is its archive.
+Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and ask the user what to improve next. The chat response is the primary deliverable; the persisted snapshot is its archive.
 
 ### Hard Invariants
 
-- Assessment A (design review) and B (detector/browser evidence) are both required.
-- Run A and B as two isolated sub-agents whenever a sub-agent/Task tool is exposed. Inline is allowed ONLY when none exists (or the user declined, on harnesses that ask) and is a degraded run.
-- Any degraded run: the report's first line is `⚠️ DEGRADED: single-context (<reason>)`. A silent degraded critique is a failed critique.
-- A finishes before detector output enters the parent context (it anchors judgment).
-- A skipped detector fails the run unless `impeccable detect` is missing or crashes after a real attempt.
-- Viewable targets get browser inspection when available.
-- A local server started for visualization runs in the background, has a recorded stop method, and is stopped before the final report unless the user asks to keep it.
-- Claim a user-visible overlay only if script injection succeeded and the detector ran in the page.
-- The question is the LAST thing in the response: full report first, then ask, nothing after (prose after a structured question is withheld until answered).
-- A run ending with neither targeted questions nor a literal `Questions skipped: <reason>` line is incomplete.
+- Both Assessment A (design review) and Assessment B (detector and browser evidence) are required. Native platforms run A alone (see Assessment Orchestration).
+- Whenever a sub-agent tool is exposed, Assessment A and Assessment B MUST run as two isolated sub-agents. Running inline when a sub-agent tool exists is a degraded run and is forbidden unless no sub-agent tool exists (or the user declined). In pi the sub-agent tool is `task`: start A and B as two children in one call (desktop apps: start B in a second call after A's completion notice), each prompt naming `reference/critique.md` and its assessment letter, plus the path to `reference/critique-rubric.md` for A.
+- Any degraded run MUST open its report with `⚠️ DEGRADED: single-context (<reason>)` on the first line. A silent degraded critique is a failed critique.
+- Assessment A must complete before detector findings enter synthesis so deterministic findings never anchor design judgment.
+- Skipping `impeccable detect` fails the critique unless the platform is native or the detector is missing or crashes after a real attempt.
+- Viewable targets require browser inspection when available. Any local server started only for critique must run in the background, record its stop method, and be stopped before reporting unless the user asks to keep it. Never claim a visible overlay exists unless script injection succeeded and the detector ran in the page.
+- Write the entire report first and place the closing questions last, with nothing after them, because prose emitted after a structured question is withheld until the user answers. A run that ends with neither targeted questions nor a literal `Questions skipped: <reason>` line is incomplete.
 
 ### Setup
 
-1. Resolve the target to a file path or URL; prefer a source path over a dev-server URL (the homepage → `site/pages/index.astro` or `index.html`; the settings modal → its component file; this page → current URL or source file).
-2. Confirm the slug (never hand-write one; later commands derive it from the target):
+1. **Resolve the target** to a concrete file path or URL, preferring a source path over a dev-server URL when both refer to the same surface because paths stay stable while ports drift.
+2. **Confirm the target slugs cleanly**:
    ```bash
-   sh "<skill-base-dir>/scripts/impeccable" critique-storage slug "<resolved-path-or-url>"
+   sh "<skill-base-dir>/scripts/impeccable" critique-storage slug '<resolved-path-or-url>'
    ```
-   Non-zero exit: skip persistence and trend, continue the critique.
-3. Read `.impeccable/critique/ignore.md` if present; drop matching findings silently. It is the only prior-run input.
+   Pass the resolved target directly to later commands and never hand-write a slug; if this exits non-zero, skip persistence and trend for this run and continue the critique.
+3. **Read `.impeccable/critique/ignore.md`** if present and silently drop matching findings. It is the only prior-run input the review and its scores consume.
 
 ### Assessment Orchestration
 
-- Spawn A and B as separate, parallel, mutually blind sub-agents whenever a sub-agent/Task tool is exposed (mandatory; speed is no excuse). "Unavailable" means only: no such tool in this session, or the user declined.
-- Only if unavailable: run sequentially (finish and record A, then B, then synthesize) and emit the degraded banner.
-- Show the user nothing until synthesis. Declare the path in the report header.
-- With browser automation, each assessment opens its own new tab; never reuse one.
+**Native platforms** (`ios` / `android` / `adaptive`): Assessment B does not apply because `impeccable detect` and the browser overlay read only web markup. Run Assessment A alone in this context and skip the sub-agent gate below; this is the complete native method and carries no degraded banner. Do not run `impeccable detect` on native source because its empty output reads as clean.
+
+Delegate Assessment A and Assessment B to separate sub-agents that never see each other's output, and withhold findings from the user until synthesis.
+
+Sub-agent gate (all harnesses):
+- Unless overridden below, spawn A and B as two isolated parallel sub-agents whenever a sub-agent tool is exposed.
+- Desktop apps (see **Desktop apps** under Assessment B) run sequentially instead of in parallel so both agents do not drive one window at once: seed the window, run A until it restores the window, then run B. Because both remain isolated sub-agents, this is not degraded.
+- If and only if no sub-agent tool is exposed (or the user declined), fall back sequentially: read [critique-rubric.md](critique-rubric.md), finish Assessment A, then run Assessment B, synthesize, and emit the degraded banner. Always declare the method in the report header.
+
+**Read-only or delegated run:** A child that was given one assessment does only that one. Where a run asked for the whole critique cannot spawn agents, write to the repo, or ask the user (subagent, CI, or headless), keep the native path above if native; otherwise read [critique-rubric.md](critique-rubric.md), run Assessment A inline led by `⚠️ DEGRADED: single-context (delegated read-only run)`, run Assessment B via `detect --json` on source plus `detect --json <url> --viewport <WxH>` at target viewports (390x844 for phone) without live-server or overlay, skip snapshot persistence (noted in Run Notes), and close with `Questions skipped: delegated run`.
+
+Pi has no built-in browser tool. Without a browser MCP, capture the page with `sh "<skill-base-dir>/scripts/impeccable" shot '<page or url>'` and inspect the images, scan a URL target with `sh "<skill-base-dir>/scripts/impeccable" detect --json '<url>' --viewport <WxH>`, and record the overlay as skipped in Run Notes. When browser automation is available, each assessment opens its own fresh tab rather than reusing an existing tab (except desktop apps).
 
 ### Assessment A: Design Review
 
-Read source and inspect the live page (if a browser exists) as a design director. Judge design specificity before seeing detector output.
+Read relevant source files and visually inspect the live page when browser automation is available; think like a design director. When the app cannot run and committed visual-regression goldens or screenshot fixtures exist, inspect them and verify their target and freshness against current tokens, CSS, components, or assets.
 
-Evaluate: design specificity (grounded in this product, or reusable by an unrelated one?); holistic design (hierarchy, IA, emotional fit, discoverability, composition, typography, color, accessibility, states, copy, edge cases); cognitive load ([Cognitive Load Assessment](#cognitive-load-assessment): checklist failures, decision points with >4 options); emotional journey (peak-end, valleys, reassurance at high stakes); Nielsen heuristics ([Heuristics Scoring Guide](#heuristics-scoring-guide): score all 10, 0-4, `n/a` where the mode rule allows).
+Evaluate:
+- **Design specificity:** Is the composition, interaction, and visual language grounded in this product, or could an unrelated product use it unchanged? Judge this before seeing detector output.
+- **Holistic design:** Hierarchy, information architecture, emotional fit, discoverability, composition, typography, color, accessibility, states, copy, and edge cases.
+- **Cognitive load:** Consult the Cognitive Load Assessment in [critique-rubric.md](critique-rubric.md) and report checklist failures and decision points with more than four visible options.
+- **Emotional journey:** Peak-end rule, emotional valleys, and reassurance at high-stakes moments.
+- **Nielsen heuristics:** Consult the Heuristics Scoring Guide in [critique-rubric.md](critique-rubric.md) and score all ten heuristics from 0 to 4, marking any heuristic the mode-applicability rule allows as `n/a` rather than forcing a score.
+- **Persona red flags:** Select personas using the table in [critique-rubric.md](critique-rubric.md), plus 1 to 2 project-specific personas from PRODUCT.md's `## Users` when present, and walk each through the primary action.
 
-Return: specificity verdict, heuristic scores, cognitive load, emotional journey, 2-3 strengths, 3-5 priority issues, persona red flags, minor observations, provocative questions.
+Pass the path to [critique-rubric.md](critique-rubric.md) when Assessment A runs in a sub-agent so the parent skips loading it; read it directly when A runs inline or on native targets.
 
-### Assessment B: Detector + Browser Evidence
+Report every defect as its own finding (`F1`, `F2`, and so on) with P0-P3 severity, heuristic, location, what is wrong, and the fix, without capping or bundling so the next run can verify each one. For every heuristic below 4, name the findings whose fixes earn its next point (`F3, F7 -> 3`), P0 and P1 first. Return the design-specificity verdict, heuristic scores with next points, cognitive load, emotional journey, 2 to 3 strengths, every finding, persona red flags, and provocative questions.
 
-Mandatory; isolated from A until both finish.
+### Assessment B: Detector and Browser Evidence
 
+On web targets, Assessment B is mandatory and must remain isolated from Assessment A until both finish.
+
+CLI scan:
 ```bash
-sh "<skill-base-dir>/scripts/impeccable" detect --json [target]
+sh "<skill-base-dir>/scripts/impeccable" detect --json '[target]'
 ```
+Pass markup files or directories as `[target]` (never CSS-only files); for URLs, use browser visualization instead of the CLI scan when browser automation is available; narrow scope or ask on trees with 500+ scannable files. Exit 0 means no findings and exit 2 means findings; always report what was scanned (files, URLs, and viewports) rather than calling an empty scan clean, because the detector does not judge layout. If the detector is missing or fails to load, report the deterministic scan unavailable and continue with browser and manual review.
 
-- Target = markup files/directories, never CSS-only files. URLs: skip the CLI, use browser visualization. 500+ scannable files: narrow scope or ask.
-- Exit 0 = clean, 2 = findings. Entrypoint missing or failing to load: report the scan unavailable, continue with browser/manual review.
+Browser visualization is required for viewable targets when browser automation is available (prefer a localhost URL over `file://` unless the browser supports `file://`):
+1. Open a fresh tab and navigate, preferring native browser screenshot tools before custom Playwright or Puppeteer scripts.
+2. Preflight mutable injection by setting `document.title` and appending a `<script>` tag; read-only evaluate APIs do not count. If mutation is unavailable, skip the live server and injection and report the fallback signal.
+3. If mutation works, start `sh "<skill-base-dir>/scripts/impeccable" live-server --background`, present the browser if supported, label `[Human]`, scroll to the top, inject `http://localhost:PORT/detect.js`, wait 2 to 3 seconds, read `impeccable` console messages, then run `sh "<skill-base-dir>/scripts/impeccable" live-server stop --keep-inject` (using `--keep-inject` so a read-only critique never edits the project's entry HTML).
+4. If no `[impeccable]` line appears, or only `detector core unavailable` appears, inspect unfiltered console logs: on a CSP violation for `detect.js` or WebAssembly, report `overlay blocked by CSP`, suggest serving without that header without proxying or stripping headers yourself, and skip remaining pages; otherwise report the observed error as the fallback signal.
+5. On multi-view targets, inject across 3 to 5 representative pages.
 
-Browser visualization is required for viewable targets when a browser exists. Use a localhost URL for local files (avoid `file://` unless supported):
-1. Fresh tab, navigate. Prefer the harness's native screenshot path over a hand-rolled Playwright/Puppeteer script.
-2. Preflight injection: set `document.title` and append a `<script>` tag (read-only evaluate does not count).
-3. No mutation → skip live server, presentation, injection; report the fallback signal.
-4. Otherwise: start `sh "<skill-base-dir>/scripts/impeccable" live-server --background`, present the browser if supported, label `[Human]`, scroll top, inject `http://localhost:PORT/detect.js`, wait 2-3 s, read `impeccable` console messages, stop the server.
-5. Multi-view targets: inject on 3-5 representative pages.
+**Desktop apps** (Electron, NW.js, CEF, WebView2): launch with a local-only DevTools port (`--remote-debugging-port=9222`, or `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` on WebView2, bound to 127.0.0.1 with test data), seed the state with the window visible on screen so pixel contrast reads run, scan with `sh "<skill-base-dir>/scripts/impeccable" detect --cdp 9222 --target '<URL or title fragment>' --json`, and capture screenshots via CDP (`Page.captureScreenshot`) without a live-server overlay. Run A then B in turns and restore the window state after each. Tauri on macOS (WKWebView) and Linux (WebKitGTK) expose no CDP: run Assessment A and the source scan only and note so in Run Notes.
 
-Return: CLI findings JSON/counts, console findings, false positives, skipped/failed browser steps with reasons. Reuse usable CLI findings in the parent; rerun `impeccable detect` only if B failed, was truncated, or omitted count, rule names, or file locations.
+Return CLI findings and counts, browser console findings, false positives, and skipped or failed browser steps with concrete reasons. Reuse usable CLI findings from Assessment B instead of rerunning `impeccable detect` in the parent.
 
 ### Generate Combined Critique Report
 
-Synthesize, don't concatenate: where LLM and detector agree, where the detector caught what the LLM missed, which detector findings are false positives. Present the full report in chat, never a summary plus a link. Sections in order:
+Synthesize both assessments into one cohesive design-director critique rather than concatenating them, calling out agreement, issues only the detector caught, and detector false positives. Present the full structured report in chat rather than a summary and link.
 
-**Report header provenance** (first line):
-- `Method: dual-agent (A: <agent-id> · B: <agent-id>)`
-- or `⚠️ DEGRADED: single-context (<reason, e.g. no sub-agent tool exposed>)`
+#### Report header provenance
 
-**Design Health Score** ([Heuristics Scoring Guide](#heuristics-scoring-guide)):
+Declare the method on the first line:
+- Dual-agent: `Method: dual-agent (A: <agent-id> · B: <agent-id>)`
+- Degraded: `⚠️ DEGRADED: single-context (<reason>)`
+- Native: `Method: design review only (detector not applicable, native platform)`
+
+#### Design Health Score
+> *Use Assessment A's scores and the rating bands under [Scoring the report](#scoring-the-report).*
 
 | # | Heuristic | Score | Key Issue |
 |---|-----------|-------|-----------|
-| 1 | Visibility of System Status | ? | [specific finding or "n/a" if solid] |
+| 1 | Visibility of System Status | ? | [specific finding and next point, or "n/a" if solid] |
 | 2 | Match System / Real World | ? | |
 | 3 | User Control and Freedom | ? | |
 | 4 | Consistency and Standards | ? | |
@@ -84,178 +102,115 @@ Synthesize, don't concatenate: where LLM and detector agree, where the detector 
 | 10 | Help and Documentation | ? | |
 | **Total** | | **??/[applicable max]** | **[Rating band]** |
 
-- Max = 4 × heuristics scored (/40 for all ten, /32 with two `n/a`); never print `/40` over a partial set.
-- Scores are honest: 4 = genuinely excellent; most real interfaces land 20-32/40.
-- Mode applicability: heuristics 7 and 10 may be `n/a` on Persuade and Experience surfaces (landing pages, campaigns, portfolios, bodies of work), as may any heuristic that genuinely cannot apply. Write `n/a` with a one-line reason and renormalize (e.g. **24/32**). The snapshot records the applicable maximum and which heuristics were `n/a`.
+The applicable maximum is 4 times the number of scored heuristics (never print `/40` over a partial set). Score honestly: a 4 means genuinely excellent, and most real interfaces land between 20 and 32 out of 40. On Persuade and Experience surfaces, heuristics 7, 10, or any genuinely inapplicable heuristic may be marked `n/a` with a one-line reason, renormalizing the total and rating band (for example **24/32**) and recording both `max_score` and `na_heuristics` in the snapshot.
 
-**Design Specificity Verdict** (start here): authored for this product, or category-interchangeable?
-- LLM assessment (unanchored): coherence, structural sameness, interchangeable choices, missed product character.
-- Deterministic scan: detector counts and file locations, what it caught that you missed, false positives.
-- Visual overlays (if injection succeeded): overlays are visible in the **[Human]** tab; summarize console output. If injection failed, say no reliable overlay exists and give the fallback signal.
+#### Design Specificity Verdict
 
-**Overall Impression**: gut reaction, what works, the single biggest opportunity.
-**What's Working**: 2-3 specific strengths with why.
-**Priority Issues**: 3-5, by importance, each tagged P0-P3 ([severity](#issue-severity-p0p3)):
-- **[P?] What** · **Why it matters** · **Fix** (concrete) · **Suggested command**, one of: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset
+**Start here.** State whether the work feels authored for this product or category-interchangeable.
+- **LLM assessment:** Unanchored evaluation of coherence, structural sameness, category-interchangeable choices, and missed product character.
+- **Deterministic scan:** Summarize detector counts, file locations, newly caught issues, and false positives. On native platforms, write `not applicable (native platform)` instead.
+- **Visual overlays:** If injection succeeded, note that overlays are visible in the **[Human]** tab and summarize console output; if injection failed, say no reliable overlay is available and give the fallback signal.
 
-**Persona Red Flags** ([Personas](#persona-based-design-testing)): pick 2-3 personas via the selection table; if PRODUCT.md (from `init`) describes the audience, add 1-2 project-specific personas. Walk the primary action per persona and name what broke, with exact elements. Example style:
-**Alex (Power User)**: No keyboard shortcuts detected. Form requires 8 clicks for primary action. Forced modal onboarding. High abandonment risk.
-**Jordan (First-Timer)**: Icon-only nav in sidebar. Technical jargon in error messages ("404 Not Found"). No visible help. Will abandon at step 2.
+#### Overall Impression
+A brief gut reaction covering what works, what fails, and the single biggest opportunity.
 
-**Minor Observations**: quick notes.
-**Questions to Consider**: provocative ("What if the primary action were more prominent?", "Does this need to feel this complex?", "What would a confident version of this look like?").
+#### What's Working
+Highlight 2 to 3 specific strengths and why they work.
 
-Style: direct, specific ("the submit button"), say why it hurts users, concrete fixes (no "consider exploring"), prioritize ruthlessly, don't soften.
+#### Priority Issues
+List the 3 to 5 highest-impact problems ordered by importance, tagged with **P0-P3 severity**:
+- **[F? · P?] What:** Name the problem clearly.
+- **Why it matters:** How it hurts users or product goals.
+- **Fix:** Concrete fix.
+- **Suggested command:** From /skill:impeccable adapt, /skill:impeccable animate, /skill:impeccable audit, /skill:impeccable bolder, /skill:impeccable clarify, /skill:impeccable colorize, /skill:impeccable critique, /skill:impeccable delight, /skill:impeccable distill, /skill:impeccable document, /skill:impeccable harden, /skill:impeccable layout, /skill:impeccable onboard, /skill:impeccable optimize, /skill:impeccable overdrive, /skill:impeccable polish, /skill:impeccable quieter, /skill:impeccable shape, /skill:impeccable typeset.
+
+#### Persona Red Flags
+> *Use Assessment A's selected personas from [critique-rubric.md](critique-rubric.md) plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section.*
+
+Walk each persona through the primary action and name the exact elements and interactions that fail them rather than generic persona traits.
+
+#### Minor Observations
+Brief notes on smaller issues worth fixing.
+
+#### Questions to Consider
+Provocative questions that could unlock stronger solutions.
+
+#### All Findings
+Give the total count in chat (or the full table when no snapshot is saved). List every surviving finding one per row: `| ID | P | H | Where | What | Fix |`.
+
+#### Run Notes
+Final chat only (exclude from persisted snapshot body so stale persistence status is never archived). Compactly report each skipped or failed step with the observed reason and fallback used, plus final snapshot write and trend status.
+
+Be direct, specific, and honest: name exact elements, state user impact, give concrete fixes (never "consider exploring"), prioritize ruthlessly, and never soften criticism.
 
 ### Deliver the Report
 
-Write the full report into the chat response before any persistence. A report composed only into the persistence file means the run produced nothing; persistence copies a report already delivered. After persistence, continue with the trend line and the close.
+Deliver the complete report in chat before running any persistence steps, because composing straight into a file without delivering in chat fails the command. Continue after persistence with the trend line and closing questions.
+
+### Since Last Run
+
+Only when an earlier run left a snapshot: open the newest `.impeccable/critique/*.md` whose frontmatter `target_identity` matches this target, unless it says `closed: true`. Open it only after delivering the report, and **never** alter this report's scores or findings. Check each row of its `All Findings` table (or Priority Issues on older snapshots) against current code or what this run's assessments observed, marking each earlier ID `fixed`, `partly fixed`, `still open`, or `unchecked`.
 
 ### Persist the Snapshot
 
-Skip if the Setup slug was null. Otherwise:
+Save the report to `.impeccable/critique/` so `/skill:impeccable polish` can inherit its priority issues. Skip if Setup's slug was null and state: `"Not saved: critique one page, component or file to keep its history."`
 
-1. Write the full report (heuristic table through questions; stop before "Ask the User") to a temp body file.
-2. Write, passing metadata as JSON:
-   ```bash
-   IMPECCABLE_CRITIQUE_META='{"target":"<user phrasing>","total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>}' \
-     sh "<skill-base-dir>/scripts/impeccable" critique-storage write "<resolved target>" <body-file>
+1. Write the full delivered report (including Since Last Run and full All Findings, stopping before Ask the User and excluding Run Notes) to a temp file.
+2. Write the metadata JSON below to a second temp file with your file tool (with shell only, use a quoted heredoc; never put page text in a shell command), then run the write command:
    ```
-   `max_score` is the applicable maximum (40 if all applied). For local files the helper also records a content fingerprint so polish can tell assessed bytes from later edits. It prints the written path. Leave that file; polish closes it.
-3. Delete the temp body file whether the write succeeded or failed; on failure to delete, mention `temp-file cleanup failed: <reason>` and continue.
-4. Read the trend:
-   ```bash
-   sh "<skill-base-dir>/scripts/impeccable" critique-storage trend "<resolved target>" 5
+   {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
+   sh "<skill-base-dir>/scripts/impeccable" critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
-5. After the report and before the questions, print one line:
+   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from All Findings. For local files the helper records an exact content fingerprint so polish detects edits. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
+3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
+4. **Read the trend** for context:
+   ```bash
+   sh "<skill-base-dir>/scripts/impeccable" critique-storage trend '<resolved target>' 5
+   ```
+   Append one human-readable line before the questions (never dump helper JSON):
    > **Trend for `<slug>` (last 5 runs): 24 → 28 → 32 → 29 → 32 (out of 40)**
    > Wrote `.impeccable/critique/<filename>`.
-
-   Same `max_score` across entries: state it once. Different: print each with its own denominator (`24/32 → 30/40`) and note the sets differ, so it is not like-for-like. Missing `max_score` on an old entry = 40. First run: "First run for this target, no trend yet."
-6. Go to Ask the User; persistence is not an ending.
-
-Don't show the helper's JSON. Failures here never block the flow: print the error, move on.
+   When entries have different `max_score` values (missing counts as 40), print each denominator (`24/32 → 30/40`) and note the heuristic sets differed. On the first run, say `"First run for this target, no trend yet."` Persistence errors never block closing the run.
 
 ### Ask the User
 
-In the same message as the report, report first and questions last (never split across turns), STOP and call `ask_user` with questions tied to actual findings (never generic "who is your audience?"). Pick from:
-1. **Priority direction**: which category first, offering the top 2-3 found.
-2. **Design intent**: if tone mismatched, was it intentional? Offer 2-3 tonal directions.
-3. **Scope**: "Top 3 only", "All issues", "Critical issues only".
-4. **Constraints** (optional): anything off-limits.
+In the same message after the delivered report and trend line, ask 2 to 4 concrete, finding-grounded questions with 2 to 3 options each. STOP and call `ask_user`; without it, ask in text. Cover priority direction (top issue categories), design intent (if a tonal mismatch appeared), scope (top 3, critical only, or all issues), and optional off-limits constraints if many areas are affected. Never ask generic audience questions or end with only open-ended prompts.
 
-Ask 2-4 questions, each with 2-3 concrete options. Skipping is allowed only with **fewer than 3 Priority Issues** (count them); then print the literal line `Questions skipped: <reason>` naming the count. At 3+ the questions are required. Ending with only open-ended questions, or with neither questions nor the skip line, fails the run.
+Skipping is permitted only when the report has **fewer than 3 Priority Issues** or on a read-only or delegated run. Emit either the targeted questions or the literal line `Questions skipped: <reason>` naming the count or delegated run.
 
 ### Recommended Actions
 
-After the user answers, give a prioritized action summary:
-
-1. **`/command-name`**: what to fix (specific context from findings)
-2. **`/command-name`**: ...
-
-Rules:
-- Only commands from the Suggested-command list above; order by the user's priorities, then impact.
-- Each item carries enough context for the command to focus; map every Priority Issue to a command; skip commands that address nothing.
-- Respect limited scope and off-limits areas.
-- End with `/impeccable polish` if any fix was recommended.
-
-Then tell the user:
+After receiving answers, list prioritized commands from the set under [Priority Issues](#priority-issues), matching the user's priorities, scope, and off-limits constraints, mapping each Priority Issue with specific focus context, skipping zero-issue commands, and ending with `/skill:impeccable polish` if any fixes were recommended. Close with:
 
 > You can ask me to run these one at a time, all at once, or in any order you prefer.
 >
-> Re-run `/impeccable critique` after fixes to see your score improve.
+> Re-run `/skill:impeccable critique` after fixes to see your score improve.
 
 ---
 
 ## Reference Material
 
-### Cognitive Load Assessment
+Assessment A scores against [critique-rubric.md](critique-rubric.md).
 
-Load types: **intrinsic** (the task; structure it with steps, defaults, progressive disclosure, grouping), **extraneous** (bad design: mental-map navigation, unclear labels, clutter, inconsistent patterns, needless steps; eliminate), **germane** (learning effort; support with consistent patterns, confirming feedback, onboarding through action).
+### Scoring the report
 
-**Checklist** (each failure counts):
-- [ ] **Single focus**: primary task free of competing elements?
-- [ ] **Chunking**: groups of ≤4 items?
-- [ ] **Grouping**: related items visually grouped (proximity, borders, shared background)?
-- [ ] **Visual hierarchy**: most important thing immediately clear?
-- [ ] **One thing at a time**: one decision before the next?
-- [ ] **Minimal choices**: ≤4 visible options at any decision point?
-- [ ] **Working memory**: no need to remember a previous screen?
-- [ ] **Progressive disclosure**: complexity revealed only when needed?
+| Score Range (of 40) | Percentage | Rating | What It Means |
+|---|---|---|---|
+| 36–40 | 90%+ | Excellent | Minor polish only; ship it |
+| 28–35 | 70%+ | Good | Address weak areas, solid foundation |
+| 20–27 | 50%+ | Acceptable | Significant improvements needed before users are happy |
+| 12–19 | 30%+ | Poor | Major UX overhaul required; core experience broken |
+| 0–11 | <30% | Critical | Redesign needed; unusable in current state |
 
-0–1 failures = low load; 2–3 = moderate (address soon); 4+ = high (critical).
-
-**Working memory rule**: ≤4 items at once (Cowan, 2001). ≤4 manageable; 5–7 consider grouping or disclosure; 8+ overloaded (users skip, misclick, abandon). Applications: 1 primary + 1–2 secondary actions, rest in a menu; ≤5 top-level nav items; long articles get one reading path with related links gathered in one block at the end; documentation sidebars show ≤4 siblings per level; portfolio/gallery indexes ask one decision per screen, not filter+sort+tag at once.
-
-**Violations and fixes**:
-1. Wall of Options (10+ choices, no hierarchy): group, highlight recommended, disclose progressively.
-2. Memory Bridge (step 1 info needed at step 3): keep context visible or repeat it.
-3. Hidden Navigation: show current location (breadcrumbs, active states, progress).
-4. Jargon Barrier: plain language; define unavoidable terms inline.
-5. Visual Noise Floor (equal weight everywhere): one primary, 2–3 secondary, rest muted.
-6. Inconsistent Pattern: same action, same UI.
-7. Multi-Task Demand (reading+deciding+navigating at once): sequence the steps.
-8. Context Switch (jumping screens/tabs/modals for one decision): co-locate what each decision needs.
-
-### Heuristics Scoring Guide
-
-Score Nielsen's 10 heuristics 0–4; a 4 is genuinely excellent. Common scale: 0 = absent/broken, 1 = mostly failing, 2 = partial with major gaps, 3 = good with minor gaps, 4 = excellent throughout. Specifics per heuristic:
-
-1. **Visibility of System Status**: loading indicators; confirmation of save/submit/delete; progress for multi-step flows; current location (breadcrumbs, active states); inline form validation. 0 = user guessing; 4 = every action confirms, progress always visible.
-2. **Match Between System and Real World**: familiar terms, logical order, recognizable icons/metaphors, audience-appropriate language, natural reading flow. 0 = pure jargon; 4 = fluent user language.
-3. **User Control and Freedom**: undo/redo; cancel on forms and modals; clear way back (home, previous); easy clearing of filters, search, selections; escape from multi-step flows. 0 = trapped until refresh; 4 = undo, cancel, back everywhere.
-4. **Consistency and Standards**: consistent terminology; same action, same result; platform conventions; visual consistency (colors, type, spacing, components); same gesture, same behavior. 0 = different products stitched together; 4 = cohesive, predictable.
-5. **Error Prevention**: confirmation before destructive actions; constraints against invalid input (date pickers, dropdowns); smart defaults; clear labels; autosave and draft recovery. 0 = no guardrails; 4 = errors nearly impossible.
-6. **Recognition Rather Than Recall**: visible options, contextual help (tooltips, hints), recent items, autocomplete, labeled icons (no icon-only navigation). 0 = memorize paths and commands; 4 = everything discoverable.
-7. **Flexibility and Efficiency of Use**: keyboard shortcuts; customization; recents and favorites; bulk actions; power features that don't complicate basics. 0 = one rigid path; 4 = multiple paths and power features.
-8. **Aesthetic and Minimalist Design**: only necessary information per step; clear hierarchy; purposeful color and emphasis; no decorative clutter. 0 = everything competes; 4 = every element earns its pixel.
-9. **Help Users Recognize, Diagnose, and Recover from Errors**: plain-language messages (no codes); specific problem ("Email is missing @", not "Invalid input"); actionable recovery; errors near the source; non-blocking (don't wipe the form). 0 = cryptic; 1 = "Something went wrong"; 2 = names problem, not fix; 3 = problem plus next steps; 4 = pinpoints, suggests fix, preserves work.
-10. **Help and Documentation**: searchable help, contextual help (tooltips, hints, tours), task-focused organization, concise content, access without leaving context. 0 = none; 2 = FAQ/docs but not contextual; 4 = right info at the right moment.
-
-**Rating bands (of 40)**: 36–40 Excellent (minor polish, ship it); 28–35 Good (address weak areas); 20–27 Acceptable (significant improvements needed); 12–19 Poor (major overhaul, core broken); 0–11 Critical (redesign, unusable). With `n/a` heuristics, use the percentage: 90%+ Excellent, 70%+ Good, 50%+ Acceptable, 30%+ Poor, below Critical (24/32 = 75% = Good).
+When heuristics were scored `n/a`, read the band from the percentage (for example 24/32 is 75%, which is Good).
 
 #### Issue Severity (P0–P3)
 
-| Priority | Name | Description | Action |
-|----------|------|-------------|--------|
-| **P0** | Blocking | Prevents task completion entirely | Fix immediately; showstopper |
-| **P1** | Major | Significant difficulty or confusion | Fix before release |
-| **P2** | Minor | Annoyance, workaround exists | Fix in next pass |
-| **P3** | Polish | No real user impact | Fix if time permits |
+- **P0 (Blocking):** Prevents task completion entirely; fix immediately.
+- **P1 (Major):** Causes significant difficulty or confusion; fix before release.
+- **P2 (Minor):** Annoyance with a workaround; fix in the next pass.
+- **P3 (Polish):** Nice to fix with no real user impact; fix if time permits.
 
-If torn between two levels, ask "Would a user contact support about this?" Yes means at least P1.
+Rule of thumb: if a user would contact support about it, it is at least P1.
 
-### Persona-Based Design Testing
-
-Select 2–3 personas relevant to the interface, walk the primary action as each, report specific red flags, not generic concerns.
-
-- **Alex (Impatient Power User)**: expert, expects efficiency, skips onboarding, hunts for shortcuts and bulk actions, abandons if slow or patronizing. Test: core task under 60 s? keyboard shortcuts? onboarding skippable? Esc dismisses modals? power-user path? Red flags: forced or unskippable tutorials; no keyboard path for primary actions; unskippable slow animations; one-at-a-time flows where batch fits; redundant confirmations on low-risk actions.
-- **Jordan (Confused First-Timer)**: new to this product type, reads everything, hesitates, takes labels literally, abandons rather than figure it out. Test: first action clear within 5 s? icons labeled? contextual help at decisions? terminology assumes knowledge? back/undo at every step? Red flags: icon-only nav; unexplained jargon; no visible help; ambiguous next step after an action; no success confirmation.
-- **Sam (Accessibility-Dependent)**: screen reader (VoiceOver/NVDA) and keyboard only; may have low vision, motor impairment, or cognitive differences; needs 4.5:1 contrast; zooms to 200%. Test: primary flow keyboard-only? visible focus indicators? meaningful alt text? WCAG AA contrast? state changes announced (loading, success, errors)? Red flags: click-only interactions; missing or invisible focus; meaning by color alone; unlabeled fields/buttons; time limits without extension; custom components breaking screen reader flow.
-- **Riley (Deliberate Stress Tester)**: pushes past the happy path with empty states, long strings, emoji/RTL, back/refresh mid-flow, multiple tabs; notices promises the UI breaks. Test: 0, 1, 1000 items, very long text? error recovery? refresh mid-workflow keeps state? features that appear to work but produce broken results? unexpected input (emoji, special chars, paste from Excel)? Red flags: silent failure or wrong results; errors exposing technical details or leaving the UI broken; empty states with nothing useful ("No results" with no guidance); data lost on refresh or navigation; inconsistent behavior between similar interactions.
-- **Casey (Distracted Mobile User)**: one-handed thumb, interrupted often, possibly slow connection, minimal typing. Test: primary actions in the thumb zone (bottom half)? state survives leaving and returning? works on 3G? forms use autocomplete and defaults? touch targets ≥44×44pt? Red flags: key actions at the top of the screen; progress lost on tab switch; large text inputs where selection works; heavy assets without lazy loading; tiny or crowded tap targets.
-
-**Selecting personas**:
-
-| Interface Type | Primary Personas | Why |
-|---------------|-----------------|-----|
-| Landing page / marketing | Jordan, Riley, Casey | First impressions, trust, mobile |
-| Dashboard / admin | Alex, Sam | Power users, accessibility |
-| E-commerce / checkout | Casey, Riley, Jordan | Mobile, edge cases, clarity |
-| Onboarding flow | Jordan, Casey | Confusion, interruption |
-| Data-heavy / analytics | Alex, Sam | Efficiency, keyboard nav |
-| Form-heavy / wizard | Jordan, Sam, Casey | Clarity, accessibility, mobile |
-
-**Project-specific personas**: only when PRODUCT.md (from `init`) describes the audience; never invent audience details. Derive 1–2 from the audience and brand info for an archetype the five miss, using this template:
-
-```
-##### [Role]: "[Name]"
-
-**Profile**: [2-3 key characteristics derived from Design Context]
-
-**Behaviors**: [3-4 specific behaviors based on the described audience]
-
-**Red Flags**: [3-4 things that would alienate this specific user type]
-```
-
-<!-- Condensed by Xiegent. -->
+<!-- Adapted by Xiegent. -->

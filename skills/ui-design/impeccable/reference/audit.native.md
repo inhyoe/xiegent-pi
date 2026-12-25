@@ -65,19 +65,33 @@ Practices to keep and replicate.
 ## Recommended Actions
 
 List commands in priority order (P0, P1, P2):
-1. **[P?] `/command-name`**: what to fix (specific context)
-2. **[P?] `/command-name`**: ...
+1. **[P?] `/skill:impeccable <command>`**: what to fix (specific context)
+2. **[P?] `/skill:impeccable <command>`**: ...
 
-**Rules**: Only recommend from: /impeccable adapt, /impeccable animate, /impeccable audit, /impeccable bolder, /impeccable clarify, /impeccable colorize, /impeccable critique, /impeccable delight, /impeccable distill, /impeccable document, /impeccable harden, /impeccable layout, /impeccable onboard, /impeccable optimize, /impeccable overdrive, /impeccable polish, /impeccable quieter, /impeccable shape, /impeccable typeset. Map findings to the best fit. End with `/impeccable polish` if any fix was recommended.
+**Rules**: Only recommend from: /skill:impeccable adapt, /skill:impeccable animate, /skill:impeccable audit, /skill:impeccable bolder, /skill:impeccable clarify, /skill:impeccable colorize, /skill:impeccable critique, /skill:impeccable delight, /skill:impeccable distill, /skill:impeccable document, /skill:impeccable harden, /skill:impeccable layout, /skill:impeccable onboard, /skill:impeccable optimize, /skill:impeccable overdrive, /skill:impeccable polish, /skill:impeccable quieter, /skill:impeccable shape, /skill:impeccable typeset. Map findings to the best fit. End with `/skill:impeccable polish` if any fix was recommended.
 
 Then tell the user:
 
 > You can ask me to run these one at a time, all at once, or in any order you prefer.
 >
-> Re-run `/impeccable audit` after fixes to see your score improve.
+> Re-run `/skill:impeccable audit` after fixes to see your score improve.
 
-**IMPORTANT**: Thorough but actionable; many P3 issues are noise.
+Keep P3s few: a long tail of minor issues buries the ones that matter.
 
 **NEVER**: report issues without impact; give generic recommendations; skip positive findings; skip prioritization (not everything is P0); report unverified false positives.
+
+## Save the Report
+
+After delivering the report in chat (saving never replaces that), save a copy from the score table through Recommended Actions to a temp file, and write the scores JSON to a second temp file with your file-writing tool. With only a shell, use a quoted heredoc (`<<'IMPECCABLE_META'`). Run the write command, then delete both temp files:
+
+```json
+{"target":"<user phrasing, or .>","total_score":<n>,"max_score":20,"p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
+```
+
+```bash
+sh "<skill-base-dir>/scripts/impeccable" audit-storage write '<resolved target, or . for the whole project>' <temp-file> --meta <meta-file>
+```
+
+Mention the written path in one line; on `REPORTS OFF:` (the project opted out) say nothing.
 
 <!-- Condensed by Xiegent. -->

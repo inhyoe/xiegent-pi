@@ -32,6 +32,6 @@ Voice stays consistent, tone adapts; plain language without flattening terms the
 
 In context: comprehension without hidden product knowledge; actionability at errors, empty states, decisions; factual accuracy and terminology; scanability at target widths and 200% zoom; long names, localization expansion, pluralization, dynamic values; accessible names and announced state changes; tone fit to consequence. Final copy is as short as it can be without losing meaning or recovery.
 
-When the language reads cleanly, hand off to `/impeccable polish` for the final pass.
+When the language reads cleanly, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

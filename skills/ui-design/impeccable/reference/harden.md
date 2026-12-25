@@ -48,6 +48,21 @@ border-inline-end: 1px solid; /* Not border-right */
 
 [dir="rtl"] .arrow { transform: scaleX(-1); }
 ```
+- Arabic script (Arabic, Persian, Urdu, Pashto, Kurdish):
+  - Preserve Zero-Width Non-Joiner (U+200C): Persian and Kurdish use it inside compound words, so a sanitizer that strips it changes meaning.
+  - Persian ی (U+06CC) and ک (U+06A9) vs Arabic ي (U+064A) and ك (U+0643): store the original form, treat the pairs as equivalent in search and validation; rejecting one locks out users whose keyboard sends the other.
+  - Digits (۰-۹, ٠-٩) and calendars (Persian expects Solar Hijri, many Arabic-speaking users Hijri) come from `Intl` with the right locale.
+```javascript
+new Intl.NumberFormat('fa-IR').format(1234); // ۱٬۲۳۴
+new Intl.NumberFormat('ar-SA').format(1234); // ١٬٢٣٤
+new Intl.DateTimeFormat('fa-IR').format(new Date());
+new Intl.DateTimeFormat('ar-SA-u-ca-islamic').format(new Date());
+```
+- Turkish and Azerbaijani casing: `i` uppercases to `İ`, `I` lowercases to `ı`. Set `lang="tr"` or `lang="az"` so CSS `text-transform` follows the rule, and pass the locale when changing displayed text in code. Identifiers and keys that must be lowercase keep plain `toLowerCase()`; never re-case case-sensitive identifiers, keys, URL paths, or query values.
+```javascript
+'istanbul'.toUpperCase(); // ❌ ISTANBUL
+'istanbul'.toLocaleUpperCase('tr'); // ✅ İSTANBUL
+```
 - UTF-8 everywhere; test CJK, emoji (2-4 bytes), Cyrillic, Arabic.
 - Formats and plurals via the platform, never by hand:
 ```javascript
@@ -105,8 +120,6 @@ const throttledScroll = throttle(handleScroll, 100); // scroll handler
 - Manual: extreme data, other languages, offline, 3G throttle, screen reader, keyboard only, old browsers.
 - Automated: unit tests for edge cases, integration tests for error scenarios, E2E for critical paths, a behavioral regression for each confirmed gesture fix when the runner can drive input, visual regression, accessibility tests (axe, WAVE).
 
-**IMPORTANT**: Hardening is expecting the unexpected.
-
 **NEVER**: assume perfect input; ignore internationalization; leave generic errors ("Error occurred"); forget offline; trust client-side validation alone; use fixed widths for text; assume English-length text; block the whole interface when one component errors.
 
 ## Verify
@@ -123,6 +136,6 @@ const throttledScroll = throttle(handleScroll, 100); // scroll handler
 
 For gestures, say what produced the evidence (emulated viewport, synthesized touch, which engine, physical device) and what stayed untested.
 
-When edge cases are covered, hand off to `/impeccable polish` for the final pass.
+When edge cases are covered, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

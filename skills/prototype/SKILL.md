@@ -12,8 +12,8 @@ A prototype is **throwaway code that answers a question**; the question decides 
 
 Read the question from the prompt, the surrounding code, or ask the user if present:
 
-- **"Does this logic / state model feel right?"** → [LOGIC.md](LOGIC.md): one shareable HTML file (free-play buttons plus tabbed guided walkthroughs) that a non-developer can drive through cases hard to reason about on paper.
-- **"What should this look like?"** → [UI.md](UI.md): several radically different UI variations on one route, switched by a URL search param and a floating bottom bar.
+- **"Does this logic / state model feel right?"** → read [LOGIC.md](LOGIC.md).
+- **"What should this look like?"** → read [UI.md](UI.md).
 
 If the question is ambiguous and the user is unreachable, follow the surrounding code (backend module → logic; page or component → UI) and state the assumption at the top of the prototype.
 

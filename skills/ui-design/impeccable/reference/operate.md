@@ -1,6 +1,6 @@
 # Operate mode depth (and Read notes)
 
-For design that SERVES the product: app UIs, dashboards, settings, data tables, tools, authenticated surfaces. Essentials live in SKILL.md's modes and [craft-floor.md](craft-floor.md); this file adds depth. Read surfaces (docs, guides, long-form) take SKILL.md's Read mode plus the typography and consistency rules here; prose measure and navigation matter more than density.
+For design that SERVES the product: app UIs, dashboards, settings, data tables, tools, authenticated surfaces. Mode is per surface, not per project: a tool's landing page is Persuade; a fashion house's documentation is Read; a docs index is Read, not Persuade. Essentials live in SKILL.md's modes and [craft-floor.md](craft-floor.md); this file adds depth. Read surfaces (docs, guides, long-form) take SKILL.md's Read mode plus the typography and consistency rules here; prose measure and navigation matter more than density.
 
 ## Slop test
 

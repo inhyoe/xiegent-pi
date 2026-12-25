@@ -31,7 +31,7 @@ Each ticket states one precise question sized to a session, its type, status, as
 
 ### Ticket types
 
-- **Research** (agent): uncover a fact a decision waits on. For isolated research, use a fresh `librarian` or `explore` task and save the evidence locally.
+- **Research** (agent): uncover a fact a decision waits on. For isolated research, use a fresh `librarian` or `explore` task and save the evidence locally. It always blocks a clarification ticket where the findings are discussed.
 - **Prototype** (human): use [prototype](../prototype/SKILL.md) when a design decision depends on seeing how something looks or behaves. Link the prototype from the answer.
 - **Clarification** (human): the default. Use [clarify](../clarify/SKILL.md) to resolve the open question and [domain-modeling](../domain-modeling/SKILL.md) when it changes vocabulary or domain decisions.
 - **Task** (human or agent): do the manual work that blocks a decision but isn't itself research, clarification, or a prototype. Hand the human a checklist if needed. Record what was done and facts the next ticket needs.
@@ -48,8 +48,8 @@ Human tickets require a live exchange; don't answer on the user's behalf.
 
 ## Work through the map
 
-1. Read the named map, not all the ticket bodies. Choose the user-named ticket or the first frontier ticket; claim it before working.
+1. Read the named map, not all the ticket bodies. Choose the user-named ticket or the first frontier ticket; claim it before working. If none is free, see why: tickets claimed or blocked elsewhere, name them to the user and stop; only **Not yet specified** left, ask the user how to turn it into tickets; nothing left, hand off the map.
 2. Resolve it according to its type. Read related tickets only when needed and consult the skills named in Notes.
 3. Record the answer in the ticket, close it, and add its titled link and gist under **Decisions so far**.
 4. Move any newly precise open questions from **Not yet specified** into tickets and wire their blockers. If a live ticket turns out to be outside the destination, close it and link it under **Out of scope** with the reason, not under **Decisions so far**. Reconcile other tickets the answer invalidates.
-5. Resolve no more than one ticket per session, except independent research. When no in-scope decision remains, hand off the map instead of doing the work.
+5. Resolve no more than one ticket per session, except independent research. The map isn't done until **Not yet specified** is empty; when no in-scope decision remains either, hand off the map instead of doing the work.

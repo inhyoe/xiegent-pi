@@ -4,9 +4,9 @@ Discover what should be made and how it should work, then return a confirmed des
 
 ## Phase 1: Discovery interview
 
-No code and no visual direction yet.
+No code and no visual direction yet. When the app cannot run, inspect committed visual-regression goldens or screenshot fixtures against current code/tokens before planning.
 
-**Cadence:** use the structured question tool when available, otherwise ask and stop. Two or three related questions per round, then wait; one round by default, a second only when answers expose a material gap. No questionnaire dumps, repeated settled facts, or menus for obvious facts: assert the likely reading and invite correction. A sparse prompt needs at least one answer round; a precise prompt may need only a compact confirmation.
+**Cadence:** use `ask_user` when available, otherwise ask and stop. Two or three related questions per round, then wait; one round by default, a second only when answers expose a material gap. No questionnaire dumps, repeated settled facts, or menus for obvious facts: assert the likely reading and invite correction. A sparse prompt needs at least one answer round; a precise prompt may need only a compact confirmation.
 
 **Round 1: purpose, people, outcome** (the two or three questions that most change the result):
 - What is this surface or feature for, and what problem must it solve?

@@ -1,15 +1,15 @@
 ---
 name: better-interface
-description: "Review UI accessibility, layout, writing, typography, color and polish together."
+description: "Review UI accessibility, layout, writing, typography, color, polish and motion together."
 ---
 
 # Cross-discipline review
 
-Orchestrate only: route the interface to each `better-*` skill, collect their evidence, return one ranked verdict. Rules belong to the owners: `better-accessibility`, `better-layout` (structure), `better-writing` (copy), `better-typography`, `better-colors`, `better-ui` (polish, motion). Never duplicate or override them. Change-scoped review (uncommitted work, branches, pull requests) belongs to `interface-review`.
+Orchestrate only: route the interface to each `better-*` skill, collect their evidence, return one ranked verdict. Rules belong to the owners: `better-accessibility`, `better-layout` (structure), `better-writing` (copy), `better-typography`, `better-colors`, `better-ui` (polish), `better-motion`. Never duplicate or override them. Change-scoped review (uncommitted work, branches, pull requests) belongs to `interface-review`.
 
 ## Check prerequisites before review
 
-This Xiegent option installs only the orchestrator, not the six owning skills or `interface-review`. Check which appear in the session's skill list before starting. Do not install missing skills on the user's behalf. If no owning skill is available, stop with `Incomplete` and list the unavailable domains; offer a separately scoped review, not a stand-in for the missing owners.
+This Xiegent option installs only the orchestrator, not the seven owning skills or `interface-review`. Check which appear in the session's skill list before starting. Do not install missing skills on the user's behalf. If no owning skill is available, stop with `Incomplete` and list the unavailable domains; offer a separately scoped review, not a stand-in for the missing owners.
 
 Report on evidence, not taste. Escalation triggers fail whatever the style guide says; a density, radius or voice you merely dislike is not a finding. `Approve` requires that you inspected what you claim.
 
@@ -29,11 +29,11 @@ Identify framework, styling system, component library, tokens, viewports, previe
 
 ### 4. Review by domain
 
-Read every available owning skill's SKILL.md and [review-format.md](review-format.md) in one batch, then finish each domain before consolidating, in this order: `better-accessibility`, `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`. Take each skill's principles, references and verification checks; this file's severity ladder and format replace theirs. If a skill is unavailable, mark the domain `Not reviewed`, name it, continue; never recreate its rules from memory, substitute a neighbour or claim holistic coverage. An issue two skills cover goes to the owner of the underlying rule, with secondary effects in **Why**.
+Read every available owning skill's SKILL.md and [review-format.md](review-format.md) in one batch, then finish each domain before consolidating, in this order: `better-accessibility`, `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`, `better-motion`. Take each skill's principles, references and verification checks; this file's severity ladder and format replace theirs. If a skill is unavailable, mark the domain `Not reviewed`, name it, continue; never recreate its rules from memory, substitute a neighbour or claim holistic coverage. An issue two skills cover goes to the owner of the underlying rule, with secondary effects in **Why**.
 
 ### 5. Require evidence
 
-Every finding cites `path/to/file:line` and shows the current implementation. Runtime-dependent results need both: source alone can't support a visual finding, a screenshot alone can't support a code finding.
+Every finding cites `path/to/file:line` and shows the current implementation. Source alone can't support a visual finding that depends on runtime; one that follows from declared values (a fixed `384px` panel at a 320px viewport) is a source finding. A screenshot alone can't support a code finding.
 
 ### 6. Rank by user impact
 
@@ -59,7 +59,7 @@ Within a severity, rank by reach, then by what one fix buys (token or shared-com
 - Semantic color against its meaning (danger hue on a non-destructive action).
 - State change carried by motion alone, with nothing left when the animation does not run.
 
-Triggers rank above all else. If more fire than the cap allows, list them first and state how many the cap excluded; a cap never hides a blocker. Triggers set severity, not rules: the owning skill decides if the symptom exists.
+Triggers rank above all else and are exempt from the cap: list every one. Triggers set severity, not rules: the owning skill decides if the symptom exists.
 
 ### 7. Prefer the cheaper fix
 
@@ -67,7 +67,7 @@ Propose the earliest that works: (1) **Delete** (separator, animation on a high-
 
 ### 8. Consolidate
 
-One root cause, one finding, all confirmed locations in one row. At most 15 findings; never pad; no findings is valid.
+One root cause, one finding, all confirmed locations in one row. At most 15 findings besides triggers; say how many the cap excluded; never pad; no findings is valid.
 
 ### 9. Verify
 

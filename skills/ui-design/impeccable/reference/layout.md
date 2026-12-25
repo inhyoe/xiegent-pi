@@ -25,7 +25,7 @@ When a sub-agent tool is available and permitted, run these independently; other
 2. **Mechanical scan:**
 
 ```bash
-sh "<skill-base-dir>/scripts/impeccable" detect --json --scope layout [target files or dirs]
+sh "<skill-base-dir>/scripts/impeccable" detect --json --scope layout [target files or dirs, each single-quoted]
 ```
 
 Also inspect arbitrary spacing, overflow, stacking, and container behavior the detector can't resolve. Keep mechanical evidence out of the first assessment; synthesize both before editing. A clean scan can't prove hierarchy or rhythm.
@@ -49,7 +49,7 @@ Squint test still shows primary, secondary, groups in order; reading/task path c
 
 Answer each item with rendered or source evidence, then rerun the scan; a bare “yes” is not verification.
 
-When the structure holds, hand off to `/impeccable polish`.
+When the structure holds, hand off to `/skill:impeccable polish`.
 
 ## Live-mode signature params
 

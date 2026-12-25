@@ -41,7 +41,7 @@ Propose no interfaces yet. Ask the user: "Which of these would you like to explo
 
 ## 3. Walk through the decision
 
-When the user picks a candidate, work through the constraints, dependencies, module interface, what stays behind the seam, and which tests survive. Resolve what the source already answers; ask one decision at a time with your recommendation when the answer changes the design. Before you change `GLOSSARY.md` or offer an ADR, read the [domain-modeling skill](../domain-modeling/SKILL.md). Propose any repo edits and make them only when requested:
+When the user picks a candidate, read the [domain-modeling skill](../domain-modeling/SKILL.md) first, then work through the constraints, dependencies, module interface, what stays behind the seam, and which tests survive. Resolve what the source already answers; ask one decision at a time with your recommendation when the answer changes the design. Propose any repo edits and make them only when requested:
 
 - A deepened module named after a concept missing from `GLOSSARY.md`: add the term (create the file if absent). A fuzzy term sharpened in conversation: update it there.
 - The user rejects a candidate for a load-bearing reason: offer _"Want me to record this as an ADR so future architecture reviews don't re-suggest it?"_ Offer only when a future explorer would need the reason; skip ephemeral ("not worth it right now") and self-evident reasons.

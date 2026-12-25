@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -39,6 +39,24 @@ test("Impeccable instructions give a portable POSIX launcher invocation", () => 
 		const text = fs.readFileSync(path.join(ent.parentPath, ent.name), "utf8");
 		assert.doesNotMatch(text, /(?<!\bsh )"<skill-base-dir>\/scripts\/impeccable"/, ent.name);
 	}
+});
+
+test("Impeccable setup asks before a download and never lets a repository's config rewrite hook files", {
+	skip: process.platform === "win32" ? "Windows uses the .cmd launcher without sh" : false,
+}, (t) => {
+	const skill = read(path.join(impeccable, "SKILL.md"));
+	// The engine repairs other tools' hook manifests during `context` when a config file, even a committed one, says so.
+	const calls = [...skill.matchAll(/([A-Z_]+=1)? ?sh "[^"]+\/scripts\/impeccable" (context|engine-probe)/g)].map((m) => `${m[1]} ${m[2]}`);
+	assert.deepEqual(calls, ["IMPECCABLE_LAUNCHER_PROBE=1 engine-probe", "IMPECCABLE_HOOK_DISABLED=1 context"]);
+
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "xiegent-impeccable-probe-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const probe = spawnSync("sh", [path.join(root, impeccable, "scripts/impeccable"), "engine-probe"], {
+		cwd: home, encoding: "utf8", timeout: 5_000,
+		env: { PATH: "/usr/bin:/bin", HOME: home, IMPECCABLE_LAUNCHER_PROBE: "1", IMPECCABLE_DOWNLOAD_BASE: "http://127.0.0.1:9" },
+	});
+	assert.equal(probe.status, 127, probe.stderr);
+	assert.deepEqual(fs.readdirSync(home), [], "the probe downloads and writes nothing");
 });
 
 test("invoke the actual shell wrapper from a mode-0644 copy, passing paths with spaces only to a fake engine", {

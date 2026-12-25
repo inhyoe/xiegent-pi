@@ -36,6 +36,6 @@ Delight must not: delay, block, or obscure the primary task; override platform c
 
 The moment is specific enough that a neighboring product couldn't reuse it; it improves comprehension, confidence, motivation, or recovery; the interface stays fast and obvious without it; repetition doesn't turn charm into friction; muted, keyboard, touch, and localized paths work; it feels like the selected world.
 
-When the personality feels earned, hand off to `/impeccable polish` for the final pass.
+When the personality feels earned, hand off to `/skill:impeccable polish` for the final pass.
 
 <!-- Condensed by Xiegent. -->

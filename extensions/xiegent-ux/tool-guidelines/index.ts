@@ -1,8 +1,8 @@
 /**
  * Leaves out the usage rules of other packages' tools that repeat what the tool itself says.
  *
- * pi puts the guidelines of every tool into the <rules> section of each session. Most lines of pi-ask-user, pi-webfetch,
- * pi-lsp and rpiv-todo say again what the description or the parameters of their own tool say, and every request carries
+ * pi puts the guidelines of every tool into the <rules> section of each session. Most lines of pi-webfetch, pi-lsp and
+ * rpiv-todo say again what the description or the parameters of their own tool say, and every request carries
  * those too. A line goes only when it is word for word one listed here, so a line that a new version adds or rewords stays.
  * Lead only: no child role has the tools of these packages.
  */
@@ -10,10 +10,6 @@ import { isChild } from "../../shared/task-env.ts";
 
 /** The lines, word for word, that a tool's own description or parameter texts already say. */
 const REPEATED: ReadonlySet<string> = new Set([
-	// ask_user
-	"Before calling ask_user, gather context with tools (read/web/ref) and pass a short summary via the context field.",
-	"Ask one focused question per ask_user call by default.",
-	"With questions, put every question inside questions. A top-level question is only shown as the batch heading and is never asked or answered.",
 	// webfetch
 	"Use webfetch when a specific URL must be retrieved.",
 	"Prefer markdown format unless raw HTML or plain text is explicitly needed.",
@@ -44,7 +40,7 @@ export default function toolGuidelines(pi: PiLike): void {
 	pi.on("before_agent_start", (event) => {
 		const all: unknown = event?.systemPromptOptions?.toolGuidelines;
 		if (!all || typeof all !== "object") return;
-		// Every tool, not only those five: pi-claude-code-use registers each one a second time under an mcp__ name.
+		// Every tool, not only those four: pi-claude-code-use registers each one a second time under an mcp__ name.
 		for (const [tool, lines] of Object.entries(all)) {
 			if (!Array.isArray(lines)) continue;
 			(all as Record<string, unknown>)[tool] = lines.filter((line) => typeof line !== "string" || !REPEATED.has(line.trim()));

@@ -1,5 +1,7 @@
 # Design Engineering — Detailed Reference
 
+`var(--ease-out)` below is the curve defined in [SKILL.md](SKILL.md#3-easing). Define it in the project first: without it the whole `transition` or `animation` declaration is invalid.
+
 ## CSS transforms
 
 - `translate()` percentages are relative to the element's own size: `translateY(100%)` moves one full height whatever the size (Sonner toasts, Vaul drawer). Prefer percentages to pixels.
@@ -11,10 +13,10 @@
 
 `clip-path: inset(top right bottom left)`: each value eats in from that side. `inset(0 100% 0 0)` hidden, `inset(0 0 0 0)` visible.
 
-- **Hold-to-delete:** colored overlay at `inset(0 100% 0 0)`; `.button:active .overlay` → `inset(0 0 0 0)` with `transition: clip-path 2s linear`; release snaps back with `200ms ease-out`; add `scale(0.97)` on the button.
+- **Hold-to-delete:** colored overlay at `inset(0 100% 0 0)`; `.button:active .overlay` → `inset(0 0 0 0)` with `transition: clip-path 2s linear`; release snaps back with `200ms var(--ease-out)`; add `scale(0.97)` on the button.
 - **Tabs with perfect color transitions:** duplicate the tab list, style the copy "active", clip it to the active tab, animate the clip on change.
 - **Scroll reveal:** `inset(0 0 100% 0)` → `inset(0 0 0 0)` on entering the viewport (`IntersectionObserver`, or `useInView` with `{ once: true, margin: "-100px" }`).
-- **Comparison slider:** two images, clip the top one with `inset(0 50% 0 0)`, set the right inset from drag position. No extra DOM, hardware-accelerated.
+- **Comparison slider:** two images, clip the top one with `inset(0 50% 0 0)`, set the right inset from drag position. No extra DOM.
 
 ## Gestures and drag
 
@@ -33,8 +35,8 @@ if (Math.abs(swipeAmount) >= SWIPE_THRESHOLD || velocity > 0.11) dismiss();
 
 - Animate only `transform` and `opacity` (GPU, skip layout and paint); `padding`, `margin`, `height`, `width` trigger all three steps.
 - CSS variables inherit: changing `--swipe-amount` on a parent recalculates every child. Set `element.style.transform` directly.
-- CSS animations run off the main thread; JS (Framer Motion `requestAnimationFrame`) drops frames while the page loads (Vercel's dashboard tabs did; CSS fixed it). Use CSS for predetermined motion, JS for dynamic, interruptible motion.
-- Framer Motion `x`, `y`, `scale` are not hardware-accelerated; use `animate={{ transform: "translateX(100px)" }}`.
+- CSS animations of `transform` and `opacity` run on the compositor, off the main thread; animations on `requestAnimationFrame` drop frames while the page loads (Vercel's dashboard tabs, a Motion layout animation, did; CSS fixed it). Use CSS for predetermined motion, JS for dynamic, interruptible motion.
+- Motion's `x`, `y`, `scale`, `rotate` are hardware-accelerated on HTML elements from `motion` 14.2. On older versions use `animate={{ transform: "translateX(100px)" }}`. On the main thread in every version: layout animations (`layout`, `layoutId`), `onUpdate` or `transformTemplate`, inertia, and values driven each frame by a motion value (drag, `useTransform`).
 - WAAPI gives JS control with CSS performance (hardware-accelerated, interruptible, no library):
 
 ```js
@@ -49,7 +51,7 @@ element.animate([{ clipPath: 'inset(0 0 100% 0)' }, { clipPath: 'inset(0 0 0 0)'
 
 ## Sonner principles
 
-From Sonner (13M+ weekly npm downloads), applicable to any component:
+From Sonner, applicable to any component:
 
 1. Developer experience: no hooks, context or setup; `<Toaster />` once, `toast()` anywhere.
 2. Good defaults over options: most users never customize.
@@ -58,15 +60,17 @@ From Sonner (13M+ weekly npm downloads), applicable to any component:
 5. Transitions, not keyframes, for dynamic UI.
 6. Great docs: interactive examples with copy-ready snippets.
 
-Match motion to the component's personality: Sonner is slightly slower and uses `ease`, not `ease-out`, to feel elegant; playful components can bounce, dashboards stay crisp and fast. Opacity must work with height when items enter and leave a list (trial and error, no formula). Asymmetric timing: slow where the user decides (2s linear hold), fast where the system responds (200ms ease-out release). Review animations the next day, in slow motion or frame by frame.
+Match motion to the component's personality: Sonner is slightly slower and uses `ease`, not `ease-out`, to feel elegant; playful components can bounce, dashboards stay crisp and fast. Opacity must work with height when items enter and leave a list (trial and error, no formula). Asymmetric timing: slow where the user decides (2s linear hold), fast where the system responds (200ms `var(--ease-out)` release). Review animations the next day, in slow motion or frame by frame.
 
 ## Stagger
 
-Delay each item slightly after the previous (30-80ms; longer feels slow); never block interaction while it plays.
+One entrance per container. Delay each item slightly after the previous (30-80ms, not all equal; longer feels slow); never block interaction while it plays.
 
 ```css
-.item { opacity: 0; transform: translateY(8px); animation: fadeIn 300ms ease-out forwards; }
+.item { opacity: 0; transform: translateY(8px); animation: fadeIn 300ms var(--ease-out) forwards; }
 .item:nth-child(2) { animation-delay: 50ms; }
+.item:nth-child(3) { animation-delay: 90ms; }
+.item:nth-child(4) { animation-delay: 120ms; }
 @keyframes fadeIn { to { opacity: 1; transform: translateY(0); } }
 ```
 

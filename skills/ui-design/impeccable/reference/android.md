@@ -40,7 +40,7 @@ Would a fluent Android user trust this app, or trip on off-spec components? The 
 ## Verifying the build
 
 - **Screenshots come from the emulator or a connected device, never a browser.** Build and install, then `adb exec-out screencap -p > <path>` (`adb -s <serial>` when several are attached). Capture every shipped device class (at least one phone; one tablet when tablets are a target) and write files where the review flow expects them. <!-- rule:android-verify-emulator-capture -->
-- **Dark theme and font scale belong in the pass.** `adb shell cmd uimode night yes` flips the theme; `adb shell settings put system font_scale 1.3` (restore `1.0` after) exposes clipped labels; with several targets, add the capture's `-s <serial>` to these commands. <!-- rule:android-verify-theme-and-scale -->
+- **Dark theme and font scale belong in the pass.** `adb shell cmd uimode night yes` flips the theme; `adb shell settings put system font_scale 1.3` exposes clipped labels; read both settings first (`adb shell cmd uimode night`, `adb shell settings get system font_scale`) and restore them after; with several targets, add the capture's `-s <serial>` to these commands. <!-- rule:android-verify-theme-and-scale -->
 - **Emulators give breadth; gestures, refresh rates, and performance need hardware.** State which produced the evidence. <!-- rule:android-verify-hardware-honesty -->
 
 <!-- Condensed by Xiegent. -->
