@@ -4439,6 +4439,8 @@ export interface WikiProposal {
 	action: "put";
 	text: string;
 	reason?: string;
+	/** The name was cut to fit (shortenWikiTarget): it is a new page, so it must not land on one that exists. */
+	shortened?: true;
 }
 
 export interface WikiBatchResult {
@@ -4941,7 +4943,7 @@ export interface ApplyWikiBatchOpts {
  */
 export async function applyWikiBatch(home: string, opts: ApplyWikiBatchOpts): Promise<WikiBatchResult> {
 	const hasRawInRun = Boolean(opts.raw);
-	const validated: { scope: Scope; target: string; text: string }[] = [];
+	const validated: { scope: Scope; target: string; text: string; shortened: boolean }[] = [];
 	for (let i = 0; i < opts.proposals.length; i++) {
 		const rawItem = opts.proposals[i];
 		if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
@@ -4964,7 +4966,7 @@ export async function applyWikiBatch(home: string, opts: ApplyWikiBatchOpts): Pr
 		if (!check.ok) {
 			throw new Error(`xiegent-memory: ${check.error}`);
 		}
-		validated.push({ scope: rec.scope, target: rec.target, text: rec.text });
+		validated.push({ scope: rec.scope, target: rec.target, text: rec.text, shortened: rec.shortened === true });
 	}
 
 	const accepted = validated.slice(0, WIKI_MAX_PUTS_PER_RUN);
@@ -5044,6 +5046,9 @@ export async function applyWikiBatch(home: string, opts: ApplyWikiBatchOpts): Pr
 					throw new Error(`xiegent-memory: refusing to write: ${rel} is not a regular file`);
 				}
 				if (r.kind === "file") {
+					if (item.shortened) {
+						throw new Error("xiegent-memory: a wiki page name was too long, and cut to fit another page has that name; choose one of at most 64 characters");
+					}
 					const actualSha = sha256Hex(r.bytes);
 					const expected = rel in opts.expect ? opts.expect[rel] : undefined;
 					if (expected === undefined || expected === null) {
