@@ -20,7 +20,7 @@ CI와 같은 명령입니다. `@earendil-works/pi-tui`와 `typebox`는 pi가 실
 |---|---|
 | `npm test` | 필수. CI는 같은 시험을 3조각, `--test-concurrency=4`로 돌립니다 |
 | `npm run typecheck` | 필수 (`tsc --noEmit`) |
-| `npm run lint` | oxlint. 실패해도 워크플로는 통과합니다 |
+| `npm run lint` | 필수 (oxlint). 끈 규칙과 이유는 `.oxlintrc.json`에 있습니다 |
 | `npm run deadcode` | knip. 실패해도 워크플로는 통과합니다 |
 | `npm run public:check` | 필수. CI는 `--ci`(작업 트리만)입니다. 로컬은 아직 올리지 않은 커밋도 봅니다 |
 | `bash scripts/install-smoke.sh` | 필수(install 워크플로). Linux, macOS, Windows에서 가짜 `pi`로 설치를 두 번 돌리고, Windows에서는 `scripts/get.ps1`도 한 번 돌립니다 |

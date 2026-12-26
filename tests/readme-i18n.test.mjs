@@ -284,7 +284,7 @@ test("README images are repo PNGs (or shields.io badges) rendered from single-fi
 	for (const file of FILES) {
 		const text = read(file);
 		for (const m of text.matchAll(/(?:src="|!\[[^\]]*\]\()([^")\s]+)/g)) {
-			assert.ok(/^https:\/\/img\.shields\.io\//.test(m[1]) || /^https:\/\/github\.com\/inhyoe\/xiegent-pi\/actions\/workflows\/[\w-]+\.yml\/badge\.svg$/.test(m[1]) || /^docs\/images\/[\w-]+\.png$/.test(m[1]), `${file}: image ${m[1]}`);
+			assert.ok(m[1].startsWith("https://img.shields.io/") || /^https:\/\/github\.com\/inhyoe\/xiegent-pi\/actions\/workflows\/[\w-]+\.yml\/badge\.svg$/.test(m[1]) || /^docs\/images\/[\w-]+\.png$/.test(m[1]), `${file}: image ${m[1]}`);
 		}
 		for (const name of IMAGES) assert.ok(text.includes(`docs/images/${name}.png`), `${file} shows ${name}.png`);
 	}

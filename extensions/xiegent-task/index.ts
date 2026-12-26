@@ -62,12 +62,12 @@ import { isAgyReviewerFixAttempt, planAgyReviewerFix, runAgyReviewerFix } from "
 import { agyWriteDecision, logAgyWriteDisabled, type AgyWriteDeps } from "./agy-write-policy.ts";
 import { isAgyWriteAttempt, planAgyWrite } from "./agy-write-route.ts";
 import { runAgyWriteTask } from "./agy-write-task.ts";
-import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runAgyChild, runTaskChild, agyExplicitMustRead, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
+import { AGY_RESUME_FAILED, AGY_SETTINGS_JSON, agyModelName, isAgyModel, planAgyInputs, resolveAgyBin, runAgyChain, runTaskChild, agyExplicitMustRead, withAgyExplicitMustRead, type AgyRunOpts } from "./agy-child.ts";
 import { AGY_INLINE_READ_MAX_FILE_BYTES, inlineReads } from "./inline-reads.ts";
 import { type AgyBinding, agyBindingMismatch, agyFollowUpSpec, createAgyBindingStore } from "./agy-bindings.ts";
 import { probeAgyUsage } from "./agy-usage.ts";
 import { type Accounts, FOLLOW_SUBS_ENV, accountGroupOf, accountsOf, followLeadAccount, hasHookObject, pinSession, readAccounts, setAccountRegistry, spreadChain, subscriptionOnly } from "./account-hooks.ts";
-import { type ChildSession, type ChildSessionSpec, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
+import { type ChildSession, type ChildSpec, type ChildState, OUTPUT_CAP, cap, capThinking, createChildState as newState, isDone, memVersionFromBridge, maskModel, runGitStatus, type RunChildOpts } from "./child-run.ts";
 import { type Fg, collapsedChild, elapsed, expandedChild, idleFor, statusIcon, targetName, tps, usageLine } from "./render.ts";
 import { type NativeViewOptions, type PiChatModule, WIDGET_SPINNER as SPINNER, hasPiChatParts, readLeadRenderSettings, sanitizeTerminalText } from "./session-view.ts";
 import { type AgentListResult, type KeyMatcher, type NavigableAgent, type WidthMeasurer, buildAgentTranscriptLines, createAgentListComponent, createFullScreenAgentView, matchNavKey } from "./agent-navigator.ts";
@@ -100,7 +100,7 @@ import {
 	shutdownCsearchInits,
 } from "./csearch-mcp.ts";
 import { projectChecks, stillTrusted } from "./project-checks.ts";
-import { CHECK_COMMANDS, CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, abortChecksForTask, checkDropNote, checksPromptBlock, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
+import { CHECK_COMMANDS, CHECK_ROLES, type ChecksResult, type LoadRootsResult, type ResolveDeps, type RunTaskChecksArgs, abortAllChecks, checkDropNote, checksPromptBlock, formatChecksFailureBlock, formatChecksSummary, fullSuiteCommand, isCheckTarget, isInsideRoots, leadText, loadCheckRoots, readTestScript, registerCheckAbort, repoRunsTestsInCi, resolveCheckCommand, runTaskChecks, scopedTestSuggestion, validateCheck } from "./checks.ts";
 import {
 	MAX_AUTO_REVIEW_ROUNDS,
 	type AutoReviewLoopRecord,
@@ -130,7 +130,6 @@ import {
 	recordLeadAnswer,
 	resolveRunWaiters,
 	runGitSummary,
-	sanitizeRelay,
 } from "./auto-review.ts";
 
 const MAX_DEPTH = 1; // children cannot delegate further
@@ -2155,7 +2154,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			const tree = await worktreeGit(adopted.source, ["rev-parse", "--verify", `${adopted.baseOid}^{tree}`]);
 			const startFingerprint = tree.stdout.trim();
 			if (tree.code !== 0 || !startFingerprint) return failed("could not read tree of adoption base commit");
-			const made = await createWorktree({ cwd: realNative(loop.cwd), taskId: implTask.id, startOid: adopted.headOid, ...(testDeps?.gitLifecycle ?? {}) });
+			const made = await createWorktree({ cwd: realNative(loop.cwd), taskId: implTask.id, startOid: adopted.headOid, ...testDeps?.gitLifecycle });
 			if (!made.ok) return failed(made.error);
 			// The branch starts at the adopted head, but the completion report counts changes since the adoption base.
 			const info = { ...made.info, base: adopted.baseOid };
@@ -3415,7 +3414,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 					continue;
 				}
 				const id = tasks.nextId(); // the branch and the worktree path are named after the task id
-				const res = await createWorktree({ cwd: specsPer[i][0]?.cwd ?? process.cwd(), taskId: id, ...(testDeps?.gitLifecycle ?? {}) });
+				const res = await createWorktree({ cwd: specsPer[i][0]?.cwd ?? process.cwd(), taskId: id, ...testDeps?.gitLifecycle });
 				if (!res.ok) throw new Error(`worktree: ${res.error}. The task was NOT started (it does not fall back to the shared working tree).`);
 				const setup = { id, info: res.info, dirty: res.dirty, warnings: res.warnings };
 				made.push(setup);
@@ -4167,7 +4166,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				}),
 			);
 			const perTask = routed.length > 1 ? Math.floor(OUTPUT_CAP / routed.length) : OUTPUT_CAP;
-			const neutralizeBody = (body: string): string => leadText(body).split("\n").map((l) => (/^## /.test(l) && (l.includes(" [agent:") || l.includes(" [category:")) ? `\\${l}` : l)).join("\n");
+			const neutralizeBody = (body: string): string => leadText(body).split("\n").map((l) => (l.startsWith("## ") && (l.includes(" [agent:") || l.includes(" [category:")) ? `\\${l}` : l)).join("\n");
 			const oneLineError = (e: unknown): string => leadText(e).replace(/\s+/g, " ").trim();
 			const text = states
 				.map((s, i) => {
@@ -4187,7 +4186,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			} finally {
 				for (const entries of resumeLeaseEntries.values()) {
 					if (!pendingLeaseEntries.delete(entries)) continue; // handed to a started task: it releases them on close
-					void releaseSessionLeaseEntries({ cwd: entries.paths[0] ?? ctx.cwd, paths: entries.paths, branches: entries.branches, ...(testDeps?.gitLifecycle ?? {}) }).catch(() => {});
+					void releaseSessionLeaseEntries({ cwd: entries.paths[0] ?? ctx.cwd, paths: entries.paths, branches: entries.branches, ...testDeps?.gitLifecycle }).catch(() => {});
 				}
 			}
 		},

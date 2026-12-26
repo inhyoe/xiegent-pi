@@ -684,7 +684,7 @@ export function createTidier(deps: TidyDeps, opts: TidierOpts): Tidier {
 			let retryUsed = false;
 			try {
 				proposals = deps.parse(text);
-			} catch (e: unknown) {
+			} catch {
 				if (signal.aborted || shut) return;
 				let retryText: string;
 				try {

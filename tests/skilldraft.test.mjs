@@ -2,7 +2,6 @@
 // the `skill_draft` tool, and the `/skill-drafts` approve/discard command. Temp roots only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { parse as parseYaml } from "yaml";
@@ -466,7 +465,7 @@ test("losing the temp rename race keeps the other session's skill, ours' temp re
 	let renames = 0;
 	let theirFile = "";
 	const racing = reboot(b, {
-		rename: (from, to) => {
+		rename: () => {
 			renames += 1;
 			if (renames === 1) throw exdev();
 			// The other session finishes its install between our copy and our temp rename.

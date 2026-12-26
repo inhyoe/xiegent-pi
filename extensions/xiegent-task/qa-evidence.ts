@@ -77,7 +77,7 @@ function namesAFile(tok: string): boolean {
 function citedFiles(text: string): string[] {
 	const out: string[] = [];
 	for (const m of text.match(FILE_TOKEN_RE) ?? []) {
-		let tok = m.replace(/^[("'`\[]+/, "").replace(/[,;:!?'`")\].]+$/, "");
+		let tok = m.replace(/^[("'`[]+/, "").replace(/[,;:!?'`")\].]+$/, "");
 		if (!tok) continue;
 		if (!/^(~\/|\/|\.\.?\/)/.test(tok) && !tok.includes("/")) continue;
 		if (!namesAFile(tok)) continue;
@@ -101,7 +101,7 @@ function shortLabel(s: string, fallback: string): string {
 function checklistLabel(line: string, index: number): string {
 	const s = line
 		.replace(/^\s*(?:[-*]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*)/, "")
-		.replace(/[✅❌⚠️✔️✗]/g, "")
+		.replace(/[✅❌⚠✔✗]|\uFE0F/g, "")
 		.replace(/\bPASS\b/, "")
 		.replace(/^[\s:|>–—-]+|[\s:|>–—-]+$/g, "");
 	return shortLabel(s, `line ${index + 1}`);

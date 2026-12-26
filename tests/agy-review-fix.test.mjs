@@ -23,14 +23,14 @@ const exists = (cwd,rel) => fs.existsSync(path.join(cwd,rel));
 const real = fs.realpathSync.native;
 const arg = (rec, key) => rec.argv.includes(key) ? rec.argv[rec.argv.indexOf(key)+1] : undefined;
 const write = (path,content) => ({write:{path,content}});
-function repo(t) {
+function repo() {
  const dir = tmpDir('xg-review-fix-'), top = path.join(dir,'repo'), root = path.join(dir,'clones');
  fs.mkdirSync(top); git(top,'init','-q','-b','main'); put(top,'a.txt','old'); put(top,'.gitignore','node_modules/\ndist/\n'); git(top,'add','-A'); git(top,'commit','-qm','base');
  return {dir,top:real(top),root, head:git(top,'rev-parse','HEAD')};
 }
 const key = {platform:{os:'win32',arch:'x64',build:'26100.9974'},agyVersion:'1.5.21',combo:'2cf0ac00c4f3266477f155b0be2402a98e9a54d9415a9d0d6c94081875c57a40', envPolicy:{envAllowVersion:1,hooks:'238f914f38b81c2061901b19cfc6935dd5ef5064bf1ebf4d31d937d1d1452b5a'}};
 async function setup(t, o={}) {
- const {dir,top,root,head} = repo(t), fake = makeFakeAgyWrite(path.join(dir,'fake'));
+ const {dir,top,root,head} = repo(), fake = makeFakeAgyWrite(path.join(dir,'fake'));
  const cfg = JSON.parse(fs.readFileSync(new URL('./fixtures/role-model-table.before-opus-fable.json',import.meta.url)));
  for (const [id,m] of Object.entries(cfg.models)) if(m.company==='openai') m.pi={ref:`openai/${id}`,canEdit:true};
  const impl=o.impl??'gpt-6.2-sol'; Object.assign(cfg.roles.backend,{other:[impl],hard:[impl]});
@@ -73,7 +73,7 @@ function assertRO(r,top) {
 }
 const keyOf = s => createHash('sha256').update(s).digest('hex').slice(0,16);
 async function scanned(t, init) {
- const c=repo(t); await init?.(c);
+ const c=repo(); await init?.(c);
  const startTree=await computeTreeFingerprint(c.top), base=await makeReviewBase({...c,taskId:'one'});
  let made; try { made=await prepareAgyClone({...c,source:c.top,taskId:'one',baseOid:base.baseOid,fetchRef:base.fetchRef}); } finally {await base.release();}
  assert.ok(made.ok,made.reason);t.after(made.release);const clone=made.dir;
@@ -124,7 +124,7 @@ test('RW2-3: 시작 트리 계산 실패면 클론 없이 읽기 전용으로 �
  for(const ro of [false,true])await t.test('ro='+ro,async t=>{let n=0;const c=await run(t,{ro,deps:{agyReviewFix:{fingerprint:async()=>{n++;return 'unknown';}}}});assertRO(first(c),c.top);assert.equal(c.fake.readLog().length,1);assert.equal(n,ro?0:1);assert.ok(!fs.existsSync(c.root));});
 });
 test('RW2-4: 밖을 가리키는 추적 링크는 읽기 전용으로 폴백한다',async t=>{
- const c=repo(t);put(c.dir,'outside','marker');if(!tryLink(t,path.join(c.top,'link'),path.join(c.dir,'outside'),'file'))return;
+ const c=repo();put(c.dir,'outside','marker');if(!tryLink(t,path.join(c.top,'link'),path.join(c.dir,'outside'),'file'))return;
  git(c.top,'config','core.symlinks','true');git(c.top,'add','link');git(c.top,'commit','-qm','link');
  const spec={label:'review',prompt:'review',systemPrompt:'review',cwd:c.top,target:'agent:reviewer',tools:['write'],model:'agy/gemini-4-neon-xhigh'};let reason;
  await runAgyReviewerFix(spec,createChildState(spec),1,undefined,()=>{},{},{...c,taskId:'external'},async why=>{reason=why;},async()=>assert.fail('write process started'));
@@ -229,8 +229,8 @@ test('RW6-3: 프롬프트의 top 경로가 클론 경로로 바뀐다',async t=>
 test('RW6-4: NUL과 긴 프롬프트는 stdin으로만 간다',async t=>{
  const c=await setup(t);const long='review-marker-'.repeat(2600);await c.start({prompt:'Fix a.txt. '+long+'\0tail-marker'});await c.finish();const r=first(c);assert.ok(r.stdinContent.includes(long));assert.ok(r.stdinContent.includes('tail-marker'));assert.ok(!r.stdinContent.includes('\0'));assert.ok(r.argv.every(a=>!a.includes('review-marker-')));
 });
-test('RW6-5: 자르기 경계의 비밀 조각이 남지 않는다',async t=>{
- const c=repo(t),fake=makeFakeAgyWrite(path.join(c.dir,'fake')),token=['github','pat','A'.repeat(40)].join('_');
+test('RW6-5: 자르기 경계의 비밀 조각이 남지 않는다',async () =>{
+ const c=repo(),fake=makeFakeAgyWrite(path.join(c.dir,'fake')),token=['github','pat','A'.repeat(40)].join('_');
  const answer='PASS\n'+'x'.repeat(OUTPUT_CAP-31)+' '+token+' '+'y'.repeat(20000);fake.setPlan({response:answer});const spec={label:'review',model:'agy/gemini-4-neon-xhigh',target:'agent:reviewer',cwd:c.top,timeoutMs:20000,prompt:'fix',systemPrompt:'review',tools:['write']};
  const st=await runAgyChild(spec,createChildState(spec),1,undefined,()=>{},{write:{cloneDir:c.top},codegraphOpts:{baseEnv:{...process.env,XIEGENT_AGY_BIN:fake.bin}}});assert.equal(st.status,'completed',st.error);assert.match(st.output,/\[truncated:/);assert.ok(!st.output.includes(token.slice(0,14)));
  const r=agyReviewFixReport({ok:false,reason:'excluded',paths:['x'.repeat(180)+' '+token]},'cleanup');assert.ok(!r.includes(token.slice(0,14)));assert.match(r,/Related paths:/);

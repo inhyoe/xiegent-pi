@@ -837,7 +837,7 @@ test("log: a run aborted by shutdown mid-run writes no line", async () => {
 	const gate = deferred();
 	let call = 0;
 	const fake = makeFake({
-		run: (prompt, signal) => {
+		run: () => {
 			call += 1;
 			return call === 1 ? Promise.resolve("[]") : gate.promise;
 		},

@@ -593,7 +593,7 @@ function shellRawWords(cmd: string): string[] {
  * expansions, or globs. A backslash is not a separator here: bash treats it as an escape and removes
  * it (`sub\nested` reaches git as `subnested`, `.\.` as `..`), so Windows paths use forward slashes.
  */
-const GIT_DASHC_DIR = /^[A-Za-z0-9._\/:-]+$/;
+const GIT_DASHC_DIR = /^[A-Za-z0-9._/:-]+$/;
 
 /**
  * True when the raw `-C` directory resolves to the child's cwd or a subdirectory of it. Windows

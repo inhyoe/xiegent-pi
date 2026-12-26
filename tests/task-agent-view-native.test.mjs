@@ -6,7 +6,6 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 tmpHome("xg-agent-native-home-"); // the extension's session store resolves ~ through os.homedir()

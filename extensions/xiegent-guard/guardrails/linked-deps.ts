@@ -384,7 +384,7 @@ function isRemotePath(raw: string, platform: NodeJS.Platform): boolean {
 	// Double slash UNC spelling: //host/share (///path is local).
 	if (/^\/\/(?![/?])[^/]+/.test(s)) return true;
 	// Double backslash Windows UNC & extended UNC namespaces.
-	if (/^\\\\/.test(s)) {
+	if (s.startsWith("\\\\")) {
 		if (/^\\\\[?.]\\(?:UNC|GLOBALROOT\\(?:Device\\(?:Mup|LanmanRedirector)|GLOBAL\?\?\\UNC))\\/i.test(s)) {
 			return true;
 		}
@@ -959,7 +959,7 @@ function unwrapWrappers(
 			text: bw.text,
 			quoted: bw.quoted,
 			hasExpansion: /[$`]/.test(bw.text) && !bw.quoted,
-			hasGlob: /[*?\[]/.test(bw.text) && !bw.quoted,
+			hasGlob: /[*?[]/.test(bw.text) && !bw.quoted,
 			uncertain: bw.uncertain === true,
 		}));
 	}
@@ -1701,7 +1701,7 @@ function collectWorkspaceDirs(
 					}
 					const glob = pattern.endsWith("/*");
 					const literal = glob ? pattern.slice(0, -2) : pattern;
-					if (!literal || /[*?\[\]{}]|[+@!]\(/.test(literal)) return { dirs: [], error: "unresolved workspace glob" };
+					if (!literal || /[*?[\]{}]|[+@!]\(/.test(literal)) return { dirs: [], error: "unresolved workspace glob" };
 					const parentAbs = path.resolve(cur, literal);
 					if (isRemotePath(parentAbs, platform)) return { dirs: [], error: "refused remote workspace path" };
 					if (glob) {

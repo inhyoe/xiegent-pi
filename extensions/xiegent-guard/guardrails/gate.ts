@@ -210,7 +210,7 @@ export function resolveCandidatePath(raw: string, cwd: string): string {
 	let s = raw.trim();
 	if (s.startsWith("@")) s = s.slice(1);
 	if (s === "") return "";
-	if (/[$`*?{}\[\]]/.test(s)) return "";
+	if (/[$`*?{}[\]]/.test(s)) return "";
 	if (s === "~") return homedir();
 	if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(homedir(), s.slice(2));
 	if (process.platform === "win32") {
@@ -656,7 +656,7 @@ const BUCKET_MERGE_SHORT_VALUES = "RbFtA";
 const BUCKET_CHAIN_START_OPS = new Set(["", ";", "\n", "&&"]);
 const BUCKET_CONTROL_RE = /[\x00-\x1f\x7f]/;
 const BUCKET_UNICODE_SPACE_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/;
-const BUCKET_UNQUOTED_META_RE = /[{}*?\[]/;
+const BUCKET_UNQUOTED_META_RE = /[{}*?[]/;
 const BUCKET_PR_RE = /^(?:[1-9][0-9]*|https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9][0-9]*)$/;
 const BUCKET_REPO_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){1,2}$/;
 const BUCKET_WIN32_ABS_RE = /^[A-Za-z]:\/[^\x00-\x1f\x7f\\]+$/;
@@ -1571,7 +1571,7 @@ function commandDeletes(words: string[], depth = 0): boolean {
 	while (i < words.length && (COMMAND_WRAPPERS.has(baseName(words[i]).toLowerCase().replace(/\.exe$/, "")) || /^[A-Za-z_]\w*=/.test(words[i]))) {
 		wrapped = true;
 		i++;
-		while (i < words.length && (/^-/.test(words[i]) || /^[A-Za-z_]\w*=/.test(words[i]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[i]))) i++;
+		while (i < words.length && (words[i].startsWith("-") || /^[A-Za-z_]\w*=/.test(words[i]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[i]))) i++;
 	}
 	const head = words[i];
 	if (head === undefined) return false;
@@ -1755,7 +1755,7 @@ export function withJudgmentMemo<T>(fn: () => T): T {
 
 /** Words as one bash line (a command the judgement reads again as a command): a plain word bare, so `env FOO=1 rm x` still has its wrapper and assignment, any other word single-quoted. */
 function quotedCommandLine(words: string[]): string {
-	return words.map((w) => (/^[A-Za-z0-9_.\/:@%+,=~-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(" ");
+	return words.map((w) => (/^[A-Za-z0-9_./:@%+,=~-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(" ");
 }
 
 /** The text of a placeholder (`{}`, `%`) as a pattern. */
@@ -3188,13 +3188,11 @@ function findBashWriteTarget(
 			v.segment.heredocs.length === 0 && earlierBodies.length === 0
 				? []
 				: [...(INTERPRETERS.has(v.base) ? v.segment.heredocs.map((h) => h.body) : []), ...(v.pipeBefore && runsCode ? earlierBodies : [])];
-		if (programBodies.length > 0) {
-			for (const body of programBodies) {
-				const hit = programHit(body, ownLang);
-				if (hit !== undefined) {
-					found = hit;
-					return;
-				}
+		for (const body of programBodies) {
+			const hit = programHit(body, ownLang);
+			if (hit !== undefined) {
+				found = hit;
+				return;
 			}
 		}
 		let rawWordsCache: string[] | undefined;
@@ -3964,7 +3962,7 @@ function isNameContinuation(rawNorm: string, end: number): boolean {
 function matchesFrontBoundary(rawNorm: string, idx: number, s: string): boolean {
 	if (process.platform === "win32" && /^[a-z]:\//.test(s)) return true;
 	if (idx === 0) return true;
-	if (/^[\s'",;:`()\[\]{}<>=|&$!?+]$/.test(rawNorm[idx - 1])) return true;
+	if (/^[\s'",;:`()[\]{}<>=|&$!?+]$/.test(rawNorm[idx - 1])) return true;
 	const before = rawNorm.slice(0, idx);
 	if (/file:\/\/(?:localhost)?$/i.test(before)) return true;
 	if (process.platform === "win32" && /\/{2,}[?.]\/(?:unc)?$/i.test(before)) return true;

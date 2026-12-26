@@ -734,10 +734,8 @@ test("Fullscreen mouse click on agent list & bottom agent bar + Tab/Shift+Tab + 
 	resetGlobals();
 	const clock = createFakeClock();
 	let rec1;
-	let rec2;
 	const { spawnFn } = createFakeSpawn(({ message, rec }) => {
 		if (message.includes("first")) rec1 = rec;
-		else rec2 = rec;
 	});
 	const inst = await createInstance({
 		terminalRows: 12,
@@ -837,12 +835,10 @@ test("Finding 2 regression: completed task reopened/resumed while full-screen vi
 	resetGlobals();
 	const clock = createFakeClock();
 	let rec1;
-	let rec2;
 	let spawnCount = 0;
 	const { spawnFn } = createFakeSpawn(({ rec }) => {
 		spawnCount++;
 		if (spawnCount === 1) rec1 = rec;
-		else rec2 = rec;
 	});
 	const inst = await createInstance({
 		deps: { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, spawnFn },

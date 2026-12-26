@@ -2,7 +2,6 @@
 // pi packages are replaced by stubs, and the child `pi` is a fake script that prints one assistant message.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";

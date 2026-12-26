@@ -109,7 +109,7 @@ test("extractMustReads: relative resolves against cwd", () => {
 
 test("extractMustReads: strips backticks and trailing punctuation", () => {
 	const abs = path.resolve(cwd, "docs/a.md");
-	const out = extractMustReads("Read \`docs/a.md\`, then continue.", {
+	const out = extractMustReads("Read `docs/a.md`, then continue.", {
 		cwd,
 		home,
 		exists: mkExists([abs]),

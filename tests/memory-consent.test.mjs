@@ -693,7 +693,7 @@ test("4-1: every disguised marker downgrades to the same clean line; non-markers
 		"사용자 지시".normalize("NFD"),
 		"사용자\u200B 결정",
 	];
-	const invisible = /[\u200B\u200D\u2060\u00AD\u3164\u3000\u00A0\u2800\u0301]/u;
+	const invisible = /\u200D|\u0301|[\u200B\u2060\u00AD\u3164\u3000\u00A0\u2800]/u;
 	for (const v of variants) {
 		assert.equal(hasUserMarker(`규칙 하나 (${v})`), true, JSON.stringify(v));
 		await s.write(ADD(`규칙 하나 (${v})`));

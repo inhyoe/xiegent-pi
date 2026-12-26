@@ -20,7 +20,6 @@ import {
 	CODEGRAPH_STATE_KEY,
 	CODEGRAPH_TOOL_GLOB,
 	codegraphMcpExcludeEntries,
-	getCodegraphSlot,
 	maybeInitCodegraphIndex,
 	registerCodegraphMcp,
 	resolveCodegraphForChildSync,
@@ -186,7 +185,7 @@ function createFakePi() {
 /** Fake child spawnFn for child-run: captures command, args, options.env and settles immediately on prompt. */
 function makeStubChildSpawnFn(captures) {
 	return (command, args, options) => {
-		captures.push({ command, args: [...args], env: { ...(options?.env ?? {}) } });
+		captures.push({ command, args: [...args], env: { ...options?.env } });
 		const proc = new EventEmitter();
 		proc.pid = 424242;
 		proc.exitCode = null;

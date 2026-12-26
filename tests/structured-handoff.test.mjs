@@ -361,7 +361,7 @@ test("S1-4 bad preparation / throwing builder fall back with one warning; throwi
 function settleSetup(over = {}) {
 	registerIdleSources(over.sources ?? {});
 	const pi = wireFactory(over.deps);
-	const made = makeCtx({ tokens: 605_000, branch: over.branch ?? baseBranch(), ...(over.ctx ?? {}) });
+	const made = makeCtx({ tokens: 605_000, branch: over.branch ?? baseBranch(), ...over.ctx });
 	return { pi, ...made };
 }
 

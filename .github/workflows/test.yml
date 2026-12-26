@@ -25,7 +25,6 @@ jobs:
           node-version: 24
       - run: npm ci --legacy-peer-deps --ignore-scripts
       - run: npm run lint
-        continue-on-error: true
       - run: npm run deadcode
         continue-on-error: true
   typecheck:

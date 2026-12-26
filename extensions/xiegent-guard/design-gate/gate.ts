@@ -325,7 +325,7 @@ export function parseApprovalExact(line: string, config: DesignGateConfig, now: 
 }
 
 /** Env var (on the main pi process) holding the JSON-encoded approval. */
-export const ENV_KEY: "XIEGENT_DESIGN_APPROVAL" = "XIEGENT_DESIGN_APPROVAL";
+export const ENV_KEY = "XIEGENT_DESIGN_APPROVAL" as const;
 
 /** JSON-encode an approval for the env. */
 export function encodeApproval(a: Approval): string {

@@ -95,7 +95,7 @@ function createHarness(opts = {}) {
 	fs.mkdirSync(agentDir, { recursive: true });
 	fs.writeFileSync(
 		path.join(agentDir, "xiegent-memory.json"),
-		JSON.stringify({ enabled: true, tidy: { enabled: false }, recall: { enabled: false }, ...(opts.config ?? {}) }),
+		JSON.stringify({ enabled: true, tidy: { enabled: false }, recall: { enabled: false }, ...opts.config }),
 	);
 	process.env.XIEGENT_MEMORY_HOME = home;
 	process.env.PI_CODING_AGENT_DIR = agentDir;

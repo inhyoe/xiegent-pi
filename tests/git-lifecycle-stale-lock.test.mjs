@@ -484,6 +484,72 @@ test("#4: a dead lock that passes 5 minutes during the lease wait is reclaimed b
 	assert.equal(fs.existsSync(repo.lockPath), false);
 });
 
+test("#4: a lock marked late in a long pass holds for its full 5 minutes after the owner dies", () => {
+	const repo = makeRepo();
+	let now = NOW;
+	const acquire = (pidAlive) => acquireLifecycleLock({ commonGitDir: repo.common, role: "activate", now: () => now, pidAlive });
+	const owner = acquire(() => true);
+	now += STALE_LOCK_MIN_AGE_MS * 3;
+	assert.equal(owner.markMutating(true), true);
+	now += STALE_LOCK_MIN_AGE_MS;
+	assert.equal(acquire(() => false), undefined, "its git child may still run");
+	now += 1;
+	const next = acquire(() => false);
+	assert.ok(next, "reclaimed after the 5 minutes");
+	next.release();
+	owner.release();
+	assert.deepEqual(leftovers(repo), []);
+});
+
+test("#4: a pid used again seconds after a late mark is still told apart, once the mark is 5 minutes old", () => {
+	const repo = makeRepo();
+	let now = NOW;
+	const acquire = (processStartTime) => acquireLifecycleLock({ commonGitDir: repo.common, role: "activate", now: () => now, pidAlive: () => true, processStartTime });
+	const owner = acquire();
+	now += 60_000;
+	assert.equal(owner.markMutating(true), true);
+	const reusedAt = now + 3_000; // the owner was killed after the mark, and another process got its pid
+	now += STALE_LOCK_MIN_AGE_MS;
+	assert.equal(acquire(() => reusedAt), undefined, "its git child may still run");
+	now += 1;
+	assert.equal(acquire(() => NOW - 1_000), undefined, "the real owner started before it took the lock");
+	const next = acquire(() => reusedAt);
+	assert.ok(next, "reclaimed: the process that has the pid now started after the lock was taken");
+	next.release();
+	owner.release();
+	assert.deepEqual(leftovers(repo), []);
+});
+
+test("#4: an odd markedAt counts as none, and one ahead of the clock holds a gone owner's lock for 5 minutes from the first look", () => {
+	const repo = makeRepo();
+	const createdAt = NOW - 10 * 60_000;
+	const reusedAt = NOW - 2 * 60_000;
+	let now = NOW;
+	const acquire = (alive, started) => acquireLifecycleLock({ commonGitDir: repo.common, role: "activate", now: () => now, pidAlive: () => alive, processStartTime: () => started });
+	for (const [owner, alive] of [["dead pid", false], ["reused pid", true]]) {
+		now = NOW;
+		for (const markedAt of [undefined, null, 0, -1, String(NOW)]) {
+			fs.writeFileSync(repo.lockPath, lockJson({ createdAt, mutating: true, markedAt }));
+			const handle = acquire(alive, reusedAt);
+			assert.ok(handle, `${owner}, markedAt ${JSON.stringify(markedAt)}: the age counts from createdAt`);
+			handle.release();
+		}
+		// The clock was a day ahead at the mark, and stepped back.
+		const ahead = NOW + 24 * 60 * 60_000;
+		fs.writeFileSync(repo.lockPath, lockJson({ createdAt, mutating: true, markedAt: ahead }));
+		fs.utimesSync(repo.lockPath, new Date(ahead), new Date(ahead));
+		assert.equal(acquire(alive, reusedAt), undefined, `${owner}: its git child may still run`);
+		now += STALE_LOCK_MIN_AGE_MS;
+		assert.equal(acquire(alive, reusedAt), undefined, `${owner}: 5 minutes, not more`);
+		now += 1;
+		if (alive) assert.equal(acquire(alive, createdAt - 1_000), undefined, "the real owner started before it took the lock");
+		const next = acquire(alive, reusedAt);
+		assert.ok(next, `${owner}: reclaimed, not held until the clock reaches the mark`);
+		next.release();
+	}
+	assert.deepEqual(leftovers(repo), []);
+});
+
 test("#4 reaper: a dead lock with an odd createdAt and a lock with an odd pid hold the pass, files untouched", async () => {
 	resetShared();
 	const repo = makeRepo();

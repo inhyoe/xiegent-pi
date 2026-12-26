@@ -55,7 +55,7 @@ function task(id, now, over = {}) {
 		lastEventAt: now - 6 * MIN,
 		label: "Work",
 		target: "agent:explore",
-		...(over.state ?? {}),
+		...over.state,
 	};
 	const t = { id, timeoutMs: 1_200_000, state, ...over };
 	delete t.state_over;

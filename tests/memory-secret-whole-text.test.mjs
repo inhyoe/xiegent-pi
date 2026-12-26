@@ -480,7 +480,7 @@ test("#3: a short value followed by an ordinary next line passes", () => {
 		"password=...\nJavaScript",
 		"token=<value>\r\nsha256",
 		"token=Bearer\nPostgreSQL",
-		"\`\`\`env\nTOKEN=abc\nDEBUG=1\n\`\`\`",
+		"```env\nTOKEN=abc\nDEBUG=1\n```",
 		"| 이름 | 값 |\n| --- | --- |\n| 1 | password |\n| 2 | token |",
 		"password: 금고에 있다\n다음 줄",
 		"- token: OAuth\n- TypeScript",

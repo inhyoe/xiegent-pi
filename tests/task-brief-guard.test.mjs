@@ -37,7 +37,7 @@ test("R1-1: skill template field sets equal the code's required fields per role"
 		assert.ok(i >= 0, `heading ${heading}`);
 		const labels = [];
 		let inFence = false;
-		for (let j = i + 1; j < skill.length && !/^## /.test(skill[j]); j++) {
+		for (let j = i + 1; j < skill.length && !skill[j].startsWith("## "); j++) {
 			if (skill[j].startsWith("```")) { if (inFence) break; inFence = true; continue; }
 			const m = inFence && skill[j].match(/^\[([^\]]+)\]/);
 			if (m) labels.push(m[1]);
@@ -62,7 +62,7 @@ test("R1-1: skill template field sets equal the code's required fields per role"
 
 test("R1-2: prompt-standards rule 11 names the delegation-brief input contract", () => {
 	const doc = fs.readFileSync(new URL("../docs/prompt-standards.md", import.meta.url), "utf8");
-	const rule11 = doc.split(/\r\n|\n/).find((l) => /^11\./.test(l)) ?? "";
+	const rule11 = doc.split(/\r\n|\n/).find((l) => l.startsWith("11.")) ?? "";
 	assert.match(rule11, /skills\/delegation-brief/);
 	assert.match(rule11, /입력 계약/);
 });

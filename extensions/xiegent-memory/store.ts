@@ -3537,20 +3537,6 @@ export function worklogRelPath(cwd: string, month: string): string {
 	return `projects/${projectId(cwd)}/worklog/${month}.md`;
 }
 
-/** The repo-relative worklog path for one request, enforcing R1.3 (project scope; add takes `worklog`, replace takes the month file). */
-function worklogRelFor(req: WriteRequest, t: ParsedTarget): string {
-	if (req.scope !== "project") throw new Error(WORKLOG_TARGET_ERROR);
-	if (t.kind === "worklog") {
-		if (req.action !== "add") throw new Error(WORKLOG_TARGET_ERROR);
-		return worklogRelPath(req.cwd, worklogMonth(req.now ?? new Date()));
-	}
-	if (t.kind === "worklog-month") {
-		if (req.action !== "replace") throw new Error(WORKLOG_TARGET_ERROR);
-		return worklogRelPath(req.cwd, t.month);
-	}
-	throw new Error(WORKLOG_TARGET_ERROR);
-}
-
 /** R1.5 cleanup: strip control chars (keeping \n and \t), trim, defuse heading lines, cut at 1,500 code points. */
 export function cleanWorklogText(text: string): string {
 	const stripped = text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim();

@@ -211,8 +211,8 @@ test("(e) a hook result with a sparse list or a throwing getter keeps the spec's
 	const m = await import(new URL("extensions/xiegent-task/account-hooks.ts", REPO).href);
 	const want = { model: "p/a", fallback: ["p/b"] };
 	const results = [
-		{ limitRoute: { candidates: [, { model: "p/b" }] } },
-		{ fallback: [, "p/b"] },
+		{ limitRoute: { candidates: Object.assign([], { 1: { model: "p/b" } }) } },
+		{ fallback: Object.assign([], { 1: "p/b" }) },
 		{ get model() { throw new Error("bad"); } },
 		{ get fallback() { throw new Error("bad"); } },
 		{ get limitRoute() { throw new Error("bad"); } },
