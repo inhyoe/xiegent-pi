@@ -108,11 +108,14 @@ export function wikiTargetProblem(target: unknown): string {
 	return m[1].length > WIKI_MAX_SLUG_CHARS ? `the name has ${m[1].length} characters; at most ${WIKI_MAX_SLUG_CHARS}` : "the name is reserved on Windows";
 }
 
-/** Points the `[[links]]` to a page at its new target. Both targets are valid but for the length of the old name. */
+/**
+ * Points the `[[links]]` to a page at its new target. Both targets are valid but for the length of the old name. A link without a folder
+ * gets it: a page of another folder may have the short name too.
+ */
 export function relinkWikiText(text: string, from: string, to: string): string {
 	const key = (target: string): string[] => target.slice("wiki/".length, -".md".length).split("/");
 	const [folder, oldName] = key(from);
-	return text.replace(new RegExp(`(\\[\\[\\s*(?:(?:wiki/)?${folder}/)?)${oldName}(?=(?:\\.md)?\\s*[\\]|#])`, "g"), (_m, before: string) => before + key(to)[1]);
+	return text.replace(new RegExp(`(\\[\\[\\s*(?:(?:wiki/)?${folder}/)?)${oldName}(?=(?:\\.md)?\\s*[\\]|#])`, "g"), (_m, before: string) => `${before}${before.endsWith("/") ? "" : `${folder}/`}${key(to)[1]}`);
 }
 
 export function parseRawTarget(target: string): ParsedRawTarget | null {

@@ -811,9 +811,12 @@ test("ingest: a page name over 64 characters is cut to fit instead of losing the
 	];
 	const parsed = parseIngestProposals(JSON.stringify(items));
 	assert.equal(parsed[1].target, `wiki/topics/${short}.md`);
-	assert.ok(parsed[0].text.includes(`[[topics/${short}]] [[${short}|이름]] [[wiki/topics/${short}.md#절]] [[topics/${long}-more]]`), parsed[0].text);
+	assert.ok(parsed[0].text.includes(`[[topics/${short}]] [[topics/${short}|이름]] [[wiki/topics/${short}.md#절]] [[topics/${long}-more]]`), parsed[0].text);
 	const res = await applyWikiBatch(home, { cwd, proposals: parsed, expect: {} });
 	assert.equal(res.applied, 2);
+	// A link without a folder gets one: a page of another folder may have the short name.
+	const [linking] = parseIngestProposals(JSON.stringify([put(`wiki/topics/${"b".repeat(70)}.md`, `[[${"b".repeat(70)}]]`), put(`wiki/entities/${"b".repeat(64)}.md`, "본문")]));
+	assert.ok(linking.text.includes(`[[topics/${"b".repeat(64)}]]`), linking.text);
 	// 64 characters is still a whole name.
 	const full = `wiki/topics/${"a".repeat(64)}.md`;
 	assert.equal(parseIngestProposals(JSON.stringify([put(full, "본문")]))[0].target, full);

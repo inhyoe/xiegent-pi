@@ -2658,15 +2658,27 @@ function powershellUnescaped(text: string): string {
 	return t.replace(/[`'"]/g, "");
 }
 
+/** How far back gluedToGroup looks for the bracket that opens a group. */
+const MAX_GROUP_CHARS = 400;
+
 /**
- * True when the word at `at` is a `.*` right behind a group's bracket, as a regex has it: `(.*?)`, `(a|b).*`. A shell or a listing call
- * takes a pattern after a space, a quote or a `/`; `=(` (an array) and `@(`, `!(` (extended globs) hold patterns, so they do not count.
- * `+(`, `*(` and `?(` are extended globs where a path part starts (`"+(.*)"`, `"./+(.*)"`), and a quantifier with a group elsewhere; `/?(` is
- * read as the optional slash of a regex.
+ * True when the word at `at` is a `.*` right behind a bracket of a regex group: `(.*?)`, `(a|b).*`. The character in front of the opening
+ * bracket tells a group from a path pattern: `=(` is an array, and `@(`, `!(`, `?(`, `*(` and `+(` are the extended globs of a shell (the last
+ * three also follow a regex as quantifiers: those stay patterns). A group with a quote, an escaped bracket or a class (`[`, `]`) in it may
+ * hide the right bracket, and one with no opening bracket in reach is none.
  */
 function gluedToGroup(text: string, at: number): boolean {
 	if (!text.startsWith(".*", at)) return false;
-	return text[at - 1] === ")" || (text[at - 1] === "(" && !/(?:[=@!]|["'`][+*?]|\/[+*])$/.test(text.slice(Math.max(0, at - 3), at - 1)));
+	let open = at - 1;
+	if (text[open] === ")") {
+		let depth = 0;
+		for (const end = Math.max(0, at - MAX_GROUP_CHARS); open >= end; open--) {
+			if (text[open] === ")") depth++;
+			else if (text[open] === "(" && --depth === 0) break;
+		}
+		if (depth !== 0 || /["'`[\]]|\\[()]/.test(text.slice(open, at))) return false;
+	}
+	return text[open] === "(" && !/[=@!?*+\\]/.test(text[open - 1] ?? "");
 }
 
 /** The words of a script text. A word that holds the folder's name as a path component is kept whatever the limits on the other lists. */
@@ -3161,9 +3173,11 @@ function findBashWriteTarget(
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
 			// A word with `*`, `?` or `[` is a path pattern only in code that lists files or starts a process (and in Perl's `<.g*>`).
 			const patterns = v.base === "perl" || LISTING_CALL_RE.test(body) || codeStartsProcess(body, v.base);
-			// Python and JavaScript hold a path pattern in quotes, so one glued to a group is a regex there. Ruby's `%w(.*)` is a list of words.
-			// So do extended globs and zsh, which code may start, and a `$(...)` in a command ends in the same bracket (`rm -rf $(echo).*`).
-			const regexGroups = (PYTHON_RUNTIMES.has(v.base) || JS_RUNTIMES.has(v.base)) && !/extglob|\b[zk]sh\b|\$\(/.test(body);
+			// Python's listing calls know no groups, so a pattern glued to one is a regex there. Elsewhere a group may be a pattern (globs of JavaScript
+			// modules, Ruby's `%w(.*)`), as in the shells with extended globs, and a `$(...)` in a command ends in the same bracket (`rm -rf $(echo).*`).
+			// Other shells hold a plain pattern in brackets: csh's `set x = (.*)`, cmd's `for %i in (.*)`; fish's `(echo).*` is a substitution, and
+			// `$SHELL` may be any of them.
+			const regexGroups = PYTHON_RUNTIMES.has(v.base) && !/extglob|SHELL|(?:[ckz]|fi)sh\b|\$\(|%[^\s%]\s+[iI][nN]\s*\(/.test(body);
 			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve, false, patterns && regexGroups ? "standing" : patterns);
 		};
 		// An interpreter's own heredoc (`python - <<'EOF'`, `node <<'EOF' && echo ok`) is its program; the bodies a pipe brings a program are too.
