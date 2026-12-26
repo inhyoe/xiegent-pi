@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ENV_KEY, decodeApproval, loadConfig as loadDesignGate } from "../design-gate/gate.ts";
+import { windowsShellCommands } from "../guardrails/gate.ts";
 import { bashWriteViolation } from "./bash-guard.ts";
 import { hintForFailedEditFile } from "./edit-hint.ts";
 import { ReadCoverage, expandBraces, formatBlockReason, missingReads, readRange, requiredByConfig } from "../../shared/reads.ts";
@@ -261,8 +262,11 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 					if (isOff("XIEGENT_BASH_WRITE_GUARD")) return undefined;
 					const cwd = ctx?.cwd ?? process.cwd();
 					if (!bashWriteGuarded([cwd, call.cwd ?? cwd])) return undefined;
-					const reason = bashWriteViolation(String((call.input as { command?: unknown } | null)?.command ?? ""));
-					if (typeof reason === "string" && reason !== "") return { block: true, reason };
+					const command = String((call.input as { command?: unknown } | null)?.command ?? "");
+					for (const one of [command, ...windowsShellCommands(command, call.cwd ?? cwd)]) {
+						const reason = bashWriteViolation(one);
+						if (typeof reason === "string" && reason !== "") return { block: true, reason };
+					}
 				} catch {
 					// Fail open: never block on guard errors.
 				}

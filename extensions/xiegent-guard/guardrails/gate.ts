@@ -23,7 +23,7 @@ import { parseGitInvocation } from "../../shared/git-invocation.ts";
 import { GUARD_TEXT } from "../../shared/platform.ts";
 import { isReadOnlyBash } from "../gate/gate.ts";
 import { bashWriteViolation, GUARDED_EXT } from "../reads/bash-guard.ts";
-import { scanPowerShell, wildcardPathMayBeInside, wildcardPathMayCover, wildcardSegmentMatch } from "./powershell.ts";
+import { bashQuote, EXEC_CODE_RE, GIT_REACHED_ENV_RE, scanPowerShell, STDIN_CODE_RE, UNRESOLVED_BASH, wildcardPathMayBeInside, wildcardPathMayCover, wildcardSegmentMatch } from "./powershell.ts";
 
 /** Block/notice tag shared by all three guards. */
 export const GUARDRAILS_TAG = "[guardrails]";
@@ -385,6 +385,15 @@ function bashFillsIn(raw: string): boolean {
 	return !/^(?:[^\\'"$`]|\\[\s\S]|'[^']*'|"(?:[^\\"$`]|\\[\s\S])*")*$/.test(raw);
 }
 
+/** A quote of a script inside the single quotes of bash. In the raw text it ends a text of the script too early, and the rest looks like code: only the reading as a bash line gets that. */
+const MISREAD_QUOTES_RE = /'\\''/;
+
+/** Reads the text of a PowerShell call as a bash line first, then as the script it is: the closer reading adds to what the first one refuses. Both use up one bound of file look-ups; the commands the second one runs do not count for what is read after it. */
+function inBothReadings(misread: boolean, read: (lineOnly: boolean, spellings: SpellingMemo) => string | undefined): string | undefined {
+	const spellings = newSpellingMemo();
+	return read(true, spellings) ?? (misread ? undefined : read(false, spellings));
+}
+
 /** cd/pushd argument words recovered from a segment's raw text, when the segment is a cd. */
 function rawCdArgs(segment: BashSegment): string[] | undefined {
 	const toks = rawWordTexts(segmentHeadRaw(segment));
@@ -440,20 +449,66 @@ function cdTargetDir(texts: string[], curDir: string, prevDir: string | undefine
 // Segment walking over the shared bash parser.
 // ---------------------------------------------------------------------------
 
+/** The commands of cmd.exe itself that remove, copy or move files, as the programs the bash judges know. */
+const CMD_PROGRAMS: Record<string, string> = { rd: "rmdir", rmdir: "rmdir", del: "rm", erase: "rm", copy: "cp", move: "mv", ren: "mv", rename: "mv", xcopy: "cp" };
+
 /**
  * The command line a `cmd` invocation runs (`cmd /c "..."`, `cmd.exe /d /s /c ...`, `/k`, `/r`): the words after the first
  * `/c`, `/k` or `/r` switch joined by spaces. The switch may also carry its text (`/c"echo x"` is the word `/cecho x`).
  */
-function cmdStringCodes(base: string, commandWords: BashWord[]): string[] {
-	if (base.toLowerCase() !== "cmd") return [];
-	for (let i = 1; i < commandWords.length; i++) {
-		const word = commandWords[i].text;
-		const match = /^\/[ckr]/i.exec(word);
+export function cmdStringCodes(segment: BashSegment, commandWords: BashWord[]): string[] {
+	if (commandWords.length === 0 || !/cmd(?:\.exe)?$/i.test(commandWords[0].text)) return [];
+	const words = windowsWords(segment, commandWords);
+	if (!/^cmd(?:\.exe)?$/i.test(baseName(words[0]))) return [];
+	for (let i = 1; i < words.length; i++) {
+		// Git Bash writes `cmd //c`: it turns a single `/c` into the path of drive C.
+		const match = /^\/\/?[ckr]/i.exec(words[i]);
 		if (match === null) continue;
-		const rest = [word.slice(2), ...commandWords.slice(i + 1).map((w) => w.text)].join(" ").trim();
-		return rest === "" ? [] : [rest];
+		const rest = [words[i].slice(match[0].length), ...words.slice(i + 1)].filter((w) => w !== "");
+		// The first word starts the command line; a later word with a space was quoted, and so was a program path. One with an operator is read as commands.
+		const quoted = (w: string, i: number): boolean => rest.length > 1 && /\s/.test(w) && !/["&|<>]/.test(w) && (i > 0 || /^(?:[A-Za-z]:|\.{0,2})[\\/].*\.(?:exe|cmd|bat|com)$/i.test(w));
+		const line = rest.map((w, n) => (quoted(w, n) ? `"${w}"` : w)).join(" ").trim();
+		// A `'` is a plain character of cmd.exe (`echo it's done & del x`), but a bash it starts reads `bash -c 'rm x'` as quoted: read as
+		// quotes when they come in pairs, and as nothing when they may hide an operator.
+		const quotes = line.split("'").length - 1;
+		const hides = quotes % 2 === 1 || (line.match(/'[^']*'/g) ?? []).some((pair) => /[&|<>]/.test(pair));
+		const readings = [...(quotes === 0 || hides ? [cmdAsBash(line.replaceAll("'", ""))] : []), ...(quotes > 1 ? [cmdAsBash(line)] : [])];
+		return [...new Set(readings)].filter((code) => code !== "");
 	}
 	return [];
+}
+
+/** The words of a command with the backslashes bash keeps inside double quotes, which the shared parser drops (see rawWordTexts). */
+function windowsWords(segment: BashSegment, commandWords: BashWord[]): string[] {
+	const texts = commandWords.map((w) => w.text);
+	if (!segment.raw.includes("\\")) return texts;
+	const raws = rawWordTexts(segmentHeadRaw(segment));
+	const bare = texts.map((t) => t.replaceAll("\\", ""));
+	for (let at = 0; at + bare.length <= raws.length; at++) if (bare.every((t, i) => t === raws[at + i].replaceAll("\\", ""))) return raws.slice(at, at + bare.length);
+	return texts;
+}
+
+/** What may stand in front of a command in cmd.exe: `call`, `start` with a title and switches, `if [not] exist x`, `@`. */
+const CMD_PREFIX_RE = /(^\s*|[&|()]\s*)(?:@\s*|call\s+|start\s+(?:"[^"]*"\s+)?(?:\/\S+\s+)*|if\s+(?:\/i\s+)?(?:not\s+)?(?:exist\s+(?:"[^"]*"|[^\s"]+)|errorlevel\s+\d+|defined\s+\S+|[^\s=]+==[^\s=]+|\S+\s+(?:equ|neq|lss|leq|gtr|geq)\s+\S+)\s*(?=[\s(]))/gi;
+
+/** A cmd.exe command line as bash reads the same commands. */
+function cmdAsBash(line: string): string {
+	// A backslash only separates folders, `^` only quotes the next character, and `#` is a plain character.
+	let text = line
+		.replaceAll("^", "")
+		.replaceAll("\\", "/")
+		.split('"')
+		.map((part, i) => (i % 2 === 0 ? part.replace(/(^|\s)#/g, "$1\\#") : part))
+		.join('"')
+		.replace(/%(?:userprofile|home|homedrive%%homepath)%/gi, "$HOME")
+		.replace(/%localappdata%\/temp\b|%(?:temp|tmp)%/gi, "$TEMP")
+		.replace(/>\s*nul(?=[\s&|)]|$)/gi, ">/dev/null")
+		.replace(/\)\s*(?:else|do)\s+/gi, ") & ");
+	for (let i = 0; i < 4; i++) text = text.replace(CMD_PREFIX_RE, "$1");
+	text = text.replace(/((?:^|[&|()])\s*)(?:cd|chdir)\s+\/d\s+/gi, "$1cd ");
+	// The switches of a copy (`copy /Y a b`, `xcopy a b /E /I`) are no files.
+	text = text.replace(/(?:^|[&|()])\s*(?:x?copy|move)\s[^&|]*/gi, (one) => one.replace(/\s\/-?[a-z](?::[^\s"]*)?(?=[\s)]|$)/gi, ""));
+	return text.replace(/(^\s*|[&|()]\s*)(rd|rmdir|del|erase|copy|xcopy|move|ren|rename)(?=[\s/])(\/)?/gi, (_m, before: string, name: string, slash?: string) => `${before}${CMD_PROGRAMS[name.toLowerCase()]}${slash === undefined ? "" : " /"}`);
 }
 
 /** One visited segment: effective command words plus the dir it runs in (cd tracked). */
@@ -549,7 +604,7 @@ export function walkSegments(
 				}
 				for (const code of codes) walkSegments(code, curDir, visit, depth + 1, false, { parent: scope, fed: pipeBefore }, "code", sharedParse, true);
 				// `cmd /c "cd /d x && echo y > z"`: cmd.exe runs the string, read here as one more command line (its `&`, `&&` and `>` read alike).
-				for (const code of cmdStringCodes(base, commandWords)) walkSegments(code, curDir, visit, depth + 1, false, {}, undefined, sharedParse, true);
+				for (const code of cmdStringCodes(segment, commandWords)) walkSegments(code, curDir, visit, depth + 1, false, {}, undefined, sharedParse, true);
 				if (base === "cd" || base === "pushd" || base === "chdir") {
 					const args = rawCdArgs(segment) ?? commandWords.slice(1).map((w) => w.text);
 					const next = cdTargetDir(args, curDir, prevDir);
@@ -2356,18 +2411,18 @@ function allOperandTexts(v: SegmentVisit): string[] {
 	return [...new Set([...operandTexts(v.commandWords), ...raw])];
 }
 
-/** Value of a `--name value` / `--name=value` argument, when present. */
-function longOptionValue(args: string[], name: string): string | undefined {
-	for (let i = 0; i < args.length; i++) {
-		if (args[i] === `--${name}`) return args[i + 1];
-		if (args[i].startsWith(`--${name}=`)) return args[i].slice(name.length + 3);
-	}
-	return undefined;
-}
+/** Options that name the project folder, by package manager. */
+const INSTALL_DIR_OPTIONS: Record<string, string[]> = { npm: ["--prefix", "-C"], pnpm: ["--prefix", "--dir", "-C"], yarn: ["--prefix", "--cwd"] };
 
 /** True for install-like package-manager invocations that write into their project dir. */
 function isInstallLike(base: string, args: string[]): boolean {
-	const sub = args[0] ?? "";
+	// `npm --prefix x install`: options may stand in front of the command.
+	let at = 0;
+	while (INSTALL_DIR_OPTIONS[base] !== undefined && args[at]?.startsWith("-")) {
+		if (args[at] === "-g" || args[at] === "--global") return false;
+		at += INSTALL_DIR_OPTIONS[base].includes(args[at]) ? 2 : 1;
+	}
+	const sub = args[at] ?? "";
 	if (base === "npm" || base === "pnpm") {
 		return ["install", "i", "ci", "add", "remove", "uninstall", "update", "upgrade"].includes(sub);
 	}
@@ -2437,12 +2492,6 @@ interface BashScanOptions {
 /** Variables that move git's work tree, git dir, index or object store. Always tracked across a line, whatever the cap. Names are upper-case: Windows reads environment names without case. */
 const GIT_PATH_ENV_NAMES: ReadonlySet<string> = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]);
 
-/**
- * Environment names that git, or a program git starts, reads and that a shell usually exports already: a bare `NAME=value`
- * statement then changes the value a later git inherits. Case-insensitive, since Windows reads environment names without case.
- */
-const GIT_REACHED_ENV_RE = /^(?:GIT_\w*|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|XDG_\w+|PATH|PATHEXT|PAGER|LESS|EDITOR|VISUAL|SSH_\w+|GNUPGHOME|LD_\w+|DYLD_\w+|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|CURL_CA_BUNDLE|SSL_CERT_FILE|SSL_CERT_DIR|TMPDIR|TEMP|TMP|BASH_ENV|ENV)$/i;
-
 /** Words of a segment that only sets or unsets shell variables, and the ENV_CHANGE_WORDS that may do no more than that. */
 const VARIABLE_ONLY_WORDS = new Set(["export", "declare", "typeset", "readonly", "local", "unset"]);
 
@@ -2506,8 +2555,8 @@ interface SpellingScan {
 /** What one scan of the guard keeps between the `| pwsh` words and unknown writes of one line. */
 interface SpellingMemo {
 	byText: Map<string, SpellingScan>;
-	/** The answer for each (folders, text) already judged. */
-	answers: Map<string, string | undefined>;
+	/** The answer for each text and (folders) already judged. By text first: the same long text comes again and again, and a key made from it would be read as a whole each time. */
+	answers: Map<string, Map<string, string | undefined>>;
 	/** A prefix resolved from a folder, once. */
 	resolved: Map<string, string>;
 	lookups: number;
@@ -2740,8 +2789,10 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
  */
 function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false, patterns: boolean | "standing" = true): string | undefined {
 	const folders = [...new Set(dirs.length === 0 ? [""] : dirs)];
-	const key = `${foldersFollowed ? "f" : "s"}${patterns === "standing" ? "g" : patterns ? "p" : ""}\u0001${folders.join("\0")}\u0001${text}`;
-	if (memo.answers.has(key)) return memo.answers.get(key);
+	const key = `${foldersFollowed ? "f" : "s"}${patterns === "standing" ? "g" : patterns ? "p" : ""}\u0001${folders.join("\0")}`;
+	let answers = memo.answers.get(text);
+	if (answers === undefined) memo.answers.set(text, (answers = new Map()));
+	if (answers.has(key)) return answers.get(key);
 	let scan = memo.byText.get(text);
 	if (scan === undefined) {
 		scan = scanSpellings(text, matcher.guardedFolderName?.() ?? "");
@@ -2792,7 +2843,7 @@ function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matc
 		}
 		return undefined;
 	})();
-	memo.answers.set(key, hit);
+	answers.set(key, hit);
 	return hit;
 }
 
@@ -3169,7 +3220,7 @@ function findBashWriteTarget(
 		 */
 		const programHit = (body: string, lang: ProgramLang): string | undefined => {
 			if (lang === "shell") return recurseText(body, v);
-			if (lang === "pwsh") return powershellWriteTarget(body, v.cwd, matcher, resolve, aliasResolver, seenAliases, envTouched, undefined, { budget, seen: seenLines, nested: true });
+			if (lang === "pwsh") return powershellWriteTarget(body, v.cwd, matcher, resolve, aliasResolver, seenAliases, envTouched, undefined, { budget, seen: seenLines, nested: true }, true);
 			const label = matcher.rawInterpreterHit(slashedForSpelling(body));
 			if (label !== undefined || !codeWrites(body)) return label;
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
@@ -3324,8 +3375,9 @@ function findBashWriteTarget(
 			const headRaw = segmentHeadRaw(v.segment);
 			// Where bash fills something in first, what this reading makes of a `$` or a backtick may not be the word git gets.
 			const share = { budget, seen: seenLines, nested: nested || bashFillsIn(headRaw) };
+			const env = new Map([...(envSoFar ?? []), ...segmentEnvMap(v)]);
 			for (const tail of [...pwshInvocationTails(headRaw), decodedTail]) {
-				const hit = powershellWriteTarget(tail, v.cwd, matcher, resolve, aliasResolver, seenAliases, envInFront, new Map([...(envSoFar ?? []), ...segmentEnvMap(v)]), share);
+				const hit = inBothReadings(tail !== decodedTail && MISREAD_QUOTES_RE.test(tail), (lineOnly, spellings) => powershellWriteTarget(tail, v.cwd, matcher, resolve, aliasResolver, seenAliases, envInFront, env, { ...share, budget: lineOnly ? budget : { ...budget }, spellings }, false, lineOnly));
 				if (hit !== undefined) {
 					found = hit;
 					return;
@@ -3365,7 +3417,14 @@ function findBashWriteTarget(
 			isInstallLike(v.base, getArgs())
 		) {
 			let dir = v.cwd;
-			const prefix = longOptionValue(getArgs(), "prefix");
+			// The last one counts, and what follows `--` is no option.
+			const options = INSTALL_DIR_OPTIONS[v.base] ?? ["--prefix"];
+			let prefix: string | undefined;
+			const args = getArgs();
+			for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+				if (options.includes(args[i])) prefix = args[++i];
+				else if (options.some((name) => name !== "-C" && args[i].startsWith(`${name}=`))) prefix = args[i].slice(args[i].indexOf("=") + 1);
+			}
 			if (prefix !== undefined) {
 				const resolved = resolve(prefix, v.cwd);
 				if (resolved !== "") dir = resolved;
@@ -3532,7 +3591,8 @@ function findBashWriteTarget(
 		walkSegments(walkCommand, cwd, visitSegment, 0, walkUnknown, {}, undefined, true);
 	}
 	if (found === undefined && scan.noPowerShell !== true) {
-		found = powershellWriteTarget(heredocBodiesBlanked(command), scan.unknownStart === true ? "" : cwd, matcher, resolve, aliasResolver, seenAliases, scan.envTouched === true, undefined, { budget, seen: seenLines });
+		const text = heredocBodiesBlanked(command);
+		found = inBothReadings(MISREAD_QUOTES_RE.test(text), (lineOnly, spellings) => powershellWriteTarget(text, scan.unknownStart === true ? "" : cwd, matcher, resolve, aliasResolver, seenAliases, scan.envTouched === true, undefined, { budget: lineOnly ? budget : { ...budget }, seen: seenLines, spellings }, false, lineOnly));
 	}
 	return found;
 }
@@ -3633,14 +3693,24 @@ function powershellWriteTarget(
 	seenAliases: Set<string>,
 	envTouched = false,
 	bashEnv?: Map<string, string>,
-	share?: { budget: { left: number; until: number }; seen: Set<string>; nested?: boolean },
+	share?: { budget: { left: number; until: number }; seen: Set<string>; nested?: boolean; spellings?: SpellingMemo },
+	script = false,
+	lineOnly = false,
 ): string | undefined {
 	let found: string | undefined;
-	const spellingCache = newSpellingMemo();
+	const spellingCache = share?.spellings ?? newSpellingMemo();
 	// Per-call miss memo for hooks.native: within one powershellWriteTarget call (fixed matcher/resolve/aliasResolver),
 	// a repeated `(envTouched, dir, bashText)` that returned undefined without throwing or consuming budget/seen/aliases
 	// produces the same undefined result while still inside budget.until. Never outlives this call.
 	const nativeMiss = new Set<string>();
+	// The same for the whole texts hooks.opaque reads.
+	const cleanTexts = new Map<string, Set<string>>();
+	const testless = new Map<string, string>();
+	const withoutBashTestsOnce = (text: string): string => {
+		let out = testless.get(text);
+		if (out === undefined) testless.set(text, (out = withoutBashTests(text)));
+		return out;
+	};
 	const bases = (dirs: string[]): string[] => (dirs.length > 0 ? dirs : [""]);
 	const hooks = {
 		target: (text: string, dirs: string[], deleting?: boolean): boolean => {
@@ -3693,10 +3763,14 @@ function powershellWriteTarget(
 		opaque: (rawText: string, expandedText: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean, gaveUp?: boolean): boolean => {
 			// A .NET call whose method name only reads (`[IO.File]::ReadAllText`) may name the root.
 			if (!strict && !writeish) return false;
-			// A path that a bash test only compares is not where anything is written.
-			const raw = withoutBashTests(rawText);
-			const expanded = withoutBashTests(expandedText);
+			// A path that a bash test only compares is not where anything is written. A text already found clean is not read again: a script asks
+			// about its whole text at every write to an unknown path.
+			const raw = withoutBashTestsOnce(rawText);
+			const expanded = withoutBashTestsOnce(expandedText);
 			for (const text of [raw, expanded]) {
+				const cleanKey = `${text === raw ? "raw" : "expanded"} ${gaveUp === true}`;
+				const clean = cleanTexts.get(text) ?? new Set<string>();
+				if (clean.has(cleanKey)) continue;
 				const slashed = text.replace(/\\/g, "/");
 				found = matcher.rawInterpreterHit(process.platform === "win32" ? slashed.toLowerCase() : slashed, gaveUp);
 				if (found !== undefined) return true;
@@ -3707,6 +3781,7 @@ function powershellWriteTarget(
 					found = matcher.rawCoversHit(process.platform === "win32" ? slashed.toLowerCase() : slashed);
 					if (found !== undefined) return true;
 				}
+				cleanTexts.set(text, clean.add(cleanKey));
 			}
 			// A script that arrives by stdin: a spelling relative to the folder PowerShell is in reaches the guarded folder too.
 			if (viaStdin === true) {
@@ -3723,11 +3798,11 @@ function powershellWriteTarget(
 	};
 	const memo = psScanMemo;
 	if (memo === undefined) {
-		scanPowerShell(command, cwd, hooks, { envTouched, initialEnv: bashEnv });
+		scanPowerShell(command, cwd, hooks, { envTouched, initialEnv: bashEnv, script, lineOnly });
 		return found;
 	}
 	const envKey = bashEnv === undefined || bashEnv.size === 0 ? "" : JSON.stringify([...bashEnv.entries()]);
-	const psKey = `${envTouched ? "1" : "0"}\u0000${cwd}\u0000${envKey}\u0000${command}`;
+	const psKey = `${envTouched ? "1" : "0"}${script ? "s" : ""}${lineOnly ? "l" : ""}\u0000${cwd}\u0000${envKey}\u0000${command}`;
 	const cached = memo.get(psKey);
 	if (cached !== undefined) {
 		try {
@@ -3786,7 +3861,7 @@ function powershellWriteTarget(
 				return runHook(() => hooks.opaque(rawText, expandedText, snap, writeish, strict, viaStdin, foldersFollowed, gaveUp));
 			},
 		},
-		{ envTouched, initialEnv: bashEnv },
+		{ envTouched, initialEnv: bashEnv, script, lineOnly },
 	);
 	if (!stopped && !threw) memo.set(psKey, recorded);
 	return found;
@@ -3823,17 +3898,12 @@ function pwshReadsStdin(args: string[]): boolean {
 	return true;
 }
 
-/** Code that reads its own source from stdin or a prompt (`$input | iex`, `[Console]::In.ReadToEnd() | iex`, `iex (Read-Host)`). */
-const PWSH_STDIN_CODE_RE =
-	/\$\{?input\}?(?![A-Za-z0-9_])|\$host(?![A-Za-z0-9_])|\bget-host\b|\[\s*(?:system\.)?console\s*\]|\bread-host\b|\/dev\/(?:stdin|fd\/0)|\bopenstandardinput\b/i;
-/** Code that runs a string as code (`iex`, `Invoke-Expression`, `[scriptblock]::Create`, `.Invoke()`, `& $x`): whatever it runs may be a script that came in on stdin. */
-const PWSH_EXEC_CODE_RE = /\b(?:iex|invoke-expression|icm|invoke-command|start-job)\b|\[\s*scriptblock\s*\]|\.\s*invoke\s*\(|(?:^|[;|&({\s])[&.]\s*[$("']/i;
 /** A word of a `cmd` line that starts a PowerShell (cmd passes its stdin on to it). */
 const CMD_STARTS_PWSH_RE = /(?:^|[^A-Za-z0-9_])(?:pwsh|powershell)(?:\.exe)?(?![A-Za-z0-9_])/i;
 
 /** True when the code a pwsh was given reads its own source from stdin or a prompt. */
 function pwshCodeReadsStdin(args: string[]): boolean {
-	return args.some((a) => PWSH_STDIN_CODE_RE.test(a) || PWSH_EXEC_CODE_RE.test(a));
+	return args.some((a) => STDIN_CODE_RE.test(a) || EXEC_CODE_RE.test(a));
 }
 
 /** Most `pwsh` words of one bash segment read as the start of a PowerShell run (the first few and the last few; a command word is never deep in the line). */
@@ -4223,7 +4293,7 @@ const SYSTEM_FOLDERS = [
 ];
 
 /** Commands that remove or move what they are given; every other command is not looked at. */
-const REMOVER_RE = /(?<![\w-])(?:g?(?:rm|rmdir|unlink|shred|mv)|del|erase|rd|ri|remove-item|move-item)(?![\w-])|-delete\b/i;
+const REMOVER_RE = /(?<![\w-])(?:g?(?:rm|rmdir|unlink|shred|mv)|del|erase|rd|ri|mi|remove-item|move-item)(?![\w-])|-delete\b|\]::(?:delete|move)\(/i;
 
 /** A `find` with its arguments, up to the end of the command (a `\;` belongs to it). */
 const FIND_RE = /(?<![\w-])g?find(?=\s)(?:[^;|&\n\\]|\\[\s\S]){0,4000}/g;
@@ -5204,6 +5274,53 @@ export function collectGitPushes(command: string, cwd: string): GitPushInvocatio
 		if (aliasCandidate !== undefined) pushes.push(invocation(aliasCandidate));
 	});
 	return pushes;
+}
+
+/** The last answer of windowsShellCommands: several judges ask about the same call. */
+let lastWindowsShell: { command: string; cwd: string; env: string; found: string[] } | undefined;
+
+/**
+ * What the PowerShell (`pwsh -Command '...'`, a powershell call) and the `cmd /c` text in a bash command do, as bash commands for the
+ * judges that read only bash: each program they run and each file they write (`: > <file>`), with the `cd` to where they do so. Empty
+ * without either. Removals in PowerShell are left out: the judges of removals read it themselves (findBashWriteTarget).
+ */
+export function windowsShellCommands(command: string, cwd: string): string[] {
+	// Bash drops quotes and backslashes inside a word (`p''wsh`).
+	if (!/pwsh|powershell|\bcmd\b/i.test(`${command}\n${command.replace(/['"\\]/g, "")}`)) return [];
+	const env = JSON.stringify(process.env);
+	if (lastWindowsShell?.command === command && lastWindowsShell.cwd === cwd && lastWindowsShell.env === env) return lastWindowsShell.found;
+	// Each command once between two commits: the judges parse every entry, and a script may name the same files at each of its writes.
+	const out: string[] = [];
+	const since = new Set<string>();
+	const add = (bash: string, dirs: string[]): boolean => {
+		const places = dirs.length > 0 ? dirs.map((d) => bashQuote(d.replaceAll(path.sep, "/"))) : [UNRESOLVED_BASH];
+		for (const one of places.map((place) => `cd ${place} && ${bash}`)) {
+			if (since.has(one)) continue;
+			if (/\bcommit\b/.test(bash)) since.clear();
+			else since.add(one);
+			out.push(one);
+		}
+		return false;
+	};
+	const visit = (v: SegmentVisit): void => {
+		for (const code of cmdStringCodes(v.segment, v.commandWords)) add(code, v.cwd === "" ? [] : [v.cwd]);
+		if (v.commandWords.length === 0 || !/(?:pwsh|powershell)(?:\.exe)?$/i.test(v.commandWords[0].text)) return;
+		const [program, ...args] = windowsWords(v.segment, v.commandWords);
+		if (!/^(?:pwsh|powershell)(?:\.exe)?$/i.test(baseName(program))) return;
+		const scripts = [{ text: ["pwsh", ...args.map(psSingleQuoted)].join(" "), script: false }];
+		if (pwshReadsStdin(args)) for (const h of v.segment.heredocs) scripts.push({ text: h.body, script: true });
+		for (const { text: scriptText, script } of scripts) scanPowerShell(scriptText, v.cwd, {
+			native: (bash, dirs) => {
+				if (/(?:^|\s)cmd\s/.test(bash)) for (const dir of dirs.length > 0 ? dirs : [""]) walkSegments(bash, dir, visit, 1, dir === "");
+				return add(bash, dirs);
+			},
+			target: (text, dirs, deleting, written) => deleting !== true && add(written ?? `: > ${bashQuote(text)}`, dirs),
+			opaque: (_raw, _expanded, dirs, _writeish, _strict, _viaStdin, _foldersFollowed, _gaveUp, written) => written !== undefined && add(written, dirs),
+		}, { initialEnv: segmentEnvMap(v), workedOutOnly: true, script });
+	};
+	walkSegments(command, cwd, visit);
+	lastWindowsShell = { command, cwd, env, found: out };
+	return lastWindowsShell.found;
 }
 
 /** Whitespace-collapsed command text for verify matching. */

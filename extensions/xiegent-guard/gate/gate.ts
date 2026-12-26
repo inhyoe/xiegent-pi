@@ -3225,7 +3225,8 @@ const PRINTERS = new Set(["git", "cat", "echo", "grep", "head", "ls", "printf", 
 function leavesFilesAsTheyAre(seg: BashSegment, depth: number): boolean {
 	const [name, ...args] = seg.words.map((w) => w.text);
 	const plain = name === "cd" || (name === "set" && args.every((a) => PLAIN_SET.test(a))) || (name === "git" && recordsFilesAsTheyAre(args));
-	if (!plain) return PRINTERS.has(name) && !isMutatingBash(seg.raw);
+	// (`git commit -m "sync $(ps_value)"`: what the statement runs stands in the list of its own.)
+	if (!plain) return (PRINTERS.has(name) && !isMutatingBash(seg.raw)) || (depth > 0 && name === "ps_value" && seg.words.length === 1);
 	return (
 		seg.assignments.length === 0 &&
 		!seg.words.some((w) => w.uncertain) &&
@@ -3235,22 +3236,41 @@ function leavesFilesAsTheyAre(seg: BashSegment, depth: number): boolean {
 }
 
 /** How many segments can run before the last commit is done: all of them unless the call is a plain list, where only the rest of that commit's pipeline runs beside it. */
-function untilCommitted(command: string, segments: BashSegment[]): number {
+function untilCommitted(command: string, segments: BashSegment[], commits = (seg: BashSegment): boolean => endReviewGitSteps(seg.raw).length > 0): number {
 	const before = segments.map((_, i) => (i === 0 ? ";" : separatorBefore(command, segments, i)));
 	const list = before.every((s) => s !== undefined && /^(?:;|&&|\|\||\|&?)$/.test(s)) && !segments.some((seg) => /^[^'"`$<>]*\(/.test(headline(seg)));
 	if (!list || isCompound(segments)) return segments.length;
-	let end = segments.map((seg) => endReviewGitSteps(seg.raw).length > 0).lastIndexOf(true) + 1;
+	let end = segments.map(commits).lastIndexOf(true) + 1;
 	while (/^\|&?$/.test(before[end] ?? "")) end++;
 	return end;
 }
+
+/** Options of a PowerShell in front of its commands; some take a value. */
+const PS_OPTIONS = String.raw`(?:\s+-(?:nol\w*|nop\w*|noni\w*|noe\w*|sta|mta|(?:ex\w*|ep|w\w*|o\w*|inp\w*|if)\s+\S+))*`;
+/** A shell of Windows with its commands in the call, which windowsShellCommands lists: not `pwsh x.ps1` or `powershell -File x.ps1`. */
+const WINDOWS_SHELL_RE = new RegExp(
+	String.raw`^\s*["']?(?:[^\s"']*[\\/])?(?:(?:pwsh|powershell)(?:\.exe)?["']?${PS_OPTIONS}\s*(?:\s-(?:c\w*|e(?:c|n\w*)?)(?=[\s:])|\s-(?=\s|$)|<<)|powershell(?:\.exe)?["']?${PS_OPTIONS}\s+(?!-)|cmd(?:\.exe)?\b)`,
+	"i",
+);
+/** Commands of cmd and PowerShell scripts that print, set the code page or change the drive. */
+const WINDOWS_PRINTERS_RE = /^(?:chcp|type|dir|findstr|where|ver|more|[a-z]:)(?:\.(?:com|exe))?$/i;
+const printsInWindows = (seg: BashSegment): boolean => WINDOWS_PRINTERS_RE.test(seg.words[0]?.text ?? "") && seg.assignments.length === 0 && seg.substitutions.length === 0 && seg.redirects.every((r) => !r.op.includes(">") || /^(?:\/dev\/null|\d+)$/.test(r.target));
 
 /**
  * True when nothing in the call can put other content into a work tree before its last commit is done. Only then does the work tree as
  * it is now say what the commit will hold (`cp B/f f && git commit -am x` and `git commit -am x & cp B/f f` do not).
  */
-export function commitsWhatIsThere(command: string, depth = 0): boolean {
+export function commitsWhatIsThere(command: string, depth = 0, inScript: string[] = []): boolean {
 	if (depth > 8) return false;
 	const segments = parseBash(command);
+	// `inScript`: the commands inside the PowerShell or `cmd /c` text of the call (windowsShellCommands), in their order. A commit in there and
+	// one around that text are each judged by what stands in front of them.
+	const last = inScript.map((one) => endReviewGitSteps(one).length > 0).lastIndexOf(true);
+	if (last >= 0) {
+		const isScript = (seg: BashSegment): boolean => WINDOWS_SHELL_RE.test(headline(seg));
+		const around = segments.slice(0, untilCommitted(command, segments, (seg) => isScript(seg) && /commit/i.test(seg.raw)) || segments.length);
+		if (![...inScript.slice(0, last + 1).flatMap((one) => parseBash(one)), ...around].every((seg) => isScript(seg) || printsInWindows(seg) || leavesFilesAsTheyAre(seg, depth + 1))) return false;
+	}
 	return segments.slice(0, depth > 0 ? segments.length : untilCommitted(command, segments)).every((seg) => leavesFilesAsTheyAre(seg, depth));
 }
 

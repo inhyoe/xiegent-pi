@@ -66,6 +66,43 @@ function ghPolls(args: BashWord[]): boolean {
 	return false;
 }
 
+/** PowerShell 블록의 시작(`if ($?) {`, `else {`, `try {`): 본문을 이어진 명령으로 한 번 읽는다. */
+const PS_BLOCK_RE = /(\)|\b(?:else|try|finally|catch))\s*\{/gi;
+/** 백그라운드에서 도는 블록의 시작(`Start-Job {`). */
+const PS_JOB_RE = /\bstart-(?:thread)?job\b[^;{}\n]*\{/gi;
+
+/** PowerShell 글의 데이터: 주석, here-string, 따옴표 문자열, 백틱 이스케이프. 닫히지 않은 것은 글 끝까지다. */
+const PS_DATA_RE = /<#[\s\S]*?(?:#>|$)|(?<![^\s;(){}|&,])#[^\n]*|@(['"])[ \t]*\r?\n[\s\S]*?(?:\r?\n\1@|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"`]|`[\s\S]|"")*(?:"|$)|`\r?\n|`[\s\S]?/g;
+
+/**
+ * PowerShell 글을 이 판정에 필요한 만큼만 bash처럼 읽는다. 주석·here-string, 문장 첫머리의 문자열(`'watch' = 1`: 값이지 명령이 아니다),
+ * 해시테이블 키, 백그라운드 작업의 본문은 명령이 아니다. 놓친 대기는 기다리게 할 뿐이므로 애매하면 세지 않는다.
+ */
+function powershellAsBash(code: string): string {
+	const text = code
+		.replace(PS_DATA_RE, (data, _quote, at: number) => {
+			if (data.startsWith("<#") || data.startsWith("#")) return " ";
+			if (data.startsWith("`")) return /\n/.test(data) ? " " : "";
+			if (data.startsWith("@")) return "''";
+			let before = at - 1;
+			while (before >= 0 && (code[before] === " " || code[before] === "\t")) before--;
+			if (before < 0 || /[;{(\n]/.test(code[before])) return "_";
+			return data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, "");
+		})
+		.replace(/(^|[;{(\n])([ \t]*)(?:watch(?![ \t]+[-\w"'$])|sleep(?=[ \t]*[={]))/gi, "$1$2_");
+	let out = "";
+	let from = 0;
+	for (const job of text.matchAll(PS_JOB_RE)) {
+		if (job.index < from) continue;
+		let depth = 1;
+		let i = job.index + job[0].length;
+		for (; i < text.length && depth > 0; i++) depth += text[i] === "{" ? 1 : text[i] === "}" ? -1 : 0;
+		out += text.slice(from, job.index);
+		from = i;
+	}
+	return (out + text.slice(from)).replace(PS_BLOCK_RE, "$1; ");
+}
+
 /** sleep 명령어의 기간 합계(GNU처럼 인자를 합산). 무한대 표기는 Infinity. */
 function sleepArgsSeconds(args: BashWord[]): number {
 	let total = 0;
@@ -75,7 +112,8 @@ function sleepArgsSeconds(args: BashWord[]): number {
 		const secs = parseDuration(a.text.replace(QUOTE_CHARS_RE, ""));
 		if (secs !== undefined) total += secs;
 	}
-	return total;
+	// PowerShell의 `sleep -Milliseconds 500`(`-m`, `-ms`)
+	return args.some((a) => /^-m(?:s|i[a-z]*)?$/i.test(a.text)) ? total / 1000 : total;
 }
 
 /**
@@ -136,6 +174,11 @@ function classifyWords(words: BashWord[], depth: number): PollScan {
 		}
 		return { ...EMPTY_POLL_SCAN };
 	}
+	// `pwsh -Command '...'` waits like the powershell tool with the same text.
+	if (/^(?:pwsh|powershell)$/i.test(cmd)) {
+		const at = args.findIndex((a) => /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i.test(a.text));
+		return at === -1 ? { ...EMPTY_POLL_SCAN } : scanPolling(powershellAsBash(args.slice(at + 1).map((a) => a.text).join(" ")), depth + 1);
+	}
 	if (cmd === "sleep") {
 		return { ...EMPTY_POLL_SCAN, sleepSeconds: sleepArgsSeconds(args), hasSleep: true };
 	}
@@ -180,7 +223,7 @@ function scanPolling(command: string, depth: number): PollScan {
 	} catch {
 		return EMPTY_POLL_SCAN;
 	}
-	if (stripped.replace(/\s+$/g, "") === "") return EMPTY_POLL_SCAN;
+	if (stripped.trim() === "") return EMPTY_POLL_SCAN;
 	let analysis: ReturnType<typeof analyzeBackground>;
 	try {
 		analysis = analyzeBackground(stripped);

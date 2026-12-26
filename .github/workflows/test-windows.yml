@@ -52,6 +52,7 @@ jobs:
             tests/orca-install.test.mjs \
             tests/pi-path-guards.test.mjs \
             tests/portable-env-memory-push.test.mjs \
+            tests/powershell-tool-guards.test.mjs \
             tests/question-hub.test.mjs \
             tests/read-size-gate.test.mjs \
             tests/skill-compatibility.test.mjs \

@@ -20,7 +20,7 @@ import {
 } from "../../shared/bash-analyze.ts";
 import { decodeAnsiC, parseBash } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
-import { GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
+import { cmdStringCodes, GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
 import { networkRootToProbe } from "../../shared/network.ts";
 
 export interface LinkedDepsFs {
@@ -1841,21 +1841,6 @@ function computeCdTarget(args: RawWord[], curDir: string, prevDir: string | unde
 }
 
 // ---------------------------------------------------------------------------
-// cmd.exe /c code extraction (for depth-4 continuation)
-// ---------------------------------------------------------------------------
-
-function extractCmdStringCodes(base: string, commandWords: BashWord[]): string[] {
-	if (base.toLowerCase() !== "cmd") return [];
-	for (let i = 1; i < commandWords.length; i++) {
-		const word = commandWords[i].text;
-		if (!/^\/[ckr]/i.test(word)) continue;
-		const rest = [word.slice(2), ...commandWords.slice(i + 1).map((w) => w.text)].join(" ").trim();
-		return rest === "" ? [] : [rest];
-	}
-	return [];
-}
-
-// ---------------------------------------------------------------------------
 // Scope state & command walk
 // ---------------------------------------------------------------------------
 
@@ -2128,13 +2113,13 @@ export function findLinkedDepsBlock(
 						// Bodies with no segments produce no callback and cannot own a scope.
 						childrenByDepth[v.depth] = {
 							code: codes.length > 1 ? codes.filter(code => parseBash(code, { bodiesToOpener: true }).length > 0).reverse() : codes,
-							cmd: extractCmdStringCodes(v.base, v.commandWords).map(decodeAnsiCQuoting),
+							cmd: cmdStringCodes(v.segment, v.commandWords).map(decodeAnsiCQuoting).reverse(),
 						};
 					} else if (v.depth === WALK_MAX_DEPTH) {
 						const nextCodes: string[] = [...v.segment.substitutions];
 						const reinterp = reinterpCodes(v.segment, st.lastSeg, v.pipeBefore, st.sourceText || decoded);
 						nextCodes.push(...reinterp);
-						nextCodes.push(...extractCmdStringCodes(v.base, v.commandWords));
+						nextCodes.push(...cmdStringCodes(v.segment, v.commandWords));
 						if (nextCodes.length > 0) {
 							if (outerLevel >= MAX_OUTER_CONTINUATIONS) return block();
 							for (const code of nextCodes) {

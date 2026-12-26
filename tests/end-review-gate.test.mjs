@@ -277,6 +277,26 @@ test("a commit answers to its own worktree's mark only; merge and cherry-pick to
 	assert.ok(!blocked(bash(g, "git commit -m x", wtB)), "commit in B while only A is marked");
 });
 
+test("a commit through PowerShell or cmd answers to its own worktree's mark only when nothing is written before it, like one in bash", () => {
+	const g = wire();
+	pend(wtA);
+	const both = (script, cwd) => [g.call("powershell", { command: script }, cwd), bash(g, `pwsh -NoProfile -Command '${script.replaceAll("'", "'\\''")}'`, cwd)].map((r) => Boolean(blocked(r)));
+	for (const script of ["git commit -m 'x'", "git add -A; git commit -m 'a; b'", "git add -A && git commit -m @'\nfix: it's done\n\n- more; text\n'@", "git status; $m = 'x'; git commit -m $m", 'cmd /c "git add -A & git commit -m x"']) {
+		assert.deepEqual(both(script, wtB), [false, false], `B is clean: ${script}`);
+		assert.deepEqual(both(script, wtA), [true, true], `A is marked: ${script}`);
+	}
+	for (const script of [`Copy-Item '${wtA}/f' f; git commit -am 'x'`, `git show side:f > f; git commit -am 'x'`, `cmd /c "copy ${wtA}/f f & git commit -am x"`, "git merge side"]) assert.deepEqual(both(script, wtB), [true, true], script);
+	for (const script of ['cmd /c "git add -A"; git commit -m x', 'git commit -m "sync $(git rev-parse --short HEAD)"', "git commit -m (Get-Content msg.txt -Raw)", `git commit -m x; Copy-Item '${wtA}/f' f`]) assert.deepEqual(both(script, wtB), [false, false], script);
+	assert.deepEqual(both(`git commit -am x; Copy-Item '${wtA}/f' f; git commit -am x`, wtB), [true, true], "the second of two equal commits");
+	for (const script of ["chcp 65001 | Out-Null; git add -A; git commit -m x", "git status | findstr M; git commit -m x"]) assert.deepEqual(both(script, wtB), [false, false], script);
+	for (const command of ["pwsh -c 'git add -A; git commit -m x' && git push origin side", 'cmd /c "git commit -m x" && git push origin side', "pwsh -c 'git commit -m a'; npm test", 'cmd /c "git commit -m x > nul"', `cmd /c "cd /d ${wtB} && git add -A && git commit -m x"`, `powershell "git add -A; git commit -m 'x'"`, 'cmd /c "type msg.txt & git commit -F msg.txt"', 'cmd /c "C: && git commit -m x"', "pwsh -NoProfile <<'EOF'\ngit add -A\ngit commit -m x\nEOF", `pwsh -NoLogo -ExecutionPolicy Bypass -enc ${Buffer.from("git commit -m x", "utf16le").toString("base64")}`, "powershell.exe -NoProfile 'git commit -m x'", `pwsh -c 'git commit -m a'; cp ${wtA}/f f`])
+		assert.ok(!blocked(bash(g, command, wtB)), command);
+	assert.ok(!blocked(bash(g, "git commit -m a; pwsh -c 'git add -A; git commit -m b'", wtB)), "two plain commits");
+	for (const command of [`cmd /c "type ${wtA}\\f > f & git commit -am x"`, `pwsh <<'EOF'\nCopy-Item ${wtA}/f f\ngit commit -am x\nEOF`, "pwsh sync.ps1; pwsh -c 'git commit -am a'", `powershell "Copy-Item ${wtA}/f f; git commit -am x"`, "powershell -File sync.ps1; pwsh -c 'git commit -am a'", `git commit -m a; pwsh -c 'Copy-Item ${wtA}/f f; git commit -am b'`, `npm test; pwsh -c 'git commit -m a'`, `cp ${wtA}/f f & pwsh -c 'git commit -am a'`, `(pwsh -c 'git commit -am a'; cp ${wtA}/f f) & sleep 1`]) assert.ok(blocked(bash(g, command, wtB)), command);
+	for (const command of [`cp ${wtA}/f f && pwsh -c 'git commit -am x'`, `pwsh -c 'git commit -m a; Copy-Item ${wtA}/f f' && git commit -am b`, `pwsh -c '[IO.File]::Copy("${wtA}/f", "f", $true); git commit -m a'; git commit -am b`, "pwsh -File sync.ps1; pwsh -c 'git commit -am a'"])
+		assert.ok(blocked(bash(g, command, wtB)), command);
+});
+
 test("a commit does not carry another worktree's unreviewed changes, however they got here", (t) => {
 	const g = wire();
 	const inA = (name) => path.join(wtA, name);

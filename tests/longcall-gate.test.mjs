@@ -96,6 +96,12 @@ test("lead: only tool_call is wired, and a long call gets no note or notificatio
 test("lead: other tools and garbage input pass", () => {
 	const toolCall = wireDefault().handlers.tool_call[0];
 	assert.equal(toolCall({ toolName: "read", input: { path: "a.ts" } }, {}), undefined);
+	assert.equal(toolCall({ toolName: "powershell", input: { command: "gh run watch 1" } }, {})?.block, true, "the powershell tool waits in the foreground like bash");
+	for (const command of ["pwsh -NoProfile -Command 'gh run watch 1'", "powershell.exe -c \"gh pr checks 9 --watch\""]) assert.equal(toolCall({ toolName: "bash", input: { command } }, {})?.block, true, command);
+	for (const command of ["sleep -Milliseconds 500", "npm run build; sleep -Milliseconds 1500; node a.mjs", "sleep -m 200", "git commit -m @'\nfix: it's done\nwatch the log\n'@"]) assert.equal(toolCall({ toolName: "powershell", input: { command } }, {}), undefined, command);
+	for (const command of ["if ($?) { gh pr checks 9 }", "foreach ($i in 1..3) { node a.mjs; sleep 10 }", "$o = @{ watch = $true }", "$o = @{\n  entry = 'a.ts'\n  watch = $true\n}\n$o | ConvertTo-Json", "$job = Start-Job { npm start; sleep 90 }; npm test", "Set-Content scripts/wait.sh @'\n# don't poll\ngh run watch \"$1\"\n'@"]) assert.equal(toolCall({ toolName: "powershell", input: { command } }, {}), undefined, command);
+	for (const command of ["npm test; if ($LASTEXITCODE -eq 0) { gh pr checks 9 --watch }", "try { gh run watch 1 } catch { 1 }", "$job = Start-Job { npm start }; gh run watch 1", "$job = Start-Job { npm start }\nsleep 90", "@'\ngh run watch 1\n'@ | bash; gh run watch 2", "sleep -Milliseconds 120000", "sleep -Seconds 120", "sleep 120"]) assert.equal(toolCall({ toolName: "powershell", input: { command } }, {})?.block, true, command);
+	for (const command of ["pwsh -Command 'gh pr checks 9'", "pwsh -File watch.ps1"]) assert.equal(toolCall({ toolName: "bash", input: { command } }, {})?.block, undefined, command);
 	assert.equal(toolCall({ toolName: "bg_run", input: { command: "sleep 600" } }, {}), undefined);
 	for (const input of [undefined, null, {}, { command: 42 }, { command: "" }]) {
 		assert.equal(toolCall({ toolName: "bash", input }, {}), undefined, JSON.stringify(input));
@@ -261,5 +267,37 @@ test("lead: genuinely backgrounded waits pass", () => {
 		"{ gh pr checks 1 --watch; } > /tmp/log 2>&1 &",
 	]) {
 		assertAllowed(command);
+	}
+});
+
+test("PowerShell: a wait is a command, not a text, a comment, a key or a background job", () => {
+	const toolCall = wireDefault().handlers.tool_call[0];
+	const call = (toolName, command) => toolCall({ toolName, input: { command } }, {})?.block === true;
+	const both = (script) => [call("powershell", script), call("bash", `pwsh -NoProfile -Command '${script.replaceAll("'", "'\\''")}'`)];
+	const waits = ["gh run watch 5", "sleep 120", "watch -n 5 ls"];
+	const data = [
+		(w) => `# don't: ${w}\nnpm test`, (w) => `npm test # ${w}`, (w) => `<# it's\n${w}\n#> npm test`,
+		(w) => `git commit -m @'\nfix: it's done\n\n${w}\n'@`, (w) => `git add cmd/server; git commit -m @"\nit's\n${w}\n"@; bash scripts/x.sh`,
+		(w) => `Set-Content a.sh @'\n#!/bin/bash\n# don't\n${w}\n'@; bash -n a.sh`, (w) => `Write-Host '${w}'`, (w) => `Write-Host "say \`"hi\`"; ${w}"`,
+		(w) => `'it''s'; '${w}'`, (w) => `@(\n  'a'\n  '${w}'\n) | ForEach-Object { npm run $_ }`, (w) => `$o = @{\n  "a" = 1\n  "${w}" = 'b'\n}`,
+		(w) => `switch ($m) {\n  '${w}' { npm test }\n}`, (w) => `$job = Start-Job {\n  npm start; ${w}\n}\nnpm test`, (w) => `Start-ThreadJob { ${w} } | Out-Null; npm test`,
+		(w) => `function Wait-It { ${w} }`, (w) => `$c = '${w}'; $c`, (w) => `gh pr comment 5 --body "a\`n${w}"`,
+	];
+	const code = [
+		(w) => w, (w) => `npm test; ${w}`, (w) => `Write-Host 'it''s'; ${w}`, (w) => `Write-Host "say \`"hi\`""; ${w}`, (w) => `# don't\n${w}`, (w) => `<# it's #> ${w}`,
+		(w) => `git commit -m @'\nit's\n'@; ${w}`, (w) => `git commit -m @'\nit's\n'@\n${w}`, (w) => `if ($x) { ${w} }`, (w) => `try { ${w} } finally { 1 }`,
+		(w) => `$job = Start-Job { npm start }; ${w}`, (w) => `$o = @{\n  watch = 1\n}\n${w}`, (w) => `'a', 'b'; ${w}`, (w) => `$r = $(${w})`, (w) => `npm test \`\n  --silent; ${w}`,
+	];
+	for (const w of waits) {
+		for (const form of data) assert.deepEqual(both(form(w)), [false, false], form(w));
+		for (const form of code) assert.deepEqual(both(form(w)), [true, true], form(w));
+	}
+	for (const script of ["$o = @{ watch = $true; sleep = 100 }", "$o = @{\n  watch = $true\n}", "switch ($m) { watch { npm run watch } }", "npm run watch", "$watch = 1; $watch", "@(\n  'watch'\n)"]) assert.deepEqual(both(script), [false, false], script);
+	for (const script of ["gh run watch", "gh run `\n  watch 5", "gh pr checks 5 `\n  --watch"]) assert.deepEqual(both(script), [true, true], script);
+	// One pass, however many texts stay open.
+	for (const part of ["<#\n", "'", "\"", "`", "@'\n", "''", "#\n", " ", "( ", "Start-Job {"]) {
+		const started = performance.now();
+		both(part.repeat(20_000));
+		assert.ok(performance.now() - started < 5_000, JSON.stringify(part));
 	}
 });

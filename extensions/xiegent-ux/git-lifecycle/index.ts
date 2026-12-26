@@ -33,6 +33,7 @@ import {
 	runSafeReaper,
 	writeSessionLease,
 } from "../../shared/git-lifecycle.ts";
+import { POWERSHELL_TOOL } from "../../shared/shell-call.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { isEligiblePrompt } from "../clarify/index.ts";
 import { registerWorktrees } from "./worktrees.ts";
@@ -49,7 +50,7 @@ export interface GitLifecycleUxOptions {
 	state?: GitLifecycleSharedState;
 }
 
-const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", "task"]);
+const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", POWERSHELL_TOOL, "task"]);
 
 /** How long a lock owner's start time (also an unreadable one) is reused: reading it starts PowerShell on Windows (seconds). */
 const OWNER_START_REUSE_MS = 60_000;
@@ -419,7 +420,8 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 
 		pi.on("tool_result", (event, ctx) => {
 			try {
-				if ((event as { toolName?: unknown } | null)?.toolName !== "bash") return undefined;
+				const toolName = (event as { toolName?: unknown } | null)?.toolName;
+				if (toolName !== "bash" && toolName !== POWERSHELL_TOOL) return undefined;
 				if (!bashToolResultSucceeded(event)) return undefined;
 				const input = (event as { input?: unknown }).input;
 				const command =

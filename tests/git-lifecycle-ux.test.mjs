@@ -221,7 +221,7 @@ test("R1-8: tool_result reaps only after a successful real `gh pr merge` bash re
 
 	// #95: aged only now, after the session_start scan (whose drift `git status` may refresh the index).
 	ageWorktrees(repo.root); // #95: past both idle limits, so only the rule under test decides
-	await handlers.tool_result[0]({ toolName: "bash", input: { command: "gh pr merge 42 --squash --delete-branch" }, isError: false, details: { exitCode: 0 } }, ctx);
+	await handlers.tool_result[0]({ toolName: "powershell", input: { command: "gh pr merge 42 --squash --delete-branch" }, isError: false, details: { exitCode: 0 } }, ctx);
 	await st.inFlight;
 	assert.equal(fs.existsSync(wt), false, "successful merge invalidates the PR cache and reaps immediately");
 });
@@ -255,7 +255,7 @@ test("R1-9 lead gate: unconfirmed linked-worktree lease blocks mutating tools un
 	await st.inFlight;
 	assert.equal(st.cwdLeaseConfirmed, false);
 	assert.equal(st.sessionReaped, false, "no supplemental reap before the cwd lease is confirmed");
-	for (const toolName of ["edit", "write", "bash", "bg_run", "task"]) {
+	for (const toolName of ["edit", "write", "bash", "bg_run", "powershell", "task"]) {
 		const res = await handlers.tool_call[0]({ toolName, input: {} }, ctx);
 		assert.equal(res?.block, true, `${toolName} must be held while the lease is unconfirmed: ${JSON.stringify(res)}`);
 		for (const part of ["lifecycle-lock-busy", lockPath, "XIEGENT_GIT_LIFECYCLE=off"])

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { windowsShellCommands } from "../guardrails/gate.ts";
 import { commitsWhatIsThere, type EndReviewGitStep, endReviewGitSteps, FORCED_GIT_REASON, gitForcesOrAmends } from "./gate.ts";
 import {
 	isOrcaWorker,
@@ -50,7 +51,8 @@ function endReviewBlock(toolName: string, input: Record<string, unknown>, cwd: s
 		if (typeof command !== "string") return undefined;
 		// A commit carries only the worktree it runs in, and that worktree is judged as it is now: only a call that changes no file
 		// before its last commit is read that way. Any other one answers to every mark of the repository, as a merge does.
-		const alone = commitsWhatIsThere(command);
+		const inScript = windowsShellCommands(command, cwd);
+		const alone = commitsWhatIsThere(command, 0, inScript);
 		// Bash expands a leading `~` and `$HOME` (`cd ~/B`, `git -C "$HOME/B"`) before the directory is used. It is this session's home
 		// only in such a call; any other one may set HOME first, and its `~/B` stays a folder nobody can read. In Git Bash `/c/B` is `C:\B`.
 		const home = alone ? env.HOME || os.homedir() : "";
@@ -58,7 +60,7 @@ function endReviewBlock(toolName: string, input: Record<string, unknown>, cwd: s
 			const p = home ? d.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => home) : d;
 			return process.platform === "win32" ? p.replace(/^\/(?:cygdrive\/)?([a-z])(?=\/|$)/i, "$1:/") : p;
 		};
-		for (const step of endReviewGitSteps(command)) {
+		for (const step of [command, ...inScript].flatMap((one) => endReviewGitSteps(one))) {
 			// A CDPATH the session inherited sends `cd name` elsewhere; bash skips it for a rooted name or one that starts with `.`.
 			const viaCdpath = !!env.CDPATH && step.dirs.some((d) => !/^(?:[\\/.~]|\$|[A-Za-z]:[\\/])/.test(d));
 			const dir = viaCdpath ? undefined : stepFolder(step, cwd, expand);
@@ -95,6 +97,9 @@ export interface GateOptions {
 	env?: NodeJS.ProcessEnv;
 }
 
+/** gitForcesOrAmends, also for the git calls of the PowerShell and `cmd /c` text in the command. */
+const forcesOrAmends = (command: string, cwd: string): boolean => [command, ...windowsShellCommands(command, cwd)].some((one) => gitForcesOrAmends(one));
+
 type BlockResult = { block: true; reason: string };
 
 /** An Orca worker's tool_call answer: no delegation, no forced git, no Orca hand-off; everything else passes. */
@@ -105,7 +110,7 @@ function orcaWorkerToolCall(toolName: string, input: Record<string, unknown>, cw
 	const call = asShellToolCall(toolName, input, cwd);
 	if (call.toolName === "bash") {
 		const command = (call.input as Record<string, unknown>)?.command;
-		if (typeof command === "string" && gitForcesOrAmends(command)) {
+		if (typeof command === "string" && forcesOrAmends(command, call.cwd ?? cwd)) {
 			return { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` };
 		}
 		// A worker does not start or hand off Orca work (spec 3.3 D4); the same switch as the task/Agent block opens it.
@@ -144,7 +149,7 @@ export default function xiegentGate(pi: ExtensionAPI, opts?: GateOptions): void 
 			const input = (call.input ?? {}) as Record<string, unknown>;
 			const endReview = endReviewBlock(call.toolName, input, call.cwd ?? ctx.cwd, currentEnv());
 			if (endReview) return { block: true, reason: endReview };
-			if (call.toolName === "bash" && typeof input.command === "string" && gitForcesOrAmends(input.command)) {
+			if (call.toolName === "bash" && typeof input.command === "string" && forcesOrAmends(input.command, call.cwd ?? ctx.cwd)) {
 				return { block: true, reason: `[parallel-gate] ${FORCED_GIT_REASON}` };
 			}
 			return undefined;
