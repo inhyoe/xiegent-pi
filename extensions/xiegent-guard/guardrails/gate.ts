@@ -2029,12 +2029,14 @@ const INTERPRETERS = new Set(["python", "python3", "node", "ruby", "perl", "deno
 /**
  * Interpreter code that starts a process: what that process does is not in the text, so a guarded path the code names may be its
  * target. A backtick runs a command in Perl, Ruby and PHP; in JavaScript only a tagged template does (`` $`rm x` `` in zx), so a plain
- * template literal run by a JavaScript runtime is no process.
+ * template literal run by a JavaScript runtime is no process. Python has no backtick syntax (in its strings they are Markdown).
  */
 const PROCESS_START_RE = /exec|spawn|subprocess|child_process|popen|fork|passthru|proc_open|\bsystem\b|\bqx\b|%x[({[]|\bpty\b|Deno\.Command|Bun\.\$/i;
 const JS_RUNTIMES = new Set(["node", "deno", "bun"]);
+const PYTHON_RUNTIMES = new Set(["python", "python3"]);
 function codeStartsProcess(body: string, runner: string): boolean {
 	if (PROCESS_START_RE.test(body)) return true;
+	if (PYTHON_RUNTIMES.has(runner)) return false;
 	if (!JS_RUNTIMES.has(runner)) return body.includes("`");
 	// A tag is a name or a call right before an opening backtick; backticks pair up in order (one inside `${...}` counts as a fresh pair).
 	let opening = true;
@@ -2493,6 +2495,8 @@ interface SpellingScan {
 	changesFolder: boolean;
 	/** Words with a pattern character: a pattern may name the folder from where PowerShell is (`xiegent-a*`, `[x]iegent-agy`, `*`/x). */
 	globWords: string[];
+	/** The glob words that stand on their own at least once, not only glued to a group as in a regex (see gluedToGroup). */
+	standingGlobs: Set<string>;
 	/** Words that look like paths (a slash or `..`): each may be a link to the guarded folder, which only a file system look-up shows. */
 	pathWords: string[];
 }
@@ -2654,10 +2658,33 @@ function powershellUnescaped(text: string): string {
 	return t.replace(/[`'"]/g, "");
 }
 
+/** How far back gluedToGroup looks for the bracket that opens a group. */
+const MAX_GROUP_CHARS = 400;
+
+/**
+ * True when the word at `at` is a `.*` right behind a bracket of a regex group: `(.*?)`, `(a|b).*`. The character in front of the opening
+ * bracket tells a group from a path pattern: `=(` is an array, and `@(`, `!(`, `?(`, `*(` and `+(` are the extended globs of a shell (the last
+ * three also follow a regex as quantifiers: those stay patterns). A group with a quote, an escaped bracket or a class (`[`, `]`) in it may
+ * hide the right bracket, and one with no opening bracket in reach is none.
+ */
+function gluedToGroup(text: string, at: number): boolean {
+	if (!text.startsWith(".*", at)) return false;
+	let open = at - 1;
+	if (text[open] === ")") {
+		let depth = 0;
+		for (const end = Math.max(0, at - MAX_GROUP_CHARS); open >= end; open--) {
+			if (text[open] === ")") depth++;
+			else if (text[open] === "(" && --depth === 0) break;
+		}
+		if (depth !== 0 || /["'`[\]]|\\[()]/.test(text.slice(open, at))) return false;
+	}
+	return text[open] === "(" && !/[=@!?*+\\]/.test(text[open - 1] ?? "");
+}
+
 /** The words of a script text. A word that holds the folder's name as a path component is kept whatever the limits on the other lists. */
 function scanSpellings(text: string, folderName: string): SpellingScan {
 	const home = homedir().replace(/\\/g, "/");
-	const scan: SpellingScan = { names: [], localNames: [], changesFolder: false, globWords: [], pathWords: [] };
+	const scan: SpellingScan = { names: [], localNames: [], changesFolder: false, globWords: [], standingGlobs: new Set(), pathWords: [] };
 	const seen = new Set<string>();
 	const unescaped = [powershellUnescaped(text), bashUnescaped(text), powershellUnescaped(bashUnescaped(text))];
 	// The paths `Join-Path` and `Path.Combine` build are read too: `Join-Path $env:X xiegent-agy/a` is `$env:X/xiegent-agy/a`, whose start is only
@@ -2668,15 +2695,15 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
 	scan.changesFolder = readings.some((r) => FOLDER_CHANGE_RE.test(r));
 	// Each reading is split twice: at the syntax characters of PowerShell too, and only at spaces, quotes and operators (a variable or a
 	// substitution stays in front of the name: `${env:X}/name`, `$(Get-Location)/name`, which is not an absolute path).
-	const splits = (reading: string): string[] => [...reading.split(/[\s'"`;|&(){}<>,=]+/), ...reading.split(/[\s'"`;|&<>,=]+/)];
+	const splits = (reading: string): RegExpExecArray[] => [...reading.matchAll(/[^\s'"`;|&(){}<>,=]+/g), ...reading.matchAll(/[^\s'"`;|&<>,=]+/g)];
 	for (const reading of readings) {
-		for (const piece of splits(reading)) {
-			if (piece === "") continue;
+		for (const { 0: piece, index } of splits(reading)) {
 			// A syntax character in front of an absolute path (`(`, `@(`, `.Add(`, `-Path:`) is not part of the word: `Test-Path("C:/x/wt/a")` names an absolute path.
 			const word = piece
 				.replace(/\\/g, "/")
 				.replace(/^(?:-[A-Za-z]+:)?(?:[^\s%~/]*[({[@])?(?=[A-Za-z]:\/|\/|~\/|\$\{?(?:home|env:(?:userprofile|home))\}?\/)/i, "")
 				.replace(HOME_SPELLING_RE, home);
+			if (/[*?[]/.test(word) && !gluedToGroup(reading, index)) scan.standingGlobs.add(word);
 			if (seen.has(word)) continue;
 			seen.add(word);
 			// `FileSystem::name` is the same name; the name check is cheap and has no limit, the lists below do.
@@ -2709,9 +2736,9 @@ function scanSpellings(text: string, folderName: string): SpellingScan {
  * folder change spelled in it does not make the words that start with the name count by the name.
  * Every part is bounded (distinct words, look-ups, pattern tests), and the answer for the same folders and text is kept.
  */
-function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false, patterns = true): string | undefined {
+function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matcher: BashWriteMatcher, resolve: CandidateResolver, foldersFollowed = false, patterns: boolean | "standing" = true): string | undefined {
 	const folders = [...new Set(dirs.length === 0 ? [""] : dirs)];
-	const key = `${foldersFollowed ? "f" : "s"}${patterns ? "p" : ""}\u0001${folders.join("\0")}\u0001${text}`;
+	const key = `${foldersFollowed ? "f" : "s"}${patterns === "standing" ? "g" : patterns ? "p" : ""}\u0001${folders.join("\0")}\u0001${text}`;
 	if (memo.answers.has(key)) return memo.answers.get(key);
 	let scan = memo.byText.get(text);
 	if (scan === undefined) {
@@ -2749,7 +2776,10 @@ function stdinSpellingHit(memo: SpellingMemo, text: string, dirs: string[], matc
 			if (dir === "") continue;
 			if (patterns) {
 				if ((memo.patternTests += scan.globWords.length) > MAX_SPELLING_PATTERN_TESTS) return "(script too large to check: run it from a worktree)";
-				for (const word of scan.globWords) if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+				for (const word of scan.globWords) {
+					if (patterns === "standing" && !scan.standingGlobs.has(word)) continue;
+					if (wildcardTargetOf(word, dir, matcher, memoResolve) !== undefined) return word;
+				}
 			}
 			for (const word of scan.pathWords) {
 				if (memo.lookups >= MAX_SPELLING_LOOKUPS) break;
@@ -3143,7 +3173,12 @@ function findBashWriteTarget(
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
 			// A word with `*`, `?` or `[` is a path pattern only in code that lists files or starts a process (and in Perl's `<.g*>`).
 			const patterns = v.base === "perl" || LISTING_CALL_RE.test(body) || codeStartsProcess(body, v.base);
-			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve, false, patterns);
+			// Python's listing calls know no groups, so a pattern glued to one is a regex there. Elsewhere a group may be a pattern (globs of JavaScript
+			// modules, Ruby's `%w(.*)`), as in the shells with extended globs, and a `$(...)` in a command ends in the same bracket (`rm -rf $(echo).*`).
+			// Other shells hold a plain pattern in brackets: csh's `set x = (.*)`, cmd's `for %i in (.*)`; fish's `(echo).*` is a substitution, and
+			// `$SHELL` may be any of them.
+			const regexGroups = PYTHON_RUNTIMES.has(v.base) && !/extglob|SHELL|(?:[ckz]|fi)sh\b|\$\(|%[^\s%]\s+[iI][nN]\s*\(/.test(body);
+			return stdinSpellingHit(spellingCache, codeHomeSpelled(body), [v.cwd], matcher, resolve, false, patterns && regexGroups ? "standing" : patterns);
 		};
 		// An interpreter's own heredoc (`python - <<'EOF'`, `node <<'EOF' && echo ok`) is its program; the bodies a pipe brings a program are too.
 		const programBodies =

@@ -422,8 +422,9 @@ const CHILD_BASH_TIMEOUT_S = 120;
 
 /**
  * Splits a command into words the way the shell would: single/double quotes group words and are
- * removed, backslash escapes the next character. Shell operators are already rejected before this
- * runs, so one flat word list is enough. A quoted option (`"--update-goldens"`) therefore comes
+ * removed, backslash escapes the next character (inside double quotes only `$`, a backtick, `"`, `\`
+ * and a newline: before anything else the backslash is part of the word). Shell operators are already
+ * rejected before this runs, so one flat word list is enough. A quoted option (`"--update-goldens"`) therefore comes
  * out as the same word as the unquoted form and cannot evade the check below.
  */
 function shellWords(cmd: string): string[] {
@@ -440,13 +441,14 @@ function shellWords(cmd: string): string[] {
 		const c = cmd[i];
 		if (quote) {
 			if (c === "\\" && quote === '"' && i + 1 < cmd.length) {
-				cur += cmd[++i];
+				const next = cmd[++i];
+				if (next !== "\n") cur += '$`"\\'.includes(next) ? next : c + next;
 				continue;
-		}
+			}
 			if (c === quote) {
 				quote = null;
 				continue;
-		}
+			}
 			cur += c;
 			continue;
 		}
@@ -631,6 +633,8 @@ function isInsideCwd(cwd: string, rawDir: string): boolean {
  * The one git global form a read-only (allowlisted) child may use: exactly `git -C <dir> <subcommand>
  * ...`, with <dir> a plain literal inside the child's cwd. Returns the equivalent plain command
  * ("git <subcommand> ...") so the caller can check it against the allowlist prefixes, or undefined.
+ * The words after the subcommand keep their quotes: the caller splits the result again, and a decoded
+ * quote (`-e '"' -o -e '"'`) would then swallow the option between two of them.
  * `git -C <dir>` runs <dir>'s repository config (e.g. core.fsmonitor), so a dir outside cwd would
  * widen a read-only role's exposure beyond the repository it already works in; every other global
  * (-c, --git-dir, --work-tree, --exec-path, --namespace, --config-env, a second -C) stays rejected.
@@ -643,9 +647,9 @@ function scopedGitDashCCanonical(cmd: string, cwd: string | undefined): string |
 	// same plain literal, so no quote or escape can make the checked path differ from the run path.
 	if (!GIT_DASHC_DIR.test(raw[2]) || words[2] !== raw[2]) return undefined;
 	const sub = words[3];
-	if (!sub || sub.startsWith("-")) return undefined; // a further global option, not the subcommand
+	if (!/^[a-z][a-z0-9-]*$/.test(sub)) return undefined; // a further global option, not a subcommand
 	if (cwd === undefined || !isInsideCwd(cwd, words[2])) return undefined;
-	return ["git", ...words.slice(3)].join(" ");
+	return ["git", sub, ...raw.slice(4)].join(" ");
 }
 
 /** Subcommands whose `-o` writes to a file or directory (in the default read list, `-o` is ls-files' --others and stays allowed). */
@@ -678,15 +682,17 @@ function gitReadOnlyWriteOption(cmd: string): string | undefined {
  * True when one raw word holds a character bash would transform before git receives the word, in a
  * position where bash performs that transform: an unquoted backslash escape, brace, glob (`*?[ ]`),
  * parenthesis (subshell/extglob syntax), `$` (parameter/command/arithmetic/ANSI-C expansion), backtick,
- * `!` (history), or a `~` at the start of the word or right after `=`/`:` (tilde expansion, so `HEAD~1`
- * stays literal and allowed). Inside double quotes `$`, backtick, `!` and backslash still act, so they
- * count there too; inside single quotes bash transforms nothing. Quotes themselves are allowed because
+ * `!`, or a `~` at the start of the word or right after `=`/`:` (tilde expansion, so `HEAD~1`
+ * stays literal and allowed). Inside double quotes `$`, backtick, `!` and backslash count too, unless
+ * `quotedText` is set: git patterns are full of `"\.x"` and `":!tests"`, which bash does not rewrite
+ * (shellWords decodes the backslash there exactly as bash does, and history expansion is off in the
+ * `bash -c` the bash tool runs), and a `$` before `"`, `|`, `)`, `]`, a backslash (`"a$\|b"`) or a space is the `$` of a regex. Inside single quotes bash transforms nothing. Quotes themselves are allowed because
  * shellWords decodes them and the checks above judge the decoded words git actually gets (`--format='%h
  * %s'`, `"--output=x"`), while the transforms listed here are exactly the ones that decoder does not
  * perform (brace/glob/tilde/parameter expansion), so a word using one can never be judged soundly. An
  * unterminated quote also fails closed.
  */
-function wordHasShellExpansion(raw: string): boolean {
+function wordHasShellExpansion(raw: string, quotedText = false): boolean {
 	let quote: string | null = null;
 	for (let i = 0; i < raw.length; i++) {
 		const c = raw[i];
@@ -696,7 +702,12 @@ function wordHasShellExpansion(raw: string): boolean {
 		}
 		if (quote === '"') {
 			if (c === '"') quote = null;
-			else if (c === "$" || c === "`" || c === "\\" || c === "!") return true;
+			else if (quotedText && c === "$" && /["|)\]\\ ]/.test(raw[i + 1] ?? "")) continue; // the end of a line in a regex: no expansion starts there
+			else if (c === "$" || c === "`") return true;
+			else if (c === "\\" || c === "!") {
+				if (!quotedText) return true;
+				if (c === "\\") i++; // the escaped character is no quote and no expansion
+			}
 			continue;
 		}
 		if (c === "'" || c === '"') {
@@ -711,7 +722,7 @@ function wordHasShellExpansion(raw: string): boolean {
 
 /** The first raw word of the command that bash would expand, if any (see wordHasShellExpansion). */
 function gitShellExpansion(cmd: string): string | undefined {
-	return shellRawWords(cmd).find(wordHasShellExpansion);
+	return shellRawWords(cmd).find((word) => wordHasShellExpansion(word, true));
 }
 
 /**
@@ -852,7 +863,7 @@ function readOnlyExtraViolation(cmd: string, entry: string): string | undefined 
 		const part = partLineReason(entry, shellWords(cmd).slice(1));
 		if (part !== undefined) return part;
 	}
-	const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+	const expansion = shellRawWords(cmd).find((word) => wordHasShellExpansion(word));
 	if (expansion !== undefined) return `${entry} cannot contain shell expansions here, because bash would rewrite the word first: ${expansion}`;
 	// GNU tail reads `-5f` as follow too, and takes any unambiguous abbreviation of --follow.
 	if (entry === "tail" && shellWords(cmd).slice(1).some((a) => /^[-+][^-]*[fF]/.test(a) || (a.length > 2 && "--follow".startsWith(a.split("=")[0])))) {
@@ -1142,7 +1153,7 @@ export function ghReadViolation(cmd: string): string | undefined {
 	const refuse = (why: string): string => `gh is read-only for this agent: ${why}. ${GH_READ_ALLOWED}`;
 	try {
 		if (typeof cmd !== "string") return refuse("unparseable command");
-		const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+		const expansion = shellRawWords(cmd).find((word) => wordHasShellExpansion(word));
 		if (expansion !== undefined) return refuse(`shell expansion in ${reasonWord(expansion)}`);
 		const words = shellWords(decodeAnsiCQuoting(cmd));
 		const form = words[0] === "gh" ? GH_READ_FORMS.get(`${words[1]} ${words[2]}`) : undefined;
@@ -1235,7 +1246,7 @@ export function nodeTestViolation(cmd: string): string | undefined {
 	const refuse = (why: string): string => `node --test is limited for this agent: ${why}. ${NODE_TEST_ALLOWED}`;
 	try {
 		if (typeof cmd !== "string") return refuse("unparseable command");
-		const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+		const expansion = shellRawWords(cmd).find((word) => wordHasShellExpansion(word));
 		if (expansion !== undefined) return refuse(`shell expansion in ${reasonWord(expansion)} (put a glob in quotes so node expands it). Where CI runs every test before merge, list the test files instead of a glob`);
 		const words = shellWords(decodeAnsiCQuoting(cmd));
 		if (words[0] !== "node" || words[1] !== "--test") return refuse("unparseable command");
@@ -1689,7 +1700,7 @@ export function checkFormViolation(cmd: string, entry: string, exists?: (word: s
 	};
 	try {
 		if (typeof cmd !== "string") return refuse("unparseable command");
-		const expansion = shellRawWords(cmd).find(wordHasShellExpansion);
+		const expansion = shellRawWords(cmd).find((word) => wordHasShellExpansion(word));
 		if (expansion !== undefined) return refuse(`shell expansion in ${reasonWord(expansion)}`);
 		const words = shellWords(decodeAnsiCQuoting(cmd));
 		const prefix = entry.split(" ");

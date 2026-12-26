@@ -5,7 +5,7 @@
  */
 import { runModelChild, type ModelChildOpts } from "./model-child-run.ts";
 import type { Scope, WikiProposal } from "./store.ts";
-import { escapeXmlTags, parseWikiTarget, repairOversizedWikiField, sanitizeSingleLine } from "./wiki.ts";
+import { escapeXmlTags, parseWikiTarget, relinkWikiText, repairOversizedWikiField, sanitizeSingleLine, shortenWikiTarget, wikiTargetProblem } from "./wiki.ts";
 
 export interface IngestPageInput {
 	scope: Scope;
@@ -76,7 +76,7 @@ export function buildIngestPrompt(input: IngestInput): string {
 		"",
 		"Page format rules:",
 		"- Always rewrite the full page (action: put), never append fragments.",
-		"- Allowed folders: topics, entities, decisions, sources. Slug must match ^[a-z0-9][a-z0-9-]{0,63}$ and not be a Windows reserved name.",
+		"- Allowed folders: topics, entities, decisions, sources. Slug must match ^[a-z0-9][a-z0-9-]{0,63}$ (at most 64 characters, date included) and not be a Windows reserved name.",
 		"- Never target wiki/index.md, wiki/log.md, raw/, rules:*, or notes/*.",
 		"- Required YAML frontmatter (6 keys, single-line values, no control chars, |, [[, ]], <, >):",
 		"  title (<=80 chars), type (topic|entity|decision|source matching folder), updated (YYYY-MM-DD), summary (<=200 chars), sources (1+ items, each <=300 chars), trust (session|external).",
@@ -176,7 +176,9 @@ export function parseIngestProposals(text: string): WikiProposal[] {
 	if (!parsed && !sawNonArray) throw new Error("wiki ingest: invalid JSON");
 	if (!Array.isArray(parsed)) throw new Error("wiki ingest: expected a JSON array of proposals");
 
-	return parsed.map((item: unknown, i: number): WikiProposal => {
+	/** Names cut to fit, by scope: the other pages of the run may link to the old one. */
+	const renamed: { scope: Scope; from: string; to: string }[] = [];
+	const proposals = parsed.map((item: unknown, i: number): WikiProposal => {
 		if (typeof item !== "object" || item === null || Array.isArray(item)) {
 			throw new Error(`wiki ingest: proposal ${i}: must be an object`);
 		}
@@ -187,21 +189,36 @@ export function parseIngestProposals(text: string): WikiProposal[] {
 		if (p.action !== "put") {
 			throw new Error(`wiki ingest: proposal ${i}: invalid action`);
 		}
-		if (typeof p.target !== "string" || !parseWikiTarget(p.target)) {
-			throw new Error(`wiki ingest: proposal ${i}: invalid target`);
+		const problem = (): Error => new Error(`wiki ingest: proposal ${i}: invalid target (${wikiTargetProblem(p.target)})`);
+		if (typeof p.target !== "string") throw problem();
+		const target = parseWikiTarget(p.target) ? p.target : shortenWikiTarget(p.target);
+		if (target === undefined) throw problem();
+		if (target !== p.target) {
+			// Another page of this run with that name, whichever comes first: one would replace the other.
+			const taken = parsed.some((o: unknown, k: number) => {
+				const other = o as { scope?: unknown; target?: unknown } | null;
+				return k !== i && other?.scope === p.scope && typeof other?.target === "string" && (shortenWikiTarget(other.target) ?? other.target) === target;
+			});
+			if (taken) throw problem();
+			renamed.push({ scope: p.scope, from: p.target, to: target });
 		}
 		if (typeof p.text !== "string" || !p.text.trim()) {
 			throw new Error(`wiki ingest: proposal ${i}: put needs text`);
 		}
 		const out: WikiProposal = {
 			scope: p.scope,
-			target: p.target,
+			target,
 			action: "put",
-			text: repairOversizedWikiField(p.target, p.text),
+			text: repairOversizedWikiField(target, p.text),
 		};
+		if (target !== p.target) out.shortened = true;
 		if (typeof p.reason === "string") out.reason = p.reason;
 		return out;
 	});
+	for (const { scope, from, to } of renamed) {
+		for (const out of proposals) if (out.scope === scope) out.text = relinkWikiText(out.text, from, to);
+	}
+	return proposals;
 }
 
 export type RunIngestOpts = ModelChildOpts;

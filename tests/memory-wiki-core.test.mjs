@@ -2,6 +2,7 @@
 // Covers T5, T7, T10, T12, T13, T17, T20, T25, T26.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, test } from "node:test";
@@ -797,6 +798,65 @@ test("Probe 1 (Finding 1): overlay/ rename, delete, add and .obsidian/.trash new
 			"failed commit must leave staged overlay blob/mode intact",
 		);
 	}
+});
+
+test("ingest: a page name over 64 characters is cut to fit instead of losing the run, keeping whole words, the date and the links to it", async () => {
+	const { home, cwd } = freshEnv();
+	const long = "csearch-handoff-followups-and-the-model-pin-with-partial-summaries-2026-12-24";
+	const short = "csearch-handoff-followups-and-the-model-pin-with-2026-12-24";
+	const put = (target, body) => ({ scope: "project", target, action: "put", text: makePage({ body: `## 요약\n핵심 요약\n\n## 내용\n${body} (session:s1.jsonl)\n` }) });
+	const items = [
+		put("wiki/topics/other.md", `[[topics/${long}]] [[${long}|이름]] [[wiki/topics/${long}.md#절]] [[topics/${long}-more]]`),
+		put(`wiki/topics/${long}.md`, "본문"),
+	];
+	const parsed = parseIngestProposals(JSON.stringify(items));
+	assert.equal(parsed[1].target, `wiki/topics/${short}.md`);
+	assert.ok(parsed[0].text.includes(`[[topics/${short}]] [[topics/${short}|이름]] [[wiki/topics/${short}.md#절]] [[topics/${long}-more]]`), parsed[0].text);
+	const res = await applyWikiBatch(home, { cwd, proposals: parsed, expect: {} });
+	assert.equal(res.applied, 2);
+	// A link without a folder gets one: a page of another folder may have the short name.
+	const [linking] = parseIngestProposals(JSON.stringify([put(`wiki/topics/${"b".repeat(70)}.md`, `[[${"b".repeat(70)}]]`), put(`wiki/entities/${"b".repeat(64)}.md`, "본문")]));
+	assert.ok(linking.text.includes(`[[topics/${"b".repeat(64)}]]`), linking.text);
+	// 64 characters is still a whole name.
+	const full = `wiki/topics/${"a".repeat(64)}.md`;
+	assert.equal(parseIngestProposals(JSON.stringify([put(full, "본문")]))[0].target, full);
+	// One word with no dash to cut at, and no date.
+	assert.equal(parseIngestProposals(JSON.stringify([put(`wiki/entities/${"b".repeat(70)}.md`, "본문")]))[0].target, `wiki/entities/${"b".repeat(64)}.md`);
+});
+
+test("ingest: a cut page name never lands on another page", async () => {
+	const { home, cwd } = freshEnv();
+	const name = (tail) => `wiki/topics/${"word-".repeat(11)}${tail}-2026-12-24.md`;
+	const put = (target, summary = "One line summary") => ({ scope: "project", target, action: "put", text: makePage({ summary }) });
+	// Two names of one run that would become the same one.
+	assert.throws(() => parseIngestProposals(JSON.stringify([put(name("one")), put(name("two"))])), /invalid target \(the name has 69 characters; at most 64\)/);
+	const [first] = parseIngestProposals(JSON.stringify([put(name("one"), "First page")]));
+	assert.throws(() => parseIngestProposals(JSON.stringify([put(first.target), put(name("two"))])), /invalid target \(the name has 69 characters/);
+	const saved = await applyWikiBatch(home, { cwd, proposals: [first], expect: {} });
+	assert.equal(saved.applied, 1);
+	// A later run: the page is there, whether or not the model was shown it.
+	const rel = git(home, "ls-files", "projects").split("\n").find((f) => f.endsWith(first.target));
+	const file = path.join(home, rel);
+	const before = fs.readFileSync(file, "utf8");
+	const expect = { [rel]: createHash("sha256").update(before).digest("hex") };
+	for (const known of [{}, expect]) {
+		const [second] = parseIngestProposals(JSON.stringify([put(name("two"), "Second page")]));
+		assert.equal(second.target, first.target);
+		await assert.rejects(applyWikiBatch(home, { cwd, proposals: [second], expect: known }), /another page has that name; choose one of at most 64 characters/);
+		assert.equal(fs.readFileSync(file, "utf8"), before);
+	}
+	// The same page put under its own name is still an update.
+	assert.equal((await applyWikiBatch(home, { cwd, proposals: [put(first.target, "Updated")], expect })).updated, 1);
+});
+
+test("ingest: the error for a page name says what is wrong without quoting it", () => {
+	const put = (target) => JSON.stringify([{ scope: "project", target, action: "put", text: makePage() }]);
+	assert.throws(() => parseIngestProposals(put("wiki/topics/gemini-4.1.md")), /proposal 0: invalid target \(the name takes only a-z, 0-9 and -\)$/);
+	assert.throws(() => parseIngestProposals(put("wiki/notes/a.md")), /proposal 0: invalid target \(use wiki\/<topics\|entities\|decisions\|sources>\/<name>\.md\)$/);
+	assert.throws(() => parseIngestProposals(put("rules:all")), /invalid target \(use wiki/);
+	assert.throws(() => parseIngestProposals(put("wiki/topics/con.md")), /invalid target \(the name is reserved on Windows\)$/);
+	// Cut at its only dash, this one would be the reserved name.
+	assert.throws(() => parseIngestProposals(put(`wiki/topics/con-${"b".repeat(70)}.md`)), /invalid target \(the name has 74 characters; at most 64\)$/);
 });
 
 // ---------------------------------------------------------------- R3 (#141): oversized wiki title repair at ingest parser boundary

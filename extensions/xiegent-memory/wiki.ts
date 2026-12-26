@@ -80,6 +80,44 @@ export function parseWikiTarget(target: string): ParsedWikiTarget | null {
 	return { folder, type: FOLDER_TO_TYPE[folder], slug, fileName: `${slug}.md` };
 }
 
+const WIKI_MAX_SLUG_CHARS = 64;
+/** A wiki target that is fine but for the length of its name. */
+const LONG_WIKI_TARGET_RE = /^wiki\/(topics|entities|decisions|sources)\/([a-z0-9][a-z0-9-]*)\.md$/;
+
+/**
+ * A target whose only fault is a name over the limit, with the name cut to fit at a dash and its date kept; undefined for any other target.
+ * The model counts characters badly, and one such name used to throw a whole ingest run away.
+ */
+export function shortenWikiTarget(target: string): string | undefined {
+	const m = LONG_WIKI_TARGET_RE.exec(target);
+	if (!m || m[2].length <= WIKI_MAX_SLUG_CHARS) return undefined;
+	const date = /-\d{4}-\d{2}-\d{2}$/.exec(m[2])?.[0] ?? "";
+	const name = m[2].slice(0, m[2].length - date.length);
+	const room = WIKI_MAX_SLUG_CHARS - date.length;
+	let head = name.slice(0, room);
+	if (name.length > room && name[room] !== "-" && head.includes("-")) head = head.slice(0, head.lastIndexOf("-"));
+	const short = `wiki/${m[1]}/${head.replace(/-+$/, "")}${date}.md`;
+	return parseWikiTarget(short) ? short : undefined;
+}
+
+/** What is wrong with a target parseWikiTarget refuses, without quoting it: the next ingest run reads this to do better. */
+export function wikiTargetProblem(target: unknown): string {
+	const m = typeof target === "string" ? /^wiki\/(?:topics|entities|decisions|sources)\/([^/\\]+)\.md$/.exec(target) : null;
+	if (!m) return "use wiki/<topics|entities|decisions|sources>/<name>.md";
+	if (!/^[a-z0-9][a-z0-9-]*$/.test(m[1])) return "the name takes only a-z, 0-9 and -";
+	return m[1].length > WIKI_MAX_SLUG_CHARS ? `the name has ${m[1].length} characters; at most ${WIKI_MAX_SLUG_CHARS}` : "the name is reserved on Windows";
+}
+
+/**
+ * Points the `[[links]]` to a page at its new target. Both targets are valid but for the length of the old name. A link without a folder
+ * gets it: a page of another folder may have the short name too.
+ */
+export function relinkWikiText(text: string, from: string, to: string): string {
+	const key = (target: string): string[] => target.slice("wiki/".length, -".md".length).split("/");
+	const [folder, oldName] = key(from);
+	return text.replace(new RegExp(`(\\[\\[\\s*(?:(?:wiki/)?${folder}/)?)${oldName}(?=(?:\\.md)?\\s*[\\]|#])`, "g"), (_m, before: string) => `${before}${before.endsWith("/") ? "" : `${folder}/`}${key(to)[1]}`);
+}
+
 export function parseRawTarget(target: string): ParsedRawTarget | null {
 	if (typeof target !== "string") return null;
 	const m = RAW_TARGET_RE.exec(target);

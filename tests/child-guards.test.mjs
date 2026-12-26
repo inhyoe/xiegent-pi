@@ -3,6 +3,7 @@
 // the git-write block, and the bash allowlist. The child's environment is passed as an object;
 // temp dirs isolate the files, and every lock taken is released through tool_result.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -326,6 +327,90 @@ test("git write options hidden behind bash expansion are blocked for read-only r
 	]) {
 		assert.equal((await g.call("bash", { command: cmd })).res, undefined, cmd);
 	}
+});
+
+test("text inside double quotes that bash hands to git unchanged is no shell expansion", async () => {
+	const g = reviewGuard();
+	for (const cmd of [
+		// Before anything but $ ` " \ the backslash stays in the word, so git gets the pattern as typed.
+		String.raw`git grep -n "\.github" -- "*.md"`,
+		String.raw`git grep -n -E "pid = 0|\.pid\b" -- src`,
+		String.raw`git grep -n "a\|b"`,
+		// Before those four it is dropped, which is what the checks read too.
+		String.raw`git grep -n -e "h.get(\"idle\", 0)" -- src`,
+		String.raw`git log --format=%h -S"part.startswith(\".git\")" -- src/a.py`,
+		String.raw`git grep -n "a\\b"`,
+		String.raw`git grep -n "\$HOME"`,
+		// A $ that starts no expansion: the end of a line in a regex.
+		String.raw`git grep -n -E "^ *test\($" -- src`,
+		'git grep -n -E "USD$|KRW|[$]|(x$)"',
+		String.raw`git grep -n "USD$\|KRW$"`,
+		// The backslash stays, so this is a pattern and not the option -o.
+		String.raw`git grep -n "\-o"`,
+		// History expansion is off in `bash -c`.
+		'git grep -n x -- ":!tests" ":!docs/plans"',
+		String.raw`git grep -n "\.a" | head -n 5`,
+	]) {
+		assert.equal((await g.call("bash", { command: cmd })).res, undefined, cmd);
+	}
+	for (const cmd of [
+		'git grep -n "$HOME"',
+		// The first two backslashes are one literal backslash; the variable after them still expands.
+		String.raw`git grep -n "\\$HOME"`,
+		'git grep -n "$(rm x)"',
+		'git grep -n "$[1+1]"',
+		'git grep -n "$@" "$?" "$1"',
+		'git grep -n "${x}"',
+		'git grep -n "`rm x`"',
+		String.raw`git grep -n "\\$(rm x)"`,
+		// Outside quotes every one of these is still rewritten.
+		String.raw`git grep -n \.github`,
+		"git grep -n x -- tests/*.py",
+		"git grep -n x -- !(a)",
+		// A write or program option stays one however it is quoted.
+		'git log "--output=x"',
+		String.raw`git log "--output=\"x"`,
+		// Bash hands over `\--`, which ends no options.
+		String.raw`git log "\--" --output=x`,
+		String.raw`git grep -n "$\\$HOME"`,
+		'git grep "-Ovim" x',
+	]) {
+		assert.equal((await g.call("bash", { command: cmd })).res?.block, true, cmd);
+	}
+});
+
+test("git -C judges the words as they were quoted: a quote inside a pattern hides no option", async () => {
+	const g = reviewGuard();
+	for (const cmd of [
+		String.raw`git -C . grep -e "\"" -o -e "\"" x`,
+		`git -C . grep -e '"' -o -e '"' x`,
+		`git -C . grep -e "'" -o -e "'" x`,
+		String.raw`git -C . grep -e "a\\" -o x`,
+		'git -C . "grep -n" -o x',
+	]) {
+		assert.equal((await g.call("bash", { command: cmd })).res?.block, true, cmd);
+	}
+	for (const cmd of [String.raw`git -C . grep -n -e "\"a b\"" -e "\.x"`, `git -C . grep -n 'a -o b'`, 'git -C . "log" -1']) {
+		assert.equal((await g.call("bash", { command: cmd })).res, undefined, cmd);
+	}
+});
+
+test("the words the read-only checks judge are the words bash hands over", { skip: process.platform === "win32" }, async () => {
+	// Every line is allowed, so what the guard read must be what the program gets: `printf` in a real bash shows that.
+	const cases = [
+		[String.raw`"\.a\b"`, String.raw`\.a\b`],
+		[String.raw`"a\"b"`, 'a"b'],
+		[String.raw`"a\\b"`, String.raw`a\b`],
+		[String.raw`"\$x"`, "$x"],
+		['":!tests"', ":!tests"],
+		['"a!!b"', "a!!b"],
+		['"x$|(y$)[$] $"', "x$|(y$)[$] $"],
+		[String.raw`"x$\|y$\$z"`, String.raw`x$\|y$$z`],
+	];
+	const script = path.join(work, "words.sh");
+	fs.writeFileSync(script, cases.map(([word]) => `printf '%s\\n' ${word}`).join("\n"));
+	assert.deepEqual(execFileSync("bash", [script], { encoding: "utf8" }).trimEnd().split("\n"), cases.map(([, got]) => got));
+	for (const [word] of cases) assert.equal((await reviewGuard().call("bash", { command: `git grep -n -e ${word}` })).res, undefined, word);
 });
 
 test("children without an allowlist are not subject to the read-only git checks", async () => {

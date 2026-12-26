@@ -888,10 +888,60 @@ test("a regex in interpreter code that lists no files is no path pattern for the
 		assert.notEqual(findGitDirBashTarget(py(body), fx.home), undefined, body);
 	}
 	assert.notEqual(findGitDirBashTarget(`ruby - <<'EOF'\nrequire "fileutils"\nDir[".g*"].each { |d| FileUtils.rm_rf(d) }\nEOF`, fx.home), undefined, "Ruby Dir[]");
+	assert.notEqual(findGitDirBashTarget(`ruby - <<'EOF'\nrequire "fileutils"\nDir.glob(%w(.*)).each { |d| FileUtils.rm_rf(d) }\nEOF`, fx.home), undefined, "Ruby %w()");
 	assert.notEqual(findGitDirBashTarget(`perl - <<'EOF'\nunlink(<.g*/hooks/*>);\nEOF`, fx.home), undefined, "Perl's <...> glob");
+	// A regex glued to its group, and Markdown fences in Python text (Python runs nothing in backticks), are no path patterns either.
+	const out = `open("/tmp/o.txt", "w").write("x")`;
+	for (const body of [
+		`import re, subprocess\nre.findall(r"^FAILED (.*?)$", "x", re.S)\n${out}`,
+		`import re, glob\nre.sub(r"(?s)<(script|style).*?</x>", "", "y")\n${out}`,
+		`import re, glob\nre.sub(r"//(?! ?(?:ko|en)\\b).*", "", "y")\n${out}`,
+		`import re\nre.findall(r"\`\`\`(\\w+)\\n.*?\`\`\`", "x", re.S)\n${out}`,
+		`s = "the files .* and \`.git\` style names"\n${out}`,
+	]) {
+		assert.equal(findGitDirBashTarget(py(body), fx.home), undefined, body);
+	}
+	for (const body of [
+		`import glob, shutil\nfor p in glob.glob(".*"): shutil.rmtree(p)`,
+		`import os\nos.system("rm -rf .*")\n${out}`,
+		`import os\nos.system("(rm -rf .*)")\n${out}`,
+		`import os\nos.system("a=(.*); rm -rf $a")\n${out}`,
+		`import os\nos.system("rm -rf $(pwd)/.*")\n${out}`,
+		`import os\nos.system("bash -O extglob -c 'rm -rf @(.*)'")\n${out}`,
+		// Shells that read a group as a pattern, and a pattern that spells part of the name.
+		`import os\nos.system("bash -O extglob -c 'rm -rf +(.*)'")\n${out}`,
+		`import os\nos.system("zsh -c 'rm -rf (.*)'")\n${out}`,
+		`import os\nos.system("rm -rf (.g*)")\n${out}`,
+		// Shells that hold a plain pattern in brackets, or read a bracket as a substitution. $SHELL may be any of them.
+		`import os\nos.system("tcsh -c 'set x = (.*); rm -rf $x'")\n${out}`,
+		`import os\nos.system("fish -c 'rm -rf (echo).*'")\n${out}`,
+		`import os\nos.system("for /d %i in (.*) do rd /s /q %i")\n${out}`,
+		`import os, subprocess\nsubprocess.run("rm -rf (x|).*", shell=True, executable=os.environ["SHELL"])\n${out}`,
+		// A substitution ends in the same bracket as a group, and may leave nothing in front of the pattern.
+		`import os\nos.system("rm -rf $(echo).*")\n${out}`,
+		`import os\nos.system("""rm -rf $(\necho \\().*""")\n${out}`,
+		`import subprocess\nsubprocess.run(f"rm -rf {d}/.*", shell=True)\n${out}`,
+		// A shell may have extended globs on without the code saying so. The group in front may match nothing, which leaves the pattern alone;
+		// a bracket that is escaped, quoted or in a class hides the one that opens the group, and one out of reach is not looked for.
+		...["?(.*)", "./+(.*)", "?(x).*", "sub/*(x|(y)).*", "?(x)?(.*)", "{?(.*),x}", "@(x|?(.*))", "?([)]).*", "?([x(]).*", "?(x\\().*", "?(\\)).*", "?(')').*", "$d?(.*)", `?(${"x".repeat(500)}).*`].map(
+			(glob) => `import os\nos.system("rm -rf ${glob}")\n${out}`,
+		),
+		// One spelling is a regex, the other the pattern a shell expands.
+		`import re, os\nre.findall("(.*)", "x")\nos.system("rm -rf .*")\n${out}`,
+	]) {
+		assert.notEqual(findGitDirBashTarget(py(body), fx.home), undefined, body);
+	}
+	assert.notEqual(findGitDirBashTarget(`ruby - <<'EOF'\n\`rm -rf .*\`\nFile.write("/tmp/o.txt", "x")\nEOF`, fx.home), undefined, "Ruby runs a command in backticks");
 	// A module that expands patterns itself, in code that writes: no listing call to see.
 	const write = `require("fs").writeFileSync("/tmp/o.txt", "x")`;
-	for (const body of [`require("shelljs").rm("-rf", ".g*")`, `require("rimraf").sync(".g*");\n${write}`, `require("del").sync([".g*"]);\n${write}`]) {
+	for (const body of [
+		`require("shelljs").rm("-rf", ".g*")`,
+		`require("rimraf").sync(".g*");\n${write}`,
+		`require("del").sync([".g*"]);\n${write}`,
+		// These modules read groups as patterns, some even a plain one, so in JavaScript a pattern glued to a group stays one.
+		...["@(.*)", "+(.*)", "?(x).*", "?(x)?(.*)", "(.*)", "(x|).*"].map((glob) => `require("rimraf").sync(${JSON.stringify(glob)}, { glob: { dot: true } });\n${write}`),
+		`require("globby").sync("(x|).*").forEach((p) => require("fs").rmSync(p, { recursive: true }));`,
+	]) {
 		assert.notEqual(findGitDirBashTarget(`node - <<'EOF'\n${body}\nEOF`, fx.home), undefined, body);
 	}
 });
