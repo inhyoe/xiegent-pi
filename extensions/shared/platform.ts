@@ -5,10 +5,6 @@
  * Pure module: constants only, frozen so no caller can change a guard's names at run time.
  */
 
-export type Platform = "pi" | "agy";
-
-export const PLATFORM: Platform = "pi";
-
 /** `package.json` names that mark a checkout as the live Xiegent checkout (live checkout guard). */
 export const LIVE_PACKAGE_NAMES: readonly string[] = Object.freeze(["xiegent"]);
 

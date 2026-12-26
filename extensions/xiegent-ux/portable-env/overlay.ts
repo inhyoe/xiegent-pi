@@ -18,7 +18,7 @@ import {
 	packageEntrySpec,
 	packageId,
 } from "../../shared/portable-env.ts";
-import type { PackageEntry, PlatformCondition, PlatformContext, SkillEntry } from "../../shared/portable-env.ts";
+import type { PackageEntry, PlatformCondition, PlatformContext } from "../../shared/portable-env.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1195,5 +1195,3 @@ export async function applyOverlay(opts: ApplyOverlayOptions): Promise<ApplyOver
 		...(changed ? { changed } : {}),
 	};
 }
-
-export type { PackageEntry, PlatformCondition, PlatformContext, SkillEntry };

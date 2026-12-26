@@ -4669,9 +4669,6 @@ function gitInvocationTarget(v: SegmentVisit, globals: string[], env: Map<string
 const GIT_CONFIG_READ_OPS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "-l"]);
 const GIT_CONFIG_WRITE_OPS = new Set(["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"]);
 
-/** Label for a write whose target path cannot be determined statically (fail closed). */
-export const UNKNOWN_WRITE_TARGET = "<undetermined path>";
-
 /**
  * How one `alias.<name>` reads from git config in a directory: the value,
  * or `failed` when git could not answer (unreadable config), which is

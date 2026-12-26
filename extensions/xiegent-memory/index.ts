@@ -131,8 +131,6 @@ import {
 	wrapWikiText,
 } from "./wiki.ts";
 
-export { memoryForRole } from "./store.ts";
-
 /** One ordinary word matches hundreds of notes, and one unbounded answer (709,749 characters) cost $2.45 to read. */
 const SEARCH_MAX_CHARS = 12_000;
 /** Full entries stop here, so names of the other hits still fit. */

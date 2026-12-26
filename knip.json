@@ -9,20 +9,22 @@
     "extensions/xiegent-checkpoint/index.ts",
     "extensions/child-entry.ts",
     "tests/*.test.mjs",
-    "skills/**/*.mjs"
+    "skills/**/*.mjs",
+    "tests/*.bench.mjs",
+    "tests/bench-*.mjs",
+    "tests/helpers/parse-bash-probe-loader.mjs"
   ],
   "project": [
     "extensions/**/*.ts",
     "tests/**/*.mjs",
     "skills/**/*.{mjs,ts}"
   ],
-  "ignore": [
-    "bench/**",
-    "docs/**"
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": [
+    "where",
+    "where.exe"
   ],
-  "ignoreDependencies": [
-    "@earendil-works/pi-coding-agent",
-    "@earendil-works/pi-tui",
-    "typebox"
+  "ignoreUnresolved": [
+    "./evil.mjs"
   ]
 }

@@ -21,7 +21,6 @@ const {
 	REPLYCHECK_MARKER,
 	LANG_FOLLOWUP,
 	PERM_FOLLOWUP,
-	COMBINED_FOLLOWUP,
 	MIN_LETTERS,
 	HANGUL_MIN_SHARE,
 	stripForLangCheck,
@@ -33,15 +32,16 @@ const {
 	isTelegramPrompt,
 	settledTurn,
 	UNSTARTED_BODY,
-	UNSTARTED_FOLLOWUP,
 	hasUnstartedAgentList,
 	stripCodeAndQuotes,
 	checkReply,
 	followupFor,
 	DEFERRED_BODY,
-	DEFERRED_FOLLOWUP,
 	isDeferredToLater,
 } = logic;
+const COMBINED_FOLLOWUP = LANG_FOLLOWUP + PERM_FOLLOWUP.slice(REPLYCHECK_MARKER.length);
+const UNSTARTED_FOLLOWUP = `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`;
+const DEFERRED_FOLLOWUP = `${REPLYCHECK_MARKER} ${DEFERRED_BODY}`;
 
 const ENGLISH =
 	"Here is a summary of the work done in this session. All existing tests still pass without any change.";
@@ -519,7 +519,7 @@ test("R7 constants: deferred body and follow-up", () => {
 		DEFERRED_BODY,
 		"Your last reply ended by deferring remaining work to the next turn or later. Do not push it off to 'next'; continue now until finished.",
 	);
-	assert.equal(DEFERRED_FOLLOWUP, `${REPLYCHECK_MARKER} ${DEFERRED_BODY}`);
+	assert.equal(followupFor({ lang: false, perm: false, deferred: true }), DEFERRED_FOLLOWUP);
 });
 
 test("pure: a last line that defers the remaining work to a later turn is caught, even with irreversible words in the body", () => {
@@ -563,7 +563,7 @@ test("R3 constants: unstarted body and follow-up", () => {
 		"Your last reply listed work the agent can do without starting it. Start reversible items immediately in the same turn and write '진행 중: X'.",
 	);
 	assert.ok(UNSTARTED_BODY.includes("진행 중: X"));
-	assert.equal(UNSTARTED_FOLLOWUP, `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`);
+	assert.equal(followupFor({ lang: false, perm: false, unstarted: true }), UNSTARTED_FOLLOWUP);
 });
 
 test("R3 pure: exact Nov 14 shape triggers UNSTARTED_FOLLOWUP", () => {

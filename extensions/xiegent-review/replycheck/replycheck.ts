@@ -48,9 +48,6 @@ export const DEFERRED_BODY =
 
 export const LANG_FOLLOWUP = `${REPLYCHECK_MARKER} ${LANG_BODY}`;
 export const PERM_FOLLOWUP = `${REPLYCHECK_MARKER} ${PERM_BODY}`;
-export const COMBINED_FOLLOWUP = `${REPLYCHECK_MARKER} ${LANG_BODY} ${PERM_BODY}`;
-export const UNSTARTED_FOLLOWUP = `${REPLYCHECK_MARKER} ${UNSTARTED_BODY}`;
-export const DEFERRED_FOLLOWUP = `${REPLYCHECK_MARKER} ${DEFERRED_BODY}`;
 
 /** 언어 판정에 들어가는 최소 글자 수: 짧은 답("OK, done.")은 검사하지 않는다. */
 export const MIN_LETTERS = 40;
@@ -621,15 +618,4 @@ export function settledTurn(messages: unknown[]): SettledTurn | undefined {
 		};
 	}
 	return { userPrompt, reply: undefined, abortedOrErrored: false };
-}
-
-/** 가장 마지막 assistant 메시지 텍스트. */
-export function lastAssistantText(messages: unknown[]): string | undefined {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messageRole(messages[i]) === "assistant") {
-			const text = messageText(messages[i]);
-			if (text !== undefined) return text;
-		}
-	}
-	return undefined;
 }

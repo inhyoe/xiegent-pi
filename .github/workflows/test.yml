@@ -26,7 +26,6 @@ jobs:
       - run: npm ci --legacy-peer-deps --ignore-scripts
       - run: npm run lint
       - run: npm run deadcode
-        continue-on-error: true
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10

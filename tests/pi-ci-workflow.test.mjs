@@ -71,17 +71,17 @@ test("test shards are aggregated under the required test check", () => {
 	}
 });
 
-test("the checks stay checks: the blocking steps block, deadcode stays advisory", () => {
+test("the checks stay checks: every one of them blocks", () => {
 	const installs = steps().filter(lines => /run: npm ci --legacy-peer-deps --ignore-scripts/.test(lines.join("\n")));
 	assert.equal(installs.length, 4);
 	for (const step of installs) assert.doesNotMatch(step.join("\n"), /continue-on-error|^\s+if:/m);
-	const blocking = [/run: npm run lint$/m, /run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run public:check -- --ci$/m];
+	const blocking = [/run: npm run lint$/m, /run: npm run deadcode$/m, /run: npm run typecheck$/m, /run: node --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/3 --import \.\/tests\/hermetic-env\.mjs tests\/\*\.test\.mjs$/m, /run: npm run public:check -- --ci$/m];
 	for (const re of blocking) {
 		const step = stepMatching(re);
 		assert.doesNotMatch(step, /continue-on-error/, `${re} must block`);
 		assert.doesNotMatch(step, /^\s+if:/m, `${re} must always run`);
 	}
-	assert.match(stepMatching(/run: npm run deadcode$/m), /continue-on-error: true/);
+	assert.doesNotMatch(workflow, /continue-on-error/);
 });
 
 test("the long-command comparison runs after its original shard, even when that shard fails, and must pass", () => {
