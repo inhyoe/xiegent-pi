@@ -13,9 +13,10 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { isOff } from "../../shared/flags.ts";
 import { GIT_CALL_MARKER_ENV, newGitCallMarker, reapTimedOutGitWin32 } from "../../shared/git-timeout-cleanup.ts";
+import { defaultReachable, isUnreachableNetworkPath, type Reachable } from "../../shared/network.ts";
+import { piToolTarget } from "../../shared/pi-path.ts";
 import { LIVE_PACKAGE_NAMES } from "../../shared/platform.ts";
 import { classifyGitAliasValue, normalizePathForCompare } from "./gate.ts";
-import { defaultReachable, isUnreachableNetworkPath, type Reachable } from "./network.ts";
 
 /** Local read-only git timeout for guard lookups (matches git-lifecycle-core precedent, fits within 10 s hook ceiling). */
 export const GIT_TIMEOUT_MS = 2_500;
@@ -43,7 +44,8 @@ function gitCallEnv(base: NodeJS.ProcessEnv = process.env): { env: NodeJS.Proces
  * spawnSync already killed the timed-out git. POSIX: its process group (spawned detached) is
  * killed. Windows: the PID is dead and may be reused, so it is never signalled; what the call left
  * (native descendants created while it ran, processes carrying its marker) is reaped in the
- * background, so the guard returns without waiting for the process lookup.
+ * background, so the guard returns without waiting for the process lookup, and an exiting pi (print mode) does not
+ * wait for it either: a guard lookup only reads, so it leaves no lock (#20).
  */
 function reapTimedOutGit(pid: number, marker: string | undefined, startedAt: number): void {
 	if (process.platform !== "win32") {
@@ -55,7 +57,7 @@ function reapTimedOutGit(pid: number, marker: string | undefined, startedAt: num
 		return;
 	}
 	if (marker === undefined) return;
-	reapTimedOutGitWin32({ pid, marker, startedAt, killedAt: Date.now() }).catch(() => {
+	reapTimedOutGitWin32({ pid, marker, startedAt, killedAt: Date.now(), unref: true }).catch(() => {
 		/* best effort */
 	});
 }
@@ -845,13 +847,9 @@ export function isMainWorktree(root: string, opts: MainWorktreeOptions = {}): bo
 	return mainWorktreeVerdict(root, opts) !== "not-main";
 }
 
-/** A tool path resolved the way the tool layer sees it: "@" stripped, "~" expanded, realpath'd. */
-export function resolveToolPath(raw: string, cwd: string): string {
-	let s = raw.trim();
-	if (s.startsWith("@")) s = s.slice(1);
-	if (s === "~") return normalizeRealPath(homedir());
-	if (s.startsWith("~/") || s.startsWith("~\\")) return normalizeRealPath(path.resolve(homedir(), s.slice(2)));
-	return normalizeRealPath(path.resolve(cwd, s));
+/** The real path of the file an `edit` or `write` call changes. */
+export function resolveToolPath(raw: string, cwd: string, toolName: string): string {
+	return normalizeRealPath(piToolTarget(toolName, raw, cwd));
 }
 
 /** Optional `--git-dir` / `--work-tree` of an invocation: git then reads that repo, not the cwd's. */

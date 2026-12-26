@@ -1,9 +1,9 @@
 /**
  * Xiegent write guard: blocks a `write` that would replace an existing file
  * this session has not read (`read`), created (`write`), or changed
- * (`edit`) yet, unless an earlier tool result showed the complete current
- * text. The basename must be a whole path component in that result or its
- * call's arguments, ignoring case on Windows and macOS.
+ * (`edit`) yet, unless an earlier tool result, or a command the model wrote
+ * itself, holds the complete current text. The basename must be a whole path
+ * component in that result or call, ignoring case on Windows and macOS.
  * New files pass and `edit` is never blocked here. Nested `write` calls
  * are checked too, but only top-level results count as having read a file
  * (a nested read's content never reached the model). Reads in the same
@@ -19,7 +19,7 @@ import * as fs from "node:fs";
 import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
-import { MalformedFileUrlError, classifyTarget, resolvePiToolPath } from "./identity.ts";
+import { MalformedFileUrlError, classifyTarget, resolvePiReadPath, resolvePiToolPath } from "./identity.ts";
 import { batchOf, isKnown, isSessionOverflowed, markKnown, recordAssistantMessage } from "./registry.ts";
 
 export const WRITE_GUARD_REASON =
@@ -74,6 +74,10 @@ function namesFile(value: unknown, name: RegExp): boolean {
 	return value !== null && typeof value === "object" && Object.values(value).some((item) => namesFile(item, name));
 }
 
+/**
+ * True when the model has the file's whole present text in front of it: an earlier result showed it (`cat`), or the model wrote it itself in an
+ * earlier call (`cat > notes.md <<'EOF'`), and that call or result names the file.
+ */
 function shownBeforeCall(
 	ctx: { sessionManager: { getBranch(): unknown } },
 	resolved: string,
@@ -97,6 +101,10 @@ function shownBeforeCall(
 	const flags = platform === "win32" || platform === "darwin" ? "iu" : "u";
 	const name = new RegExp(String.raw`(?<![\p{L}\p{Nd}._-])${literal}(?![\p{L}\p{Nd}._-])`, flags);
 	const matchingResults = new Set<string>();
+	const holdsText = (value: unknown): boolean =>
+		typeof value === "string"
+			? `\n${value.replaceAll("\r\n", "\n")}\n`.includes(lines)
+			: value !== null && typeof value === "object" && Object.values(value).some(holdsText);
 	// Sibling results can already be on the branch, but the model has not seen them yet.
 	let beforeCall = false;
 	for (let i = branch.length - 1; i >= 0; i--) {
@@ -113,7 +121,7 @@ function shownBeforeCall(
 			if (typeof message.toolCallId === "string" && message.toolCallId) matchingResults.add(message.toolCallId);
 		} else if (beforeCall && message.role === "assistant") {
 			for (const part of message.content) {
-				if (part.type === "toolCall" && matchingResults.has(part.id) && namesFile(part.arguments, name)) return true;
+				if (part.type === "toolCall" && (matchingResults.has(part.id) || holdsText(part.arguments)) && namesFile(part.arguments, name)) return true;
 			}
 			matchingResults.clear();
 		}
@@ -182,7 +190,8 @@ export default function xiegentWriteGuard(pi: ExtensionAPI, opts?: WriteGuardOpt
 			if (typeof rawPath !== "string" || rawPath === "") return undefined;
 			const sessionKey = sessionKeyOf(ctx);
 			if (isSessionOverflowed(sessionKey)) return undefined;
-			const resolved = resolvePiToolPath(rawPath, cwdOf(ctx), resolveOpts);
+			// `read` and `edit` may have opened another spelling.
+			const resolved = (toolName === "write" ? resolvePiToolPath : resolvePiReadPath)(rawPath, cwdOf(ctx), resolveOpts);
 			const res = classifyTarget(resolved, { mode: "fill", ...classifyOpts });
 			if (res.kind === "file") markKnown(sessionKey, res.key, batchOf(sessionKey, event?.toolCallId));
 		} catch {

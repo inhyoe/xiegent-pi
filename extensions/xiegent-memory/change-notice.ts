@@ -28,6 +28,7 @@ import { spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { killCheckTree, type KillTreeOptions } from "../shared/kill-tree.ts";
 import { maskMemory } from "./screen.ts";
 import { parseRules, type BatchResult, type RulesDoc } from "./store.ts";
 
@@ -190,8 +191,10 @@ export interface GitRun {
 	timeoutMs?: number;
 	/** The program and its first arguments, run in place of `git` (a test passes a slow fake to hit the timeout). */
 	git?: readonly [string, ...string[]];
+	/** Which platform's kill to use, and the program that stands for taskkill. */
+	killTree?: KillTreeOptions;
 }
-const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git = ["git"], signal }: GitRun & { signal?: AbortSignal } = {}): Promise<string> =>
+const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git = ["git"], killTree, signal }: GitRun & { signal?: AbortSignal } = {}): Promise<string> =>
 	new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			reject(Object.assign(new Error("git aborted"), { code: "ABORT_ERR", killed: true }));
@@ -233,10 +236,15 @@ const gitOut = (home: string, args: string[], { timeoutMs = GIT_TIMEOUT_MS, git 
 		const killNow = (reason: Error & { code?: string; killed?: boolean }) => {
 			if (settled || killReason) return;
 			killReason = reason;
-			try {
-				child.kill();
-			} catch {
-				/* already exited */
+			if ((killTree?.platform ?? process.platform) === "win32") {
+				// child.kill() would end git alone and orphan what it started, which taskkill /T can then no longer find.
+				void killCheckTree(child, killTree);
+			} else {
+				try {
+					child.kill();
+				} catch {
+					/* already exited */
+				}
 			}
 			child.stdout?.destroy();
 			killFallbackTimer = setTimeout(() => fail(reason), 200);

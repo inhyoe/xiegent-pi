@@ -1,84 +1,13 @@
 /**
- * Path identity for the write guard: resolves a tool path argument exactly the
- * way pi's write tool does (`resolveToCwd` in its path-utils, built on
- * `resolvePath`/`normalizePath` in dist/utils/paths.js), then classifies the
- * resolved target through `fs.realpathSync.native` + `fs.statSync`. The
- * identity key is the realpath result verbatim (no case or unicode folding):
+ * Path identity for the write guard: classifies the place pi's file tools resolve
+ * a path to (shared/pi-path.ts) through `fs.realpathSync.native` + `fs.statSync`.
+ * The identity key is the realpath result verbatim (no case or unicode folding):
  * a mismatch can only over-block, never let an unseen file through.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import { isUnreachableNetworkPath, type Reachable } from "../guardrails/network.ts";
+import { isUnreachableNetworkPath, type Reachable } from "../../shared/network.ts";
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-/**
- * Thrown only when `fileURLToPath` rejects a `file://` spelling in
- * `resolvePiToolPath` — including `URIError` for bad percent escapes
- * (`file:///foo%ZZ`), which carries no `.code`. The write tool fails on the
- * same input, so the guard lets these through instead of failing closed.
- */
-export class MalformedFileUrlError extends Error {
-	readonly cause: unknown;
-	constructor(cause: unknown) {
-		super("malformed file:// URL");
-		this.name = "MalformedFileUrlError";
-		this.cause = cause;
-	}
-}
-
-/** Convert Git Bash, MSYS, Cygwin, and WSL drive paths the way pi's `normalizeWindowsShellPath` does. */
-function normalizeWindowsShellPath(filePath: string): string {
-	if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\")) return filePath;
-	const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
-	if (!match) return filePath;
-	const suffix = match[2]?.replaceAll("/", "\\");
-	return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
-}
-
-/**
- * Resolves `raw` against `cwd` with pi's write-tool steps, in order:
- * (a) unicode spaces become ASCII spaces, (b) one leading `@` is stripped,
- * (c) on win32 `/c/…`, `/mnt/c/…`, `/cygdrive/c/…` become `C:\…`,
- * (d) `~`, `~/` (and `~\` on win32) expand to the home dir,
- * (e) `file://` goes through `fileURLToPath` (a malformed URL throws, the
- * caller decides), (f) absolute results resolve alone, the rest against the
- * normalized base dir. Never trims. Every path operation goes through the
- * `opts.platform` path module (win32 vs posix) so tests can drive win32
- * shapes on any host; `opts.home` is the home used by (d).
- */
-export function resolvePiToolPath(raw: string, cwd: string, opts?: { platform?: NodeJS.Platform; home?: string }): string {
-	const isWin = (opts?.platform ?? process.platform) === "win32";
-	const p = isWin ? path.win32 : path.posix;
-	const home = opts?.home ?? os.homedir();
-
-	const normalize = (input: string, toolInput: boolean): string => {
-		let normalized = input;
-		if (toolInput) {
-			normalized = normalized.replace(UNICODE_SPACES, " ");
-			if (normalized.startsWith("@")) normalized = normalized.slice(1);
-		}
-		if (isWin) normalized = normalizeWindowsShellPath(normalized);
-		if (normalized === "~") return home;
-		if (normalized.startsWith("~/") || (isWin && normalized.startsWith("~\\"))) {
-			return p.join(home, normalized.slice(2));
-		}
-		if (normalized.startsWith("file://")) {
-			try {
-				return fileURLToPath(normalized, { windows: isWin });
-			} catch (e) {
-				throw new MalformedFileUrlError(e);
-			}
-		}
-		return normalized;
-	};
-
-	const normalized = normalize(raw, true);
-	const normalizedBaseDir = normalize(cwd, false);
-	return p.isAbsolute(normalized) ? p.resolve(normalized) : p.resolve(normalizedBaseDir, normalized);
-}
+export { MalformedFileUrlError, resolvePiReadPath, resolvePiToolPath } from "../../shared/pi-path.ts";
 
 export type ClassifyResult =
 	| { kind: "file"; key: string }

@@ -464,6 +464,49 @@ test("#88 lead gate: EPERM/EBUSY when removing an old dead lock reports the lock
 	}
 });
 
+test("#5 lead gate: an old dead lock behind a live reclaim gate is not called 'not old enough', and the lock path is named once", async () => {
+	const NOW = 1_800_000_000_000;
+	resetShared();
+	const repo = makeRepo();
+	const wt = addWt(repo, "gated", "feat/gated");
+	const lockPath = placeLock(repo.root, 999999, NOW - 10 * 60_000);
+	const gate = `${lockPath}.reclaim.foreign`;
+	fs.writeFileSync(gate, JSON.stringify({ v: 1, pid: process.pid, token: "gate-tok", role: "reclaim", createdAt: NOW }));
+	const handlers = wire({ exec: fakeExec(), lockTimeoutMs: 40, lockPollMs: 5, pidAlive: (pid) => pid === process.pid, now: () => NOW });
+	const { ctx } = makeCtx(wt, "S-gated");
+	await startSession(handlers, ctx);
+	const held = async () => String((await handlers.tool_call[0]({ toolName: "edit", input: {} }, ctx))?.reason);
+	const reason = await held();
+	assert.ok(!reason.includes("not old enough"), reason);
+	assert.match(reason, /could not be reclaimed: another session is reclaiming it/);
+	assert.equal(reason.split(lockPath).length - 1, 1, `the lock path appears once: ${reason}`);
+	fs.unlinkSync(gate);
+	// Control: a lock that is only too young keeps the old wording.
+	placeLock(repo.root, 999999, NOW - 60_000);
+	const young = await held();
+	assert.match(young, /not old enough to reclaim yet/);
+	assert.equal(young.split(lockPath).length - 1, 1, young);
+	fs.unlinkSync(lockPath);
+});
+
+test("#4: switching the lifecycle off and /reload drops the old background-merge handler", () => {
+	const st = resetShared();
+	const saved = process.env.XIEGENT_GIT_LIFECYCLE;
+	const pi = { on: () => () => {}, registerCommand: () => {} };
+	try {
+		delete process.env.XIEGENT_GIT_LIFECYCLE;
+		xiegentGitLifecycle(pi, { exec: fakeExec() });
+		assert.equal(typeof st.onBgJobSucceeded, "function", "control: on installs it");
+		process.env.XIEGENT_GIT_LIFECYCLE = "off";
+		xiegentGitLifecycle(pi, { exec: fakeExec() });
+		assert.equal(st.onBgJobSucceeded, undefined);
+	} finally {
+		st.onBgJobSucceeded = undefined;
+		if (saved === undefined) delete process.env.XIEGENT_GIT_LIFECYCLE;
+		else process.env.XIEGENT_GIT_LIFECYCLE = saved;
+	}
+});
+
 test("R3-4: /reload keeps the session state and reapplies the badge; a new session resets and re-injects", SLOW, async () => {
 	const st = resetShared();
 	const repo = makeRepo();
@@ -798,7 +841,7 @@ test("createWorktree lease barrier: a held lifecycle lock refuses creation and c
 	const held = await createWorktree({ cwd: repo.root, taskId: "leaseheld", lockTimeoutMs: 50, lockPollMs: 5, pidAlive: () => false });
 	assert.equal(held.ok, false);
 	assert.ok(held.error.includes("stale-lifecycle-lock"), held.error);
-	assert.ok(held.error.includes(lockPath), held.error);
+	assert.equal(held.error.split(lockPath).length - 1, 1, `the lock file is named once: ${held.error}`);
 	assert.ok(held.error.includes("XIEGENT_GIT_LIFECYCLE=off"), held.error);
 	const wtPath = path.join(path.dirname(repo.root), ".xiegent-worktrees", path.basename(repo.root), "leaseheld");
 	assert.equal(fs.existsSync(wtPath), false, "a worktree created before the refused barrier is cleaned up");

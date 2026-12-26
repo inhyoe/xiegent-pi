@@ -43,11 +43,16 @@ function loadClarifyConfig(): ClarifyConfig {
 export default function xiegentClarify(pi: ExtensionAPI): void {
 	if (taskDepth() >= 1) return;
 	const { designDir } = loadClarifyConfig();
-	pi.on("session_start", (event) => {
-		if (event?.reason !== "reload") resetOrcaWorker();
+	pi.on("session_start", (event, ctx) => {
+		if (event?.reason !== "reload") resetOrcaWorker(process.env, ctx?.sessionManager?.getBranch?.());
+	});
+	// A first prompt typed while an injected notice's run is going is queued into that run: no before_agent_start follows.
+	pi.on("input", (event) => {
+		if (event.streamingBehavior !== undefined && event.source !== "extension") syncOrcaWorkerFromPrompt(event.text, process.env, true);
 	});
 	pi.on("before_agent_start", (event) => {
-		syncOrcaWorkerFromPrompt("prompt" in event ? event.prompt : "");
+		// A user message with only an image has no text, but it is the first prompt.
+		syncOrcaWorkerFromPrompt("prompt" in event ? event.prompt : "", process.env, event.messageType === "user" ? true : undefined);
 	});
 	pi.registerCommand("clarify", {
 		description: "Clarify the request with the agent until it is clear",

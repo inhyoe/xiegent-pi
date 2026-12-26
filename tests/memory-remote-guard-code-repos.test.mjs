@@ -4,6 +4,8 @@
 // private memory repo, xiegent-pix) are not code repos and still pass to the later checks.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import * as remoteGuard from "../extensions/xiegent-memory/remote-guard.ts";
 import { ensureRepo, normalizeRemote } from "../extensions/xiegent-memory/store.ts";
@@ -299,4 +301,40 @@ test("F1: Korean and space paths in store and local bare repo pass canonical che
 	const blocked = await checkRemote(blockedStore, { agentDir, op: "pull" });
 	assert.equal(blocked.ok, false);
 	assert.match(blocked.reason, BLOCKED_REASON);
+});
+
+test("#3: an SSH host alias that leads to github.com is blocked for a code repo, and passes for another repo or host", async () => {
+	const hosts = { "GitHub-Work": "github.com", "gh443": "ssh.github.com", mirror: "git.example.com" };
+	const check = (url, op) =>
+		checkRemote(storeWithOrigin(url), {
+			agentDir: tmpDir("xmem-guard-agent-"),
+			op,
+			ghIsPrivate: async () => true,
+			sshHostName: async (host) => hosts[host],
+		});
+	for (const op of ["pull", "push"]) {
+		for (const url of ["git@GitHub-Work:inhyoe/xiegent-pi.git", "gh443:Inhyoe/xiegent", "ssh://git@gh443:443/inhyoe/xiegent-agy.git"]) {
+			const res = await check(url, op);
+			assert.equal(res.ok, false, `${op} ${url}`);
+			assert.match(res.reason, BLOCKED_REASON);
+		}
+		for (const url of ["git@GitHub-Work:inhyoe/xiegent-private.git", "git@mirror:inhyoe/xiegent-pi.git", "git@unknown:inhyoe/xiegent-pi.git"]) {
+			assert.equal((await check(url, op)).ok, true, `${op} ${url}`);
+		}
+	}
+});
+
+test("#3: without an injected lookup the alias is resolved by `ssh -G`", { skip: process.platform === "win32" }, async () => {
+	const bin = tmpDir("xmem-guard-bin-");
+	writeFileSync(join(bin, "ssh"), '#!/bin/sh\n[ "$1 $2 $3" = "-G -- work" ] && echo "user git" && echo "hostname github.com"\n', { mode: 0o755 });
+	const home = storeWithOrigin("git@work:inhyoe/xiegent-pi.git");
+	const savedPath = process.env.PATH;
+	process.env.PATH = `${bin}${delimiter}${savedPath}`;
+	try {
+		const res = await checkRemote(home, { agentDir: tmpDir("xmem-guard-agent-"), op: "pull" });
+		assert.equal(res.ok, false);
+		assert.match(res.reason, BLOCKED_REASON);
+	} finally {
+		process.env.PATH = savedPath;
+	}
 });

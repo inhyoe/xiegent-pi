@@ -29,6 +29,7 @@ import {
 	getGitLifecycleState,
 	lifecycleLockHint,
 	pruneSessionLease,
+	readProcessStartTime,
 	runSafeReaper,
 	writeSessionLease,
 } from "../../shared/git-lifecycle.ts";
@@ -49,6 +50,9 @@ export interface GitLifecycleUxOptions {
 }
 
 const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", "task"]);
+
+/** How long a lock owner's start time (also an unreadable one) is reused: reading it starts PowerShell on Windows (seconds). */
+const OWNER_START_REUSE_MS = 60_000;
 
 function numericExitCode(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -106,6 +110,24 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 		let confirmPromise: Promise<void> | undefined;
 		let latestCtx: unknown;
 
+		// Every held tool_call tries the lock again, and an old lock with a live owner pid asks for its start time each
+		// time (#8). An outdated value can only hold the lock longer: a pid never gets an earlier start time later on.
+		const readStart = opts.processStartTime ?? readProcessStartTime;
+		const nowFn = opts.now ?? Date.now;
+		const ownerStarts = new Map<number, { at: number; started: number | null }>();
+		const processStartTime: ProcessStartTimeReader = async (pid) => {
+			const known = ownerStarts.get(pid);
+			if (known && Math.abs(nowFn() - known.at) < OWNER_START_REUSE_MS) return known.started;
+			let started: number | null = null;
+			try {
+				started = await readStart(pid);
+			} catch {
+				/* unreadable: null holds the lock */
+			}
+			ownerStarts.set(pid, { at: nowFn(), started });
+			return started;
+		};
+
 		const runExec = async (args: readonly string[], cwd: string, timeoutMs: number): Promise<ExecRunnerResult> => {
 			try {
 				const r = await exec("git", args, { cwd, timeoutMs });
@@ -151,7 +173,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 		const startScan = (ctx: unknown, cwd: string, reap = true): Promise<void> => {
 			const mySessionId = state.sessionId;
 			const myGen = ++state.scanGen;
-			const scanOpts = { cwd, exec: opts.exec, fsOps: opts.fsOps, now: opts.now, pidAlive: opts.pidAlive, processStartTime: opts.processStartTime };
+			const scanOpts = { cwd, exec: opts.exec, fsOps: opts.fsOps, now: opts.now, pidAlive: opts.pidAlive, processStartTime };
 			state.inFlight = (async () => {
 				try {
 					if (reap) {
@@ -207,7 +229,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 				lockTimeoutMs,
 				lockPollMs: opts.lockPollMs,
 				pidAlive: opts.pidAlive,
-				processStartTime: opts.processStartTime,
+				processStartTime,
 			});
 
 		/** Applies one lease outcome to the shared state; stale (previous-session) outcomes are dropped. */
@@ -260,25 +282,27 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 		};
 
 		const blockReason = (): string => {
-			const lock = state.cwdLeaseLockPath ? ` (lock: ${state.cwdLeaseLockPath})` : "";
 			const hint = lifecycleLockHint(state.cwdLeaseLockPath);
 			switch (state.cwdLeaseBlockReason) {
 				case "worktree-reaped":
 					return "[xiegent-git-lifecycle] Held (worktree-reaped): this session's linked worktree was reaped or is being deleted, so mutating/executing tools stay blocked for this session. Switch to a valid worktree and start a new session there.";
 				case "owner-start-unknown":
-					return `[xiegent-git-lifecycle] Held (owner-start-unknown): the git lifecycle lock could not be acquired${lock}; it is older than the reclaim age and its owner pid answers, but that process's start time could not be read, so a reused pid cannot be told from a live owner and the lock is kept. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
+					return `[xiegent-git-lifecycle] Held (owner-start-unknown): the git lifecycle lock could not be acquired; it is older than the reclaim age and its owner pid answers, but that process's start time could not be read, so a reused pid cannot be told from a live owner and the lock is kept. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
 				case "stale-lifecycle-lock": {
 					if (state.cwdLeaseStaleDetail === "bad-created-at") {
-						return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired${lock}; its owner process is gone, but the lock record has an invalid createdAt timestamp so it will not be reclaimed automatically — delete it manually once no git worktree operation is running. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
+						return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired; its owner process is gone, but the lock record has an invalid createdAt timestamp so it will not be reclaimed automatically — delete it manually once no git worktree operation is running. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
 					}
 					if (state.cwdLeaseStaleDetail === "reclaim-failed") {
 						const codeNote = state.cwdLeaseReclaimErrorCode ? ` (${state.cwdLeaseReclaimErrorCode})` : "";
-						return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired${lock}; its owner process is gone, but removing the lock file failed${codeNote} because the file is locked or cannot be removed. Release the process holding that file or delete it manually. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
+						return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired; its owner process is gone, but removing the lock file failed${codeNote} because the file is locked or cannot be removed. Release the process holding that file or delete it manually. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
 					}
-					return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired${lock}; its owner process is gone but the lock is not old enough to reclaim yet, so this linked worktree is not lease-confirmed and mutating/executing tools are held. Retry later. ${hint}`;
+					if (state.cwdLeaseStaleDetail === "reclaim-held") {
+						return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired; its owner process is gone, but the lock could not be reclaimed: another session is reclaiming it, a reclaim gate file (\`<lock file>.reclaim.*\`) was left behind, or the lock record is not one pi writes. Retry; if it stays, delete the lock file and its gate files by hand once no git worktree operation is running. This linked worktree is not lease-confirmed and mutating/executing tools are held. ${hint}`;
+					}
+					return `[xiegent-git-lifecycle] Held (stale-lifecycle-lock): the git lifecycle lock could not be acquired; its owner process is gone but the lock is not old enough to reclaim yet, so this linked worktree is not lease-confirmed and mutating/executing tools are held. Retry later. ${hint}`;
 				}
 				default:
-					return `[xiegent-git-lifecycle] Held (lifecycle-lock-busy): the git lifecycle lock could not be acquired${lock}, so this linked worktree is not lease-confirmed yet and mutating/executing tools are held. Retry once the other session's git operation finishes. ${hint}`;
+					return `[xiegent-git-lifecycle] Held (lifecycle-lock-busy): the git lifecycle lock could not be acquired, so this linked worktree is not lease-confirmed yet and mutating/executing tools are held. Retry once the other session's git operation finishes. ${hint}`;
 			}
 		};
 
@@ -413,6 +437,10 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 
 export default function xiegentGitLifecycle(pi: ExtensionAPI, opts: GitLifecycleUxOptions = {}): void {
 	if (taskDepth() >= 1) return;
-	if (isOff("XIEGENT_GIT_LIFECYCLE")) return;
+	if (isOff("XIEGENT_GIT_LIFECYCLE")) {
+		// Switched off and /reload in one process: the instance before left its handler on the shared state.
+		getGitLifecycleState().onBgJobSucceeded = undefined;
+		return;
+	}
 	gitLifecycleExtension(opts)(pi);
 }

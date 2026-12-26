@@ -1216,3 +1216,84 @@ test("[#123-3] the header comment of limit.ts states the limit as 4,096, not 'ab
 	assert.doesNotMatch(header, /about 4,096/);
 	assert.match(header, /longer than 4,096 UTF-16 units/);
 });
+
+const START = "orca orchestration worker-start --agent antigravity --spec-file";
+
+test("[#9] the command word in any case is judged", () => {
+	const dir = tmp();
+	const p = writeSpec(dir, specOf(900));
+	assert.equal(checkAgyWorkerStart(`orca orchestration Worker-Start --agent antigravity --spec-file "${fwd(p)}"`, opts(dir)).action, "rewrote");
+});
+
+test("[#9] Git Bash /tmp is the temp folder on Windows only", () => {
+	const dir = tmp();
+	const p = writeSpec(dir, specOf(900), "xg-only-here.md");
+	assert.equal(checkAgyWorkerStart(`${START} /tmp/xg-only-here.md`, opts(dir, { platform: "win32", tmpDir: dir })).action, "rewrote");
+	assert.ok(fs.readFileSync(p, "utf8").length <= SHORT_SPEC_LIMIT);
+	assert.match(checkAgyWorkerStart(`${START} /tmpx/xg-only-here.md`, opts(dir, { platform: "win32", tmpDir: dir })).reason, /Could not read/);
+	assert.match(checkAgyWorkerStart(`${START} /tmp/xg-only-here.md`, opts(dir, { platform: "linux", tmpDir: dir })).reason, /Could not read/);
+});
+
+test("[#10] a temp folder given by its 8.3 short name is the same folder", (t) => {
+	const dir = fs.realpathSync(tmp());
+	const short = path.join(path.dirname(dir), "XG-AGY~1");
+	const p = writeSpec(dir, "x".repeat(900)); // no marker: only the temp folder allows a rewrite
+	const native = fs.realpathSync.native;
+	t.mock.method(fs.realpathSync, "native", (f) => native(f === short ? dir : f));
+	assert.equal(checkAgyWorkerStart(`${START} "${fwd(p)}"`, opts(dir, { tmpDir: short })).action, "rewrote");
+	const other = writeSpec(dir, "x".repeat(900), "other.md");
+	assert.equal(checkAgyWorkerStart(`${START} "${fwd(other)}"`, opts(dir, { tmpDir: path.join(dir, "elsewhere") })).action, "block");
+});
+
+test("[#10] a variable set earlier in the same command is read", () => {
+	const dir = tmp();
+	const home = path.join(dir, "home");
+	fs.mkdirSync(home);
+	const env = { HOME: home };
+	const p = fwd(writeSpec(dir, specOf(900), "SPEC.md"));
+	const cmds = [
+		`SPEC="${p}"; ${START} "$SPEC"`,
+		`export SPEC='${p}' && ${START} "\${SPEC}"`,
+		`D="${fwd(dir)}"\nS="$D/SPEC.md"\n${START} "$S"`,
+	];
+	for (const cmd of cmds) {
+		fs.writeFileSync(p, specOf(900));
+		assert.equal(checkAgyWorkerStart(cmd, opts(dir, { env })).action, "rewrote", cmd);
+		fs.writeFileSync(p, specOf(700));
+		assert.equal(checkAgyWorkerStart(cmd, opts(dir, { env })).action, "pass", cmd);
+	}
+	fs.writeFileSync(path.join(home, "s.md"), specOf(900));
+	assert.equal(checkAgyWorkerStart(`SPEC=~/s.md; ${START} "$SPEC"`, opts(dir, { env, home })).action, "rewrote");
+	assert.equal(checkAgyWorkerStart(`cat > "${fwd(dir)}/h.md" <<'EOF'\nshort\nEOF\nS="${fwd(dir)}/h.md"\n${START} "$S"`, opts(dir, { env })).action, "pass");
+});
+
+test("[#10] a variable whose value is not certain still blocks, also when env has an older value", () => {
+	const dir = tmp();
+	const a = fwd(writeSpec(dir, specOf(700), "a.md"));
+	const b = fwd(writeSpec(dir, specOf(900), "b.md"));
+	for (const [cmd, env] of [
+		[`S=${a}; S=${b}; ${START} "$S"`, {}],
+		[`S=${a}; for S in ${b}; do ${START} "$S"; done`, {}],
+		[`S=${a}; read S; ${START} "$S"`, {}],
+		[`S=$(pick); ${START} "$S"`, {}],
+		[`S=${b}; ${START} "$S"`, { S: a }],
+	]) {
+		const v = checkAgyWorkerStart(cmd, opts(dir, { env }));
+		assert.equal(v.action, "block", cmd);
+		assert.match(v.reason, /cannot be resolved here \(\$S\)/, cmd);
+	}
+	// `NAME=x cmd` does not set the variable the shell expands in that same command.
+	assert.equal(checkAgyWorkerStart(`S=${a} ${START} "$S"`, opts(dir)).action, "block");
+	assert.equal(fs.readFileSync(b, "utf8"), specOf(900));
+});
+
+test("[#10] the block names the unset variable, and an empty value is not called stdin", () => {
+	const dir = tmp();
+	const unset = checkAgyWorkerStart(`${START} "$NOPE"`, opts(dir));
+	assert.match(unset.reason, /\(\$NOPE\)/);
+	assert.doesNotMatch(unset.reason, /\(empty\)/);
+	const empty = checkAgyWorkerStart(`${START} ""`, opts(dir));
+	assert.equal(empty.action, "block");
+	assert.match(empty.reason, /value is empty/);
+	assert.doesNotMatch(empty.reason, /stdin/);
+});

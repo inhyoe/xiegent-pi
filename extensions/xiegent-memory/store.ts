@@ -583,6 +583,8 @@ export function gitTimeoutForArgs(args: readonly string[]): number {
  * a rollback or the next write awaits them through settleGitTimeoutCleanups.
  */
 const pendingGitCleanups = new Set<Promise<void>>();
+/** Those of pendingGitCleanups that end by removing an index lock or releasing the memory lock: an exit waits for them (waitForMemoryWrites). */
+const pendingLockCleanups = new Set<Promise<void>>();
 
 /**
  * Waits (up to `capMs`) for the Windows cleanups of timed-out git calls, so their processes are
@@ -651,8 +653,10 @@ function afterGitTimeout(pid: number, plan: GitRunPlan): void {
 		})
 		.finally(() => {
 			pendingGitCleanups.delete(job);
+			pendingLockCleanups.delete(job);
 		});
 	pendingGitCleanups.add(job);
+	if (lock) pendingLockCleanups.add(job);
 }
 
 interface GitCommandError extends Error {
@@ -2760,8 +2764,10 @@ export function migrateProvenLegacyProjects(home: string, cwd: string): boolean 
 					.finally(() => {
 						releaseLock(home, lock.token);
 						pendingGitCleanups.delete(releaseJob);
+						pendingLockCleanups.delete(releaseJob);
 					});
 				pendingGitCleanups.add(releaseJob);
+				pendingLockCleanups.add(releaseJob);
 			} else {
 				releaseLock(home, lock.token);
 			}
@@ -3245,16 +3251,20 @@ export const SHUTDOWN_WRITE_WAIT_MS = 10_000;
  * write in progress still commits and releases its lock. Writes queued while waiting are waited for too (the loop
  * re-reads the queues). Resolves true when every write ended, false when the bound ran out first: the process may
  * then exit mid-write, leaving the lock to the dead-owner reclaim and the write uncommitted, as a kill does.
+ *
+ * A Windows cleanup that still has to remove a timed-out write's index lock counts as a running write, inside the same
+ * bound: an exit before it ends leaves the lock and the hook's processes, and the next session's write fails (#20). A
+ * cleanup after a read holds no lock and is not waited for.
  */
 export async function waitForMemoryWrites(timeoutMs: number = SHUTDOWN_WRITE_WAIT_MS): Promise<boolean> {
 	const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0);
-	while (writeQueues.size > 0 || scheduledWrites.size > 0) {
+	while (writeQueues.size > 0 || scheduledWrites.size > 0 || pendingLockCleanups.size > 0) {
 		const left = deadline - Date.now();
 		if (left <= 0) return false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const ended = await Promise.race([
-				Promise.allSettled([...writeQueues.values(), ...scheduledWrites]).then(() => true),
+				Promise.allSettled([...writeQueues.values(), ...scheduledWrites, ...pendingLockCleanups]).then(() => true),
 				new Promise<false>((resolve) => {
 					timer = setTimeout(() => resolve(false), left);
 					timer.unref?.();

@@ -4,7 +4,7 @@
 // drive or device are opened as before. The seams are arguments (a fake probe, cache file, clock, realpath, stat), not
 // environment variables.
 import { classifyTarget } from "../extensions/xiegent-guard/write-guard/identity.ts";
-import { createReachable, isUnreachableNetworkPath, networkRootToProbe } from "../extensions/xiegent-guard/guardrails/network.ts";
+import { createReachable, isUnreachableNetworkPath, networkRootToProbe } from "../extensions/shared/network.ts";
 import { normalizeRealPath } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -130,6 +130,15 @@ test("#154: createReachable asks once per share root, remembers a dead host acro
 	const memoryOnly = createReachable({ probe: () => false, now: () => clock });
 	assert.equal(memoryOnly(dead), false);
 	assert.equal(fs.readdirSync(dir).length, before);
+	// one long process asks again too: a host that was down when pi started may be back
+	let up = false;
+	const session = createReachable({ probe: () => up, now: () => clock });
+	assert.equal(session(dead), false);
+	up = true;
+	clock += 29_000;
+	assert.equal(session(dead), false, "remembered for 30 seconds");
+	clock += 2_000;
+	assert.equal(session(dead), true, "then asked again");
 	// a cache file that cannot be written does not break the answer
 	const blocked = createReachable({ probe: () => false, cachePath: path.join(dir, "no-such-dir", "x", "hosts.json"), now: () => clock });
 	assert.equal(blocked(dead), false);

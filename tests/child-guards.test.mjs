@@ -74,6 +74,20 @@ test("edit inside the assigned files is allowed and holds the file lock until it
 	other.result(r2.id);
 });
 
+test("an edit is judged and locked as the file pi opens for it, a write as the name it is given", async () => {
+	const real = path.join(work, "Shot 9.41\u202FAM.txt"); // macOS puts U+202F before AM; a model types a plain space
+	const typed = path.join(work, "Shot 9.41 AM.txt");
+	fs.writeFileSync(real, "x\n");
+	const g = setup(filesEnv([real]));
+	const edit = await g.call("edit", { path: "Shot 9.41 AM.txt" });
+	assert.equal(edit.res, undefined);
+	assert.equal(fs.existsSync(lockDirFor(real)), true, "the lock is on the file that changes");
+	assert.equal(fs.existsSync(lockDirFor(typed)), false);
+	g.result(edit.id);
+	assert.match((await g.call("write", { path: "Shot 9.41 AM.txt" })).res.reason, /outside the files assigned to you/, "write would create another file");
+	assert.match((await setup(filesEnv([typed])).call("edit", { path: "Shot 9.41 AM.txt" })).res.reason, /outside the files assigned to you/);
+});
+
 test("write over an existing file is blocked and releases the lock", async () => {
 	const file = path.join(work, "exists.ts");
 	fs.writeFileSync(file, "worker A's line\n");

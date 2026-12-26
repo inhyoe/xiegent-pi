@@ -407,6 +407,114 @@ test("#83 reclaim gate: a dead or over-a-minute-old gate is cleared, a fresh liv
 	fs.unlinkSync(repo.lockPath);
 });
 
+test("#5: where links are unsupported, a lock whose write fails leaves no 0-byte file, and somebody else's lock is not touched", () => {
+	const repo = makeRepo();
+	const linkSync = () => { throw Object.assign(new Error("no links"), { code: "ENOSYS" }); };
+	const acquire = (fsOps) => acquireLifecycleLock({ commonGitDir: repo.common, role: "activate", now: () => NOW, pidAlive: () => true, fsOps: { linkSync, ...fsOps } });
+	for (const [label, partial] of [["nothing written", ""], ["cut short", '{"v":1,"pi']]) {
+		const writeFileSync = (p, data, ...rest) => {
+			if (typeof p !== "number") return fs.writeFileSync(p, data, ...rest);
+			fs.writeSync(p, partial);
+			throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+		};
+		assert.equal(acquire({ writeFileSync }), undefined, label);
+		assert.equal(fs.existsSync(repo.lockPath), false, `${label}: the next session is not held by our leftover`);
+		assert.deepEqual(leftovers(repo), [], label);
+	}
+	const other = lockJson({ pid: process.pid, token: "other", createdAt: NOW });
+	fs.writeFileSync(repo.lockPath, other);
+	assert.equal(acquire({}), undefined);
+	assert.equal(fs.readFileSync(repo.lockPath, "utf8"), other, "an existing lock stays");
+	fs.unlinkSync(repo.lockPath);
+	const handle = acquire({});
+	assert.ok(handle, "the fallback still takes a free lock");
+	handle.release();
+	assert.equal(fs.existsSync(repo.lockPath), false);
+});
+
+test("#5: an old dead lock held by its reclaim gate or an odd token is reported as reclaim-held, a young one as too-young", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const lease = () => writeSessionLease({ cwd: repo.root, paths: [repo.root], branches: [], sessionToken: `g${++seq}`, lockTimeoutMs: 0, pidAlive: deadOnly, now: () => NOW });
+	const gate = `${repo.lockPath}.reclaim.t-gate`;
+	fs.writeFileSync(gate, JSON.stringify({ v: 1, pid: process.pid, token: "gate-tok", role: "reclaim", createdAt: NOW }));
+	for (const [want, fields] of [
+		["reclaim-held", { token: "t-gate" }],
+		["reclaim-held", { token: "odd token" }],
+		["too-young", { token: "t-gate", createdAt: NOW - 60_000 }],
+	]) {
+		const body = lockJson(fields);
+		fs.writeFileSync(repo.lockPath, body);
+		const res = await lease();
+		assert.equal(res.reason, "stale-lifecycle-lock", JSON.stringify(res));
+		assert.equal(res.staleDetail, want, JSON.stringify(fields));
+		assert.equal(fs.readFileSync(repo.lockPath, "utf8"), body, "the lock is kept");
+	}
+	assert.ok(fs.existsSync(gate), "the live gate is kept");
+	fs.unlinkSync(gate);
+	fs.unlinkSync(repo.lockPath);
+});
+
+test("#4: a gate that vanished between the failed publication and the re-read earns one more try", () => {
+	const repo = makeRepo();
+	fs.writeFileSync(repo.lockPath, lockJson({ token: "t-vanish" }));
+	let refused = 0;
+	const linkSync = (from, to) => {
+		if (String(to).includes(".reclaim.") && refused++ === 0) throw Object.assign(new Error("exists"), { code: "EEXIST" });
+		return fs.linkSync(from, to);
+	};
+	const handle = acquireLifecycleLock({ commonGitDir: repo.common, role: "activate", now: () => NOW, pidAlive: deadOnly, fsOps: { linkSync } });
+	assert.ok(handle, "reclaimed on the second publication");
+	assert.equal(refused, 2);
+	handle.release();
+	assert.deepEqual(leftovers(repo), []);
+});
+
+test("#4: a dead lock that passes 5 minutes during the lease wait is reclaimed by that same wait", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.writeFileSync(repo.lockPath, lockJson({ createdAt: NOW - STALE_LOCK_MIN_AGE_MS }));
+	let polls = 0;
+	const res = await writeSessionLease({
+		cwd: repo.root, paths: [repo.root], branches: [], sessionToken: "turn5", lockTimeoutMs: 10_000, lockPollMs: 2,
+		pidAlive: () => { polls++; return false; }, now: () => NOW + (polls > 3 ? 1 : 0),
+	});
+	assert.deepEqual(res, { ok: true });
+	assert.ok(polls > 3, "it was held at first");
+	assert.equal(fs.existsSync(repo.lockPath), false);
+});
+
+test("#4 reaper: a dead lock with an odd createdAt and a lock with an odd pid hold the pass, files untouched", async () => {
+	resetShared();
+	const repo = makeRepo();
+	for (const [reason, fields] of [["stale-lifecycle-lock", { createdAt: 0 }], ["lifecycle-locked", { pid: 0 }]]) {
+		const body = lockJson(fields);
+		fs.writeFileSync(repo.lockPath, body);
+		const report = await runSafeReaper({ cwd: repo.root, exec: fakeExec(), pidAlive: deadOnly, now: () => NOW });
+		assert.deepEqual(report.skipped.map((s) => s.reason), [reason], JSON.stringify(report));
+		assert.equal(fs.readFileSync(repo.lockPath, "utf8"), body);
+	}
+	fs.unlinkSync(repo.lockPath);
+});
+
+test("#4 createWorktree: XIEGENT_GIT_LIFECYCLE=off creates past a held lock and leaves it alone", async () => {
+	resetShared();
+	const repo = makeRepo();
+	const body = lockJson({ createdAt: NOW - 60_000 });
+	fs.writeFileSync(repo.lockPath, body);
+	const saved = process.env.XIEGENT_GIT_LIFECYCLE;
+	process.env.XIEGENT_GIT_LIFECYCLE = "off";
+	try {
+		const res = await createWorktree({ cwd: repo.root, taskId: "off4", lockTimeoutMs: 30, lockPollMs: 5, pidAlive: deadOnly, now: () => NOW });
+		assert.equal(res.ok, true, JSON.stringify(res));
+	} finally {
+		if (saved === undefined) delete process.env.XIEGENT_GIT_LIFECYCLE;
+		else process.env.XIEGENT_GIT_LIFECYCLE = saved;
+	}
+	assert.equal(fs.readFileSync(repo.lockPath, "utf8"), body);
+	fs.unlinkSync(repo.lockPath);
+});
+
 test("#83 XIEGENT_GIT_LIFECYCLE=off (env argument): the lease is published and confirmed without touching or waiting on a held lock", async () => {
 	resetShared();
 	const repo = makeRepo();

@@ -587,7 +587,7 @@ function gitOptionWrites(sub: string, a: string): boolean {
 const GIT_CONFIG_SCOPE_FLAGS = new Set(["--global", "--local", "--system", "--worktree"]);
 
 /** Positional config key (`section.key` or `section.sub.key`), never starting with `-` and never containing `=`. */
-const GIT_CONFIG_KEY_RE = /^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9_.-]+)+$/;
+const GIT_CONFIG_KEY_RE = /^[A-Za-z][A-Za-z0-9-]*\.[A-Za-z0-9_.-]+$/;
 
 /** True when `git config` uses a list/get form or reads one positional key after optional scope flags. */
 function gitConfigReadOnly(rest: string[]): boolean {

@@ -122,6 +122,8 @@ export function hasVerdictLine(text: string): boolean {
 export const AGY_SECRET_INPUT_BLOCKED = "cannot pass secret or credential file to agy child";
 /** Kill the process tree this long after the task timeout when agy has not ended by itself. */
 const AGY_KILL_GRACE_MS = 30_000;
+/** agy's own wording when its --print-timeout ends the run (`result.error`, or its `[agy] ...` stderr line). */
+const AGY_PRINT_TIMEOUT_RE = /^(?:\[agy\] )?print timeout after /m;
 /** Longest soft-deny excerpt appended to a report. */
 const AGY_DENIED_MAX = 2000;
 /** Upper bound of the input files copied into the child's folder. */
@@ -888,9 +890,12 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 			onChange();
 			return state;
 		}
+		// agy's own --print-timeout can end the run just before the deadline timer here: a timeout too, so no fallback (#17).
+		const agyTimedOut =
+			result?.finished_reason === "print_timeout" || AGY_PRINT_TIMEOUT_RE.test(String(result?.error ?? "")) || AGY_PRINT_TIMEOUT_RE.test(stderr ?? "");
 		const missingConversation = conversation !== undefined && result?.status !== "SUCCESS" && /\bconversation\b[^\n]*\bnot found\b/i.test(String(result?.error ?? ""));
 		let error: string;
-		if (killedBy === "timeout" || (deadlinePassed && result?.status !== "SUCCESS")) error = `timed out after ${timeoutText(spec.timeoutMs)}`;
+		if (killedBy === "timeout" || agyTimedOut || (deadlinePassed && result?.status !== "SUCCESS")) error = `timed out after ${timeoutText(spec.timeoutMs)}`;
 		else if (spawnError?.code === "ENOENT") error = AGY_NOT_FOUND;
 		else if (changeLine) error = changeLine;
 		else if (!result) error = badLines > 0 ? `agy ended without a result event (${badLines} unreadable line(s), exit code ${exitCode})` : `agy ended without a result event (exit code ${exitCode})`;
@@ -915,7 +920,7 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		if (error === AGY_NOT_FOUND) state.items.push({ type: "text", text: AGY_NOT_FOUND });
 		const agyLimit =
 			// A SUCCESS write turn denied by its tools is a refusal, never a usage limit read from its stderr.
-			!missingConversation && killedBy === undefined && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
+			!missingConversation && killedBy === undefined && !agyTimedOut && !changeLine && spawnError?.code !== "ENOENT" && !(write && result?.status === "SUCCESS")
 				? (limitKind(typeof result?.error === "string" ? result.error : undefined) ?? (state.usage.toolCalls === 0 ? limitKind(excerpt) : undefined))
 				: undefined;
 		Object.assign(state, { status: "error", error: redactText(error), ...(agyLimit ? { limit: agyLimit } : {}) });

@@ -4,11 +4,12 @@
 // repo under the hermetic HOME; the short timeout reaches store.ts through the spawnSync/spawn patch (its only seam), never
 // through an environment variable. Every process a hook starts records its PID, and each test kills what is left.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { execGit } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import {
 	GIT_CALL_MARKER_ENV,
@@ -456,6 +457,54 @@ test("a dead or reused PID is never signalled on its own: POSIX stops at an empt
 			/* gone */
 		}
 	}
+});
+
+/** Runs `body` in its own node as if on Windows: `git` is a slow node, every cleanup program is a node that ends after CLEANUP_MS. */
+function runAsWindows(body, cleanupMs) {
+	const dir = tmpDir("xmem-exit-");
+	const script = path.join(dir, "exit.mjs");
+	const at = (rel) => JSON.stringify(pathToFileURL(path.resolve(import.meta.dirname, "..", rel)).href);
+	fs.writeFileSync(script, `
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import path from "node:path";
+const cp = createRequire(import.meta.url)("node:child_process");
+const { spawnSync, execFile } = cp;
+const cleanups = [];
+cp.spawnSync = (file, args, o) => spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 20_000)"], { ...o, detached: false });
+cp.execFile = (file, args, o, cb) => { cleanups.push(path.win32.basename(file)); return execFile(process.execPath, ["-e", "setTimeout(() => {}, ${cleanupMs})"], o, cb); };
+syncBuiltinESMExports();
+const store = await import(${at("extensions/xiegent-memory/store.ts")});
+const { execGit } = await import(${at("extensions/xiegent-guard/guardrails/repo.ts")});
+Object.defineProperty(process, "platform", { value: "win32" });
+const home = ${JSON.stringify(dir)};
+const timedOut = (args) => { try { store.git(home, args, { timeoutMs: 300 }); } catch (e) { if (e.code !== "ETIMEDOUT") throw e; } };
+let t0 = Date.now();
+const say = (o) => console.log(JSON.stringify({ ...o, ms: Date.now() - t0, cleanups }));
+${body}
+`);
+	const r = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(import.meta.dirname, "hermetic-env.mjs")).href, script], { encoding: "utf8", timeout: 30_000 });
+	assert.equal(r.status, 0, r.stderr);
+	return { ...JSON.parse(r.stdout.trim().split("\n").at(-1)), endedAt: Date.now() };
+}
+
+test("exit wait (#20): a timed-out write's pending cleanup is waited for, within the bound; a timed-out read's is not", () => {
+	const wait = (args, boundMs) => `timedOut(${JSON.stringify(args)}); t0 = Date.now(); const ended = await store.waitForMemoryWrites(${boundMs}); const again = await store.waitForMemoryWrites(${boundMs}); say({ ended, again }); process.exit(0);`;
+	const write = runAsWindows(wait(["commit", "-qm", "x"], 10_000), 1_200);
+	assert.deepEqual([write.ended, write.again], [true, true]);
+	assert.ok(write.ms >= 1_000, `exit waited for the cleanup: ${write.ms} ms`);
+	const read = runAsWindows(wait(["status"], 10_000), 6_000);
+	assert.equal(read.ended, true);
+	assert.ok(read.ms < 1_000, `no wait for a cleanup that holds no lock: ${read.ms} ms`);
+	assert.deepEqual(read.cleanups, ["powershell.exe"], "that cleanup had started");
+	const stuck = runAsWindows(wait(["commit", "-qm", "x"], 300), 15_000);
+	assert.deepEqual([stuck.ended, stuck.again], [false, false], "a cleanup that never ends does not hold the exit");
+	assert.ok(stuck.ms < 3_000, `bounded, also when asked twice: ${stuck.ms} ms`);
+});
+
+test("print mode (#20): a pending guard cleanup does not keep the process alive", () => {
+	const r = runAsWindows(`execGit(["status"], home, { timeoutMs: 300 }); await new Promise((ok) => setImmediate(ok)); say({ returnedAt: Date.now() });`, 8_000);
+	assert.deepEqual(r.cleanups, ["powershell.exe"], "the cleanup had started");
+	assert.ok(r.endedAt - r.returnedAt < 4_000, `exited ${r.endedAt - r.returnedAt} ms after the call`);
 });
 
 test("a normal write (no timeout) starts no cleanup and passes no marker beyond the platform's own", async () => {

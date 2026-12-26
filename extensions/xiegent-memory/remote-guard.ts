@@ -34,6 +34,8 @@ export interface CheckRemoteOptions {
 	agentDir: string;
 	op: "pull" | "push";
 	ghIsPrivate?: (normalizedRemote: string) => Promise<boolean | undefined>;
+	/** The host name ssh connects to for a host as written in the URL (an SSH config `Host` alias resolved). */
+	sshHostName?: (host: string) => Promise<string | undefined>;
 	now?: () => number;
 }
 
@@ -125,6 +127,27 @@ export function canonicalRemote(normalized: string): string | null {
 	return `${host}/${segments.join("/")}`;
 }
 
+/** The host of an ssh remote as written (ssh config patterns are case-sensitive), undefined for any other transport. */
+function sshHostOf(url: string): string | undefined {
+	const m = /^(?:(?:ssh|git\+ssh|ssh\+git):\/\/(?:[^@/]*@)?([^/:]+)|(?:[^@/\s:]+@)?([^/:\s]{2,}):(?!\/\/))/i.exec(url.trim());
+	return m?.[1] ?? m?.[2];
+}
+
+/** `ssh -G` prints the settings ssh would use for a host and opens no connection. */
+async function defaultSshHostName(host: string): Promise<string | undefined> {
+	try {
+		const { stdout } = await execFileAsync("ssh", ["-G", "--", host], {
+			timeout: GIT_TIMEOUT_MS,
+			windowsHide: true,
+			encoding: "utf8",
+			maxBuffer: 1024 * 1024,
+		});
+		return /^hostname (\S+)\r?$/m.exec(stdout)?.[1];
+	} catch {
+		return undefined;
+	}
+}
+
 async function defaultGhIsPrivate(normalizedRemote: string): Promise<boolean | undefined> {
 	const match = normalizedRemote.match(/^github\.com\/([^/\s]+)\/([^/\s]+)$/i);
 	if (!match) return undefined;
@@ -166,7 +189,8 @@ async function defaultGhIsPrivate(normalizedRemote: string): Promise<boolean | u
  * 2. Safe fetch URL (and for push, safe push URLs + exactly one push URL matching fetch URL)
  * 3. The xiegent code repos (`github.com/inhyoe/xiegent`, `-pi`, `-agy`) blocked for pull and push in
  *    any spelling (`canonicalRemote`, case-insensitive), then any non-canonical spelling and any
- *    github.com remote that is not exactly owner/repo blocked too (fail closed)
+ *    github.com remote that is not exactly owner/repo blocked too (fail closed); an SSH host alias is
+ *    resolved with `ssh -G` and blocked when it leads to one of the code repos
  * 4. `pinnedPrivateRemote` mismatch blocked
  * 5. Push privacy proof via 24h cache or `ghIsPrivate` (with verified-before offline fallback)
  */
@@ -223,6 +247,16 @@ export async function checkRemote(home: string, opts: CheckRemoteOptions): Promi
 	}
 	if (canonicalFetch.startsWith("github.com/") && canonicalFetch.split("/").length !== 3) {
 		return { ok: false, reason: `blocked remote: a github.com origin must be owner/repo (${canonicalFetch})` };
+	}
+	const repoPath = canonicalFetch.slice(canonicalFetch.indexOf("/"));
+	if (PUBLIC_XIEGENT_REMOTES.has(`github.com${repoPath}`.toLowerCase())) {
+		for (const sshHost of new Set([fetchUrl, ...pushUrls].map(sshHostOf))) {
+			if (sshHost === undefined) continue;
+			const target = canonicalRemote(`${(await (opts.sshHostName ?? defaultSshHostName)(sshHost)) ?? sshHost}${repoPath}`)?.toLowerCase();
+			if (target !== undefined && PUBLIC_XIEGENT_REMOTES.has(target)) {
+				return { ok: false, reason: `blocked remote: public repository ${target} is forbidden` };
+			}
+		}
 	}
 
 	if (opts.op === "push") {

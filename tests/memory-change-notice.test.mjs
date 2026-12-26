@@ -349,6 +349,49 @@ describe("recording does not hold the event loop, and records what the synchrono
 		assert.equal(read(ctx).seq, 4, "the next good recording goes on from the kept record");
 	});
 
+	test("Windows: a git timeout ends the process git started, not only git (#13)", async () => {
+		const ctx = fresh();
+		const pidFile = path.join(ctx.root, "grandchild.pid");
+		const argsFile = path.join(ctx.root, "taskkill.args");
+		const treeGit = path.join(ctx.root, "tree-git.mjs");
+		fs.writeFileSync(
+			treeGit,
+			[
+				"import { spawn } from 'node:child_process';",
+				"import fs from 'node:fs';",
+				"if (process.argv.includes('--name-only')) {",
+				"  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });",
+				`  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+				"}",
+				"setTimeout(() => {}, 20_000);",
+			].join("\n"),
+		);
+		// Elsewhere a script stands for taskkill: it kills the children of the pid it is given while that pid still runs, then the pid.
+		let killTree = {};
+		if (process.platform !== "win32") {
+			const taskkill = path.join(ctx.root, "taskkill.sh");
+			fs.writeFileSync(taskkill, `#!/bin/sh\necho "$@" >> "${argsFile}"\npkill -9 -P "$4"\nkill -9 "$4"\nexit 0\n`, { mode: 0o755 });
+			killTree = { platform: "win32", taskkill };
+		}
+		const alive = (pid) => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		await assert.rejects(summarizeCommit(ctx.home, "abcdef0123456789", { timeoutMs: 1500, git: [process.execPath, treeGit], killTree }), { code: "ETIMEDOUT" });
+		const pid = Number(fs.readFileSync(pidFile, "utf8"));
+		try {
+			for (const end = Date.now() + 5000; alive(pid) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+			assert.equal(alive(pid), false, "the process git started is gone");
+			if (killTree.taskkill) assert.match(fs.readFileSync(argsFile, "utf8"), /^\/T \/F \/PID \d+$/m);
+		} finally {
+			if (alive(pid)) process.kill(pid, "SIGKILL");
+		}
+	});
+
 	test("git show timeout rejects and leaves the record untouched; a newly added rules.md (absent in parent) still counts accurately", async () => {
 		const ctx = fresh();
 		const kept = JSON.stringify({ seq: 5, shown: 5, kind: "tidy", commit: "1111111111111111", commits: 1, at: 1, notes: 0, changed: 0, archived: 0, rules: 0 });

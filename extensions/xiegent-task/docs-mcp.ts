@@ -13,9 +13,10 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isOff } from "../shared/flags.ts";
 import { stripInvisible } from "../shared/invisible.ts";
+import { isUnreachableNetworkPath } from "../shared/network.ts";
+import { piReadCandidates } from "../shared/pi-path.ts";
 import { redactText } from "../shared/redact.ts";
 
 export const FAIL_LINE_PREFIX = "[xiegent-docs-mcp] ";
@@ -617,36 +618,26 @@ function canonicalAncestor(rt: Runtime, p: string): string {
 	}
 }
 
-/** Resolve a file-tool path argument the way pi's file tools do, so aliases of a tmp path cannot slip past. */
-function expandToolPath(rt: Runtime, raw: unknown, base: string): string {
-	if (typeof raw !== "string" || raw === "") return path.resolve(base);
-	let s = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-	if (s.startsWith("@")) s = s.slice(1);
-	if (/^file:\/\//i.test(s)) {
-		try {
-			s = fileURLToPath(s);
-		} catch {
-			/* keep the raw string; resolution below still applies */
-		}
+/** Every place pi's file tools may open for a path argument, so no spelling of a tmp path can slip past. */
+function toolPathCandidates(rt: Runtime, raw: unknown, base: string): string[] {
+	if (typeof raw !== "string" || raw === "") return [path.resolve(base)];
+	try {
+		const candidates = piReadCandidates(raw, base, { home: rt.env.HOME || rt.env.USERPROFILE || homedir() });
+		// Each look at a host that does not answer takes many seconds: one is enough, the tool fails there.
+		return isUnreachableNetworkPath(candidates[0]) ? candidates.slice(0, 1) : candidates;
+	} catch {
+		return [path.resolve(base, raw)]; // a malformed file URL: the tool itself fails on it
 	}
-	if (process.platform === "win32") {
-		const msys = /^\/(?:mnt\/|cygdrive\/)?([A-Za-z])\/(.*)$/.exec(s);
-		if (msys) s = `${msys[1].toUpperCase()}:\\${msys[2].replace(/\//g, "\\")}`;
-	}
-	const home = rt.env.HOME || rt.env.USERPROFILE || homedir();
-	if (s === "~") s = home;
-	else if (s.startsWith("~/")) s = path.join(home, s.slice(2));
-	else if (process.platform === "win32" && s.startsWith("~\\")) s = path.join(home, s.slice(2));
-	return path.resolve(base, s);
 }
 
 function overlapsTmp(rt: Runtime, input: unknown, ctx: unknown): boolean {
 	const ctxCwd = isRecord(ctx) && typeof ctx.cwd === "string" && ctx.cwd ? ctx.cwd : "";
 	const base = ctxCwd || rt.cwd;
-	const target = expandToolPath(rt, isRecord(input) ? input.path : undefined, base);
 	const realTmp = realTmpOf(rt);
-	const canonTarget = canonicalAncestor(rt, target);
-	return insideOrEqual(canonTarget, realTmp) || insideOrEqual(realTmp, canonTarget);
+	return toolPathCandidates(rt, isRecord(input) ? input.path : undefined, base).some((target) => {
+		const canonTarget = canonicalAncestor(rt, target);
+		return insideOrEqual(canonTarget, realTmp) || insideOrEqual(realTmp, canonTarget);
+	});
 }
 
 function probeAndSnapshot(rt: Runtime, toolCallId: unknown): boolean {

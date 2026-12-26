@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createWorktree, fastForwardReviewWorktree, inspectWorktree, linkSharedNodeModules, remapPath, trustedSharedNodeModulesCli, remapPaths, remapText, worktreeNote, worktreePrompt } from "../extensions/xiegent-task/worktree.ts";
 import { createTaskRegistry } from "../extensions/xiegent-task/task-registry.ts";
 import { emptyUsage } from "../extensions/xiegent-task/child-run.ts";
@@ -253,28 +253,31 @@ test("a real node_modules directory in the worktree is the child's work and coun
 	assert.ok(fs.existsSync(wt.info.path));
 });
 
-test("remapPath maps @-prefixed, ~ and absolute repository entries into the worktree and keeps the boundary", () => {
+test("remapPath maps ~, file:// and absolute repository entries into the worktree and keeps the boundary", () => {
 	const info = infoFor({});
 	const under = (...parts) => path.join(info.repoRoot, ...parts);
 	assert.equal(remapPath(under("src", "a.ts"), info), path.join(info.path, "src", "a.ts"));
-	assert.equal(remapPath(`@${under("src", "a.ts")}`, info), `@${path.join(info.path, "src", "a.ts")}`, "the @ prefix pi's file tools use survives");
-	assert.equal(remapPath("@" + under("src").split(path.sep).join("/"), info), `@${path.join(info.path, "src")}`, "forward slashes are fine");
+	assert.equal(remapPath(`@${under("src", "a.ts")}`, info), `@${under("src", "a.ts")}`, "a leading @ names a folder under the child's cwd, so the entry is relative");
+	assert.equal(remapPath("@types/a.d.ts", info), "@types/a.d.ts");
+	assert.equal(remapPath(under("@types", "a.d.ts"), info), path.join(info.path, "@types", "a.d.ts"));
+	assert.equal(remapPath(pathToFileURL(under("@types", "a.d.ts")).href, info), path.join(info.path, "@types", "a.d.ts"), "a file URL names the shared tree too");
+	assert.equal(remapPath("file:///foo%ZZ", info), "file:///foo%ZZ", "a malformed URL stays as written");
+	assert.equal(remapPath(under("src").split(path.sep).join("/"), info), path.join(info.path, "src"), "forward slashes are fine");
 	assert.equal(remapPath(`${under("src")}/`, info), `${path.join(info.path, "src")}/`, "a trailing slash marks a directory");
 	assert.equal(remapPath(info.repoRoot, info), info.path, "the repository root itself maps to the worktree root");
-	assert.equal(remapPath(`@${info.repoRoot}`, info), `@${info.path}`);
 	assert.equal(remapPath(`${under("..")}-other/a.ts`, info), `${under("..")}-other/a.ts`, "a sibling directory is outside the repo");
 	assert.equal(remapPath(path.join(path.sep, "elsewhere", "a.ts"), info), path.join(path.sep, "elsewhere", "a.ts"));
 	assert.equal(remapPath("src/a.ts", info), "src/a.ts", "a relative entry already resolves inside the worktree");
-	assert.deepEqual(remapPaths([under("a.ts"), "b.ts", `@${under("c.ts")}`], info), [path.join(info.path, "a.ts"), "b.ts", `@${path.join(info.path, "c.ts")}`]);
+	assert.deepEqual(remapPaths([under("a.ts"), "b.ts", "@c/d.ts"], info), [path.join(info.path, "a.ts"), "b.ts", "@c/d.ts"]);
 	assert.equal(remapPaths(undefined, info), undefined);
 
 	// ~ expands against the home directory, so a path under it inside the repo is remapped.
 	const home = os.homedir();
 	const fake = infoFor({ repoRoot: path.join(home, "xg-repo"), path: path.join(home, "xg-wt") });
-	assert.equal(remapPath("@~/xg-repo/lib/x.ts", fake), `@${path.join(home, "xg-wt", "lib", "x.ts")}`);
+	assert.equal(remapPath("@~/xg-repo/lib/x.ts", fake), "@~/xg-repo/lib/x.ts", "`@~` is a folder name, not the home directory");
 	assert.equal(remapPath("~/xg-repo/lib/x.ts", fake), path.join(home, "xg-wt", "lib", "x.ts"));
 	assert.equal(remapPath("~/xg-repo-other/x.ts", fake), "~/xg-repo-other/x.ts", "a home-relative sibling stays put");
-	assert.equal(remapPath("@~/outside/x.ts", fake), "@~/outside/x.ts", "a home path outside the repo is left alone");
+	assert.equal(remapPath("~/outside/x.ts", fake), "~/outside/x.ts", "a home path outside the repo is left alone");
 });
 
 test("remapPath is case- and slash-insensitive where the file system folds case, and exact elsewhere", () => {
@@ -288,7 +291,7 @@ test("remapPath is case- and slash-insensitive where the file system folds case,
 			// macOS: the same directory spelled with another case still lives in the repository, so the
 			// entry is moved into the worktree (the child must not be sent back to the shared checkout).
 			assert.equal(remapPath(other, mixed), path.join(mixed.path, "a.ts"), "case is folded on macOS");
-			assert.equal(remapPath(`@${path.join(path.sep, "REPO", "sub", "a.ts")}`, mixed), `@${path.join(mixed.path, "sub", "a.ts")}`);
+			assert.equal(remapPath(path.join(path.sep, "REPO", "sub", "a.ts"), mixed), path.join(mixed.path, "sub", "a.ts"));
 			assert.equal(remapPath(`${path.join(path.sep, "Repo")}-other/a.ts`, mixed), `${path.join(path.sep, "Repo")}-other/a.ts`, "a sibling whose name only starts with the root is still outside");
 		} else {
 			assert.equal(remapPath(other, mixed), other, "a case-different root is a different path on Linux");
@@ -298,7 +301,7 @@ test("remapPath is case- and slash-insensitive where the file system folds case,
 	const info = infoFor({ repoRoot: "C:\\repo", path: "C:\\wt" });
 	assert.equal(remapPath("C:\\repo\\src\\a.ts", info), path.join("C:\\wt", "src", "a.ts"));
 	assert.equal(remapPath("c:/repo/src/a.ts", info), path.join("C:\\wt", "src", "a.ts"), "lower case and forward slashes still match");
-	assert.equal(remapPath("@C:/REPO/src/a.ts", info), `@${path.join("C:\\wt", "src", "a.ts")}`, "the entry's own casing is kept");
+	assert.equal(remapPath("C:/REPO/src/A.ts", info), path.join("C:\\wt", "src", "A.ts"), "the entry's own casing is kept");
 	assert.equal(remapPath("C:/repo-other/a.ts", info), "C:/repo-other/a.ts", "a prefix sibling must not match");
 	assert.equal(remapPath("C:\\repository\\a.ts", info), "C:\\repository\\a.ts");
 });

@@ -1107,7 +1107,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 		rememberSessionModel(ctx?.model);
 		const startReason = (_event as unknown as { reason?: unknown }).reason;
 		if (startReason === "startup" || startReason === "new" || startReason === "resume" || startReason === "fork") {
-			resetOrcaWorker(env);
+			resetOrcaWorker(env, ctx.sessionManager?.getBranch?.());
 		}
 		sessionCwd = ctx.cwd;
 		shutdowned = false;

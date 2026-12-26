@@ -1,10 +1,12 @@
 /**
- * Xiegent guardrails: three guards, each backed by a real incident.
+ * Xiegent guardrails, most of them backed by a real incident.
  *
  * 1. Live package edit guard: editing the running xiegent checkout (its
  *    main worktree) once broke every new child agent when a file had a
  *    syntax error. edit/write and mutating bash targeting that root are
  *    blocked; work in a separate `git worktree add` worktree instead.
+ *    Bash that may only read runs with the root write-protected where
+ *    macOS can do that (live-shield.ts).
  *    `/allow-live-edit on|off` is the deliberate exception.
  * 2. Read-only mode: the user said "read모드로 해" and the agent still
  *    tried to install/modify. `/readonly on|off|status`, or the prompt
@@ -15,6 +17,8 @@
  *    the repo's verify commands have a successful (exit 0) bash record
  *    for the current HEAD, kept in <git-dir>/xiegent-verify.json so a
  *    child process's run counts too. `/skip-verify-once` bypasses once.
+ * 4. Linked node_modules (linked-deps.ts), and 5. the home folder, the
+ *    disk and system folders, which no command may remove or move.
  *
  * Runs in lead and child sessions alike (guards 1 and 3 only work if
  * children enforce/record too). `XIEGENT_GUARDRAILS=off` disables all.
@@ -34,12 +38,14 @@ import {
 	buildLiveReason,
 	buildPrePushReason,
 	buildUnknownPushTargetReason,
+	buildWipeReason,
 	collectGitPushes,
 	emptyGuardrailsState,
 	findGhPrMergeAutoBlock,
 	findGhPrMergeBucketBlock,
 	findGitDirBashTarget,
 	findLiveBashTarget,
+	findWipeTarget,
 	liveScanMergeCommand,
 	gateReadOnlyToolCall,
 	GUARDRAILS_TAG,
@@ -56,6 +62,7 @@ import {
 	type GuardrailsState,
 } from "./gate.ts";
 import { buildLinkedDepsErrorReason, findLinkedDepsBlock, type LinkedDepsOptions } from "./linked-deps.ts";
+import { liveShieldAvailable, mayRunShielded, shieldedCommand, shieldNote } from "./live-shield.ts";
 import {
 	canonicalPathForCompare,
 	findPackageRoot,
@@ -84,6 +91,8 @@ export interface GuardrailsOptions {
 	bucketHelper?: BucketHelperOpts;
 	/** Linked node_modules guard override (tests inject fs/platform/env seams). */
 	linkedDeps?: LinkedDepsOptions;
+	/** Run bash that may only read the live root write-protected instead of refusing it. Defaults to what the system can do; off with a liveRoot override. */
+	shield?: boolean;
 }
 
 const DEFAULT_BUCKET_HELPER_PATH = path
@@ -134,6 +143,9 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 	// RO mode is shared beyond this extension (a reviewer child must not get edit), so the
 	// current value goes out as soon as the state exists and again on every change below.
 	publishReadOnly(state.readOnly);
+	const shield = opts.shield ?? (opts.liveRoot === undefined && liveShieldAvailable());
+	/** The live root of each bash call that runs write-protected, until its result arrives. */
+	const shielded = new Map<string, string>();
 	let liveInfo: LiveInfo | undefined;
 	let liveComputed = false;
 	const live = (): LiveInfo | undefined => {
@@ -242,6 +254,14 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 	});
 
 	pi.on("tool_call", (event, ctx) => {
+		let protect: { command: string; root: string } | undefined;
+		// Every way out that lets the call run goes through here, an error included: a command judged to need the protection never runs without it.
+		const pass = (): undefined => {
+			if (protect === undefined) return undefined;
+			(event as { input: Record<string, unknown> }).input.command = shieldedCommand(protect.command, protect.root);
+			shielded.set(event.toolCallId, protect.root);
+			return undefined;
+		};
 		try {
 			const ctxCwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
 			// bg_run runs its command with bash in its own cwd, so every guard
@@ -265,6 +285,17 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			const readOnlyBlock = gateReadOnlyToolCall(toolName, input, state);
 			if (readOnlyBlock) return { block: true, reason: readOnlyBlock.reason };
 
+			// Guard 5: the home folder, the disk and system folders are never removed, wherever xiegent is installed.
+			if (toolName === "bash") {
+				let target: string | undefined;
+				try {
+					target = findWipeTarget(stringField(input, "command") ?? "", cwd, undefined, undefined, aliasValueIn);
+				} catch {
+					// The guards below still judge the command.
+				}
+				if (target !== undefined) return { block: true, reason: buildWipeReason(target) };
+			}
+
 			// Guard 4: linked node_modules protection (R2 / #140). Runs in both lead and
 			// child sessions on bash and bg_run, independent of /allow-live-edit. Fails
 			// closed so an internal error never falls through to the outer catch.
@@ -287,7 +318,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			if (toolName === "edit" || toolName === "write") {
 				const rawPath = stringField(input, "path");
 				if (rawPath !== undefined && rawPath !== "") {
-					const target = resolveToolPath(rawPath, cwd);
+					const target = resolveToolPath(rawPath, cwd, toolName);
 					if (isGitDirOrVerifyPath(target)) {
 						return { block: true, reason: buildGitDirWriteReason(target) };
 					}
@@ -318,7 +349,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				if (toolName === "edit" || toolName === "write") {
 					const rawPath = stringField(input, "path");
 					if (rawPath !== undefined && rawPath !== "") {
-						const target = resolveToolPath(rawPath, cwd);
+						const target = resolveToolPath(rawPath, cwd, toolName);
 						if (isInsideOrEqual(target, liveInfo.root)) {
 							return { block: true, reason: buildLiveReason(target, liveInfo.root) };
 						}
@@ -326,20 +357,28 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				} else if (toolName === "bash") {
 					const command = stringField(input, "command");
 					if (command !== undefined && command !== "") {
-						const target = findLiveBashTarget(
-							liveScanMergeCommand(command, bucketHelperOpts.helperPath),
-							cwd,
-							liveInfo.root,
-							(raw, dir) => {
-								const abs = resolveCandidatePath(raw, dir);
-								return abs === "" ? "" : normalizeRealPath(abs);
-							},
-							aliasValueIn,
-							liveInfo.spellings,
-							canonicalPathForCompare,
-						);
+						const { root, spellings } = liveInfo;
+						const judge = (ignoreMentions: boolean): string | undefined =>
+							findLiveBashTarget(
+								liveScanMergeCommand(command, bucketHelperOpts.helperPath),
+								cwd,
+								root,
+								(raw, dir) => {
+									const abs = resolveCandidatePath(raw, dir);
+									return abs === "" ? "" : normalizeRealPath(abs);
+								},
+								aliasValueIn,
+								spellings,
+								canonicalPathForCompare,
+								{ ignoreMentions },
+							);
+						const target = judge(false);
 						if (target !== undefined) {
-							return { block: true, reason: buildLiveReason(target, liveInfo.root) };
+							// bg_run shows and logs its command, and starts it itself: it keeps the refusal.
+							if (!shield || event.toolName !== "bash" || !mayRunShielded(command, () => judge(true))) {
+								return { block: true, reason: buildLiveReason(target, root) };
+							}
+							protect = { command, root };
 						}
 					}
 				}
@@ -357,7 +396,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 					if (pushes.length > 0) {
 						if (state.skipVerifyOnce) {
 							state.skipVerifyOnce = false;
-							return undefined;
+							return pass();
 						}
 						for (const push of pushes) {
 							// A push whose directory an earlier cd made unreadable has no
@@ -376,15 +415,21 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 					}
 				}
 			}
-			return undefined;
+			return pass();
 		} catch {
-			return undefined;
+			return pass();
 		}
 	});
 
 	pi.on("tool_result", (event, ctx) => {
 		try {
 			if (event?.toolName !== "bash") return undefined;
+			const protectedRoot = shielded.get(event.toolCallId);
+			if (protectedRoot !== undefined) {
+				shielded.delete(event.toolCallId);
+				const refused = event.content.some((part) => part.type === "text" && /operation not permitted/i.test(part.text));
+				return refused ? { content: [...event.content, { type: "text", text: shieldNote(protectedRoot) }] } : undefined;
+			}
 			if (!bashToolResultSucceeded(event)) return undefined;
 			const input: unknown = (event as { input?: unknown }).input ?? {};
 			const command = stringField(input, "command");

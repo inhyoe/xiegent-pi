@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { screenMemory } from "../screen.ts";
+import { screenWholeText } from "../screen.ts";
 
 export const SKILL_FILE = "SKILL.md";
 /** Agent Skills name rule, tightened to 2..40 characters. */
@@ -119,10 +119,17 @@ export function lintDraft(f: DraftFields, root?: string): string[] {
 	if (b.length > MAX_BODY) problems.push(`body must be at most ${MAX_BODY} characters (got ${b.length})`);
 	if (hasFrontmatter(b)) problems.push("body must not contain its own frontmatter block");
 	// Secrets: the memory screen's rules (redact() shapes plus credential assignments).
+	const secrets: string[] = [];
 	for (const [label, text] of [["description", d], ["body", b]] as const) {
-		const screen = screenMemory(text);
-		if (!screen.ok) problems.push(`${label} must not contain a secret (${screen.reason})`);
+		const screen = screenWholeText(text);
+		if (!screen.ok) secrets.push(`${label} must not contain a secret (${screen.reason})`);
 	}
+	if (secrets.length === 0) {
+		// A secret split between the two is in neither one alone.
+		const screen = screenWholeText(`${d}\n${b}`);
+		if (!screen.ok) secrets.push(`description and body together must not contain a secret (${screen.reason})`);
+	}
+	problems.push(...secrets);
 	return problems;
 }
 

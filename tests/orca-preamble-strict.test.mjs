@@ -149,9 +149,9 @@ test("only the session's first prompt can switch worker mode on from text", () =
 	resetOrcaWorker();
 	for (let i = 0; i < 5; i++) assert.equal(syncOrcaWorkerFromPrompt("Plan this.", {}), false, `ask ${i}`);
 
-	// A system-injected message ("<...") or an empty one before the first real prompt is not the first prompt.
+	// A run an injected custom message starts has no prompt (undefined, or "" from a caller): it is not the first prompt.
 	resetOrcaWorker();
-	assert.equal(syncOrcaWorkerFromPrompt("<task-question id=1>x</task-question>", {}), false);
+	assert.equal(syncOrcaWorkerFromPrompt(undefined, {}), false);
 	assert.equal(syncOrcaWorkerFromPrompt("", {}), false);
 	assert.equal(syncOrcaWorkerFromPrompt("   ", {}), false);
 	assert.equal(syncOrcaWorkerFromPrompt(real, {}), true);
@@ -238,14 +238,15 @@ const wrapA = (body = real, id = "a1b2") => `${PASTE_LEAD} <pasted_content id="$
 const wrapB = (body = real, id = "09af") => `${PASTE_LEAD}\n<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 const wrapC = (body = real, id = "cafe") => `<pasted_content id="${id}">\n${body}\n</pasted_content id="${id}">`;
 
-test("wrapped first messages (real Claude shape with 0-2 blank lines, and legacy tag-only c) match strictly and activate worker mode", () => {
+test("wrapped first messages (real Claude shape with 0-2 blank lines after the lead line) match strictly and activate worker mode", () => {
 	for (const [name, prompt] of [
 		["real Claude shape: lead + space + blank line + tag (LF)", wrapReal()],
 		["real Claude shape: lead + space + blank line + tag (CRLF)", wrapReal(real.replace(/\n/g, "\r\n"), "a1b2", { eol: "\r\n" })],
 		["lead on line 1 + tag on line 2 (0 blank lines)", wrapB()],
 		["lead on line 1 + 1 blank line + tag (no trailing space on lead)", wrapReal(real, "09af", { leadSuffix: "", gap: "\n\n", trailing: "" })],
 		["lead on line 1 + 2 blank lines (spaces/tabs) + tag", wrapReal(real, "09af", { leadSuffix: "", gap: "\n \n\t\n" })],
-		["shape (c): tag only on line 1", wrapC()],
+		["a longer id", wrapReal(real, "0123456789abcdef")],
+		["an uppercase id", wrapReal(real, "A1B2")],
 	]) {
 		assert.deepEqual(detectOrcaWorkerPreamble(prompt), matched, name);
 		resetOrcaWorker();
@@ -258,8 +259,7 @@ test("wrapped first messages (real Claude shape with 0-2 blank lines, and legacy
 	assert.deepEqual(detectOrcaWorkerPreamble(wrapB().replace(/\n/g, "\r\n")), matched);
 	assert.deepEqual(detectOrcaWorkerPreamble(wrapB().replace(/\n/g, "\r")), matched);
 	assert.deepEqual(detectOrcaWorkerPreamble(`\uFEFF${wrapReal()}`), matched);
-	assert.deepEqual(detectOrcaWorkerPreamble(`\uFEFF${wrapC()}`), matched);
-	assert.deepEqual(detectOrcaWorkerPreamble(`\n  \n${wrapC()}\n\t\n`), matched);
+	assert.deepEqual(detectOrcaWorkerPreamble(`\n  \n${wrapB()}\n\t\n`), matched);
 	assert.deepEqual(detectOrcaWorkerPreamble(`${PASTE_LEAD}\t \n \t\n<pasted_content id="a1b2">  \t\n${real}\n</pasted_content id="a1b2"> \t`), matched);
 	const bodyWithOtherId = `${real}\n<pasted_content id="beef">\nother paste\n</pasted_content id="beef">`;
 	assert.deepEqual(detectOrcaWorkerPreamble(wrapReal(bodyWithOtherId, "a1b2")), matched);
@@ -270,12 +270,6 @@ test("wrapped first messages (real Claude shape with 0-2 blank lines, and legacy
 		source: "preamble",
 		taskId: "task_0123456789ab",
 	});
-
-	// System-injected "<..." before shape (c) still leaves (c) as the first real prompt.
-	resetOrcaWorker();
-	assert.equal(syncOrcaWorkerFromPrompt("<task-question id=1>x</task-question>", {}), false);
-	assert.equal(syncOrcaWorkerFromPrompt(wrapC(), {}), true);
-	assert.equal(orcaWorkerState().taskId, "task_0123456789ab");
 
 	// A wrapped prompt pasted as a follow-up in a lead session does not flip the lead.
 	for (const wrapped of [wrapReal(), wrapB(), wrapC()]) {
@@ -293,6 +287,10 @@ test("wrapped look-alikes and malformed wrappers fail closed", () => {
 		assert.equal(syncOrcaWorkerFromPrompt(text, {}), false, `sync: ${why}`);
 		assert.equal(isOrcaWorker({}), false, `state: ${why}`);
 	};
+
+	// Tags with no lead line: a brief a person pasted into Claude Code, not a worker's first message (#6).
+	no(wrapC(), "tag only");
+	no(`\uFEFF${wrapC()}`, "tag only behind a BOM");
 
 	// Same-line shape (a) does not occur in real Claude Code transcripts and is rejected.
 	no(wrapA(), "same-line lead + space + tag is rejected");
@@ -315,11 +313,11 @@ test("wrapped look-alikes and malformed wrappers fail closed", () => {
 	// ID mismatch or invalid ID format.
 	no(`${PASTE_LEAD} \n\n<pasted_content id="a1b2">\n${real}\n</pasted_content id="cafe">`, "mismatched close id");
 	no(`${PASTE_LEAD} \n\n<pasted_content id="a1b2">\n${real}\n</pasted_content>`, "close tag missing id");
+	no(`${PASTE_LEAD} \n\n<pasted_content id="a1b2">\n${real}\n</pasted_content id="A1B2">`, "close id in another case");
 	no(`${PASTE_LEAD} \n\n<pasted_content>\n${real}\n</pasted_content>`, "open tag missing id");
 	for (const badTag of [
 		'<pasted_content id="abc">',
-		'<pasted_content id="abcde">',
-		'<pasted_content id="A1B2">',
+		`<pasted_content id="${"a".repeat(65)}">`,
 		'<pasted_content id="g123">',
 		"<pasted_content id='a1b2'>",
 		'<pasted_content id = "a1b2">',
@@ -372,10 +370,12 @@ test("wrapped look-alikes and malformed wrappers fail closed", () => {
 		no(`\`\`\`\n${wrapped}\n\`\`\``, "code fence");
 	}
 
-	// Failed "<pasted_content..." still counts as injected for syncOrcaWorkerFromPrompt (only valid wrappers are exempt).
-	resetOrcaWorker();
-	assert.equal(syncOrcaWorkerFromPrompt(wrapC("Not a preamble"), {}), false);
-	assert.equal(syncOrcaWorkerFromPrompt(real, {}), true, "invalid <pasted_content did not consume firstPrompt");
+	// A user's first message that starts with "<" is the first prompt: a later paste does not make the lead a worker (#2).
+	for (const first of [wrapC("Not a preamble"), wrapC(), "<html><body>fix this page</body></html>"]) {
+		resetOrcaWorker();
+		assert.equal(syncOrcaWorkerFromPrompt(first, {}), false);
+		assert.equal(syncOrcaWorkerFromPrompt(real, {}), false, first.slice(0, 40));
+	}
 });
 
 test("NUL and control characters are rejected inside wrapped prompts, and hostile wrapped inputs stay linear", () => {

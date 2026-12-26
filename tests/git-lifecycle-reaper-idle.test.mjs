@@ -393,6 +393,53 @@ for (const file of ["notes.local", "sub/node_modules/local.txt", "readme.txt", "
 	});
 }
 
+test("#7: ignored results keep an idle merged worktree whatever their age, and an ignored link never pulls its target in", async () => {
+	resetShared();
+	const repo = makeRepo();
+	fs.appendFileSync(path.join(repo.root, ".git", "info", "exclude"), "\nresults\n");
+	const outside = path.join(tmp, `outside${++seq}`);
+	fs.mkdirSync(outside);
+	fs.writeFileSync(path.join(outside, "bench.json"), "linked");
+	const wts = {};
+	for (const name of ["recent", "old", "nested", "linked"]) {
+		wts[name] = addWt(repo, name, `feat/results-${name}`);
+		if (name !== "linked") fs.mkdirSync(path.join(wts[name], "results", "run1"), { recursive: true });
+	}
+	fs.symlinkSync(outside, path.join(wts.linked, "results"), process.platform === "win32" ? "junction" : "dir");
+	fs.writeFileSync(path.join(wts.old, "results", "run1", "bench.json"), "old");
+	git(path.join(wts.nested, "results", "run1"), "init", "-q");
+	ageWorktrees(repo.root);
+	const old = new Date(Date.now() - 8 * DAY);
+	fs.utimesSync(path.join(wts.old, "results", "run1", "bench.json"), old, old);
+	fs.writeFileSync(path.join(wts.recent, "results", "run1", "bench.json"), "new"); // the top-level folder stays 8 days old
+	const report = await gl.runSafeReaper({ cwd: repo.root, exec });
+	for (const name of ["recent", "old", "nested"]) {
+		assert.equal(reasonFor(report, wts[name]), "dirty", `${name}: ${JSON.stringify(report)}`);
+		assert.ok(fs.existsSync(path.join(wts[name], "results", "run1")), name);
+	}
+	assert.ok(hasPath(report.reapedWorktrees, wts.linked), `control: only a link, nothing to lose: ${JSON.stringify(report)}`);
+	assert.equal(fs.readFileSync(path.join(outside, "bench.json"), "utf8"), "linked");
+});
+
+test("#7: ageWorktree refuses a worktree outside the temp folder and changes nothing there", () => {
+	// The temp folder is narrowed for this call, so the "outside" worktree is still a throwaway one.
+	const wt = addWt(makeRepo(), "outside", "feat/outside");
+	const before = fs.statSync(wt).mtimeMs;
+	const inner = path.join(tmp, `inner${++seq}`);
+	fs.mkdirSync(inner);
+	const keys = ["TMPDIR", "TMP", "TEMP"];
+	const saved = keys.map((key) => process.env[key]);
+	try {
+		for (const key of keys) process.env[key] = inner;
+		assert.throws(() => ageWorktree(wt, DAY), /outside the temp folder/);
+	} finally {
+		keys.forEach((key, i) => (saved[i] === undefined ? delete process.env[key] : (process.env[key] = saved[i])));
+	}
+	assert.equal(fs.statSync(wt).mtimeMs, before);
+	ageWorktree(wt, DAY);
+	assert.ok(fs.statSync(wt).mtimeMs < before, "control: inside the temp folder it is aged");
+});
+
 test("reaper: only ignored root node_modules entries are expendable, never tracked changes or lookalikes", () => {
 	assert.equal(gl.countStatusEntries("!! node_modules/\0!! node_modules/pkg.js\0", false), 0);
 	for (const record of [" M node_modules/pkg.js", "?? node_modules/pkg.js", "!! node_modules.local", "!! sub/node_modules/"]) {

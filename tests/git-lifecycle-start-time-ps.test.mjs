@@ -69,3 +69,9 @@ test("[#101] Linux and Windows do not run ps", async () => {
 		assert.ok(!calls.some((c) => /(^|[\\/])ps(\.exe)?$/.test(c.bin)), `${platform} asked ps`);
 	}
 });
+
+test("[#101] Windows: the start-time read gets at least twice the slowest measured CIM fallback (6.9 s)", async () => {
+	const { exec, calls } = fakePs("1767225600000\r\n");
+	assert.equal(await readProcessStartTime(4242, { platform: "win32", exec }), 1767225600000);
+	assert.ok(calls[0].timeoutMs >= 2 * 6_900, String(calls[0].timeoutMs));
+});

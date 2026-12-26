@@ -3,6 +3,7 @@
 // branch reflogs) back in time with real utimes, so the real reader sees an idle worktree.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export const HOUR = 60 * 60_000;
@@ -19,11 +20,18 @@ function touchTree(p, t) {
 	fs.utimesSync(p, t, t);
 }
 
+/** Throws unless `p` lies inside the temp folder: aging a real repository would make its worktrees look abandoned. */
+function assertInTemp(p) {
+	const rel = path.relative(fs.realpathSync.native(os.tmpdir()), fs.realpathSync.native(p));
+	if (rel === "" || rel.split(path.sep)[0] === ".." || path.isAbsolute(rel)) throw new Error(`refusing to age ${p}: outside the temp folder`);
+}
+
 /** Ages one linked worktree (and its branch reflog) to `ageMs` before now. */
 export function ageWorktree(wt, ageMs) {
 	const t = new Date(Date.now() - ageMs);
 	const gitDir = git(wt, "rev-parse", "--path-format=absolute", "--git-dir");
 	const commonDir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	for (const p of [wt, gitDir, commonDir]) assertInTemp(p);
 	const branch = (() => {
 		try {
 			return git(wt, "symbolic-ref", "--quiet", "--short", "HEAD");

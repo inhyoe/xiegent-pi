@@ -131,6 +131,7 @@ const RUN_CONTEXT = {
 	PI_TASK_DEPTH: "1",
 	PI_TASK_MUST_READ: "[]",
 	XIEGENT_RETRO: "off",
+	XIEGENT_GIT_LIFECYCLE: "off",
 	XIEGENT_COLAB_JUDGE_MODE: "shadow",
 	XIEGENT_CHECKPOINT_STORE: path.join(os.tmpdir(), "xg-not-a-real-store"),
 	XIEGENT_CHECKPOINT_TURN: "3",

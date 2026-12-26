@@ -3094,7 +3094,7 @@ function wordsAfterArrayAssignments(firstSeg: BashSegment): BashWord[] | undefin
 		const eq = seg.raw.indexOf("=(");
 		if (eq < 0) return n === 0 ? undefined : expandEnvSplitWords(seg.words.filter((w) => w.text.trim() !== ""));
 		const prefix = seg.raw.slice(0, eq);
-		if (!/^\s*[( {]*(?:(?:do|then|else|elif|if|while|until|time|!)\s+[( {]*)*((?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=[^\s()]*\s+)*[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?)$/.test(prefix)) return undefined;
+		if (!/^\s*(?:[({][( {]*)?(?:(?:do|then|else|elif|if|while|until|time|!)\s+(?:[({][( {]*)?)*((?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=[^\s()]*\s+)*[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?)$/.test(prefix)) return undefined;
 		const close = matchCloseParen(seg.raw, eq + 1);
 		if (close < 0) return undefined;
 		const suffix = seg.raw.slice(close + 1);

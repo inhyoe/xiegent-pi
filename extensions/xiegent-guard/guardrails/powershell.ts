@@ -39,8 +39,9 @@ export interface PsScanHooks {
 	 * line (the script is written in front of the pipe), and a relative spelling of a guarded folder in it counts too.
 	 * `foldersFollowed` when this reader parsed the text and followed its folder changes into `dirs` (a write whose target it
 	 * cannot name, a write-ish call): a `Set-Location` spelled in it is already in `dirs`, unlike in a script it never reads.
+	 * `gaveUp` when the reader stopped at a limit or failed, so nothing else looks at the rest of the text.
 	 */
-	opaque(raw: string, expanded: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean): boolean;
+	opaque(raw: string, expanded: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean, gaveUp?: boolean): boolean;
 }
 
 /** Test seams: the environment and home directory PowerShell would expand `$env:` and `~` with. */
@@ -954,7 +955,7 @@ export function scanPowerShell(command: string, cwd: string, hooks: PsScanHooks,
 		// A reader failure (a stack overflow, the work limit) must not break the caller's own bash scan, and must not
 		// read as "nothing found": the text is judged by its spelled paths, like code the reader cannot follow.
 		try {
-			hooks.opaque(command, command, startDirs, true, true);
+			hooks.opaque(command, command, startDirs, true, true, false, false, true);
 		} catch {
 			// The caller's hook failed too: nothing more can be done here.
 		}
@@ -963,7 +964,7 @@ export function scanPowerShell(command: string, cwd: string, hooks: PsScanHooks,
 
 function scanList(src: string, ctx: PsCtx): void {
 	if (ctx.depth > MAX_PS_DEPTH) {
-		if (ctx.hooks.opaque(src, expandRaw(ctx, src), ctx.dirs, WRITEISH_METHOD_RE.test(src), true)) ctx.stopped = true;
+		if (ctx.hooks.opaque(src, expandRaw(ctx, src), ctx.dirs, WRITEISH_METHOD_RE.test(src), true, false, false, true)) ctx.stopped = true;
 		return;
 	}
 	let i = 0;

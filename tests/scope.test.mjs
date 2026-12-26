@@ -1,6 +1,7 @@
 // Parallel editing by scope (extensions/xiegent-task/pre-guards.ts): the <scope> block built for parallel
 // editors. withScopes is pure, so the block is asserted behaviourally through its return value.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -111,7 +112,30 @@ test("every spec of a part gets the block", () => {
 	assert.equal(out[0][0].routeText, out[0][1].routeText);
 });
 
-test("scope entries resolve like the file tools: ~/ goes home, @ is stripped", () => {
-	const out = withScopes([item({ files: ["~/shared.ts", "@lib/b.ts"], scope: "S." })], [[spec()]]);
-	assert.deepEqual(out[0][0].files, [path.join(os.homedir(), "shared.ts"), path.join(work, "lib/b.ts")]);
+test("scope entries resolve like the file tools: ~/ goes home, @ and U+3000 are part of the name", () => {
+	const out = withScopes([item({ files: ["~/shared.ts", "@lib/b.ts", "@types/", "a\u3000b.ts"], scope: "S." })], [[spec()]]);
+	assert.deepEqual(out[0][0].files, [path.join(os.homedir(), "shared.ts"), path.join(work, "@lib/b.ts"), `${path.join(work, "@types")}/`, path.join(work, "a\u3000b.ts")]);
+});
+
+test("a files entry written as a mention names the file after the @, unless a folder has the name with it", () => {
+	const cwd = tmpDir("xg-mention-");
+	for (const dir of ["src", "types", "@types"]) fs.mkdirSync(path.join(cwd, dir));
+	const files = (...list) => withScopes([item({ files: list, scope: "S." })], [[spec({ cwd })]])[0][0].files;
+	assert.deepEqual(files("@src/a.ts", "@src/", `@${path.join(cwd, "src", "b.ts")}`), [path.join(cwd, "src/a.ts"), `${path.join(cwd, "src")}/`, path.join(cwd, "src/b.ts")]);
+	assert.deepEqual(files("@types/a.d.ts", "@new/a.ts"), [path.join(cwd, "@types/a.d.ts"), path.join(cwd, "@new/a.ts")]);
+	const named = unscopedParallelItems([item({ files: ["@src/a.ts"] }), item({ description: "Change B", files: ["src/a.ts"] })], [[spec({ cwd })], [spec({ cwd })]]);
+	assert.deepEqual(named, ["Change A", "Change B"], "both name one file");
+});
+
+test("a files entry typed with another space names the existing file, which is the one an edit opens", () => {
+	const cwd = tmpDir("xg-spelling-");
+	fs.writeFileSync(path.join(cwd, "Shot 9.41\u202FAM.txt"), "x\n");
+	const out = withScopes([item({ files: ["Shot 9.41 AM.txt"], scope: "S." })], [[spec({ cwd })]]);
+	assert.deepEqual(out[0][0].files, [path.join(cwd, "Shot 9.41\u202FAM.txt")]);
+});
+
+test("@types/ and types/ are two folders to parallel parts", () => {
+	const named = (a, b) => unscopedParallelItems([item({ files: [a] }), item({ description: "Change B", files: [b] })], [[spec()], [spec()]]);
+	assert.deepEqual(named("@types/a.d.ts", "types/a.d.ts"), []);
+	assert.deepEqual(named("@types/a.d.ts", "@types/"), ["Change A", "Change B"], "one folder around the other's file");
 });

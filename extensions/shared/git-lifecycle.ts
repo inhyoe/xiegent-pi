@@ -66,8 +66,11 @@ export const REAP_UNSTARTED_MIN_IDLE_MS = 7 * 24 * 60 * 60_000;
  * rounding (whole seconds from `ps`, boot-time seconds on Linux) and small clock steps.
  */
 export const REUSED_PID_START_SLACK_MS = 5_000;
-/** Time limit for the child process that reads another process's start time. */
-export const PROCESS_START_TIME_TIMEOUT_MS = 8_000;
+/**
+ * Time limit for the child process that reads another process's start time. The Windows CIM fallback was measured at
+ * 5.7 to 6.9 s, so this is about twice that: a busy PC must not turn a readable start time into an unknown one.
+ */
+export const PROCESS_START_TIME_TIMEOUT_MS = 15_000;
 
 /**
  * Reads a process's start time in epoch milliseconds, or null when it cannot be read. May be
@@ -155,7 +158,8 @@ export interface LockRecord {
 	v: 1;
 	pid: number;
 	token: string;
-	role: "reaper" | "activate";
+	/** "reclaim" marks a reclaim gate (removeStaleUnderGate), never the lifecycle lock itself. */
+	role: "reaper" | "activate" | "reclaim";
 	createdAt: number;
 	/** True while the owner runs a mutating child git; absent in records of older versions. */
 	mutating?: boolean;
@@ -164,8 +168,11 @@ export interface LockRecord {
 	hostname?: string;
 }
 
-/** Sub-reason for `stale-lifecycle-lock`: why a dead owner's lock could not be reclaimed. */
-export type StaleLockBlockDetail = "too-young" | "bad-created-at" | "reclaim-failed";
+/**
+ * Sub-reason for `stale-lifecycle-lock`: why a dead owner's lock could not be reclaimed. `reclaim-held`: the lock may
+ * be reclaimed, but its reclaim gate is taken, its token cannot name a gate, or its record changed meanwhile.
+ */
+export type StaleLockBlockDetail = "too-young" | "bad-created-at" | "reclaim-failed" | "reclaim-held";
 
 export type LeaseAcquireResult =
 	| { ok: true }
@@ -620,8 +627,10 @@ function publishExclusive(F: typeof fs, target: string, json: string): boolean {
 	} catch (e) {
 		const c = errCode(e);
 		if (c === "ENOSYS" || c === "EXDEV") {
+			let created = false;
 			try {
 				const fd = F.openSync(target, "wx");
+				created = true;
 				try {
 					F.writeFileSync(fd, json, "utf8");
 				} finally {
@@ -629,7 +638,14 @@ function publishExclusive(F: typeof fs, target: string, json: string): boolean {
 				}
 				published = true;
 			} catch {
-				published = false;
+				// Our own "wx" file, empty or cut short (a full disk): nobody may reclaim an unreadable lock, so it would stay.
+				if (created) {
+					try {
+						F.unlinkSync(target);
+					} catch {
+						/* cannot be removed: held, as any unreadable lock */
+					}
+				}
 			}
 		}
 	}
@@ -821,7 +837,7 @@ function removeStaleUnderGate(
 	const gateToken = randomHex(16);
 	// A failed publication can wait behind a nested gate. Stamp the retry, not the first attempt.
 	const publishGate = () => publishExclusive(F, gatePath,
-		JSON.stringify({ v: 1, pid: process.pid, token: gateToken, role: "reclaim", createdAt: nowFn() }));
+		JSON.stringify({ v: 1, pid: process.pid, token: gateToken, role: "reclaim", createdAt: nowFn() } satisfies LockRecord));
 	let gated = publishGate();
 	if (!gated) {
 		// Another session is reclaiming this very lock: leave it to them unless they are gone.
@@ -1236,7 +1252,9 @@ async function writeSessionLeaseInner(opts: WriteSessionLeaseOptions): Promise<L
 					? "bad-created-at"
 					: probe.reclaimFailed
 						? "reclaim-failed"
-						: "too-young";
+						: probe.verdict === "reclaimable"
+							? "reclaim-held"
+							: "too-young";
 			return {
 				ok: false,
 				reason: "stale-lifecycle-lock",

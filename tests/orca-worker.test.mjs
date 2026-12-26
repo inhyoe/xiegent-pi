@@ -488,6 +488,104 @@ test("integration: clarify syncs and resets Orca state, and retro, replycheck, a
 	assert.equal(isOrcaWorker(), false);
 });
 
+const FIRST_BRIEF = "Task ID: task_2\nDispatch ID: disp_2\nFix the bug.";
+const userEntry = (content) => ({ type: "message", message: { role: "user", content } });
+
+/** The clarify extension as pi runs it: `start` a session with these entries, then `user` / `notice` runs. */
+function clarifySession(entries = [], reason = "startup") {
+	const { pi, handlers } = fakePi();
+	xiegentClarify(pi);
+	for (const h of handlers.session_start) h({ type: "session_start", reason }, { sessionManager: { getBranch: () => entries } });
+	const before = (event) => {
+		for (const h of handlers.before_agent_start) h({ type: "before_agent_start", ...event });
+		return isOrcaWorker({});
+	};
+	return {
+		user: (prompt, images) => before({ messageType: "user", prompt, images }),
+		notice: (content) => before({ messageType: "custom", message: { role: "custom", customType: "x", content, display: true } }),
+		steer: (text, source = "interactive") => {
+			for (const h of handlers.input ?? []) h({ type: "input", text, source, streamingBehavior: "steer" });
+			return isOrcaWorker({});
+		},
+	};
+}
+
+test("#2: injected notices, with or without a leading '<', never use up the first prompt", () => {
+	const s = clarifySession();
+	assert.equal(s.notice("<task-notice>done</task-notice>"), false);
+	assert.equal(s.notice("[xiegent-clarify] auto notice"), false);
+	assert.equal(s.user(FIRST_BRIEF), true);
+	assert.equal(s.notice("[xiegent] later notice"), true);
+});
+
+test("#2: a user's own first prompt is the first one whatever its shape: html, an image alone, 10 MiB", () => {
+	for (const [name, prompt, images] of [
+		["html", "<html>fix this</html>"],
+		["image only", "", [{ type: "image", data: "", mimeType: "image/png" }]],
+		["blank", "  \n"],
+		["10 MiB", `<pre>${"x\n".repeat(5 * 1024 * 1024)}`],
+	]) {
+		const s = clarifySession();
+		assert.equal(s.user(prompt, images), false, name);
+		assert.equal(s.user(FIRST_BRIEF), false, `${name}: a later paste keeps the lead`);
+	}
+});
+
+test("#2: a first prompt typed while a notice's run is going counts, and an extension's own steer does not", () => {
+	const lead = clarifySession();
+	lead.notice("[xiegent] task done");
+	assert.equal(lead.steer("Plan this refactor."), false);
+	assert.equal(lead.user(FIRST_BRIEF), false);
+
+	const worker = clarifySession();
+	worker.notice("[xiegent] task done");
+	assert.equal(worker.steer("[xiegent] another notice", "extension"), false);
+	assert.equal(worker.steer(FIRST_BRIEF), true);
+});
+
+test("#2: a resumed or forked session keeps the answer of its first prompt", () => {
+	const notice = { type: "custom_message", customType: "x", content: "<n>", display: true };
+	for (const reason of ["resume", "fork", "startup"]) {
+		const worker = clarifySession([notice, userEntry([{ type: "text", text: FIRST_BRIEF }]), userEntry("go on")], reason);
+		assert.equal(isOrcaWorker({}), true, `${reason}: worker`);
+		assert.equal(orcaWorkerState().taskId, "task_2");
+		assert.equal(isOrcaWorker({ XIEGENT_ORCA_WORKER: "off" }), false, "an explicit env setting still wins");
+		assert.equal(worker.user("next"), true);
+
+		const lead = clarifySession([userEntry("Plan this."), userEntry(FIRST_BRIEF)], reason);
+		assert.equal(isOrcaWorker({}), false, `${reason}: lead`);
+		assert.equal(lead.user(FIRST_BRIEF), false, `${reason}: a later paste keeps the lead`);
+	}
+	// /lead-mode typed after the brief stays in force.
+	clarifySession([userEntry(FIRST_BRIEF), userEntry("/lead-mode")], "resume");
+	assert.equal(isOrcaWorker({}), false);
+});
+
+test("#2: a fork made before the first prompt reads its own first prompt; a first prompt lost to compaction means lead", () => {
+	assert.equal(clarifySession([], "fork").user(FIRST_BRIEF), true);
+	assert.equal(clarifySession([{ type: "model_change" }], "fork").user("Plan this."), false);
+
+	const compacted = clarifySession([{ type: "compaction", summary: "s" }, userEntry(FIRST_BRIEF)], "resume");
+	assert.equal(isOrcaWorker({}), false);
+	assert.equal(compacted.user(FIRST_BRIEF), false);
+	// Positive control: a compaction after the first prompt changes nothing.
+	clarifySession([userEntry(FIRST_BRIEF), { type: "compaction", summary: "s" }, userEntry("go on")], "resume");
+	assert.equal(isOrcaWorker({}), true);
+});
+
+test("#2: the memory extension's session start keeps the resumed answer too", async () => {
+	const { pi, handlers } = fakePi();
+	xiegentMemory(pi, { memoryHome: tmpDir("xg-orca-mem-resume-") });
+	const ctx = {
+		cwd: tmpDir("xg-orca-cwd-"),
+		hasUI: false,
+		mode: "json",
+		sessionManager: { getBranch: () => [userEntry(FIRST_BRIEF)], getSessionFile: () => undefined, getSessionId: () => "s-resume" },
+	};
+	for (const h of handlers.session_start) await h({ reason: "resume" }, ctx);
+	assert.equal(isOrcaWorker({}), true);
+});
+
 test("integration: xiegentMemory keeps <memory> rules injection in worker mode while skipping notices and worklog fallback", async () => {
 	const memHome = tmpDir("xg-orca-mem-");
 	const repoDir = tmpDir("xg-orca-repo-");

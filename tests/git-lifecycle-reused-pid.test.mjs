@@ -292,6 +292,31 @@ test("#87 lead gate: an unreadable owner start time blocks with owner-start-unkn
 	fs.unlinkSync(repo.lockPath);
 });
 
+test("#8 lead gate: held tool_calls reuse the owner's start time for a minute, then read it again and free a reused pid's lock", async () => {
+	for (const [label, first] of [["unreadable", null], ["a live owner", CREATED - 60_000]]) {
+		resetShared();
+		const repo = makeRepo();
+		const wt = addWt(repo, "reuse", `feat/reuse${++seq}`);
+		fs.writeFileSync(repo.lockPath, lockJson());
+		let clock = NOW;
+		let value = first;
+		const read = reader(() => value);
+		const handlers = {};
+		gitLifecycleExtension({ exec: fakeExec(), lockTimeoutMs: 0, pidAlive: allAlive, now: () => clock, processStartTime: read })({
+			on: (name, handler) => ((handlers[name] ??= []).push(handler), () => {}),
+		});
+		const ctx = { cwd: wt, sessionManager: { getSessionId: () => `S-8-${label}` }, ui: { setStatus: () => {} } };
+		await handlers.session_start[0]({ reason: "startup" }, ctx);
+		const call = () => handlers.tool_call[0]({ toolName: "edit", input: {} }, ctx);
+		for (let i = 0; i < 3; i++) assert.equal((await call())?.block, true, label);
+		assert.deepEqual(read.calls, [OWNER], `${label}: one read for the session start and three held calls`);
+		value = CREATED + 10 * 60_000; // the pid now belongs to a newer process
+		clock += 61_000;
+		assert.equal(await call(), undefined, `${label}: read again after a minute, reclaimed`);
+		assert.deepEqual(read.calls, [OWNER, OWNER], label);
+	}
+});
+
 test("#87 start-time parsers: /proc/<pid>/stat with spaces and parens in comm, and ps lstart in the C locale", () => {
 	const tail = Array.from({ length: 30 }, (_, i) => String(i + 3)); // fields 3..32
 	tail[0] = "S";

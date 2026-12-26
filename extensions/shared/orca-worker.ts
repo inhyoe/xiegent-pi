@@ -28,12 +28,13 @@
  * strictly: its fixed first sentence "You are working inside Orca, a multi-agent IDE. You are a dispatched
  * worker." as the whole of line 1 (no indent, no prefix, nothing added), and a "Your task ID is: task_..."
  * line within its first 6 lines. When Orca sends a Claude worker's first brief, Claude Code wraps the
- * pasted block as `<pasted_content id="xxxx">...</pasted_content id="xxxx">` (4-hex id, after `"\n\n"`
+ * pasted block as `<pasted_content id="xxxx">...</pasted_content id="xxxx">` (a hex id, after `"\n\n"`
  * below the typed lead line); only that wrapper (0-2 space/tab blank lines between the lead line and
- * the open tag, or the open tag alone for older hosts) with a matching 4-hex id and no same-id tag
- * inside the body unwraps to that same strict check. Only the session's first prompt can switch worker
- * mode on from text (`syncOrcaWorkerFromPrompt`); a preamble pasted into a later message, or after other
- * text, changes nothing.
+ * the open tag) with a matching id and no same-id tag inside the body unwraps to that same strict check.
+ * The wrapper without the lead line is a brief a person pasted, not a worker's (#6). Only the session's first
+ * user message can switch worker mode on from text (`syncOrcaWorkerFromPrompt`); a preamble pasted into a later
+ * message, or after other text, changes nothing, and a resumed or forked session reads its own first user
+ * message again (`resetOrcaWorker`).
  * Worker mode relaxes the lead-only gates (plan, light mode, assignment, clarify, retro, completion, continue,
  * reply check, memory consent and reflection, the 3-tier rule, worklog), so what switches it on has to be
  * Orca's message or the process env, never text a model or a relay wrote.
@@ -76,10 +77,11 @@ const MARKER_LINE_RE = /^\[xiegent-orca-worker(?::[^\]\n]*)?\](?=$|[ \t])/;
 const ORCA_HEADER_LINE_RE = /^You are working inside Orca, a multi-agent IDE\. You are a dispatched worker\.$/;
 const ORCA_TASK_LINE_RE = /^Your task ID is: (task_[A-Za-z0-9_]+)$/;
 const ORCA_HEADER_HEAD_LINES = 6;
-// Claude Code wraps a Claude worker's pasted brief in `<pasted_content id="<4hex>">...</pasted_content id="<4hex>">`,
+// Claude Code wraps a Claude worker's pasted brief in `<pasted_content id="<hex>">...</pasted_content id="<hex>">`
+// (4 lowercase hex digits today; a longer or uppercase id is read too, so a new length does not hide a worker, #6),
 // after `"\n\n"` below this fixed Orca typed lead line (accepting 0-2 space/tab blank lines between them).
 const ORCA_PASTE_LEAD_LINE = "Please carry out this task from my Orca coordinator by following the brief I pasted below.";
-const PASTED_OPEN_TAG_RE = /^<pasted_content id="([0-9a-f]{4})">$/;
+const PASTED_OPEN_TAG_RE = /^<pasted_content id="([0-9A-Fa-f]{4,64})">$/;
 const ORCA_WRAPPER_MAX_BLANK_LINES = 2;
 
 /** True when `text` contains NUL or any C0/DEL control character other than tab, LF, and CR (checked on wrapped shapes only). */
@@ -359,33 +361,23 @@ interface WrappedPreambleSpan {
 
 /**
  * Unwraps Claude Code's `<pasted_content id="xxxx">...</pasted_content id="xxxx">` envelope around a worker preamble.
- * Accepts either the fixed Orca lead line followed by 0-2 space/tab blank lines and the open tag, or the open tag
- * alone (legacy host). Returns `{ bodyStart, closeIdx }` when valid, `null` when a wrapper opener appeared but failed
- * strict rules (must fail closed), or `undefined` when line `start` is not a wrapper opener.
+ * Accepts only the fixed Orca lead line followed by 0-2 space/tab blank lines and the open tag. Returns
+ * `{ bodyStart, closeIdx }` when valid, `null` when the lead line appeared but the rest failed the strict rules (must
+ * fail closed), or `undefined` when line `start` is not the lead line.
  */
 function detectWrappedPreambleSpan(rawLines: readonly string[], start: number): WrappedPreambleSpan | null | undefined {
-	const first = trimBlanksEnd(stripBom(rawLines[start]));
-	let pastedId: string | undefined;
-	let bodyStart = start + 1;
-
-	if (first === ORCA_PASTE_LEAD_LINE) {
-		let openIdx = start + 1;
-		let blanks = 0;
-		while (openIdx < rawLines.length && blanks < ORCA_WRAPPER_MAX_BLANK_LINES && trimBlanksEnd(rawLines[openIdx]) === "") {
-			openIdx++;
-			blanks++;
-		}
-		if (openIdx >= rawLines.length) return null;
-		const m = PASTED_OPEN_TAG_RE.exec(trimBlanksEnd(rawLines[openIdx]));
-		if (!m) return null;
-		pastedId = m[1];
-		bodyStart = openIdx + 1;
-	} else {
-		const m = PASTED_OPEN_TAG_RE.exec(first);
-		if (m) pastedId = m[1];
-		else if (first.startsWith("<pasted_content")) return null;
-		else return undefined;
+	if (trimBlanksEnd(stripBom(rawLines[start])) !== ORCA_PASTE_LEAD_LINE) return undefined;
+	let openIdx = start + 1;
+	let blanks = 0;
+	while (openIdx < rawLines.length && blanks < ORCA_WRAPPER_MAX_BLANK_LINES && trimBlanksEnd(rawLines[openIdx]) === "") {
+		openIdx++;
+		blanks++;
 	}
+	if (openIdx >= rawLines.length) return null;
+	const m = PASTED_OPEN_TAG_RE.exec(trimBlanksEnd(rawLines[openIdx]));
+	if (!m) return null;
+	const pastedId = m[1];
+	const bodyStart = openIdx + 1;
 
 	const openTag = `<pasted_content id="${pastedId}">`;
 	const closeTag = `</pasted_content id="${pastedId}">`;
@@ -393,8 +385,7 @@ function detectWrappedPreambleSpan(rawLines: readonly string[], start: number): 
 	while (closeIdx > bodyStart && trimBlanksEnd(rawLines[closeIdx]) === "") closeIdx--;
 	if (closeIdx <= bodyStart || trimBlanksEnd(rawLines[closeIdx]) !== closeTag) return null;
 
-	// Claude Code generates 4-hex ids and inserts "\n\n" before the block (Orca's own reader accepts wider ids),
-	// so rejecting same-id tags inside the body matches Claude Code's generated boundary.
+	// Rejecting same-id tags inside the body matches Claude Code's generated boundary.
 	for (let i = bodyStart; i < closeIdx; i++) {
 		if (rawLines[i].includes(openTag) || rawLines[i].includes(closeTag)) return null;
 	}
@@ -426,8 +417,8 @@ function matchOrcaHeaderPreamble(rawLines: readonly string[], headerStart: numbe
  * - `[xiegent-orca-worker]` or `[xiegent-orca-worker:<tag>]`, alone or before a space or tab (a spec
  *   given as the prompt), or
  * - Orca's worker header sentence with its "Your task ID is: task_..." line (Orca's real preamble, directly
- *   or inside Claude Code's `<pasted_content id="xxxx">` wrapper after Orca's lead line + 0-2 blank lines
- *   or tag-only; the CLI help's `--dispatch-id` flag is read for state; the sentence alone, indented or
+ *   or inside Claude Code's `<pasted_content id="xxxx">` wrapper after Orca's lead line + 0-2 blank lines;
+ *   the CLI help's `--dispatch-id` flag is read for state; the sentence alone, indented or
  *   quoted is no preamble), or
  * - a line holding only a task or dispatch id, and the head has both a task ID and a dispatch ID line.
  * A preamble whose header Orca reworded, or that has Orca's note or other text in front of it, is read as a lead:
@@ -488,8 +479,16 @@ export function detectOrcaWorkerPreamble(prompt: unknown): OrcaWorkerPreambleMat
 	return { matched: true, source: "preamble", ...ids(headDispatchId ?? firstCapture(preambleLines, DISPATCH_FLAG_RE)) };
 }
 
-/** Updates shared Orca worker state from env + incoming prompt. Preserves active mode across plain follow-ups. */
-export function syncOrcaWorkerFromPrompt(prompt: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * Updates shared Orca worker state from env + incoming prompt. Preserves active mode across plain follow-ups.
+ * `userMessage` says the prompt is a user message (`messageType: "user"`). A run started by an injected custom message
+ * has no prompt text, so without the argument any non-blank text counts as one; pass true for a message with only an image.
+ */
+export function syncOrcaWorkerFromPrompt(
+	prompt: unknown,
+	env: NodeJS.ProcessEnv = process.env,
+	userMessage: boolean = typeof prompt === "string" && prompt.trim() !== "",
+): boolean {
 	const st = getState();
 	if (isOrcaWorkerEnvOn(env)) {
 		st.active = true;
@@ -503,21 +502,16 @@ export function syncOrcaWorkerFromPrompt(prompt: unknown, env: NodeJS.ProcessEnv
 		return false;
 	}
 	if (typeof prompt === "string") {
-		// Only the session's first prompt can switch worker mode on from text. A system-injected message ("<...") or an
-		// empty one is not that prompt, except a validated Orca-wrapped `<pasted_content>` preamble; every extension asks
-		// with the same prompt in the same turn, so the first answer is the answer.
+		// Only the session's first user message can switch worker mode on from text, whatever it starts with (#2); every
+		// extension asks with the same prompt in the same turn, so the first answer is the answer and is read once.
 		// `/lead-mode` is a prompt too: typing it first does not leave the next message a first one.
-		const trimmed = prompt.trimStart();
-		const seen = (st as unknown as Record<string, unknown>)[FIRST_PROMPT_PROP] === true;
-		const preDetected = !seen && trimmed.startsWith("<") ? detectOrcaWorkerPreamble(prompt) : undefined;
-		const injected = trimmed === "" || (trimmed.startsWith("<") && preDetected?.matched !== true);
-		const firstPrompt = !injected && !seen;
+		const firstPrompt = userMessage && (st as unknown as Record<string, unknown>)[FIRST_PROMPT_PROP] !== true;
 		if (firstPrompt) Object.defineProperty(st, FIRST_PROMPT_PROP, { value: true, enumerable: false, configurable: true, writable: true });
 		if (LEAD_MODE_ESCAPE_RE.test(prompt)) {
 			clearState(st);
 			return false;
 		}
-		const detected = firstPrompt ? (preDetected ?? detectOrcaWorkerPreamble(prompt)) : ({ matched: false } as const);
+		const detected = firstPrompt ? detectOrcaWorkerPreamble(prompt) : ({ matched: false } as const);
 		if (detected.matched) {
 			st.active = true;
 			st.source = detected.source;
@@ -539,11 +533,28 @@ export function orcaWorkerState(): Readonly<OrcaWorkerState> {
 	return { ...getState() };
 }
 
-/** Clears captured prompt/session Orca worker state (for new sessions and tests). */
-export function resetOrcaWorker(_env: NodeJS.ProcessEnv = process.env): void {
+/** The text of a stored user message: its string content, or its text parts. */
+function storedText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content.map((part: { text?: unknown } | null) => (typeof part?.text === "string" ? part.text : "")).join("\n");
+}
+
+/**
+ * Clears captured prompt/session Orca worker state, then reads the user messages the session already has (`branch`,
+ * root first), so a resumed or forked session keeps the answer of its first prompt (#2). A compaction with no user
+ * message before it means the first prompt is gone: the session counts as a lead's, and no later paste can change that.
+ */
+export function resetOrcaWorker(env: NodeJS.ProcessEnv = process.env, branch: readonly { type: string }[] = []): void {
 	const st = getState();
 	clearState(st);
 	delete (st as unknown as Record<string, unknown>)[FIRST_PROMPT_PROP];
+	for (const entry of branch) {
+		if (entry.type === "compaction") syncOrcaWorkerFromPrompt("", env, true);
+		if (entry.type !== "message") continue;
+		const message = (entry as { message?: { role?: unknown; content?: unknown } }).message;
+		if (message?.role === "user") syncOrcaWorkerFromPrompt(storedText(message.content), env, true);
+	}
 }
 
 /** True when `toolName` is a delegation spawn tool and Orca single-worker mode blocks it. */

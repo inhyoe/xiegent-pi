@@ -134,8 +134,10 @@ interface ShellWord {
 	text: string;
 	/** Part of it expands at run time to something not known here (unknown variable, `$(...)`, backtick). */
 	dynamic: boolean;
-	/** Starts with an unquoted `~`, so bash expands it to the home folder. */
+	/** Starts with an unquoted `~` (or is `NAME=~...`), so bash expands it to the home folder. */
 	tilde: boolean;
+	/** The first variable in it that has no known value, as `$NAME` (for the block reason). */
+	unknown?: string;
 }
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
@@ -171,7 +173,7 @@ const REDIRECT_RE = /^(?:&>>?|<<<|<<-?|<>|>>|>\||>&|<&|>|<)/;
  * `--spec-file "a.md">out.txt` reads `a.md`. An array assignment `NAME=( ... )` is one word whose value is not
  * read (PR #159 review, finding 3): its elements are not a command.
  */
-function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
+function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<string, string | undefined>): ShellLine {
 	const words: ShellWord[] = [];
 	const redirects: ShellRedirect[] = [];
 	let opens = 0;
@@ -202,9 +204,11 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 		const plain = NAME_RE.exec(rest);
 		const name = braced?.[1] ?? plain?.[0];
 		if (name !== undefined) {
-			const got = env[name];
-			if (got === undefined || got === "") w.dynamic = true;
-			else w.text += got;
+			const got = vars.has(name) ? vars.get(name) : env[name];
+			if (got === undefined || got === "") {
+				w.dynamic = true;
+				w.unknown ??= `$${name}`;
+			} else w.text += got;
 			return i + 1 + (braced ? braced[0].length : name.length);
 		}
 		w.dynamic = true;
@@ -311,7 +315,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 			continue;
 		}
 		const w = begin();
-		if (c === "~" && w.text === "" && !w.dynamic) w.tilde = true;
+		if (c === "~" && (w.text === "" || ARRAY_ASSIGN_RE.test(w.text)) && !w.dynamic) w.tilde = true;
 		w.text += c;
 		i++;
 	}
@@ -413,6 +417,12 @@ function readFlags(words: ShellWord[], cdBefore: boolean): WorkerStartCall {
 	return call;
 }
 
+/** The Orca CLI word this guard looks for, in any case (scanSegment compares it in lower case too). */
+const WORKER_START_RE = /worker-start/i;
+/** A word that could name a variable to set: not part of a path or flag, and not a `$NAME`/`${NAME}` use. */
+const NAMED_RE = /(?<![\w$/.\\-])(?<!\$\{)[A-Za-z_]\w*/g;
+/** Bash builtins that assign their `NAME=value` arguments. */
+const DECLARE_WORDS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "readonly"]);
 /** How deep `$(...)` inside `$(...)` is followed. */
 const MAX_SUBST_DEPTH = 4;
 /** Redirections that write their target with the command's output. */
@@ -421,6 +431,10 @@ const WRITE_OPS: ReadonlySet<string> = new Set([">", ">|", ">>", "&>", "&>>"]);
 interface ScanState {
 	cdBefore: boolean;
 	writes: HeredocWrite[];
+	/** Variables assigned so far in the call; undefined when the value is not certain here. */
+	vars: Map<string, string | undefined>;
+	/** How often the whole call names each word outside a path and a `$NAME`/`${NAME}` use: more than once is a second assignment, `read`, a loop. */
+	named: ReadonlyMap<string, number>;
 	/** `cdBefore` as it was at each open subshell `(`, restored at its `)` (PR #159 review, finding 2). */
 	subshells: boolean[];
 }
@@ -464,12 +478,15 @@ function substitutionTexts(seg: BashSegment, bodies: readonly HeredocRange[]): s
 /**
  * Every `orca orchestration worker-start ...` in the command, in order (top-level segments: `&&`, `;`, `|`,
  * `&` and newlines split them; the commands inside `$(...)` and backticks are read too, issue #106). `env`
- * fills `$NAME` values.
+ * and the assignments earlier in the command fill `$NAME` values.
  */
 export function findWorkerStarts(command: string, env: NodeJS.ProcessEnv = {}): WorkerStartCall[] {
-	if (typeof command !== "string" || !command.includes("worker-start")) return [];
+	if (typeof command !== "string" || !WORKER_START_RE.test(command)) return [];
 	const found: WorkerStartCall[] = [];
-	scanStarts(command.replaceAll("\0", ""), env, { cdBefore: false, writes: [], subshells: [] }, found, 0);
+	const source = command.replaceAll("\0", "");
+	const named = new Map<string, number>();
+	for (const [name] of source.matchAll(NAMED_RE)) named.set(name, (named.get(name) ?? 0) + 1);
+	scanStarts(source, env, { cdBefore: false, writes: [], vars: new Map(), named, subshells: [] }, found, 0);
 	return found;
 }
 
@@ -486,16 +503,35 @@ function scanStarts(command: string, env: NodeJS.ProcessEnv, state: ScanState, f
 		// The commands inside `$(...)`/backticks run first. A `cd` there stays in its subshell; a file it writes does not.
 		if (depth < MAX_SUBST_DEPTH) {
 			for (const inner of substitutionTexts(seg, bodies)) {
-				if (inner.includes("worker-start") || /<</.test(inner)) scanStarts(inner, env, { cdBefore: state.cdBefore, writes: state.writes, subshells: [] }, found, depth + 1);
+				if (WORKER_START_RE.test(inner) || /<</.test(inner)) scanStarts(inner, env, { ...state, subshells: [] }, found, depth + 1);
 			}
 		}
 		// A heredoc body is data: read the command line without it, past newlines in quotes and line continuations
 		// (PR #159 review, finding 8).
-		const line = shellWords(bodies.length > 0 ? blankBodies(seg.raw, bodies) : seg.raw, env);
+		const line = shellWords(bodies.length > 0 ? blankBodies(seg.raw, bodies) : seg.raw, env, state.vars);
 		for (let n = 0; n < line.opens; n++) state.subshells.push(state.cdBefore);
+		noteAssignments(line.words, env, state);
 		scanSegment(seg, bodies, line, state, found);
 		// A `cd` inside `( ... )` ends at its `)` (PR #159 review, finding 2).
 		for (let n = 0; n < line.closes && state.subshells.length > 0; n++) state.cdBefore = state.subshells.pop() === true;
+	}
+}
+
+/**
+ * Keeps the variables a segment sets for the commands after it (`SPEC=/tmp/a.md`, `export SPEC=...`; `NAME=x cmd` sets
+ * it for `cmd` only). A value is certain only when nothing else in the call names the variable (a second assignment,
+ * `read`, `unset`, a loop) and env has none, so an assignment that did not run can only leave it empty.
+ */
+function noteAssignments(words: ShellWord[], env: NodeJS.ProcessEnv, state: ScanState): void {
+	const cmd = commandWords(words).words;
+	if (cmd.length > 0 && !DECLARE_WORDS.has(cmd[0].text)) return;
+	for (const w of words) {
+		const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=/.exec(w.text);
+		if (m === null) continue;
+		const [head, name, plus] = m;
+		let value: string | undefined = w.text.slice(head.length);
+		if (w.tilde && (value === "~" || value.startsWith("~/"))) value = env.HOME ? env.HOME + value.slice(1) : undefined;
+		state.vars.set(name, w.dynamic || plus !== "" || env[name] || state.named.get(name) !== 1 ? undefined : value);
 	}
 }
 
@@ -566,14 +602,16 @@ interface PathEnv {
 
 /** The file a `--spec-file` value names, or why it cannot be named with certainty. */
 function resolveSpecPath(w: ShellWord, cdBefore: boolean, p: PathEnv): { path: string } | { why: string } {
-	if (w.dynamic) return { why: `\`--spec-file\` path contains a variable or command substitution that cannot be resolved here (${w.text || "empty"}).` };
+	if (w.dynamic) return { why: `\`--spec-file\` path contains a variable or command substitution that cannot be resolved here (${w.unknown ?? (w.text || "command substitution")}).` };
 	let v = w.text;
-	if (v === "" || v === "-") return { why: "`--spec-file -` (stdin) length cannot be measured." };
+	if (v === "") return { why: "`--spec-file` value is empty." };
+	if (v === "-") return { why: "`--spec-file -` (stdin) length cannot be measured." };
 	if (w.tilde && (v === "~" || v.startsWith("~/"))) v = path.join(p.home, v.slice(1));
-	// Git Bash writes C: as /c/.
+	// Git Bash writes C: as /c/ and mounts the user's temp folder at /tmp.
 	if (p.platform === "win32") {
 		const m = /^\/([A-Za-z])(\/.*)?$/.exec(v);
 		if (m) v = `${m[1].toUpperCase()}:${m[2] ?? "/"}`;
+		else if (v === "/tmp" || v.startsWith("/tmp/")) v = path.join(p.tmpDir ?? os.tmpdir(), v.slice(4));
 	}
 	const absolute = path.isAbsolute(v) || /^[A-Za-z]:[\\/]/.test(v);
 	if (!absolute && cdBefore) return { why: `Relative path \`${v}\` follows \`cd\` or another folder change in the same command, so which file it refers to is uncertain.` };
@@ -700,9 +738,10 @@ const isInside = (child: string, parent: string, platform: NodeJS.Platform): boo
 	return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 };
 
+/** The real path; `.native` also turns a Windows 8.3 short name into the long one. */
 function realOrSelf(p: string): string {
 	try {
-		return fs.realpathSync(p);
+		return fs.realpathSync.native(p);
 	} catch {
 		return p;
 	}
