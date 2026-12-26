@@ -3,7 +3,7 @@
 // shared with xiegent-pi) now asks "does this path cover a guarded root" for the writers that delete or move (rm, rmdir, unlink, shred,
 // mv sources, find -delete / -exec rm, xargs/parallel rm, Remove-Item, Move-Item sources). Creating, touching or copying into a parent is no such
 // thing and stays allowed.
-import { findLiveBashTarget } from "../extensions/xiegent-guard/guardrails/gate.ts";
+import { findLiveBashTarget, findWipeTarget } from "../extensions/xiegent-guard/guardrails/gate.ts";
 import { canonicalPathForCompare } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import { wildcardSegmentMatch } from "../extensions/xiegent-guard/guardrails/powershell.ts";
 import assert from "node:assert/strict";
@@ -79,7 +79,7 @@ test("#165: deleting or moving a folder above the guarded root is refused", (t) 
 		// the drive root and the root folder cover every guarded root on it
 		`rm -rf /`,
 		// `C:/` is a drive root only on Windows; elsewhere it is the relative name of a folder
-		...(process.platform === "win32" ? ["rm -rf C:/"] : []),
+		...(process.platform === "win32" ? [`rm -rf ${path.parse(live).root.slice(0, 2)}/`] : []),
 	]) {
 		assert.ok(judged(command), `must be refused: ${command}`);
 	}
@@ -93,6 +93,13 @@ test("#165: deleting or moving a folder above the guarded root is refused", (t) 
 	assert.ok(judged(`cd ${P}; rm -rf .`, O), "cd into the parent, then rm -rf .");
 	assert.ok(!judged(`rm -rf ${S}`), "an unrelated folder");
 	void O;
+});
+
+test("the Windows system drive is refused also when the guarded root is on another drive", { skip: process.platform !== "win32" }, (t) => {
+	const { out } = fixture(t);
+	const drive = process.env.SystemRoot.slice(0, 2);
+	for (const s of [`${drive}/`, `${drive.toLowerCase()}/`, `${drive}/Windows`]) assert.ok(findWipeTarget(`rm -rf ${s}`, out) !== undefined, `must be refused: rm -rf ${s}`);
+	assert.equal(findWipeTarget("rm -rf ./build", out), undefined);
 });
 
 test("#165: harmless writes into a parent, writes of unrelated folders and reads stay allowed", (t) => {
@@ -179,7 +186,7 @@ test("#165 review: the drive root and `/` are refused through the canonical path
 	const root = path.parse(fx.live).root;
 	const drive = root.slice(0, 2);
 	const cwds = [fx.out, os.homedir(), path.dirname(root) === root ? root : os.tmpdir()];
-	const spellings = process.platform === "win32" ? ["/", "C:/", "c:/", "C:" + String.fromCharCode(92), drive + "/", "/."] : ["/", "/."];
+	const spellings = process.platform === "win32" ? ["/", drive.toUpperCase() + "/", drive.toLowerCase() + "/", drive + String.fromCharCode(92), "/."] : ["/", "/."];
 	for (const cwd of cwds) {
 		for (const s of spellings) {
 			for (const command of [`rm -rf ${s}`, `rm -fr ${s}`, `mv ${s} x`, `find ${s} -delete`, `echo ${s} | xargs rm -rf`, `Remove-Item -Recurse ${s}`]) {

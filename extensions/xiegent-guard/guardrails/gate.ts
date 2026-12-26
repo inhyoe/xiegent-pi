@@ -4233,12 +4233,14 @@ const FIND_RE = /(?<![\w-])g?find(?=\s)(?:[^;|&\n\\]|\\[\s\S]){0,4000}/g;
 /** What an `-exec` runs, up to its `;` or `+`. */
 const FIND_EXEC_RE = /\s-(?:exec|execdir|ok|okdir)\s+([\s\S]*?)(?=\s(?:\\;|["'];["']|\+)|$)/g;
 
-/** A `find` test that picks entries by name: its value has a letter or digit next to the wildcards (not `'*'`). A negated one, or one in a negated group, picks everything else. */
-const NAMING_TEST_RE = /(?<!(?:!|-not)["']?\s{1,4}(?:\\?\(\s{1,4})?)-(?:(?:i?name|i?lname|i?path|i?wholename|i?regex|samefile|inum)\s+(?:"[^"]*[\p{L}\p{N}]|'[^']*[\p{L}\p{N}]|[^\s"']*[\p{L}\p{N}])|empty\b)/u;
+/** A `find` test that picks entries by name: its value has a letter, a digit, `_` or `~` next to the wildcards (not `'*'` or `'*.*'`). A negated one picks everything else. */
+const NAMING_TEST_RE = /(?<!(?:!|-not)["']?\s{1,4})-(?:(?:i?name|i?lname|i?path|i?wholename|i?regex|samefile|inum)\s+(?:"[^"]*[\p{L}\p{N}_~]|'[^']*[\p{L}\p{N}_~]|[^\s"']*[\p{L}\p{N}_~])|empty\b)/u;
+/** A negated group: the tests in it pick everything else. */
+const NEGATED_GROUP_RE = /(?:!|-not)["']?\s+["']?\\?\(/;
 
 /**
  * The command with every `find` that picks what it removes by name (`find ~ -name .DS_Store -delete`, `... | xargs rm`) taken out: it removes what
- * matches, not the folder. Each `-o` branch needs such a test, in front of what it does. The commands of `-exec` stay, judged by their own words. The
+ * matches, not the folder. Each `-o` branch needs such a test, in front of what it does and of any negated group. The commands of `-exec` stay, judged by their own words. The
  * expression is read as text, not evaluated: a `find` it cannot place is judged by its start folder, and one that names a system folder in its test
  * (`find / -name usr`) is taken for a pick.
  */
@@ -4248,11 +4250,12 @@ function withoutPickingFinds(command: string, home: string): string {
 		const tests = whole
 			.replace(FIND_EXEC_RE, (_all, run: string) => (commands.push(run), " -delete"))
 			// `-path "$HOME/*"` names the home folder, not entries in it.
-			.replace(/\$\{?HOME\}?|~/g, "")
+			.replace(/\$\{?HOME\}?|(?<![^\s"'])~(?![^\s"'/])/g, "")
 			.replaceAll(home, "");
 		const picks = tests.split(/\s-or?(?=\s)/).every((branch) => {
 			const at = branch.search(NAMING_TEST_RE);
-			return at !== -1 && !/\s-delete\b/.test(branch.slice(0, at));
+			const before = branch.slice(0, at);
+			return at !== -1 && !/\s-delete\b/.test(before) && !NEGATED_GROUP_RE.test(before);
 		});
 		return picks ? ["true", ...commands].join("; ") : whole;
 	});

@@ -9,6 +9,8 @@ const PLAIN = "(?:[\\p{L}\\p{N}_./@%+,:=-]|\\$\\w+(?!\\w)|\\$\\{\\w+\\})";
 const LEADING_RE = new RegExp(`\\s*(?:export[ \\t]+)?([A-Za-z_]\\w*)=(?:"(${PLAIN}+)"|'([\\p{L}\\p{N}_./@%+,:=-]+)'|((?:~/)?${PLAIN}+))[ \\t]*(?:;(?!;)|\\n|&&)`, "uy");
 /** More assignments than this are not read: each name is looked for in the rest of the command. */
 const MAX_LEADING = 32;
+/** A longer value names no file, and values built from each other could double with every assignment. */
+const MAX_VALUE = 4096;
 /** Variables that change how the shell reads the rest, or that it sets itself. */
 const SHELL_OWN_RE = /^(?:HOME|IFS|PATH|(?:OLD|CD)?PWD|CDPATH|ENV|_|SHLVL|S?RANDOM|SECONDS|LINENO|E?UID|PPID|OPT\w+|REPLY|BASH\w*|SHELLOPTS|POSIXLY_CORRECT)$/;
 /** Text that may set a variable without naming it, or give the first statements a shell of their own (`S=a && b &`). */
@@ -26,12 +28,14 @@ export function leadingAssignments(command: string): { values: ReadonlyMap<strin
 	for (let m = LEADING_RE.exec(command); m !== null; m = LEADING_RE.exec(command)) {
 		if (values.has(m[1]) || SHELL_OWN_RE.test(m[1]) || values.size === MAX_LEADING) return none;
 		let known = true;
+		let size = 0;
 		const value = (m[2] ?? m[3] ?? m[4]).replace(/\$(?:(\w+)|\{(\w+)\})/g, (_all, bare?: string, braced?: string) => {
 			const part = values.get(bare ?? braced ?? "");
-			known &&= part !== undefined && !part.startsWith("~");
-			return part ?? "";
+			size += part?.length ?? 0;
+			known &&= part !== undefined && !part.startsWith("~") && size <= MAX_VALUE;
+			return known && part !== undefined ? part : "";
 		});
-		if (!known || value.includes(":~")) break;
+		if (!known || value.length > MAX_VALUE || value.includes(":~")) break;
 		values.set(m[1], value);
 		end = LEADING_RE.lastIndex;
 	}
