@@ -37,7 +37,7 @@ function wire(dir) {
 		throw new Error("no request is expected");
 	};
 	const spawns = [];
-	const spawn = (cmd, args, opts) => {
+	const spawn = (cmd, args) => {
 		spawns.push([cmd, args]);
 		const child = new EventEmitter();
 		child.pid = 4321;

@@ -1,7 +1,16 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "ignorePatterns": ["skills/ui-design/impeccable/scripts/**"],
+  // The two fixtures are frozen copies of earlier code to compare with.
+  "ignorePatterns": ["skills/ui-design/impeccable/scripts/**", "tests/fixtures/gate-bba9a48/**", "tests/fixtures/bash-guard-7c5a3dd.ts"],
   "categories": {
     "correctness": "error"
+  },
+  "rules": {
+    // Terminal output and stored text are cleaned of control characters by pattern.
+    "no-control-regex": "off",
+    // Loops copy a set or map they delete from. Its automatic fix also turns `[...text].some()` into `text.some()`, which does not exist.
+    "unicorn/no-useless-spread": "off",
+    // `new Array(n)` for an array of a known length.
+    "unicorn/no-new-array": "off"
   }
 }

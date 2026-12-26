@@ -708,7 +708,7 @@ test("R1/R2 the badge names the session's gpu and the live other sessions; a dea
 		fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
 		fs.writeFileSync(path.join(dir, "sessions", "evalgpu.json"), JSON.stringify(other));
 		const calls = [];
-		const fetcher = async (url, init) => {
+		const fetcher = async (url) => {
 			calls.push(String(url));
 			if (String(url).startsWith("http://127.0.0.1:8092") && !otherAlive) throw new Error(`down ${otherKey}`);
 			return new Response(JSON.stringify({ status: "ok", idle_seconds: 60 }), { status: 200, headers: { "content-type": "application/json" } });

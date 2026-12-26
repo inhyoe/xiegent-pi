@@ -22,7 +22,7 @@ const sh = (p) => /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}
 test("the shipped pre-push checks are independent of task defaults", async () => {
 	const { parseVerifyConfig } = await import(pathToFileURL(path.join(GUARD, "gate.ts")).href);
 	const config = fs.readFileSync(path.join(HERE, "..", ".xiegent", "verify.json"), "utf8");
-	assert.deepEqual(parseVerifyConfig(config), ["npm run typecheck", "npm run public:check"]);
+	assert.deepEqual(parseVerifyConfig(config), ["npm run typecheck", "npm run lint", "npm run public:check"]);
 });
 const PLAIN = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "push-verify-plain-")));
 

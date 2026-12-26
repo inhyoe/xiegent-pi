@@ -50,7 +50,7 @@ function ownAddresses(): Set<string> {
 /** True when the host part of a share path is this computer by name, by loopback, by one of its own addresses, or by an IPv6 literal name of one. */
 function isThisComputer(host: string): boolean {
 	const name = host.replace(/\.+$/, "").toLowerCase();
-	if (LOCAL_HOST_NAMES.has(name) || /^127\./.test(name) || name === hostname().toLowerCase()) return true;
+	if (LOCAL_HOST_NAMES.has(name) || name.startsWith("127.") || name === hostname().toLowerCase()) return true;
 	const literal = /^(.+)\.ipv6-literal\.net$/.exec(name);
 	const v6 = canonicalIpv6(literal === null ? name : literal[1].replace(/-/g, ":").replace(/s/, "%"));
 	return ownAddresses().has(v6 ?? name);

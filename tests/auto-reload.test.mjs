@@ -62,7 +62,7 @@ function fakePi() {
 }
 
 function ctxOf(overrides = {}) {
-	const ui = { getEditorText: () => "", notify: () => {}, ...(overrides.ui ?? {}) };
+	const ui = { getEditorText: () => "", notify: () => {}, ...overrides.ui };
 	return { ...overrides, hasUI: overrides.hasUI ?? true, ui };
 }
 

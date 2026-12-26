@@ -33,7 +33,7 @@ export const COLAB_JUDGE_TIMEOUT_MS = 3000;
 /** A browser runtime answers through a Cloudflare quick tunnel, so its shadow judge gets a longer budget. */
 export const COLAB_BROWSER_JUDGE_TIMEOUT_MS = 5000;
 const COLAB_BROWSER_JUDGE_MAX_BYTES = 64 * 1024;
-const COLAB_BROWSER_MODEL_RE = /^[A-Za-z0-9._\/-]{1,100}$/;
+const COLAB_BROWSER_MODEL_RE = /^[A-Za-z0-9._/-]{1,100}$/;
 export const COLAB_EMBEDDINGS_TIMEOUT_MS = 15000;
 export const COLAB_STATUS_KEY = "colab-gpu";
 /** K3 CU keys as validated numbers/ISO time, shared by the session and the health result. */

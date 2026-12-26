@@ -66,8 +66,8 @@ function describeError(error) {
 function realInstallEnv() {
 	const env = {};
 	for (const key of Object.keys(process.env)) {
-		if (/^PI_TASK_/.test(key)) env[key] = undefined;
-		else if (/^XIEGENT_/.test(key) && !/^XIEGENT_(MEMORY_HOME|TEST_)/.test(key)) env[key] = undefined;
+		if (key.startsWith("PI_TASK_")) env[key] = undefined;
+		else if (key.startsWith("XIEGENT_") && !/^XIEGENT_(MEMORY_HOME|TEST_)/.test(key)) env[key] = undefined;
 	}
 	return env;
 }

@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 import { tmpDir, tmpHome } from "./tmp.mjs";
-import { usageJson, usageStart, USAGE_END } from "./fake-agy-usage.mjs";
+import { usageStart, USAGE_END } from "./fake-agy-usage.mjs";
 import { nextOnLimit, tableRoleModels } from "../extensions/xiegent-task/role-routing.ts";
 import * as retryMod from "../extensions/xiegent-task/retry.ts";
 import { createRetrier } from "../extensions/xiegent-task/retry.ts";
@@ -97,7 +97,6 @@ fs.writeFileSync(
 		USAGE_END,
 	].join("\n"),
 );
-const usageFile = path.join(tmp, "usage.json");
 
 const readSpawns = () =>
 	fs.existsSync(spawnLog)
@@ -634,7 +633,7 @@ test("RF3b: a writing category's agy fallback is skipped as agy-write-not-enable
 	const writing = { description: "User-facing copy.", model: SONNET, fallback: [AGY_SONNET], tools: ["read", "grep", "find", "ls", "write"] };
 	// makeExt writes `config` as the user's xiegent-task.json text (SHIPPED_CONFIG is that text).
 	const shipped = JSON.parse(SHIPPED_CONFIG);
-	const config = JSON.stringify({ ...shipped, categories: { ...(shipped.categories ?? {}), writing } });
+	const config = JSON.stringify({ ...shipped, categories: { ...shipped.categories, writing } });
 	const ext = await makeExt({ config });
 	try {
 		ext.setPlan({ [SONNET]: { error: E429 } });

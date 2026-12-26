@@ -1257,7 +1257,7 @@ function collectBashStaticVars(command: string): Map<string, string> {
 				scanExpansions(rhs.slice(j + 2, k), depth + 1);
 				return k < rhs.length ? k + 1 : rhs.length;
 			}
-			if (nx !== undefined && (/[0-9*@#?$\-!\[]/.test(nx) || (inDq && (nx === "'" || nx === '"')))) {
+			if (nx !== undefined && (/[0-9*@#?$\-![]/.test(nx) || (inDq && (nx === "'" || nx === '"')))) {
 				dyn = true;
 				return inDq && nx === '"' ? j + 1 : j + 2;
 			}

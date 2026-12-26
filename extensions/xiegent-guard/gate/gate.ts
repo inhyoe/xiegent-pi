@@ -138,7 +138,7 @@ const SED_S_WRITE_RE = /s([\s\S])(?:\\[\s\S]|(?![\\]|\1)[\s\S])*?\1(?:\\[\s\S]|(
  * delimiter address (`\%re%`) takes the rest of the line once, at the end, instead of inside the loop.
  * The address flags `I` and `M` may follow the closing slash (`/x/Iw out` is a write).
  */
-const SED_ADDR_WRITE_RE = /(^|[;{\n}])(?:\d|\$|\/(?:\\[\s\S]|[^\/\n\\])*\/[IM]*|[\s,~+!])*?(?:\\[^\w\s][^\n]*)?[wWe](?:\s|$|;|\})/;
+const SED_ADDR_WRITE_RE = /(^|[;{\n}])(?:\d|\$|\/(?:\\[\s\S]|[^/\n\\])*\/[IM]*|[\s,~+!])*?(?:\\[^\w\s][^\n]*)?[wWe](?:\s|$|;|\})/;
 
 /** True when a sed script runs a w/W/e command or carries a w/W/e flag on s. */
 function sedScriptWrites(script: string): boolean {
@@ -609,9 +609,9 @@ function gitLsRemoteReadOnly(rest: string[]): boolean {
 			return false;
 		}
 		if (!seenRepo) {
-			if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(w) && !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?\/[A-Za-z0-9._~\/-]+$/.test(w)) return false;
+			if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(w) && !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?\/[A-Za-z0-9._~/-]+$/.test(w)) return false;
 			seenRepo = true;
-		} else if (!/^[A-Za-z0-9][A-Za-z0-9._\/*?-]*$/.test(w)) return false;
+		} else if (!/^[A-Za-z0-9][A-Za-z0-9._/*?-]*$/.test(w)) return false;
 	}
 	return true;
 }
@@ -2859,12 +2859,9 @@ export function isNewFormLine(command: string): boolean {
  * (`npm run typecheck`, `git branch --merged ...`) is also read-only, but only
  * for this outermost judgment: nested command lines are judged without it.
  */
-export function isReadOnlyBash(command: string, opts?: ReadOnlyOptions): boolean {
+export function isReadOnlyBash(command: string): boolean {
 	return readOnlyVerdict(command).readOnly;
 }
-
-/** No option is read; isReadOnlyBash keeps the parameter so its callers stay unchanged. */
-export type ReadOnlyOptions = Record<string, never>;
 
 /**
  * The verdict of isReadOnlyBash with the reason it was rejected.

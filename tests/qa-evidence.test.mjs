@@ -37,6 +37,11 @@ test("two bare PASS lines -> warning listing both", () => {
 	assert.ok(out.endsWith(report), "child text unchanged after the warning");
 });
 
+test("a bare claim's label drops the result signs, and U+FE0F after any sign", () => {
+	const report = ["\u2705 Login PASS", "\u26A0\uFE0F Logout PASS", "\u2714 Save PASS", "\u2611\uFE0F Restore PASS"].join("\n");
+	assert.deepEqual(scanQaEvidence(report, { exists: existsNo }).bare, ["Login", "Logout", "Save", "\u2611 Restore"]);
+});
+
 test("FAIL/BLOCKED lines and the QA verdict line are ignored", () => {
 	const report = [
 		"QA: FAIL",

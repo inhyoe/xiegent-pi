@@ -1,5 +1,5 @@
 {
-  "prePush": ["npm run typecheck", "npm run public:check"],
+  "prePush": ["npm run typecheck", "npm run lint", "npm run public:check"],
   "taskChecks": [
     {
       "paths": ["extensions/xiegent-task/schedule.ts", "tests/task-schedule.test.mjs", "tests/task-schedule-order.test.mjs"],

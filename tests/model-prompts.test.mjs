@@ -244,7 +244,7 @@ test("config/model-prompts.md: every block parses under the cap and every E- id 
 // Strings with spaces (the description) are not model ids.
 function modelIdsIn(value, out = []) {
 	if (typeof value === "string") {
-		if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._\/-]+$/.test(value)) out.push(value);
+		if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+$/.test(value)) out.push(value);
 	} else if (Array.isArray(value)) {
 		for (const v of value) modelIdsIn(v, out);
 	} else if (value && typeof value === "object") {

@@ -487,7 +487,7 @@ for (const injection of INJECTIONS) {
 }
 
 test("R1: 주입 문자열이 factory → exec 스크립트까지 리터럴로 남는다", () => {
-	const injection = '\"; rm -rf ~ #';
+	const injection = '"; rm -rf ~ #';
 	const body = notificationBody(injection);
 	assert.ok(body.includes("rm -rf"), "notificationBody가 명령을 지우지 않는다");
 	const a = wire({ platform: "win32" });

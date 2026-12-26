@@ -3,7 +3,6 @@
 // by pointing process.argv[1] at a temp .mjs, like the Reflection tests).
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";

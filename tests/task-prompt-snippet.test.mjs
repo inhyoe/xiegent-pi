@@ -60,7 +60,7 @@ test("the task tool promptSnippet does not start with \"task:\"", async () => {
 	const tools = await registeredTools();
 	const snippet = tools.task?.promptSnippet;
 	assert.equal(typeof snippet, "string", "the task tool must have a promptSnippet");
-	assert.ok(!/^task:/.test(snippet), `promptSnippet must not repeat the tool name: ${JSON.stringify(snippet)}`);
+	assert.ok(!snippet.startsWith("task:"), `promptSnippet must not repeat the tool name: ${JSON.stringify(snippet)}`);
 });
 
 test("the task tool promptSnippet names every agent role file", async () => {

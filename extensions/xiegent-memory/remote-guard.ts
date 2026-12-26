@@ -9,7 +9,6 @@
  */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import * as path from "node:path";
 import { promisify } from "node:util";
 import { readEnvLocalState, updateEnvLocalState } from "../shared/portable-env.ts";
 import { validateSafeText } from "../shared/secret-scan.ts";

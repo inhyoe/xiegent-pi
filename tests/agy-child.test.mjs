@@ -645,7 +645,7 @@ async function taskHarness(personalConfig, opts = {}) {
 	const sent = [];
 	const handlers = {};
 	const sessionRoot = path.join(tmp, "sessions");
-	const testDeps = opts.sessionRoot !== false ? { sessionRoot, ...(opts.testDeps ?? {}) } : opts.testDeps;
+	const testDeps = opts.sessionRoot !== false ? { sessionRoot, ...opts.testDeps } : opts.testDeps;
 	factory(
 		{
 			on: (ev, fn) => {

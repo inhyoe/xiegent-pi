@@ -87,7 +87,7 @@ const BUCKET_BLOCKED = [
 	`eval "gh pr merge 170 --squash"`,
 	`gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket=="pass" or .bucket=="skipping")' | grep -qx true && bash -c "gh pr merge 170 --squash"`,
 	`# gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket=="pass" or .bucket=="skipping")' | grep -qx true\ngh pr merge 170 --squash`,
-	`echo "gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket==\"pass\" or .bucket==\"skipping\")' | grep -qx true" && gh pr merge 170 --squash`,
+	`echo "gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket=="pass" or .bucket=="skipping")' | grep -qx true" && gh pr merge 170 --squash`,
 	`gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket=="pass" or .bucket=="skipping")' | grep -qx true\ngh pr merge 170 --squash`,
 	`(gh pr checks 170 --json bucket --jq 'length>0 and all(.[]; .bucket=="pass" or .bucket=="skipping")' | grep -qx true) && gh pr merge 170 --squash`,
 	`gh \${SUB:-pr} merge 170 --squash`,

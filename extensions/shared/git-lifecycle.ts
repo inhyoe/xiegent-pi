@@ -163,6 +163,8 @@ export interface LockRecord {
 	createdAt: number;
 	/** True while the owner runs a mutating child git; absent in records of older versions. */
 	mutating?: boolean;
+	/** When `mutating` was last written. The age of the lock counts from here; `createdAt` stays, to tell a reused pid apart. */
+	markedAt?: number;
 	/** The owner's process.platform and os.hostname(): its pid means something only where both match. */
 	platform?: string;
 	hostname?: string;
@@ -692,7 +694,7 @@ function tryAcquireLifecycleLock(
 			if (cur.kind !== "ok" || cur.record.token !== token) return false;
 			const stage = `${lockPath}.${process.pid}.${randomHex(4)}.tmp`;
 			try {
-				F.writeFileSync(stage, JSON.stringify({ ...record, mutating: on }), "utf8");
+				F.writeFileSync(stage, JSON.stringify({ ...record, mutating: on, markedAt: nowFn() }), "utf8");
 				F.renameSync(stage, lockPath);
 				return true;
 			} catch {
@@ -738,19 +740,17 @@ function newOwnerStartProbe(): OwnerStartProbe {
 
 const ownerStartKey = (record: LockRecord): string => `${record.token}\u0000${record.pid}`;
 
-function validCreatedAt(record: LockRecord): number | undefined {
-	const createdAt: unknown = (record as { createdAt?: unknown }).createdAt;
-	return typeof createdAt === "number" && Number.isFinite(createdAt) && createdAt > 0 ? createdAt : undefined;
-}
+const validTime = (t: unknown): number | undefined => (typeof t === "number" && Number.isFinite(t) && t > 0 ? t : undefined);
 
 /**
  * A held lock may be reclaimed by a non-owner only when its owner is gone. A confirmed-dead pid
  * whose record names this platform and host and says no mutating child git was running is
  * reclaimed at once, whatever its age ("reclaimable"). Any other dead pid (a marked record, one
  * from another platform or host, or one that predates these fields) is reclaimed only
- * past STALE_LOCK_MIN_AGE_MS by a positive, finite `createdAt`, or by the file's mtime
- * (`mtimeAt`) when `createdAt` is ahead of the clock. A pid that answers is reclaimed only when
- * the lock is past that age and the process holding it started more than
+ * past STALE_LOCK_MIN_AGE_MS by a positive, finite `createdAt` or a later `markedAt` (a child git
+ * may outlive its owner, #4), or by the file's mtime (`mtimeAt`) when that is ahead of the clock. A pid that
+ * answers is reclaimed only when `createdAt` is not ahead of the clock, the lock is past that same
+ * age and the process holding it started more than
  * REUSED_PID_START_SLACK_MS after `createdAt`, so it is not the process that wrote the lock
  * ("reused-pid", #87). Everything else holds: a young lock, an odd `createdAt`, a pid that is
  * not a positive integer, and a live pid whose start time is earlier, within the margin, not
@@ -766,19 +766,23 @@ function staleLockVerdict(
 ): StaleLockVerdict {
 	const st = pidStatus(record.pid, pidAlive);
 	if (st === "unknown") return "owner-unknown";
-	const createdAt = validCreatedAt(record);
+	const createdAt = validTime((record as { createdAt?: unknown }).createdAt);
+	const lastAt = Math.max(createdAt ?? 0, validTime((record as { markedAt?: unknown }).markedAt) ?? 0);
+	const isOld = (): boolean => {
+		if (!Number.isFinite(nowMs)) return false;
+		const since = lastAt > nowMs ? mtimeAt?.() : lastAt;
+		return since !== undefined && nowMs - since > STALE_LOCK_MIN_AGE_MS;
+	};
 	if (st === "dead") {
 		// At once only for an unmarked record of this platform and host: elsewhere (WSL and Windows on one repo, a
 		// shared disk) the pid names another process, so the age rule below holds.
 		const local = record.platform === process.platform && record.hostname === os.hostname();
 		if (local && (record as { mutating?: unknown }).mutating === false) return "reclaimable";
 		if (createdAt === undefined) return "bad-created-at";
-		const since = Number.isFinite(nowMs) && createdAt > nowMs ? mtimeAt?.() : createdAt;
-		if (since === undefined || !Number.isFinite(nowMs) || nowMs - since <= STALE_LOCK_MIN_AGE_MS) return "too-young";
-		return "reclaimable";
+		return isOld() ? "reclaimable" : "too-young";
 	}
 	// The pid answers. Only an old, well-formed lock is worth asking the OS about.
-	if (createdAt === undefined || !Number.isFinite(nowMs) || nowMs - createdAt <= STALE_LOCK_MIN_AGE_MS || !probe) return "owner-alive";
+	if (createdAt === undefined || createdAt > nowMs || !probe || !isOld()) return "owner-alive";
 	const key = ownerStartKey(record);
 	if (!probe.starts.has(key)) {
 		probe.need = { key, pid: record.pid };

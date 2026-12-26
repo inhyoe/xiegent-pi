@@ -134,7 +134,7 @@ test("a failed write turn keeps its own error and limit and adopts nothing", asy
 	assert.equal(state.status, "error");
 	assert.match(state.error, /^agy write rejected: agy result ERROR/);
 	assert.equal(state.limit, "quota");
-	assert.ok(state.items.some((i) => i.type === "text" && /^agy adopted 0 changes: write turn did not succeed\nClone cleanup: /.test(i.text)));
+	assert.ok(state.items.some((i) => i.type === "text" && i.text.startsWith("agy adopted 0 changes: write turn did not succeed\nClone cleanup: ")));
 	assert.equal(refOf(source, taskId), undefined);
 	assert.deepEqual(lockFiles(root), []);
 });

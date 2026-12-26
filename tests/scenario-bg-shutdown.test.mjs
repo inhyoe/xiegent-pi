@@ -37,7 +37,6 @@ import { tmpDir } from "./tmp.mjs";
 
 const RELOAD_HEAD = "[xiegent-bg] /reload로 bg 작업";
 const SHUTDOWN_HEAD = "[xiegent-bg] 지난 세션이 닫히며 bg 작업";
-const AGENT_TAIL = "No completion notice will arrive";
 const STOPPED_TYPE = "xiegent-bg:stopped-by-shutdown";
 const REC_RE = /^(\d{13})-(\d{1,10})-([0-9a-f]{8})\.jsonl$/;
 const recordFile = () => path.join(os.homedir(), ".xiegent", "bg-stopped-by-shutdown.jsonl");

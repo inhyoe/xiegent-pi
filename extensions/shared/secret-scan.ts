@@ -63,7 +63,7 @@ const RULES: Array<[{ test(text: string): boolean }, string]> = [
 		"literal-secret",
 	],
 	[
-		/\b(?:access_token|refresh_token|apiKey|api_key|client_secret|bot_token)\b["']?[ \t]*=[ \t]*(?![\"'])(?!\$\{[A-Z_][A-Z0-9_]*\}(?:[ \t#\r\n]|$))[^\s#;,}\]]+/,
+		/\b(?:access_token|refresh_token|apiKey|api_key|client_secret|bot_token)\b["']?[ \t]*=[ \t]*(?!["'])(?!\$\{[A-Z_][A-Z0-9_]*\}(?:[ \t#\r\n]|$))[^\s#;,}\]]+/,
 		"literal-secret",
 	],
 ];

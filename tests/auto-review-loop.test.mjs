@@ -471,7 +471,7 @@ test("diagnosis handoff: debugger receives only read-only work for both, one or 
 		["probable", "test: expected 1, got 0", "origin not located"],
 		["unknown", "test: no repro", "origin not located"],
 	];
-	const { spawnFn, spawns } = createFakeSpawn(({ rec, args, message }) => {
+	const { spawnFn, spawns } = createFakeSpawn(({ rec, args }) => {
 		const arg = flag => args[args.indexOf(flag) + 1];
 		rec.role = fs.readFileSync(arg("--append-system-prompt"), "utf8");
 		rec.tools = arg("--tools").split(",");
@@ -792,7 +792,7 @@ test("Scenario 2-1: the impl idle timer is held during the 4m checks + 9m review
 	const clock = createFakeClock();
 	const implSpawns = [];
 	const revSpawns = [];
-	const { spawnFn } = createFakeSpawn(({ rec, message, runIndex }) => {
+	const { spawnFn } = createFakeSpawn(({ rec, message }) => {
 		if (message.includes("[Effective Requirement Contract]")) {
 			revSpawns.push(rec);
 			// Reviewer takes 9 minutes (with 4m checks = 13m total > 10m keepAliveMs)

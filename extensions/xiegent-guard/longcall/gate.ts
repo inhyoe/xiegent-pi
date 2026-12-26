@@ -509,7 +509,7 @@ function redirectionOpLength(s: string, i: number): number {
 }
 
 /** 리다이렉션 대상 단어로 인정하는 따옴표 없는 글자: `$`·`` ` ``·`\`·따옴표·중괄호·괄호·`<`·`>`·`&`·`|`·`;`·`*`·`?`·`[`·`!`·`#`는 뺓다. */
-const SIMPLE_TARGET_CHARS = /^[A-Za-z0-9_.\/~:=+,@%-]+$/;
+const SIMPLE_TARGET_CHARS = /^[A-Za-z0-9_./~:=+,@%-]+$/;
 
 /** 리다이렉션 대상 단어를 끝내는 경계: 공백·줄바꿈·`;`·`&`·`|`·`)` 또는 끝. */
 const TARGET_BOUNDARY = /[\s;&|)]/;

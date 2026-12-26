@@ -850,7 +850,7 @@ function isTempPath(p: string, rawContext?: string, spans?: string[]): boolean {
 	if (s === "") return false;
 	let symbolicVar: string | undefined;
 	let symbolicRest = "";
-	const varRoot = /^\$(?:\{(?:TEMP|TMP|TMPDIR)\}|(?:TEMP|TMP|TMPDIR))(?=$|[\/\\])/.exec(s);
+	const varRoot = /^\$(?:\{(?:TEMP|TMP|TMPDIR)\}|(?:TEMP|TMP|TMPDIR))(?=$|[/\\])/.exec(s);
 	if (varRoot !== null) {
 		const name = varRoot[0].startsWith("${") ? varRoot[0].slice(2, -1) : varRoot[0].slice(1);
 		if (!(TEMP_SYMBOLIC_VARS as readonly string[]).includes(name)) return false;
@@ -2041,7 +2041,7 @@ function compressWriter(texts: string[]): WriterOutcome {
 		if (!decompress) continue;
 		// Decompression writes the operand with its compression suffix off.
 		if (/\.tgz$/i.test(operand)) paths.push(`${operand.slice(0, -4)}.tar`);
-		else if (/\.(?:gz|bz2|bz|xz|lzma|zst|z)$/i.test(operand)) paths.push(operand.replace(/\.[^.\/]+$/, ""));
+		else if (/\.(?:gz|bz2|bz|xz|lzma|zst|z)$/i.test(operand)) paths.push(operand.replace(/\.[^./]+$/, ""));
 	}
 	return { paths };
 }

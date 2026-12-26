@@ -79,7 +79,7 @@ function briefContentIsEmpty(lines: string[]): boolean {
 	const tokens: string[] = [];
 	for (const line of lines) {
 		const t = line.trim();
-		if (/^```/.test(t)) continue;
+		if (t.startsWith("```")) continue;
 		for (const tok of t.replace(/^[-*+](?:\s+|$)/, "").split(/\s+/)) if (tok) tokens.push(tok);
 	}
 	if (!tokens.length) return true;

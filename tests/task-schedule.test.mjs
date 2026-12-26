@@ -538,7 +538,6 @@ async function instance({ modelRegistry, testDeps } = {}) {
 }
 
 const SINGLE_REASON = "one small job that cannot be split further";
-const notifications = (sent, id) => sent.filter((m) => typeof m.content === "string" && m.content.includes("<task-notification") && m.content.includes(`task_id="${id}"`));
 
 test("factory: task with schedule +1m returns a job id, starts nothing, then starts the batch when the clock advances", async () => {
 	const t = await instance();

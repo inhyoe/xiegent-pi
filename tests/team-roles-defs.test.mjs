@@ -281,7 +281,7 @@ test("A2-1: the shipped config names no GPT or OpenAI model", () => {
 	const ids = configuredModelIds(config);
 	assert.ok(ids.length > 0, "the shipped config names models");
 	for (const id of ids) {
-		const [provider, ...rest] = id.split("/");
+		const [provider] = id.split("/");
 		assert.ok(!/gpt/i.test(id), `${id} names no GPT model`);
 		assert.ok(!/^openai(-codex.*)?$/.test(provider), `${id} uses no OpenAI provider`);
 	}
