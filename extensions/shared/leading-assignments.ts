@@ -40,7 +40,9 @@ export function leadingAssignments(command: string): { values: ReadonlyMap<strin
 		end = LEADING_RE.lastIndex;
 	}
 	const rest = command.slice(end);
-	if (values.size === 0 || UNCERTAIN_RE.test(rest)) return none;
+	// `P=S; read "$P"` changes S by the name in P.
+	const namesAnother = [...values.values()].some((v) => values.has(v));
+	if (values.size === 0 || namesAnother || UNCERTAIN_RE.test(rest)) return none;
 	for (const name of values.keys()) if (new RegExp(`(?<![\\w$]|\\$\\{)${name}(?!\\w)`).test(rest)) return none;
 	return { values, end };
 }

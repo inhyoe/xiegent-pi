@@ -4230,17 +4230,19 @@ const REMOVER_RE = /(?<![\w-])(?:g?(?:rm|rmdir|unlink|shred|mv)|del|erase|rd|ri|
 /** A `find` with its arguments, up to the end of the command (a `\;` belongs to it). */
 const FIND_RE = /(?<![\w-])g?find(?=\s)(?:[^;|&\n\\]|\\[\s\S]){0,4000}/g;
 
-/** What an `-exec` runs, up to its `;` or `+`. */
-const FIND_EXEC_RE = /\s-(?:exec|execdir|ok|okdir)\s+([\s\S]*?)(?=\s(?:\\;|["'];["']|\+)|$)/g;
+/** What an `-exec` runs, up to its `;`, or a `+` right after `{}`, also written `\{\}`, `"{}"` or on the line before (anywhere else a `+` is an argument, as in findActions). */
+const FIND_EXEC_RE = /\s-(?:exec|execdir|ok|okdir)\s+([\s\S]*?)(?=\s(?:\\;|["'];["'])|\s\+(?<=\{\\?\}[\s\\"']+\+)(?:[\s\\>]|$)|$)/g;
 
 /** A `find` test that picks entries by name: its value has a letter, a digit, `_` or `~` next to the wildcards (not `'*'` or `'*.*'`). A negated one picks everything else. */
 const NAMING_TEST_RE = /(?<!(?:!|-not)["']?\s{1,4})-(?:(?:i?name|i?lname|i?path|i?wholename|i?regex|samefile|inum)\s+(?:"[^"]*[\p{L}\p{N}_~]|'[^']*[\p{L}\p{N}_~]|[^\s"']*[\p{L}\p{N}_~])|empty\b)/u;
 /** A negated group: the tests in it pick everything else. */
 const NEGATED_GROUP_RE = /(?:!|-not)["']?\s+["']?\\?\(/;
+/** A whole negated group that removes and prints nothing itself and has no group in it: it only leaves entries out (`-not \( -path ~/Library -prune \)`). */
+const LEFT_OUT_RE = /(?:!|-not)["']?\s+["']?\\?\((?:(?!\s["']?-(?:delete|f?print|f?ls))[^()]){0,1000}\)["']?/g;
 
 /**
  * The command with every `find` that picks what it removes by name (`find ~ -name .DS_Store -delete`, `... | xargs rm`) taken out: it removes what
- * matches, not the folder. Each `-o` branch needs such a test, in front of what it does and of any negated group. The commands of `-exec` stay, judged by their own words. The
+ * matches, not the folder. Each `-o` branch needs such a test, in front of what it does and of any negated group LEFT_OUT_RE keeps. The commands of `-exec` stay, judged by their own words. The
  * expression is read as text, not evaluated: a `find` it cannot place is judged by its start folder, and one that names a system folder in its test
  * (`find / -name usr`) is taken for a pick.
  */
@@ -4250,8 +4252,9 @@ function withoutPickingFinds(command: string, home: string): string {
 		const tests = whole
 			.replace(FIND_EXEC_RE, (_all, run: string) => (commands.push(run), " -delete"))
 			// `-path "$HOME/*"` names the home folder, not entries in it.
-			.replace(/\$\{?HOME\}?|(?<![^\s"'])~(?![^\s"'/])/g, "")
-			.replaceAll(home, "");
+			.replace(/\$\{?HOME\}?|(?<![^\s"'])~(?![^\s"'/])/g, ".")
+			.replaceAll(home || "\0", ".")
+			.replace(LEFT_OUT_RE, "");
 		const picks = tests.split(/\s-or?(?=\s)/).every((branch) => {
 			const at = branch.search(NAMING_TEST_RE);
 			const before = branch.slice(0, at);

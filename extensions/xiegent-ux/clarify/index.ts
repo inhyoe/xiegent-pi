@@ -67,7 +67,8 @@ export default function xiegentClarify(pi: ExtensionAPI): void {
 			return;
 		}
 		const text = userMessageText(event.message.content);
-		const sent = queued.find((q) => q.text === text) ?? queued.find((q) => q.steer) ?? queued[0];
+		const inOrder = [...queued.filter((q) => q.steer), ...queued.filter((q) => !q.steer)];
+		const sent = inOrder.find((q) => q.text === text) ?? inOrder[0];
 		if (sent) queued.splice(queued.indexOf(sent), 1);
 		if (sent?.extension) (pi as ExtensionAPI & EntryHost).appendEntry?.(EXTENSION_MESSAGE_ENTRY, { timestamp: event.message.timestamp });
 		else syncOrcaWorkerFromPrompt(text, process.env, true);

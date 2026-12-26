@@ -130,20 +130,20 @@ export function canonicalRemote(normalized: string): string | null {
 }
 
 /**
- * The host of an ssh remote as written (ssh config patterns are case-sensitive), and the `user@host` git gives ssh for it
- * (`Match user` can pick another host name); undefined for any other transport.
+ * The host of an ssh remote as written (ssh config patterns are case-sensitive), and what git gives ssh for it: the port of
+ * the URL (no port above 65535, as in git) and `user@host` (`Match` can pick another host name by either); undefined for any other transport.
  */
-function sshTargetOf(url: string): { host: string; target: string } | undefined {
-	const m = /^(?:(?:ssh|git\+ssh|ssh\+git):\/\/([^@/]*@)?([^/:]+)|([^@/\s:]+@)?([^/:\s]{2,}):(?!\/\/))/i.exec(url.trim());
+function sshTargetOf(url: string): { host: string; args: string[] } | undefined {
+	const m = /^(?:(?:ssh|git\+ssh|ssh\+git):\/\/([^@/]*@)?([^/:]+)(?::(\d+)(?=\/|$))?|([^@/\s:]+@)?([^/:\s]{2,}):(?!\/\/))/i.exec(url.trim());
 	if (!m) return undefined;
-	const host = m[2] ?? m[4];
-	let user = m[1] ?? m[3] ?? "";
+	const host = m[2] ?? m[5];
+	let user = m[1] ?? m[4] ?? "";
 	try {
 		if (m[1]) user = decodeURIComponent(user); // git decodes a URL, not the `user@host:path` form
 	} catch {
 		/* a bad escape stays as written, as in git */
 	}
-	return { host, target: `${user}${host}` };
+	return { host, args: [...(Number(m[3]) < 65536 ? ["-p", m[3]] : []), "--", `${user}${host}`] };
 }
 
 /** One word of a shell command, unquoted or quoted, without anything the shell would expand or run. */
@@ -189,22 +189,22 @@ async function gitSshOptions(home: string): Promise<string[] | undefined> {
 		if (!m) return undefined;
 		const value = m[2] || words[++i];
 		if (value === undefined) return undefined;
-		// git starts ssh in the repository, so a relative config file is read from there.
-		options.push(`-${m[1]}`, m[1] === "F" && value !== "none" && !path.isAbsolute(value) ? path.join(home, value) : value);
+		options.push(`-${m[1]}`, value);
 	}
 	return options;
 }
 
 /**
- * The host name ssh connects to for `target` with the ssh command and config git uses for this repository. `ssh -G` prints
- * the settings ssh would use and opens no connection. No other program is run: with an ssh command that cannot be read
+ * The host name ssh connects to for `args` (sshTargetOf) with the ssh command and config git uses for this repository, and in
+ * its folder, where git starts ssh. `ssh -G` prints the settings ssh would use and opens no connection. No other program is run: with an ssh command that cannot be read
  * the answer is undefined, and the alias is judged as written.
  */
-async function defaultSshHostName(home: string, target: string): Promise<string | undefined> {
+async function defaultSshHostName(home: string, args: readonly string[]): Promise<string | undefined> {
 	const options = await gitSshOptions(home);
 	if (!options) return undefined;
 	try {
-		const { stdout } = await execFileAsync("ssh", ["-G", ...options, "--", target], {
+		const { stdout } = await execFileAsync("ssh", ["-G", ...options, ...args], {
+			cwd: home,
 			timeout: GIT_TIMEOUT_MS,
 			windowsHide: true,
 			encoding: "utf8",
@@ -321,7 +321,7 @@ export async function checkRemote(home: string, opts: CheckRemoteOptions): Promi
 		for (const url of new Set([fetchUrl, ...pushUrls])) {
 			const ssh = sshTargetOf(url);
 			if (ssh === undefined) continue;
-			const hostName = await (opts.sshHostName ? opts.sshHostName(ssh.host) : defaultSshHostName(home, ssh.target));
+			const hostName = await (opts.sshHostName ? opts.sshHostName(ssh.host) : defaultSshHostName(home, ssh.args));
 			const target = canonicalRemote(`${hostName ?? ssh.host}${repoPath}`)?.toLowerCase();
 			if (target !== undefined && PUBLIC_XIEGENT_REMOTES.has(target)) {
 				return { ok: false, reason: `blocked remote: public repository ${target} is forbidden` };

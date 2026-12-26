@@ -1290,6 +1290,8 @@ test("[#10] a variable whose value is not certain still blocks, also when env ha
 		[`S=${a} && true & ${START} "$S"`, {}],
 		[`S=${a} | cat; ${START} "$S"`, {}],
 		[`S=${a}; unset S; ${START} "$S"`, { S: a }],
+		[`S=${a}; P=S; read "$P" < /tmp/x; ${START} "$S"`, {}],
+		[`P=S; S=${a}; printf -v "$P" ${b}; ${START} "$S"`, {}],
 		[`S=${a}; source ./env.sh; ${START} "$S"`, {}],
 		[`S=~"/s.md"; ${START} "$S"`, { HOME: "/h" }],
 	]) {

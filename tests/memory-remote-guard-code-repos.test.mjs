@@ -328,15 +328,9 @@ test("#3: without an injected lookup the alias is resolved by `ssh -G`", { skip:
 	const bin = tmpDir("xmem-guard-bin-");
 	writeFileSync(join(bin, "ssh"), '#!/bin/sh\n[ "$1 $2 $3" = "-G -- git@work" ] && echo "user git" && echo "hostname github.com"\n', { mode: 0o755 });
 	const home = storeWithOrigin("git@work:inhyoe/xiegent-pi.git");
-	const savedPath = process.env.PATH;
-	process.env.PATH = `${bin}${delimiter}${savedPath}`;
-	try {
-		const res = await checkRemote(home, { agentDir: tmpDir("xmem-guard-agent-"), op: "pull" });
-		assert.equal(res.ok, false);
-		assert.match(res.reason, BLOCKED_REASON);
-	} finally {
-		process.env.PATH = savedPath;
-	}
+	const res = await withEnv({ ...NO_GIT_SSH, PATH: `${bin}${delimiter}${process.env.PATH}` }, () => checkRemote(home, { agentDir: tmpDir("xmem-guard-agent-"), op: "pull" }));
+	assert.equal(res.ok, false);
+	assert.match(res.reason, BLOCKED_REASON);
 });
 
 /** Runs `run` with `env` set (undefined removes a name), and puts the old values back. */
@@ -369,10 +363,10 @@ async function pullWithFakeSsh(url, body, { config, env = {} } = {}) {
 test("an SSH alias is looked up with the user name of the URL, as git gives it to ssh", { skip: process.platform === "win32" }, async () => {
 	// ssh config: `Match originalhost work user git` is a private host, any other user reaches github.com.
 	const byUser = 'case "$*" in *git@work) echo "hostname git.internal.example" ;; *) echo "hostname github.com" ;; esac';
-	for (const url of ["git@work:inhyoe/xiegent-pi.git", "ssh://git@work:2222/inhyoe/xiegent-pi.git", "ssh://gi%74@work/inhyoe/xiegent-pi.git"]) {
+	for (const [url, call] of [["git@work:inhyoe/xiegent-pi.git", "-G -- git@work"], ["ssh://git@work:2222/inhyoe/xiegent-pi.git", "-G -p 2222 -- git@work"], ["ssh://git@work:22222222/inhyoe/xiegent-pi.git", "-G -- git@work"], ["ssh://gi%74@work/inhyoe/xiegent-pi.git", "-G -- git@work"]]) {
 		const { res, calls } = await pullWithFakeSsh(url, byUser);
 		assert.equal(res.ok, true, `${url}: ${res.reason}`);
-		assert.deepEqual(calls, ["-G -- git@work"], url);
+		assert.deepEqual(calls, [call], url);
 	}
 	for (const [url, call] of [["work:inhyoe/xiegent-pi.git", "-G -- work"], ["ssh://me@work/inhyoe/xiegent-pi.git", "-G -- me@work"]]) {
 		const { res, calls } = await pullWithFakeSsh(url, byUser);
@@ -387,7 +381,7 @@ test("an SSH alias is looked up with the -F, -i, -o and -p options of the ssh co
 	const passes = [
 		[{ config: "ssh -F /etc/private" }, () => "-G -F /etc/private -- git@work"],
 		[{ config: "ssh -F ~/private" }, () => `-G -F ${process.env.HOME}/private -- git@work`],
-		[{ config: "ssh -Fprivate -p 443" }, (home) => `-G -F ${home}/private -p 443 -- git@work`],
+		[{ config: "ssh -Fprivate -p 443" }, () => "-G -F private -p 443 -- git@work"],
 		[{ config: "/usr/bin/ssh -F '/etc/my private' -o \"HostName x\"" }, () => "-G -F /etc/my private -o HostName x -- git@work"],
 		[{ config: "ssh", env: { GIT_SSH_COMMAND: "ssh -F /etc/private" } }, () => "-G -F /etc/private -- git@work"],
 	];
@@ -409,6 +403,11 @@ test("an SSH alias is looked up with the -F, -i, -o and -p options of the ssh co
 		assert.match(res.reason ?? "", BLOCKED_REASON, JSON.stringify(opts));
 		assert.deepEqual(calls, [call], JSON.stringify(opts));
 	}
+});
+
+test("ssh is asked in the folder of the repository, where git starts it: a relative config file or `Match exec` reads from there", { skip: process.platform === "win32" }, async () => {
+	const { res } = await pullWithFakeSsh("git@work:inhyoe/xiegent-pi.git", 'grep -q git@work .git/config && echo "hostname git.internal.example" || echo "hostname github.com"');
+	assert.equal(res.ok, true, res.reason);
 });
 
 test("with an ssh command the guard cannot read, the alias passes as written and no program is run", { skip: process.platform === "win32" }, async () => {

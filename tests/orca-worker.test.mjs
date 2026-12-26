@@ -634,6 +634,16 @@ test("a message an extension steered before the first prompt does not count, liv
 	assert.equal(reordered.worker, true);
 	assert.equal(resumed(reordered.branch), true);
 
+	// The same text from both: the typed steer comes first, so it is the first prompt and the brief after it is not.
+	const same = await noticeRun(async (session) => {
+		await session.sendUserMessage("Plan this.", { deliverAs: "followUp" });
+		await typed(session, "Plan this.");
+		await typed(session, FIRST_BRIEF);
+	});
+	assert.deepEqual(same.users, ["Plan this.", FIRST_BRIEF, "Plan this."]);
+	assert.equal(same.worker, false);
+	assert.equal(resumed(same.branch), false);
+
 	// An input handled in an earlier run is not taken for the sender of a message changed in a later one.
 	const change = (event) => (event.text === "!status" ? { action: "handled" } : event.source === "extension" ? { action: "transform", text: "expanded" } : undefined);
 	const later = await noticeRun((session) => typed(session, "!status"), change, steerThenBrief);
