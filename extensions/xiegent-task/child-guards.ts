@@ -21,7 +21,7 @@ import { baseName, decodeAnsiCQuoting, expandEnvSplitWords, isPipeBefore, reinte
 import { parseGitInvocation } from "../shared/git-invocation.ts";
 import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
-import { resolvePiToolPath } from "../xiegent-guard/write-guard/identity.ts";
+import { piToolTarget } from "../shared/pi-path.ts";
 import { UNITTEST_PATTERN, fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
 import { assistantReportText } from "./narration.ts";
 import { isTimeUp } from "../shared/task-mailbox.ts";
@@ -150,7 +150,7 @@ function findGitWrite(cmd: string, depth: number): string | undefined {
 function gitWriteSubcommandFloor(cmd: string): string | undefined {
 	const joined = cmd.replace(/\\\r?\n/g, " ");
 	for (const text of joined === cmd ? [cmd] : [cmd, joined]) {
-		for (const m of text.matchAll(/(?:^|[\s;&|(`"'])git(?:\s+(?:-[Cc]\s+\S+|--?\S+))*\s+([a-z][a-z-]*)/g)) {
+		for (const m of text.matchAll(/(?:^|[\s;&|(`"'])git(?:\s+(?:-[Cc]\s+(?:-|[^\s-]\S*)|-\S+))*\s+([a-z][a-z-]*)/g)) {
 			if (GIT_WRITE_SUBCOMMANDS.has(m[1])) return m[1];
 		}
 	}
@@ -276,18 +276,8 @@ async function lockFile(file: string): Promise<() => void> {
 	}
 }
 
-/**
- * A tool's path argument as pi's file tools resolve it (leading "@", "~/", a `file://` URL, relative to cwd): a guard that reads
- * it otherwise judges another file than the one that is written. A URL pi cannot read makes the tool itself fail.
- */
-export function toolPath(cwd: string, p: unknown): string {
-	const raw = String(p ?? "");
-	try {
-		return resolvePiToolPath(raw, cwd);
-	} catch {
-		return path.resolve(cwd, raw);
-	}
-}
+/** The file a tool call works on. A guard that reads the path otherwise judges and locks another file than the one that is changed. */
+export const toolPath = (cwd: string, p: unknown, toolName?: string): string => piToolTarget(toolName, String(p ?? ""), cwd);
 
 /** Path segments (case-folded) a reviewer may never edit or write, even inside its repository. */
 export const REVIEWER_DENIED_SEGMENTS = new Set([".git", ".xiegent", ".pi"]);
@@ -357,7 +347,7 @@ function registerReviewerPathGuard(pi: GuardPi, env: Record<string, string | und
 		if (typeof raw !== "string" || raw === "") return { block: true, reason: "edit and write need a non-empty string path" };
 		const cwd = ctx?.cwd ?? process.cwd();
 		const root = foldPath(repoRootOf(realOrNearest(cwd).path));
-		const resolved = realOrNearest(toolPath(cwd, raw));
+		const resolved = realOrNearest(toolPath(cwd, raw, event.toolName));
 		if (resolved.danglingLink) return { block: true, reason: `${raw} goes through a link whose target is missing; report the fix instead` };
 		const target = foldPath(resolved.path);
 		const rel = path.relative(root, target);
@@ -388,7 +378,7 @@ function registerScopeGuard(pi: GuardPi, env: Record<string, string | undefined>
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
 		const cwd = ctx?.cwd ?? process.cwd();
-		const p = toolPath(cwd, event.input?.path);
+		const p = toolPath(cwd, event.input?.path, event.toolName);
 		if (!inScope(p)) {
 			if (tempFiles === true && isTempFile(p, cwd)) return;
 			return { block: true, reason: `${p} is outside the files assigned to you (${files.join(", ")}). Other workers own other files; mention needed changes in your report instead.` };

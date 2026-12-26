@@ -1,0 +1,62 @@
+name: test-windows
+# test.yml runs on Ubuntu. These files hold tests that only Windows can run (UNC paths, taskkill, PowerShell, 8.3 names).
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('test-windows-pr-{0}', github.event.pull_request.number) || format('test-windows-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --legacy-peer-deps --ignore-scripts
+      # The runner's temp folder is given by its 8.3 short name, which git and realpath answer with the long one.
+      - shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          node --test --test-concurrency=4 --import ./tests/hermetic-env.mjs \
+            tests/agy-acceptance.test.mjs \
+            tests/agy-spec.test.mjs \
+            tests/agy-write-child.test.mjs \
+            tests/auto-review-loop.test.mjs \
+            tests/bg.test.mjs \
+            tests/child-guards.test.mjs \
+            tests/end-review-gate-folders.test.mjs \
+            tests/end-review-gate.test.mjs \
+            tests/env-sync-async-exec.test.mjs \
+            tests/git-lifecycle-reaper-idle.test.mjs \
+            tests/guardrails-live-ancestor-delete.test.mjs \
+            tests/guardrails-push-verify.test.mjs \
+            tests/guardrails-unc-no-stall.test.mjs \
+            tests/kill-tree.test.mjs \
+            tests/live-cutover.test.mjs \
+            tests/memory-remote-guard-code-repos.test.mjs \
+            tests/memory-search-limit.test.mjs \
+            tests/memory-store-targets.test.mjs \
+            tests/noninteractive-env.test.mjs \
+            tests/notify.test.mjs \
+            tests/orca-install.test.mjs \
+            tests/pi-path-guards.test.mjs \
+            tests/portable-env-memory-push.test.mjs \
+            tests/question-hub.test.mjs \
+            tests/read-size-gate.test.mjs \
+            tests/skill-compatibility.test.mjs \
+            tests/task-batch-cwd.test.mjs \
+            tests/task-worktree-batch.test.mjs \
+            tests/ui-language.test.mjs \
+            tests/write-guard-path.test.mjs \
+            tests/xiegent-setup-check.test.mjs

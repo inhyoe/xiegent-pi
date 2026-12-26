@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
 	ORCA_WORKER_DELEGATION_BLOCK_REASON,
 	ORCA_WORKER_KEY,
@@ -29,6 +30,7 @@ import xiegentTask from "../extensions/xiegent-task/index.ts";
 import { FOLLOWUP_CLAIM_KEY } from "../extensions/shared/followup-claim.ts";
 import { WAKE_STATE_KEY } from "../extensions/shared/wake-state.ts";
 import { CONSENT_STATE_KEY } from "../extensions/xiegent-memory/consent.ts";
+import { createScenario } from "./helpers/scenario-session.mjs";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 tmpHome("xg-orca-worker-home-");
@@ -95,6 +97,7 @@ function fakePi() {
 		sendUserMessage(text) {
 			sent.push(text);
 		},
+		appendEntry() {},
 	};
 	return { pi, handlers, tools, sent };
 }
@@ -486,6 +489,244 @@ test("integration: clarify syncs and resets Orca state, and retro, replycheck, a
 	assert.equal(isOrcaWorker(), true);
 	await clarifyPi.handlers.session_start[0]({ reason: "new" });
 	assert.equal(isOrcaWorker(), false);
+});
+
+const FIRST_BRIEF = "Task ID: task_2\nDispatch ID: disp_2\nFix the bug.";
+const userEntry = (content) => ({ type: "message", message: { role: "user", content } });
+
+/** The clarify extension as pi runs it: `start` a session with these entries, then `user` / `notice` runs. */
+function clarifySession(entries = [], reason = "startup") {
+	const { pi, handlers } = fakePi();
+	xiegentClarify(pi);
+	for (const h of handlers.session_start) h({ type: "session_start", reason }, { sessionManager: { getBranch: () => entries } });
+	const before = (event) => {
+		for (const h of handlers.before_agent_start) h({ type: "before_agent_start", ...event });
+		return isOrcaWorker({});
+	};
+	return {
+		user: (prompt, images) => before({ messageType: "user", prompt, images }),
+		notice: (content) => before({ messageType: "custom", message: { role: "custom", customType: "x", content, display: true } }),
+		steer: (text, source = "interactive") => {
+			for (const h of handlers.input ?? []) h({ type: "input", text, source, streamingBehavior: "steer" });
+			for (const h of handlers.message_start ?? []) h({ type: "message_start", message: { role: "user", content: [{ type: "text", text }], timestamp: 1 } });
+			return isOrcaWorker({});
+		},
+	};
+}
+
+test("#2: injected notices, with or without a leading '<', never use up the first prompt", () => {
+	const s = clarifySession();
+	assert.equal(s.notice("<task-notice>done</task-notice>"), false);
+	assert.equal(s.notice("[xiegent-clarify] auto notice"), false);
+	assert.equal(s.user(FIRST_BRIEF), true);
+	assert.equal(s.notice("[xiegent] later notice"), true);
+});
+
+test("#2: a user's own first prompt is the first one whatever its shape: html, an image alone, 10 MiB", () => {
+	for (const [name, prompt, images] of [
+		["html", "<html>fix this</html>"],
+		["image only", "", [{ type: "image", data: "", mimeType: "image/png" }]],
+		["blank", "  \n"],
+		["10 MiB", `<pre>${"x\n".repeat(5 * 1024 * 1024)}`],
+	]) {
+		const s = clarifySession();
+		assert.equal(s.user(prompt, images), false, name);
+		assert.equal(s.user(FIRST_BRIEF), false, `${name}: a later paste keeps the lead`);
+	}
+});
+
+test("#2: a first prompt typed while a notice's run is going counts, and an extension's own steer does not", () => {
+	const lead = clarifySession();
+	lead.notice("[xiegent] task done");
+	assert.equal(lead.steer("Plan this refactor."), false);
+	assert.equal(lead.user(FIRST_BRIEF), false);
+
+	const worker = clarifySession();
+	worker.notice("[xiegent] task done");
+	assert.equal(worker.steer("[xiegent] another notice", "extension"), false);
+	assert.equal(worker.steer(FIRST_BRIEF), true);
+});
+
+/**
+ * A real pi session whose first run is started by an injected notice; `during(session)` queues input while that run's
+ * request is open, and `onInput` is another extension's `input` handler, after clarify's. `duringSecond` does the same
+ * in a second notice's run. Returns the live answer, the session's branch, and the texts of its user messages.
+ */
+async function noticeRun(during, onInput = () => undefined, duringSecond = undefined) {
+	const s = await createScenario({
+		factories: [xiegentClarify, (pi) => pi.on("input", onInput)],
+		responses: [
+			async () => {
+				await during(s.session);
+				return fauxAssistantMessage("ok");
+			},
+			...(duringSecond ? [async () => (await duringSecond(s.session), fauxAssistantMessage("ok"))] : []),
+			...Array.from({ length: 5 }, () => fauxAssistantMessage("ok")),
+		],
+	});
+	try {
+		const notice = () => s.session.sendCustomMessage({ customType: "x", content: "[xiegent] task done", display: true }, { triggerTurn: true });
+		await notice();
+		if (duringSecond) await notice();
+		assert.deepEqual(s.errors, []);
+		const branch = s.session.sessionManager.getBranch();
+		const users = branch.filter((e) => e.type === "message" && e.message.role === "user").map((e) => e.message.content[0].text);
+		return { worker: isOrcaWorker({}), branch, users };
+	} finally {
+		s.dispose();
+	}
+}
+const typed = (session, text, streamingBehavior = "steer") => session.prompt(text, { streamingBehavior });
+const byExtension = (session, text) => session.sendUserMessage(text, { deliverAs: "steer" });
+/** The answer after the session with these entries is resumed. */
+const resumed = (branch) => {
+	clarifySession(branch, "resume");
+	return isOrcaWorker({});
+};
+
+test("a first prompt typed during a notice's run that another input handler handles switches nothing on and uses up nothing", async () => {
+	const handled = await noticeRun((session) => typed(session, FIRST_BRIEF), () => ({ action: "handled" }));
+	assert.deepEqual(handled.users, []);
+	assert.equal(handled.worker, false, "an undelivered brief switches nothing on");
+
+	const next = await noticeRun(async (session) => {
+		await typed(session, "!status");
+		await typed(session, FIRST_BRIEF);
+	}, (event) => (event.text === "!status" ? { action: "handled" } : undefined));
+	assert.deepEqual(next.users, [FIRST_BRIEF]);
+	assert.equal(next.worker, true, "the delivered brief is still the first prompt");
+	assert.equal(resumed(next.branch), true);
+});
+
+test("a first prompt queued during a notice's run is read as delivered, after other input handlers changed it", async () => {
+	for (const behavior of ["steer", "followUp"]) {
+		const s = await noticeRun((session) => typed(session, "go", behavior), () => ({ action: "transform", text: FIRST_BRIEF }));
+		assert.equal(s.worker, true, behavior);
+		assert.equal(resumed(s.branch), true, behavior);
+	}
+	const lead = await noticeRun(async (session) => {
+		await typed(session, "Plan this.");
+		await typed(session, FIRST_BRIEF);
+	});
+	assert.deepEqual(lead.users, ["Plan this.", FIRST_BRIEF]);
+	assert.equal(lead.worker, false, "a later paste keeps the lead");
+	assert.equal(resumed(lead.branch), false);
+});
+
+test("a message an extension steered before the first prompt does not count, live, resumed or forked", async () => {
+	const steerThenBrief = async (session) => {
+		await byExtension(session, "[y] check this");
+		await typed(session, FIRST_BRIEF);
+	};
+	for (const onInput of [undefined, (event) => (event.source === "extension" ? { action: "transform", text: "expanded" } : undefined)]) {
+		const s = await noticeRun(steerThenBrief, onInput);
+		assert.deepEqual(s.users, [onInput ? "expanded" : "[y] check this", FIRST_BRIEF]);
+		assert.equal(s.worker, true, "live");
+		assert.equal(resumed(s.branch), true, "resumed");
+	}
+
+	// Both texts are changed, and pi delivers the typed steer before the extension's earlier follow-up.
+	const reordered = await noticeRun(async (session) => {
+		await session.sendUserMessage("a", { deliverAs: "followUp" });
+		await typed(session, "b");
+	}, (event) => ({ action: "transform", text: event.source === "extension" ? "expanded" : FIRST_BRIEF }));
+	assert.deepEqual(reordered.users, [FIRST_BRIEF, "expanded"]);
+	assert.equal(reordered.worker, true);
+	assert.equal(resumed(reordered.branch), true);
+
+	// The same text from both: the typed steer comes first, so it is the first prompt and the brief after it is not.
+	const same = await noticeRun(async (session) => {
+		await session.sendUserMessage("Plan this.", { deliverAs: "followUp" });
+		await typed(session, "Plan this.");
+		await typed(session, FIRST_BRIEF);
+	});
+	assert.deepEqual(same.users, ["Plan this.", FIRST_BRIEF, "Plan this."]);
+	assert.equal(same.worker, false);
+	assert.equal(resumed(same.branch), false);
+
+	// An input handled in an earlier run is not taken for the sender of a message changed in a later one.
+	const change = (event) => (event.text === "!status" ? { action: "handled" } : event.source === "extension" ? { action: "transform", text: "expanded" } : undefined);
+	const later = await noticeRun((session) => typed(session, "!status"), change, steerThenBrief);
+	assert.deepEqual(later.users, ["expanded", FIRST_BRIEF]);
+	assert.equal(later.worker, true);
+
+	const alone = await noticeRun((session) => byExtension(session, FIRST_BRIEF));
+	assert.equal(alone.worker, false, "an extension's own brief switches nothing on");
+	assert.equal(resumed(alone.branch), false);
+	assert.equal(clarifySession(alone.branch, "fork").user(FIRST_BRIEF), true, "the person's first prompt is still to come");
+
+	// A fork from just before the steered message: what the person types there is the first prompt, on every later resume.
+	const cut = alone.branch.slice(0, alone.branch.findIndex((e) => e.type === "message" && e.message.role === "user"));
+	const typedEntry = (text) => ({ type: "message", message: { role: "user", content: text, timestamp: 1 } });
+	assert.equal(resumed([...cut, typedEntry("Plan this."), typedEntry(FIRST_BRIEF)]), false);
+	assert.equal(resumed([...cut, typedEntry(FIRST_BRIEF)]), true);
+});
+
+test("a prompt that starts its own run is not taken for a message an extension queues while that run starts", async () => {
+	const s = await createScenario({
+		factories: [
+			xiegentClarify,
+			(pi) =>
+				pi.on("before_agent_start", async () => {
+					pi.sendUserMessage("[y] check this", { deliverAs: "steer" });
+					await new Promise((resolve) => setImmediate(resolve));
+				}),
+		],
+		responses: Array.from({ length: 3 }, () => fauxAssistantMessage("ok")),
+	});
+	try {
+		await s.prompt(FIRST_BRIEF);
+		assert.deepEqual(s.errors, []);
+		const branch = s.session.sessionManager.getBranch();
+		assert.deepEqual(branch.filter((e) => e.type === "message" && e.message.role === "user").map((e) => e.message.content[0].text), [FIRST_BRIEF, "[y] check this"]);
+		assert.equal(isOrcaWorker({}), true);
+		assert.equal(resumed(branch), true);
+	} finally {
+		s.dispose();
+	}
+});
+
+test("#2: a resumed or forked session keeps the answer of its first prompt", () => {
+	const notice = { type: "custom_message", customType: "x", content: "<n>", display: true };
+	for (const reason of ["resume", "fork", "startup"]) {
+		const worker = clarifySession([notice, userEntry([{ type: "text", text: FIRST_BRIEF }]), userEntry("go on")], reason);
+		assert.equal(isOrcaWorker({}), true, `${reason}: worker`);
+		assert.equal(orcaWorkerState().taskId, "task_2");
+		assert.equal(isOrcaWorker({ XIEGENT_ORCA_WORKER: "off" }), false, "an explicit env setting still wins");
+		assert.equal(worker.user("next"), true);
+
+		const lead = clarifySession([userEntry("Plan this."), userEntry(FIRST_BRIEF)], reason);
+		assert.equal(isOrcaWorker({}), false, `${reason}: lead`);
+		assert.equal(lead.user(FIRST_BRIEF), false, `${reason}: a later paste keeps the lead`);
+	}
+	// /lead-mode typed after the brief stays in force.
+	clarifySession([userEntry(FIRST_BRIEF), userEntry("/lead-mode")], "resume");
+	assert.equal(isOrcaWorker({}), false);
+});
+
+test("#2: a fork made before the first prompt reads its own first prompt; a first prompt lost to compaction means lead", () => {
+	assert.equal(clarifySession([], "fork").user(FIRST_BRIEF), true);
+	assert.equal(clarifySession([{ type: "model_change" }], "fork").user("Plan this."), false);
+
+	const compacted = clarifySession([{ type: "compaction", summary: "s" }, userEntry(FIRST_BRIEF)], "resume");
+	assert.equal(isOrcaWorker({}), false);
+	assert.equal(compacted.user(FIRST_BRIEF), false);
+	// Positive control: a compaction after the first prompt changes nothing.
+	clarifySession([userEntry(FIRST_BRIEF), { type: "compaction", summary: "s" }, userEntry("go on")], "resume");
+	assert.equal(isOrcaWorker({}), true);
+});
+
+test("#2: the memory extension's session start keeps the resumed answer too", async () => {
+	const { pi, handlers } = fakePi();
+	xiegentMemory(pi, { memoryHome: tmpDir("xg-orca-mem-resume-") });
+	const ctx = {
+		cwd: tmpDir("xg-orca-cwd-"),
+		hasUI: false,
+		mode: "json",
+		sessionManager: { getBranch: () => [userEntry(FIRST_BRIEF)], getSessionFile: () => undefined, getSessionId: () => "s-resume" },
+	};
+	for (const h of handlers.session_start) await h({ reason: "resume" }, ctx);
+	assert.equal(isOrcaWorker({}), true);
 });
 
 test("integration: xiegentMemory keeps <memory> rules injection in worker mode while skipping notices and worklog fallback", async () => {

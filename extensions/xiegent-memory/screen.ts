@@ -142,7 +142,48 @@ function hasTokenMatch(norm: string): boolean {
 }
 
 export function screenMemory(text: string, opts?: { tokensOnly?: boolean }): ScreenResult {
-	return screenNormalized(normalizeForScreen(text), opts);
+	const norm = normalizeForScreen(text);
+	const r = screenNormalized(norm, opts);
+	// Also on a whole resulting file (store.ts), so a key header split over two writes is refused by the second one.
+	return r.ok && hasLooseKeyMark(norm) ? { ok: false, reason: "matches a known secret shape" } : r;
+}
+
+/** What may stand in front of the text of a line: white space, quote marks, bullets and list numbers. */
+const LINE_MARKERS_RE = /^(?:\s|>|[-*+](?=\s)|\d{1,9}[.)](?=\s))+/gm;
+/** White space, control characters and table bars. */
+const GAPS_RE = /[\s|\u0000-\u001f\u007f-\u009f]+/g;
+/** A private-key header or footer without its white space; two dashes of any kind (or one long dash, as editors write `--`) are enough. */
+const LOOSE_KEY_MARK_RE = /(?:[-\u2010-\u2015]{2}|[\u2014\u2015])(?:BEGIN|END)[A-Z0-9]*PRIVATEKEY(?:BLOCK)?(?:[-\u2010-\u2015]{2}|[\u2014\u2015])/;
+
+/** True when a private-key header or footer is left once line markers, table bars and all white space are removed (#21). */
+function hasLooseKeyMark(norm: string): boolean {
+	if (!norm.includes("P") || !norm.includes("K") || !/[-\u2010-\u2015]/.test(norm)) return false;
+	return LOOSE_KEY_MARK_RE.test(norm.replace(LINE_MARKERS_RE, "").replace(GAPS_RE, ""));
+}
+
+/** An assigned value that runs to the end of its line: an open quote at most, no closing quote, comma or semicolon. */
+const OPEN_VALUE_RE = /^["'`]?([A-Za-z0-9+/_.!@#%^&*~=-]+)$/;
+/** The next line when it is one unbroken run of 8+ value characters: not a list item, a sentence, an assignment, a file, version or package name, or a commit hash. */
+const NEXT_LINE_VALUE_RE = /\n[ \t>]*(?!(?:[0-9a-f]{7,12}|[0-9a-f]{40})(?!\S))([A-Za-z0-9+!@#$%^&*~]{8,512}={0,2})["'`;,]*[ \t]*\r?(?:\n|$)/y;
+/** A plain word, number, duration, auth scheme or usual placeholder: "none", "n/a", "TBD", "4096", "24h", "Bearer", "None". */
+const PLAIN_VALUE_RE = /^(?:[a-z/_.-]+|[A-Z/_.-]+|[0-9/_.-]+[a-z]{0,2}|[^A-Za-z0-9]+|None|Null|True|False|String|Number|Empty|Hidden|Bearer|Basic|OAuth2?)$/;
+
+/**
+ * True when a credential value is wrapped onto the next line ("password=Correct", then the rest). Honest notes end a line
+ * with "token: abc" and go on with a word, so the first part must be no plain word and the next line must look like a value:
+ * small letters and digits mixed, or, after "=", also an inner capital or a symbol. Other wrapped values are not caught.
+ */
+function hasWrappedAssignment(norm: string): boolean {
+	for (const m of norm.matchAll(ASSIGN_RE)) {
+		const first = OPEN_VALUE_RE.exec(m[1].trim())?.[1];
+		if (first === undefined || PLAIN_VALUE_RE.test(first)) continue;
+		NEXT_LINE_VALUE_RE.lastIndex = m.index + m[0].length;
+		const next = NEXT_LINE_VALUE_RE.exec(norm)?.[1];
+		if (next === undefined) continue;
+		if (/[a-z]/.test(next) && /[0-9]/.test(next)) return true;
+		if (m[0].slice(0, m[0].length - m[1].length).includes("=") && /[a-z][A-Z]|[A-Za-z][!@#$%^&*+~]/.test(next)) return true;
+	}
+	return false;
 }
 
 /** screenMemory on a text normalizeForScreen already gave (screenWholeText normalizes once for this and for joinLines). */
@@ -647,6 +688,20 @@ function lineStartTokenMatches(joined: string, candStarts: number[], bearerStart
 	return false;
 }
 
+/** Package names with capitals or digits. Any other name with them is not told from a piece of a key, so it is no name below. */
+const KNOWN_NAMES = "PyTorch|TensorFlow|NumPy|SciPy|Pandas|Matplotlib|Seaborn|Keras|Pillow|Cython|XGBoost|LightGBM|CatBoost|OpenCV|PyYAML|Jinja2|jinja2|h5py|boto3|urllib3|psycopg2";
+/** A known package name, or small-letter words joined by hyphens or underscores ("learn", "numpy-array-tools"). A run of 15+ letters is no word. */
+const NAME = `(?:${KNOWN_NAMES}|[a-z]{1,14}(?:[-_][a-z]{1,14})*)(?![\\w-])`;
+/** An "sk-" name and up to 20 names after it (20 reach the 20 characters of the token shape whatever their length). */
+const SK_NAME_RE = new RegExp(`\\bsk-(${NAME})(?=((?:\\s+(?:[-*]\\s+)?${NAME}){1,20}))`, "g");
+/**
+ * A comma after an "sk-" package name that a list of plain names follows ("sk-learn", then "numpy-array-tools"), so joining
+ * the lines does not make an sk- token of them. Only when the names alone fill the 20 characters the shape needs: a key
+ * split over lines has a capital or a digit there and is left as it is.
+ */
+const separateSkNames = (norm: string): string =>
+	norm.includes("sk-") ? norm.replace(SK_NAME_RE, (whole, name: string, rest: string) => ((name + rest).replace(/\s+(?:[-*]\s+)?/g, "").length >= 20 ? `${whole},` : whole)) : norm;
+
 /**
  * The screen for text that is about to be split (into rules items, a note's description and body, worklog
  * lines): run once on the WHOLE original text, then on a copy joined by joinLines (and on the line starts
@@ -658,16 +713,19 @@ function lineStartTokenMatches(joined: string, candStarts: number[], bearerStart
  * The joined copy is checked for token shapes only (redact `tokensOnly`), not for credential assignments, a URL
  * password or an env assignment: joined, the value of "password: none" runs on into the next lines, so every
  * short value followed by more text ("token: abc", "secret: n/a", "http://host:3000" then "admin@host") would be
- * refused, which blocks honest notes. A credential value split across lines is therefore not caught.
+ * refused, which blocks honest notes. A value wrapped onto the next line is judged on its own (hasWrappedAssignment).
  */
 export function screenWholeText(text: string): ScreenResult {
 	const ascii = isAscii(text);
 	const norm = ascii ? text : normalizeForScreen(text);
 	const raw = screenNormalized(norm);
 	if (!raw.ok) return raw;
-	const { joined, candStarts, bearerStarts, droppedMarker } = joinLines(norm, false, true, ascii);
-	if (joined === text) return raw;
+	if (hasWrappedAssignment(norm)) return { ok: false, reason: "looks like a credential assignment (its value goes on in the next line)" };
 	const SUFFIX = ", once list markers, line breaks, tabs and control characters are removed";
+	if (hasLooseKeyMark(norm)) return { ok: false, reason: `matches a known secret shape${SUFFIX}` };
+	const lines = separateSkNames(norm);
+	const { joined, candStarts, bearerStarts, droppedMarker } = joinLines(lines, false, true, ascii);
+	if (joined === text) return raw;
 	const first = screenJoined(joined, candStarts, bearerStarts, ascii);
 	if (first !== undefined) return { ok: false, reason: first + SUFFIX };
 	// A dash or star that begins a line and is followed by white space is dropped above as a list marker, as the store drops it.
@@ -675,7 +733,7 @@ export function screenWholeText(text: string): ScreenResult {
 	// ("-----END"), dropping it hides the secret. The same check on a copy that keeps the markers as the characters they are.
 	// When no marker was dropped, that copy is the one above (the same walk), and there is nothing more to check.
 	if (!droppedMarker) return { ok: true };
-	const kept = joinLines(norm, true, true, ascii);
+	const kept = joinLines(lines, true, true, ascii);
 	if (kept.joined !== joined) {
 		const second = screenJoined(kept.joined, kept.candStarts, kept.bearerStarts, ascii);
 		if (second !== undefined) return { ok: false, reason: second + SUFFIX };

@@ -21,7 +21,7 @@ import {
 import { decodeAnsiC, parseBash } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
 import { GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
-import { networkRootToProbe } from "./network.ts";
+import { networkRootToProbe } from "../../shared/network.ts";
 
 export interface LinkedDepsFs {
 	lstatSync: (p: string) => fs.Stats;
@@ -337,6 +337,9 @@ const BENIGN_PRECEDING_BASES = new Set([
 	"whoami",
 	"id",
 	"date",
+	"df",
+	"du",
+	"uptime",
 	"uname",
 	"hostname",
 	"printenv",

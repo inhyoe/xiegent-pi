@@ -1678,7 +1678,7 @@ let walkSegmentsMemo: Map<string, SegmentVisit[]> | undefined;
 type PsRecordedEvent =
 	| { k: "target"; text: string; dirs: string[]; deleting?: boolean }
 	| { k: "native"; bashText: string; dirs: string[]; envTouched: boolean }
-	| { k: "opaque"; rawText: string; expandedText: string; dirs: string[]; writeish: boolean; strict: boolean; viaStdin?: boolean; foldersFollowed?: boolean };
+	| { k: "opaque"; rawText: string; expandedText: string; dirs: string[]; writeish: boolean; strict: boolean; viaStdin?: boolean; foldersFollowed?: boolean; gaveUp?: boolean };
 
 /**
  * Recorded `scanPowerShell` hook events (with `[...dirs]` snapshots) for a completed, non-stopped, non-throwing
@@ -2387,8 +2387,10 @@ export type CandidateResolver = (raw: string, dir: string) => string;
 interface BashWriteMatcher {
 	/** True when an absolute resolved path is a guarded target. */
 	matchesAbs: (abs: string) => boolean;
-	/** Display label when an interpreter segment's raw text names a guarded target. */
-	rawInterpreterHit: (rawNorm: string) => string | undefined;
+	/** Display label when raw text the reader cannot follow names a guarded target. `gaveUp`: the reader stopped at a limit, so nothing else looks at the rest. */
+	rawInterpreterHit: (rawNorm: string, gaveUp?: boolean) => string | undefined;
+	/** A mention of the target in text is no hit by itself (`LiveTargetExtras.ignoreMentions`). */
+	ignoreMentions?: boolean;
 	/** Label for a relative target whose base directory is unknown (fail closed where the name alone decides). */
 	matchesUnknownDir?: (raw: string) => string | undefined;
 	/** True when an absolute PowerShell wildcard path (`/` separators) may name a guarded target. */
@@ -2864,7 +2866,7 @@ function findBashWriteTarget(
 	const spellingCache = newSpellingMemo();
 	const depth = scan.depth ?? 0;
 	// A command run by a command run by a command ... is read as text from here on (fail closed when it names the root).
-	if (depth > MAX_RUNNER_DEPTH) return matcher.rawInterpreterHit(slashedForSpelling(command));
+	if (depth > MAX_RUNNER_DEPTH) return matcher.rawInterpreterHit(slashedForSpelling(command), true);
 	// `$HOME/x`, `${HOME}/x`, `$USERPROFILE\x` and `$PWD` are spelled the way the shell expands them (the PowerShell reading knows them; this one did not).
 	const inside = (raw: string, dir: string): string | undefined => guardedTargetOf(homeSpelled(raw), dir, matcher, resolve);
 	let found: string | undefined;
@@ -2930,7 +2932,7 @@ function findBashWriteTarget(
 		if (seenLines.has(key)) return undefined;
 		seenLines.add(key);
 		// Too many commands run by commands: the rest is read as text (fail closed when the root is named anywhere).
-		if (budget.left-- <= 0 || Date.now() > budget.until) return matcher.rawInterpreterHit(slashedForSpelling(command));
+		if (budget.left-- <= 0 || Date.now() > budget.until) return matcher.rawInterpreterHit(slashedForSpelling(command), true);
 		return findBashWriteTarget(text, v.cwd, matcher, resolve, aliasResolver, seenAliases, { envTouched, noPowerShell: true, unknownStart: v.cwd === "", depth: depth + 1, budget, seen: seenLines, nested: true });
 	};
 	/** A command run by `xargs`, `parallel` or `find -exec`, read again as a command line from each of its first words (the command follows wrappers and their options: `env -u X rm`). */
@@ -3004,7 +3006,7 @@ function findBashWriteTarget(
 			}
 			// More words came before than the list keeps: the root named anywhere in the line counts.
 			if (earlierOverflow) {
-				const label = matcher.rawInterpreterHit(slashedForSpelling(command));
+				const label = matcher.rawInterpreterHit(slashedForSpelling(command), true);
 				if (label !== undefined) return label;
 			}
 		}
@@ -3024,7 +3026,7 @@ function findBashWriteTarget(
 		getRawWords: () => string[],
 	): string | undefined => {
 		// Out of time for reading what commands run (a very long chain): a segment that names such a command is read as text, fail closed.
-		if (Date.now() > budget.until) return /\b(?:find|xargs|parallel)\b/i.test(v.segment.raw) ? matcher.rawInterpreterHit(slashedForSpelling(command)) : undefined;
+		if (Date.now() > budget.until) return /\b(?:find|xargs|parallel)\b/i.test(v.segment.raw) ? matcher.rawInterpreterHit(slashedForSpelling(command), true) : undefined;
 		// commandIndices only inspects the first 64 words; avoid mapping/scanning thousands of trailing words when none of the first 64 can match.
 		let hasParsedIndirect = false;
 		const parsedLim = Math.min(v.words.length, 64);
@@ -3171,6 +3173,7 @@ function findBashWriteTarget(
 			const label = matcher.rawInterpreterHit(slashedForSpelling(body));
 			if (label !== undefined || !codeWrites(body)) return label;
 			if (v.cwd !== "" && matcher.matchesAbs(v.cwd)) return v.cwd;
+			if (matcher.ignoreMentions === true) return undefined;
 			// A word with `*`, `?` or `[` is a path pattern only in code that lists files or starts a process (and in Perl's `<.g*>`).
 			const patterns = v.base === "perl" || LISTING_CALL_RE.test(body) || codeStartsProcess(body, v.base);
 			// Python's listing calls know no groups, so a pattern glued to one is a regex there. Elsewhere a group may be a pattern (globs of JavaScript
@@ -3689,7 +3692,7 @@ function powershellWriteTarget(
 			}
 			return false;
 		},
-		opaque: (rawText: string, expandedText: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean): boolean => {
+		opaque: (rawText: string, expandedText: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean, gaveUp?: boolean): boolean => {
 			// A .NET call whose method name only reads (`[IO.File]::ReadAllText`) may name the root.
 			if (!strict && !writeish) return false;
 			// A path that a bash test only compares is not where anything is written.
@@ -3697,7 +3700,7 @@ function powershellWriteTarget(
 			const expanded = withoutBashTests(expandedText);
 			for (const text of [raw, expanded]) {
 				const slashed = text.replace(/\\/g, "/");
-				found = matcher.rawInterpreterHit(process.platform === "win32" ? slashed.toLowerCase() : slashed);
+				found = matcher.rawInterpreterHit(process.platform === "win32" ? slashed.toLowerCase() : slashed, gaveUp);
 				if (found !== undefined) return true;
 				// A deleting cmdlet or method whose target the reader could not work out (`Remove-Item -Path ('<folder>')`): a folder above the root named in the text counts.
 				// Only what is written in the command itself (not the text with `$HOME` and the like filled in: `(Join-Path $HOME 'foo')` names a folder under the home, not the home),
@@ -3736,14 +3739,14 @@ function powershellWriteTarget(
 						? hooks.target(ev.text, ev.dirs, ev.deleting)
 						: ev.k === "native"
 							? hooks.native(ev.bashText, ev.dirs, ev.envTouched)
-							: hooks.opaque(ev.rawText, ev.expandedText, ev.dirs, ev.writeish, ev.strict, ev.viaStdin, ev.foldersFollowed);
+							: hooks.opaque(ev.rawText, ev.expandedText, ev.dirs, ev.writeish, ev.strict, ev.viaStdin, ev.foldersFollowed, ev.gaveUp);
 				if (stop) break;
 			}
 		} catch {
 			// Match scanPowerShell's fail-closed fallback when a hook throws during replay.
 			const startDirs = cwd === "" ? [] : [path.resolve(cwd)];
 			try {
-				hooks.opaque(command, command, startDirs, true, true);
+				hooks.opaque(command, command, startDirs, true, true, false, false, true);
 			} catch {
 				// The caller's hook failed too: nothing more can be done here.
 			}
@@ -3779,10 +3782,10 @@ function powershellWriteTarget(
 				recorded.push({ k: "native", bashText, dirs: snap, envTouched: envTouched2 });
 				return runHook(() => hooks.native(bashText, snap, envTouched2));
 			},
-			opaque: (rawText, expandedText, dirs, writeish, strict, viaStdin, foldersFollowed) => {
+			opaque: (rawText, expandedText, dirs, writeish, strict, viaStdin, foldersFollowed, gaveUp) => {
 				const snap = [...dirs];
-				recorded.push({ k: "opaque", rawText, expandedText, dirs: snap, writeish, strict, viaStdin, foldersFollowed });
-				return runHook(() => hooks.opaque(rawText, expandedText, snap, writeish, strict, viaStdin, foldersFollowed));
+				recorded.push({ k: "opaque", rawText, expandedText, dirs: snap, writeish, strict, viaStdin, foldersFollowed, gaveUp });
+				return runHook(() => hooks.opaque(rawText, expandedText, snap, writeish, strict, viaStdin, foldersFollowed, gaveUp));
 			},
 		},
 		{ envTouched, initialEnv: bashEnv },
@@ -4101,8 +4104,8 @@ function rawAbsolutePathTokens(rawNorm: string): string[] {
 }
 
 /**
- * Two more ways a write can reach the guarded target, for callers whose target is more than a folder (agy's configuration
- * and state folders). Both are optional; without them the judgement is the folder match alone.
+ * More ways a write can reach the guarded target, for callers whose target is more than a folder (agy's configuration
+ * and state folders). All are optional; without them the judgement is the folder match alone.
  * - `linkedInto(abs)`: true when the existing file at `abs` is another name for a file inside the target (a hard link, which
  *   no path resolution can see through).
  * - `unknownDirName(raw)`: true when a relative path `raw` names a file of the target. It is asked only after a directory
@@ -4111,6 +4114,8 @@ function rawAbsolutePathTokens(rawNorm: string): string[] {
 export interface LiveTargetExtras {
 	linkedInto?: (abs: string) => boolean;
 	unknownDirName?: (raw: string) => boolean;
+	/** Leave out what the guard finds only because text it cannot follow (code, a variable's value) names the root. Where it gave up reading (`gaveUp`), a mention still counts. */
+	ignoreMentions?: boolean;
 }
 
 /**
@@ -4155,8 +4160,10 @@ export function findLiveBashTarget(
 		cwd,
 		{
 			matchesAbs: (abs) => isInsideOrEqual(canon(abs), root) || extras.linkedInto?.(abs) === true,
+			ignoreMentions: extras.ignoreMentions,
 			matchesUnknownDir: extras.unknownDirName === undefined ? undefined : (raw) => (extras.unknownDirName?.(raw) === true ? liveRoot : undefined),
-			rawInterpreterHit: (rawNorm) => {
+			rawInterpreterHit: (rawNorm, gaveUp) => {
+				if (extras.ignoreMentions === true && gaveUp !== true) return undefined;
 				if (matchesSpellingWithBoundary(rawNorm, allRoots)) return liveRoot;
 				if (hasDotDotRootReentry(rawNorm, allRoots)) return liveRoot;
 				for (const token of rawAbsolutePathTokens(rawNorm)) {
@@ -4208,6 +4215,95 @@ export function findLiveBashTarget(
 		},
 		resolve,
 		aliasResolver,
+	);
+}
+
+/** Top-level folders of macOS and Linux. `/tmp` is left out: emptying it is an ordinary step. */
+const SYSTEM_FOLDERS = [
+	...["/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/mnt", "/opt", "/proc", "/root", "/sbin", "/srv", "/sys", "/usr", "/var"],
+	...["/Applications", "/Library", "/System", "/Users", "/Volumes", "/private"],
+];
+
+/** Commands that remove or move what they are given; every other command is not looked at. */
+const REMOVER_RE = /(?<![\w-])(?:g?(?:rm|rmdir|unlink|shred|mv)|del|erase|rd|ri|remove-item|move-item)(?![\w-])|-delete\b/i;
+
+/** A `find` with its arguments, up to the end of the command (a `\;` belongs to it). */
+const FIND_RE = /(?<![\w-])g?find(?=\s)(?:[^;|&\n\\]|\\[\s\S]){0,4000}/g;
+
+/** What an `-exec` runs, up to its `;`, or a `+` right after `{}`, also written `\{\}`, `"{}"` or on the line before (anywhere else a `+` is an argument, as in findActions). */
+const FIND_EXEC_RE = /\s-(?:exec|execdir|ok|okdir)\s+([\s\S]*?)(?=\s(?:\\;|["'];["'])|\s\+(?<=\{\\?\}[\s\\"']+\+)(?:[\s\\>]|$)|$)/g;
+
+/** A `find` test that picks entries by name: its value has a letter, a digit, `_` or `~` next to the wildcards (not `'*'` or `'*.*'`). A negated one picks everything else. */
+const NAMING_TEST_RE = /(?<!(?:!|-not)["']?\s{1,4})-(?:(?:i?name|i?lname|i?path|i?wholename|i?regex|samefile|inum)\s+(?:"[^"]*[\p{L}\p{N}_~]|'[^']*[\p{L}\p{N}_~]|[^\s"']*[\p{L}\p{N}_~])|empty\b)/u;
+/** A negated group: the tests in it pick everything else. */
+const NEGATED_GROUP_RE = /(?:!|-not)["']?\s+["']?\\?\(/;
+/** A whole negated group that removes and prints nothing itself and has no group in it: it only leaves entries out (`-not \( -path ~/Library -prune \)`). */
+const LEFT_OUT_RE = /(?:!|-not)["']?\s+["']?\\?\((?:(?!\s["']?-(?:delete|f?print|f?ls))[^()]){0,1000}\)["']?/g;
+
+/**
+ * The command with every `find` that picks what it removes by name (`find ~ -name .DS_Store -delete`, `... | xargs rm`) taken out: it removes what
+ * matches, not the folder. Each `-o` branch needs such a test, in front of what it does and of any negated group LEFT_OUT_RE keeps. The commands of `-exec` stay, judged by their own words. The
+ * expression is read as text, not evaluated: a `find` it cannot place is judged by its start folder, and one that names a system folder in its test
+ * (`find / -name usr`) is taken for a pick.
+ */
+function withoutPickingFinds(command: string, home: string): string {
+	return command.replace(FIND_RE, (whole) => {
+		const commands: string[] = [];
+		const tests = whole
+			.replace(FIND_EXEC_RE, (_all, run: string) => (commands.push(run), " -delete"))
+			// `-path "$HOME/*"` names the home folder, not entries in it.
+			.replace(/\$\{?HOME\}?|(?<![^\s"'])~(?![^\s"'/])/g, ".")
+			.replaceAll(home || "\0", ".")
+			.replace(LEFT_OUT_RE, "");
+		const picks = tests.split(/\s-or?(?=\s)/).every((branch) => {
+			const at = branch.search(NAMING_TEST_RE);
+			const before = branch.slice(0, at);
+			return at !== -1 && !/\s-delete\b/.test(before) && !NEGATED_GROUP_RE.test(before);
+		});
+		return picks ? ["true", ...commands].join("; ") : whole;
+	});
+}
+
+/**
+ * The folder a bash command would remove or move that no task removes: the home folder, the disk, a top-level system folder, a folder that holds
+ * one of them, or everything in one (`rm -rf ~/*`). Undefined for every other command. Reads the text of the command, not what a script does.
+ */
+export function findWipeTarget(
+	command: string,
+	cwd: string,
+	home: string = homedir(),
+	resolve: CandidateResolver = (raw, dir) => resolveCandidatePath(raw, dir),
+	aliasResolver?: GitAliasResolver,
+): string | undefined {
+	if (!REMOVER_RE.test(command)) return undefined;
+	const system = process.platform === "win32" ? [process.env.SystemRoot, process.env.ProgramFiles] : SYSTEM_FOLDERS;
+	const roots = [home, ...system].flatMap((p) => (p === undefined || p === "" || p === "/" ? [] : [normalizePathForCompare(p)]));
+	return findBashWriteTarget(
+		withoutPickingFinds(command, home),
+		cwd,
+		{
+			matchesAbs: () => false,
+			rawInterpreterHit: () => undefined,
+			coversRoot: (abs) => {
+				const n = coversNorm(abs);
+				return n !== undefined && roots.some((r) => coversPrefix(r, n));
+			},
+			// `=` stands for any name in the folder: a pattern that takes it takes everything, `~/Down*` does not.
+			coversWildcard: (pattern) => {
+				const norm = normalizePathForCompare(pattern);
+				return roots.some((r) => wildcardPathMayCover(norm, r) || wildcardPathMayCover(norm, `${r}/=`));
+			},
+		},
+		resolve,
+		aliasResolver,
+	);
+}
+
+/** Reason of a refused removal of the home folder or a system folder. */
+export function buildWipeReason(target: string): string {
+	return (
+		`${GUARDRAILS_TAG} The command was not run: it removes or moves ${target}, which is or holds the home folder, the disk or a system folder. ` +
+		"Name the folder inside it that should go. If the user really wants this, the user runs it in a terminal."
 	);
 }
 

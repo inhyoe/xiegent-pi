@@ -1,4 +1,4 @@
-# Guard judgment corpus (tests/guard-corpus/README.md). One JSON case per line; lines starting with # are comments.
+# Guard judgment corpus (run by tests/guard-corpus.test.mjs). One JSON case per line; lines starting with # are comments.
 # Placeholders: <live> the live checkout (a main worktree at <home>/<name>), <home> the home folder, <wt> a linked
 # worktree at <home>/orca/workspaces/<name>/wt, <name> the live folder's name. Same bytes in xiegent-agy and xiegent-pi.
 

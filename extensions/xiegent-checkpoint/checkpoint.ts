@@ -54,16 +54,6 @@ export const checkpointRoot = (home: string = os.homedir()): string => path.join
 export const newStoreName = (): string => randomUUID();
 export const pathKey = (abs: string): string => sha256(abs);
 
-/** The absolute path a tool call names, resolved the way the edit/write tools do: `@` prefix, `~/`, cwd. */
-export function resolveToolPath(raw: string, cwd: string): string | undefined {
-	let s = String(raw ?? "").trim();
-	if (s.startsWith("@")) s = s.slice(1);
-	if (s === "") return undefined;
-	if (s === "~") return os.homedir();
-	if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(os.homedir(), s.slice(2));
-	return path.resolve(cwd, s);
-}
-
 /** sha256 of a file's bytes, or undefined when it cannot be read. */
 export function fileSha(file: string): string | undefined {
 	try {

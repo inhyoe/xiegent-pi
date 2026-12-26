@@ -8,6 +8,8 @@
  * non-canonical spellings, or unverified/public repositories.
  */
 import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 import { readEnvLocalState, updateEnvLocalState } from "../shared/portable-env.ts";
 import { validateSafeText } from "../shared/secret-scan.ts";
@@ -34,6 +36,8 @@ export interface CheckRemoteOptions {
 	agentDir: string;
 	op: "pull" | "push";
 	ghIsPrivate?: (normalizedRemote: string) => Promise<boolean | undefined>;
+	/** The host name ssh connects to for a host as written in the URL (an SSH config `Host` alias resolved). */
+	sshHostName?: (host: string) => Promise<string | undefined>;
 	now?: () => number;
 }
 
@@ -125,6 +129,93 @@ export function canonicalRemote(normalized: string): string | null {
 	return `${host}/${segments.join("/")}`;
 }
 
+/**
+ * The host of an ssh remote as written (ssh config patterns are case-sensitive), and what git gives ssh for it: the port of
+ * the URL (no port above 65535, as in git) and `user@host` (`Match` can pick another host name by either); undefined for any other transport.
+ */
+function sshTargetOf(url: string): { host: string; args: string[] } | undefined {
+	const m = /^(?:(?:ssh|git\+ssh|ssh\+git):\/\/([^@/]*@)?([^/:]+)(?::(\d+)(?=\/|$))?|([^@/\s:]+@)?([^/:\s]{2,}):(?!\/\/))/i.exec(url.trim());
+	if (!m) return undefined;
+	const host = m[2] ?? m[5];
+	let user = m[1] ?? m[4] ?? "";
+	try {
+		if (m[1]) user = decodeURIComponent(user); // git decodes a URL, not the `user@host:path` form
+	} catch {
+		/* a bad escape stays as written, as in git */
+	}
+	return { host, args: [...(Number(m[3]) < 65536 ? ["-p", m[3]] : []), "--", `${user}${host}`] };
+}
+
+/** One word of a shell command, unquoted or quoted, without anything the shell would expand or run. */
+const SHELL_WORD_RE = /[ \t]*((?:[^\s\\'"$`;&|<>()*?[\]{}#!]|\\.|'[^']*'|"(?:[^"\\$`]|\\.)*")+)(?=[ \t]|$)/y;
+
+/** The words of a shell command made of plain words only; undefined when the shell would do more than split it. */
+function plainShellWords(command: string): string[] | undefined {
+	const words: string[] = [];
+	const text = command.trim();
+	SHELL_WORD_RE.lastIndex = 0;
+	for (let end = 0; end < text.length; end = SHELL_WORD_RE.lastIndex) {
+		const raw = SHELL_WORD_RE.exec(text)?.[1];
+		if (raw === undefined || /^~(?!\/)/.test(raw)) return undefined;
+		const word = raw.replace(/\\(.)|'([^']*)'|"((?:[^"\\]|\\.)*)"/g, (_all, escaped?: string, single?: string, double?: string) =>
+			escaped ?? single ?? (double ?? "").replace(/\\([$`"\\])/g, "$1"),
+		);
+		words.push(raw.startsWith("~/") ? `${process.env.HOME || homedir()}${word.slice(1)}` : word);
+	}
+	return words;
+}
+
+/** OpenSSH by its own name or at its system path; any other program is not known to read ssh's options and settings. */
+const PLAIN_SSH_RE = /^(?:\/usr\/bin\/|[a-z]:[\\/]windows[\\/]system32[\\/]openssh[\\/])?ssh(?:\.exe)?$/i;
+
+/**
+ * The `-F`, `-i`, `-o` and `-p` options of the ssh command git uses for this repository, in git's order: `GIT_SSH_COMMAND`,
+ * `core.sshCommand`, `GIT_SSH` (a program, not a command line). Flags without a value (`-v`, `-4`) change no host name and are left out.
+ * Undefined when that is anything but ssh with these options.
+ */
+async function gitSshOptions(home: string): Promise<string[] | undefined> {
+	let command = process.env.GIT_SSH_COMMAND;
+	if (command === undefined) {
+		const read = await readGitRemoteOutput(home, ["config", "--default", "", "--get", "core.sshCommand"]);
+		if (!read.ok) return undefined;
+		command = read.stdout.replace(/\n$/, "") || undefined;
+	}
+	const words = command === undefined ? [process.env.GIT_SSH ?? "ssh"] : plainShellWords(command);
+	if (!words || !PLAIN_SSH_RE.test(words[0] ?? "")) return undefined;
+	const options: string[] = [];
+	for (let i = 1; i < words.length; i++) {
+		if (/^-[46AaCKkqTtvXxYy]+$/.test(words[i])) continue;
+		const m = /^-([Fiop])(.*)$/s.exec(words[i]);
+		if (!m) return undefined;
+		const value = m[2] || words[++i];
+		if (value === undefined) return undefined;
+		options.push(`-${m[1]}`, value);
+	}
+	return options;
+}
+
+/**
+ * The host name ssh connects to for `args` (sshTargetOf) with the ssh command and config git uses for this repository, and in
+ * its folder, where git starts ssh. `ssh -G` prints the settings ssh would use and opens no connection. No other program is run: with an ssh command that cannot be read
+ * the answer is undefined, and the alias is judged as written.
+ */
+async function defaultSshHostName(home: string, args: readonly string[]): Promise<string | undefined> {
+	const options = await gitSshOptions(home);
+	if (!options) return undefined;
+	try {
+		const { stdout } = await execFileAsync("ssh", ["-G", ...options, ...args], {
+			cwd: home,
+			timeout: GIT_TIMEOUT_MS,
+			windowsHide: true,
+			encoding: "utf8",
+			maxBuffer: 1024 * 1024,
+		});
+		return /^hostname (\S+)\r?$/m.exec(stdout)?.[1];
+	} catch {
+		return undefined;
+	}
+}
+
 async function defaultGhIsPrivate(normalizedRemote: string): Promise<boolean | undefined> {
 	const match = normalizedRemote.match(/^github\.com\/([^/\s]+)\/([^/\s]+)$/i);
 	if (!match) return undefined;
@@ -166,7 +257,8 @@ async function defaultGhIsPrivate(normalizedRemote: string): Promise<boolean | u
  * 2. Safe fetch URL (and for push, safe push URLs + exactly one push URL matching fetch URL)
  * 3. The xiegent code repos (`github.com/inhyoe/xiegent`, `-pi`, `-agy`) blocked for pull and push in
  *    any spelling (`canonicalRemote`, case-insensitive), then any non-canonical spelling and any
- *    github.com remote that is not exactly owner/repo blocked too (fail closed)
+ *    github.com remote that is not exactly owner/repo blocked too (fail closed); an SSH host alias is
+ *    resolved with `ssh -G` (user name and ssh options as git passes them) and blocked when it leads to one of the code repos
  * 4. `pinnedPrivateRemote` mismatch blocked
  * 5. Push privacy proof via 24h cache or `ghIsPrivate` (with verified-before offline fallback)
  */
@@ -223,6 +315,18 @@ export async function checkRemote(home: string, opts: CheckRemoteOptions): Promi
 	}
 	if (canonicalFetch.startsWith("github.com/") && canonicalFetch.split("/").length !== 3) {
 		return { ok: false, reason: `blocked remote: a github.com origin must be owner/repo (${canonicalFetch})` };
+	}
+	const repoPath = canonicalFetch.slice(canonicalFetch.indexOf("/"));
+	if (PUBLIC_XIEGENT_REMOTES.has(`github.com${repoPath}`.toLowerCase())) {
+		for (const url of new Set([fetchUrl, ...pushUrls])) {
+			const ssh = sshTargetOf(url);
+			if (ssh === undefined) continue;
+			const hostName = await (opts.sshHostName ? opts.sshHostName(ssh.host) : defaultSshHostName(home, ssh.args));
+			const target = canonicalRemote(`${hostName ?? ssh.host}${repoPath}`)?.toLowerCase();
+			if (target !== undefined && PUBLIC_XIEGENT_REMOTES.has(target)) {
+				return { ok: false, reason: `blocked remote: public repository ${target} is forbidden` };
+			}
+		}
 	}
 
 	if (opts.op === "push") {

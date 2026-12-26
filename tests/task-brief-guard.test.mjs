@@ -9,7 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { buildChecksFailurePrompt, buildInvalidVerdictRetryPrompt, buildJevRecheckPrompt, buildReviewerFindingsPrompt, buildReviewerPrompt, buildTreeChangedPrompt } from "../extensions/xiegent-task/auto-review.ts";
-import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, briefFollowupMissing, briefGuardViolations, briefRequiredFields, followupScopeViolations } from "../extensions/xiegent-task/pre-guards.ts";
+import { BRIEF_FIX_FIELDS, BRIEF_FOLLOWUP_FIELDS, briefFollowupMissing, briefGuardViolations, briefRequiredFields, followupFileExtension, followupScopeViolations } from "../extensions/xiegent-task/pre-guards.ts";
 import { pendingQuestions, postQuestion } from "../extensions/shared/task-mailbox.ts";
 import { getGitLifecycleState } from "../extensions/shared/git-lifecycle.ts";
 import { parseTaskConfig } from "../extensions/xiegent-task/spec.ts";
@@ -888,11 +888,43 @@ test("follow-up scope: a resume extends the files the call gives, else the recor
 	}
 });
 
-test("follow-up scope: one-line triple backticks, double backticks, @ and ~/ forms, and a root folder", () => {
+test("files written as mentions: a resume keeps the mentioned file, and a worktree task gets its own copy of it", async () => {
+	const root = gitRoot();
+	fs.mkdirSync(path.join(root, "src"), { recursive: true });
+	fs.writeFileSync(path.join(root, "src", "a.ts"), "export const a = 1;\n");
+	const g = (...a) => execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...a], { cwd: root, stdio: "pipe", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+	g("init", "-q", "-b", "main");
+	g("add", ".");
+	g("commit", "-q", "-m", "base");
+	const t = await instance(BASE_CONFIG, { cwd: root });
+	const allowed = (res) => /Files you may edit: (.*)\. Edits to other files/.exec(res.details.children[0].prompt)[1];
+	const first = await t.run({ description: "멘션", prompt: filledPrompt("devops"), subagent_type: "devops", files: ["@src/a.ts"] });
+	assert.equal(allowed(first), path.join(root, "src", "a.ts"));
+	const again = await t.run({ description: "이어가기", prompt: scopeBrief("src/b.ts"), resume: first.details.children[0].resumeKey, subagent_type: "devops" });
+	assert.equal(allowed(again), [path.join(root, "src", "a.ts"), path.join(root, "src", "b.ts")].join(", "));
+	const wt = await t.run({ description: "워크트리", prompt: filledPrompt("devops"), subagent_type: "devops", files: [`@${path.join(root, "src", "a.ts")}`], worktree: true });
+	assert.equal(allowed(wt), path.join(wt.details.children[0].worktree.path, "src", "a.ts"), "not the shared checkout");
+});
+
+test("follow-up scope: an @ path is the folder of that name when there is one, else a mention of the path after the @", () => {
+	const root = gitRoot();
+	const added = (scope, files) => followupFileExtension(scopeBrief(scope), files, root).added.map((a) => path.relative(root, a.file).replace(/\\/g, "/"));
+	fs.mkdirSync(path.join(root, "src"), { recursive: true });
+	assert.deepEqual(outside("@src/a.ts", ["src/a.ts"], root), [], "a mention of the child's own file");
+	assert.deepEqual(outside("@src/b.ts", ["src/a.ts"], root), ["@src/b.ts"]);
+	assert.deepEqual(added("@src/b.ts", ["src/a.ts"]), ["src/b.ts"], "the mentioned file is added, not one under @src");
+
+	fs.mkdirSync(path.join(root, "types"));
+	assert.deepEqual(outside("@types/new.d.ts", ["@types/"], root), [], "a folder the child was given and has not made yet");
+	fs.mkdirSync(path.join(root, "@types"));
+	assert.deepEqual(outside("@types/a.d.ts", ["@types/a.d.ts"], root), []);
+	assert.deepEqual(outside("@types/a.d.ts", ["types/a.d.ts"], root), ["@types/a.d.ts"], "types/ is another folder");
+	assert.deepEqual(added("@types/a.d.ts", ["src/a.ts"]), ["@types/a.d.ts"]);
+});
+
+test("follow-up scope: one-line triple backticks, double backticks and ~/ forms, and a root folder", () => {
 	assert.deepEqual(outside("```node --test tests/x.test.mjs``` 그리고 extensions/b.ts"), ["extensions/b.ts"]);
 	assert.deepEqual(outside("``extensions/b.ts`` extensions/a.ts"), []);
-	assert.deepEqual(outside("@extensions/a.ts"), []);
-	assert.deepEqual(outside("@extensions/b.ts"), ["@extensions/b.ts"]);
 	assert.deepEqual(outside("~/x/b.ts"), ["~/x/b.ts"]);
 	assert.deepEqual(outside("~/x/b.ts", [path.join(os.homedir(), "x", "b.ts")]), []);
 	assert.deepEqual(outside("extensions/a.ts", [path.parse(CWD).root]), [], "a root folder covers everything under it");

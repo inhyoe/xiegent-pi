@@ -20,6 +20,8 @@ import { bashWriteViolation } from "./bash-guard.ts";
 import { hintForFailedEditFile } from "./edit-hint.ts";
 import { ReadCoverage, expandBraces, formatBlockReason, missingReads, readRange, requiredByConfig } from "../../shared/reads.ts";
 import { isOff } from "../../shared/flags.ts";
+import { isUnreachableNetworkPath } from "../../shared/network.ts";
+import { piToolTarget } from "../../shared/pi-path.ts";
 import { asShellToolCall } from "../../shared/shell-call.ts";
 import { isChild, readTaskEnv } from "../../shared/task-env.ts";
 import type { ReadsConfig } from "../../shared/reads.ts";
@@ -68,6 +70,7 @@ function countLines(bytes: Buffer): number {
 }
 
 function totalLines(abs: string): number | undefined {
+	if (isUnreachableNetworkPath(abs)) return undefined;
 	let mtimeMs: number;
 	try {
 		const st = fs.statSync(abs);
@@ -209,7 +212,7 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 			const p = event?.input?.path;
 			if (typeof p !== "string" || p === "") return undefined;
 			const cwd = ctx?.cwd ?? process.cwd();
-			const hint = hintForFailedEditFile(event, path.resolve(cwd, expandHome(p)));
+			const hint = hintForFailedEditFile(event, piToolTarget(event.toolName, p, cwd));
 			if (!hint) return undefined;
 			const content = Array.isArray(event?.content) ? event.content : [];
 			return { content: [...content, { type: "text" as const, text: hint }] };
@@ -226,7 +229,7 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 				const p = event?.input?.path;
 				if (typeof p === "string" && p !== "") {
 					const cwd = ctx?.cwd ?? process.cwd();
-					editedFiles.add(comparablePath(path.resolve(cwd, expandHome(p))));
+					editedFiles.add(comparablePath(piToolTarget(event.toolName, p, cwd)));
 				}
 				return undefined;
 			}
@@ -234,7 +237,7 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 			const p = event?.input?.path;
 			if (typeof p !== "string" || p === "") return undefined;
 			const cwd = ctx?.cwd ?? process.cwd();
-			const abs = path.resolve(cwd, expandHome(p));
+			const abs = piToolTarget(event.toolName, p, cwd);
 			const total = totalLines(abs);
 			if (total === undefined) return undefined;
 			const [from, to] = readRange(event.input ?? {}, total);
@@ -276,7 +279,7 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 				if (Number.isInteger(limit) && limit >= 1 && limit <= READ_SIZE_MAX_LINES &&
 					(offset === undefined || (Number.isSafeInteger(offset) && offset >= 1 && offset <= Number.MAX_SAFE_INTEGER - READ_SIZE_MAX_LINES))) return undefined;
 				const cwd: string = ctx?.cwd ?? process.cwd();
-				const abs = path.resolve(cwd, expandHome(p));
+				const abs = piToolTarget(event.toolName, p, cwd);
 				if (NON_TEXT_EXTS.has(path.extname(abs).slice(1).toLowerCase())) return undefined;
 				const total = totalLines(abs);
 				if (total === undefined || total <= READ_SIZE_MAX_LINES) return undefined;
@@ -293,7 +296,7 @@ export default function xiegentReads(pi: ExtensionAPI): void {
 			if (typeof p !== "string" || p === "") return undefined;
 			const cwd: string = ctx?.cwd ?? process.cwd();
 			const home = os.homedir();
-			const absTarget = path.resolve(cwd, expandHome(p));
+			const absTarget = piToolTarget(event.toolName, p, cwd);
 			const rel = path.relative(cwd, absTarget).split(path.sep).join("/");
 
 			let envAbs: string[] = [];

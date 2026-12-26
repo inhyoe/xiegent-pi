@@ -385,7 +385,7 @@ function lastLine(text: string): string {
 
 /** 줄 양끝의 마크다운 강조 기호만 벗긴다(줄 안쪽 `**다음:**`는 그대로). */
 function stripEdgeEmphasis(line: string): string {
-	return line.replace(/^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$/g, "").trim();
+	return line.replace(/^[*_`]+|(?<![*_`])[*_`]+$/g, "").trim();
 }
 
 /** '원하시면 …하겠습니다/드리겠습니다/할게요' 꼴 제안 끝줄. */

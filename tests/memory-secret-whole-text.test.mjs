@@ -427,3 +427,105 @@ test("#28: the issue's Bearer probes are refused", async () => {
 		await assertRefused(home, [noteReq("bearer", text)], [VALUE]);
 	}
 });
+
+// #21: spellings of a private-key header that the exact five-dash, one-space shape missed.
+test("#21: a key header with wide spaces, other dashes or line markers between its parts is refused", async () => {
+	const home = freshHome();
+	const [D, B, P, K] = ["-".repeat(5), "BEGIN", "PRIVATE", "KEY"];
+	const wide = ch(0x3000);
+	for (const text of [
+		`${D}${B} RSA ${P}  ${K}${D}`,
+		`${D} ${B} ${P} ${K} ${D} ${PEM_BODY}`,
+		`${D}${B}${wide}${P}${ch(0x2003)}${K}${D}`,
+		`---- ${B} SSH2 ENCRYPTED ${P} ${K} ----`,
+		`${ch(0x2014)}${B} ${P} ${K}${ch(0x2014)}`,
+		`> ${D}${B} RSA\r\n> ${P} ${K}${D}\r\n> ${PEM_BODY}`,
+		`1. ${D}${B} RSA\n2. ${P} ${K}${D}`,
+		`| ${D}${B} RSA |\n| ${P}${ch(0x200b)} ${K}${D} |`,
+	]) {
+		assert.match(screen.screenWholeText(text).reason ?? "", /^matches a known secret shape/, JSON.stringify(text));
+		await assertRefused(home, [noteReq("pem21", text)], [PEM_BODY]);
+	}
+	for (const text of [
+		`${B} ${P} ${K} is the first line of the file - see the docs`,
+		`| -- | -- |\n| ${P} ${K} | ${B} |\n| -- | -- |`,
+		`${D}${B} PUBLIC  ${K}${D}`,
+		`---\n${B}\n---\n${P} ${K} 설명\n---\nEND\n---`,
+	]) assert.equal(screen.screenWholeText(text).ok, true, JSON.stringify(text));
+});
+
+test("#21: a key header split over two writes is refused by the second write", async () => {
+	const home = freshHome();
+	await assertWritten(home, rulesReq(`${"-".repeat(5)}BEGIN RSA`));
+	await assertRefused(home, [rulesReq(`PRIVATE KEY${"-".repeat(5)}`)], []);
+});
+
+test("#3: a credential value wrapped onto the next line is refused", async () => {
+	const home = freshHome();
+	for (const text of [
+		`${PW_HALF_A}\n${PW_HALF_B}`,
+		`${PW_HALF_A}\r\n  ${PW_HALF_B}\r\n끝`,
+		`> ${PW_HALF_A}\n> ${PW_HALF_B}`,
+		`\`\`\`env\nDB_${PW_HALF_A}${ch(0x200b)}\n${PW_HALF_B}\n\`\`\``,
+		"token: Ab3x\nZ9y8X7w6V5",
+	]) {
+		assert.match(screen.screenWholeText(text).reason ?? "", /^looks like a credential assignment/, JSON.stringify(text));
+		await assertRefused(home, [noteReq("wrap", text)], [PW_HALF_B]);
+	}
+});
+
+test("#3: a short value followed by an ordinary next line passes", () => {
+	for (const text of [
+		"password: none\nJavaScript",
+		"password=...\nJavaScript",
+		"token=<value>\r\nsha256",
+		"token=Bearer\nPostgreSQL",
+		"\`\`\`env\nTOKEN=abc\nDEBUG=1\n\`\`\`",
+		"| 이름 | 값 |\n| --- | --- |\n| 1 | password |\n| 2 | token |",
+		"password: 금고에 있다\n다음 줄",
+		"- token: OAuth\n- TypeScript",
+		"token: GitHub\na1b2c3d4",
+		"token=Vault\nsrc/app2.ts",
+		'token = "Ab3x";\nnextStep2',
+	]) assert.equal(screen.screenWholeText(text).ok, true, JSON.stringify(text));
+});
+
+test("#3: package names under an sk- name pass, and a real sk- token split over lines is still refused", async () => {
+	const home = freshHome();
+	const names = ["sk-learn\nnumpy-array-tools", "- sk-learn\n- numpy\n- matplotlib\n- pandas", "sk-learn\r\nPyTorch\r\nTensorFlow"];
+	for (const [i, text] of names.entries()) {
+		assert.equal(screen.screenWholeText(text).ok, true, JSON.stringify(text));
+		await assertWritten(home, noteReq(`names-${i}`, text));
+	}
+	for (let at = 1; at < SK.length; at++) {
+		assert.equal(screen.screenWholeText(`${names[0]}\n${SK.slice(0, at)}\n${SK.slice(at)}`).ok, false, `cut at ${at}`);
+		assert.equal(screen.screenWholeText(`- ${SK.slice(0, at)}\r\n- ${SK.slice(at)}`).ok, false, `list, cut at ${at}`);
+	}
+});
+
+test("an sk- token whose pieces have the shape of names with capitals or digits is refused at every cut", async () => {
+	const home = freshHome();
+	const token = ["sk", "-", "Abcd12", "EfghIjklMnop34"].join("");
+	await assertRefused(home, [rulesReq(`${token.slice(0, 9)}\n${token.slice(9)}`)], [token.slice(9)]);
+	for (const key of [token, ["sk", "-", "learn", "Zebra42", "Quick-Lion77"].join("")]) {
+		for (let at = 1; at < key.length; at++) {
+			for (const brk of ["\n", "\r\n", "\n- "]) assert.equal(screen.screenWholeText(`${key.slice(0, at)}${brk}${key.slice(at)}`).ok, false, `cut at ${at} ${JSON.stringify(brk)}`);
+		}
+	}
+	for (const text of ["sk-learn\nXGBoost\nLightGBM\nh5py", "* sk-learn\n* scikit-image\n* typing_extensions\n* Jinja2"]) {
+		assert.equal(screen.screenWholeText(text).ok, true, JSON.stringify(text));
+	}
+});
+
+test("#21, #3: 200,000 characters of near-matches are screened in under a second", () => {
+	for (const unit of ["password=Correct\nplain;x\n", "sk-learn\n", "sk-a\nb\n", "--BEGIN PRIVATE KEY\n", "> - 1. PK", "| - PK", "-PK", "\n"]) {
+		const text = `${PW_HALF_A}\nx\n${unit.repeat(Math.ceil(200_000 / unit.length))}`;
+		let best = Infinity;
+		for (let i = 0; i < 3; i++) {
+			const t = performance.now();
+			screen.screenWholeText(text);
+			best = Math.min(best, performance.now() - t);
+		}
+		assert.ok(best < 1000, `${JSON.stringify(unit)}: ${best} ms`);
+	}
+});

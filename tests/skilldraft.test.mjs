@@ -523,3 +523,14 @@ test("a Windows reserved device name is refused through the tool on every platfo
 	const ok = await run(b.tool, { action: "create", name: "console-check", description: DESC, body: body() });
 	assert.notEqual(ok.isError, true, ok.content[0].text);
 });
+
+test("lintDraft refuses a secret split between the description and the body, or over lines of the body", () => {
+	const token = ["ghp", "_", "A1b2C3d4E5".repeat(4)].join("");
+	const split = lintDraft(fields({ description: `${DESC} ${token.slice(0, 12)}`, body: token.slice(12) }));
+	assert.equal(split.length, 1);
+	assert.match(split[0], /^description and body together must not contain a secret \(matches a known secret shape/);
+	assert.ok(!split[0].includes(token.slice(12, 18)));
+	assert.match(lintDraft(fields({ description: `${DESC} password=Correct`, body: "HorseBattery" })).join("\n"), /together must not contain a secret/);
+	assert.match(lintDraft(fields({ body: `${body()}\n${token.slice(0, 12)}\n${token.slice(12)}` })).join("\n"), /^body must not contain a secret/);
+	assert.deepEqual(lintDraft(fields({ description: `${DESC} It needs a token`, body: "sk-learn\nnumpy-array-tools" })), []);
+});

@@ -112,6 +112,7 @@ process.stdin.on("end", () => {
 		out({ event: "step_update", step_update: { step_index: i + 1, state: "DONE", step_type: "tool", tool_name: "view_file", duration_seconds: 0.25, tool_info: { name: "view_file", parameters: { AbsolutePath: "doc" + i + ".pdf" }, output: "ok" } } });
 	}
 	if (B.kind === "noresult") process.exit(0);
+	if (B.kind === "result") { out({ event: "result", result: B.result }); process.exit(B.exitCode ?? 1); }
 	if (B.kind === "error") { out({ event: "result", result: { status: "ERROR", response: "", error: "model quota gone", usage: {} } }); process.exit(1); }
 	out({ event: "result", result: { status: "SUCCESS", response: B.response ?? "summary ok", duration_seconds: 2, num_turns: 1, usage: { input_tokens: 10418, output_tokens: 589, thinking_tokens: 551, cache_read_tokens: 8113, total_tokens: 11007 } } });
 });
@@ -402,6 +403,37 @@ test("3-3 agy 실패는 대체 모델로 한 번 넘어가고, 대체의 결과�
 		assert.equal(state.status, "completed");
 		assert.equal(state.failures, 1);
 		assert.ok(state.items.some((i) => i.type === "text" && /attempt 1 failed \(agy; switching to anthropic\/claude-sonnet-5-5\)/.test(i.text)), JSON.stringify(state.items));
+	}
+});
+
+test("#17: a run agy's own --print-timeout ended before pi's deadline is a timeout with no fallback; other errors still fall back", async () => {
+	const partial = "print timeout after 1m0s with the turn still in progress; the response is partial";
+	const error = (over) => ({ status: "ERROR", response: "", usage: {}, ...over });
+	for (const [name, behavior, over, falls] of [
+		["result.error", { kind: "result", result: error({ error: partial }) }, {}, false],
+		["finished_reason", { kind: "result", result: error({ error: "stopped", finished_reason: "print_timeout" }), exitCode: 3 }, {}, false],
+		["stderr line, no result", { kind: "noresult", stderr: "[agy] print timeout after 1m0s with turn in progress; returning partial output\n" }, {}, false],
+		["review cut before its verdict", { kind: "result", result: { status: "SUCCESS", response: "Reading files", finished_reason: "print_timeout", usage: {} } }, { target: "agent:reviewer" }, false],
+		["with a limit notice on stderr", { kind: "result", result: error({ error: partial }), stderr: "429 rate limit\n" }, {}, false],
+		["another error", { kind: "result", result: error({ error: "tool failed: print timeout after 5s in the script", finished_reason: "error" }) }, {}, true],
+	]) {
+		const s = spec({ fallback: ["anthropic/claude-sonnet-5-5"], ...over });
+		const state = createChildState(s);
+		const baseEnv = { ...process.env, XIEGENT_AGY_BIN: fakeAgy(behavior).bin };
+		const rest = [];
+		await runAgyChain(s, state, undefined, () => {}, (a) => runAgyChild(a, state, 4, undefined, () => {}, { slots: createSlots({ maxConcurrent: 4 }), codegraphOpts: { baseEnv } }), async (r) => {
+			rest.push(r.model);
+			return Object.assign(state, { status: "completed", output: "fallback answer" });
+		});
+		assert.deepEqual(rest, falls ? ["anthropic/claude-sonnet-5-5"] : [], name);
+		if (falls) continue;
+		assert.equal(state.status, "error", name);
+		assert.match(state.error, /^timed out after 1 min/, name);
+		assert.equal(state.limit, undefined, name);
+		if (name.startsWith("review")) {
+			assert.equal(state.output, "Reading files", "what the reviewer said before the cut is kept");
+			assert.ok(state.items.some((i) => i.type === "text" && i.text === "Reading files"));
+		}
 	}
 });
 

@@ -32,13 +32,15 @@ import { Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-wo
 import { Type } from "typebox";
 import { classifyDifficulty, routeModel, type RouteDecision } from "../xiegent-review/jev/difficulty.ts";
 import { classifyJev } from "../shared/jev-fallback.ts";
+import { isUnreachableNetworkPath } from "../shared/network.ts";
+import { withoutMention } from "../shared/pi-path.ts";
 import { extractMustReads, requiredByConfig, skillNames } from "../shared/reads.ts";
 import { redactText } from "../shared/redact.ts";
 import { readOnlyIsOff } from "../shared/readonly-state.ts";
 import { registerTaskChild } from "./child-entry.ts";
 import { createIdleCloser, type IdleCloser } from "./idle-closer.ts";
 import { answerQuestion, drainNew, emptyCursor, expireQuestion, pendingQuestions, type MailboxCursor } from "../shared/task-mailbox.ts";
-import { applyThinkingOverride, briefGuardViolations, briefMissingText, delegationToolBriefViolation, followupFileExtension, followupScopeViolations, unscopedParallelItems, withScopes } from "./pre-guards.ts";
+import { applyThinkingOverride, briefGuardViolations, briefMissingText, delegationToolBriefViolation, followupFileExtension, followupScopeViolations, unreachableFile, unscopedParallelItems, withScopes } from "./pre-guards.ts";
 import { ASK_NO_ANSWER_NOTE, ASK_TIMEOUT_DEFAULT_MS, askTimeoutBlock } from "./ask-timeout.ts";
 import { isJevReviewTarget, markVerify } from "./verify.ts";
 import { blockingPending, clearOnReviewerPass, endReviewBlockReason, endReviewPendingNote, isEndReviewEnabled, markPending, pendingFor, recordReviewed, rememberTask, resolveRepo } from "../shared/end-review-state.ts";
@@ -1374,7 +1376,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		const res = await writeSessionLease({ cwd, paths, branches: branch ? [branch] : [], mustExistPaths: [...new Set([...paths, cwd])], commonGitDir, ...seams });
 		if (res.ok) return { ok: true, leaseEntries: entries };
 		if (entries) { if (recordFor) recordFor.leaseEntries = prevEntries; else pendingLeaseEntries.delete(entries); }
-		return { ok: false, error: `worktree activation held (${res.reason}): the git lifecycle lease for ${wtRoot} was not confirmed${res.lockPath ? ` (lock: ${res.lockPath})` : ""}; the task was NOT reopened or resumed.${res.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(res.lockPath)}`}` };
+		return { ok: false, error: `worktree activation held (${res.reason}): the git lifecycle lease for ${wtRoot} was not confirmed; the task was NOT reopened or resumed.${res.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(res.lockPath)}`}` };
 	};
 	/** A fully closed worktree task leaves the union lease: drop only its own path/branch. */
 	const releaseLeaseForClosedTask = (id: string): void => {
@@ -3464,9 +3466,17 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (dest !== path.join(path.dirname(src), ".xiegent-worktrees", path.basename(src), path.basename(dest))) return undefined;
 		return { ...wt, repoRoot: src, path: dest, cwd: base.cwd };
 	};
+	/** A lead may still write a file as a mention (`@src/a.ts`): from here on the item, its worktree paths and its resume record name the file. */
+	const dropMentions = (it: Item, cwd: string): void => {
+		if (it.files) it.files = it.files.map((p) => withoutMention(p, cwd));
+		if (it.mustRead) it.mustRead = it.mustRead.map((p) => withoutMention(p, cwd));
+	};
 	const planItem = (it: Item, explicitCallCwd?: string, fallbackCwd?: string): ResumePlan => {
 		const raw = typeof it.resume === "string" ? it.resume.trim() : "";
-		if (!raw) return { dir: sessionStore?.dir, item: it };
+		if (!raw) {
+			dropMentions(it, path.resolve(it.cwd ?? explicitCallCwd ?? fallbackCwd ?? ""));
+			return { dir: sessionStore?.dir, item: it };
+		}
 		if (!sessionStore) throw new Error("Resume is off (XIEGENT_TASK_RESUME=off): drop `resume` and start the task fresh.");
 		// A bare task id (t3) means this parent session; a full key (t3@1a2b3c4d) reaches another one.
 		const key = qualifyKey(raw, parentSessionId);
@@ -3545,6 +3555,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		if (!sameCwd(effective, base.cwd)) {
 			throw new Error(`Resuming ${key} would move it from ${base.cwd}; a resume runs in the directory it recorded (got ${path.resolve(effective)}). Pass cwd: "${base.cwd}" to accept it.`);
 		}
+		dropMentions(it, base.cwd);
 		// Check and deliver the same paths. A resume re-enters this checkout without creating another one.
 		const wt = trusted.find((t) => t.state.worktree)?.state.worktree ?? recordedWorktree(base);
 		// Tools come from the current role definition (buildSpecs), never from the record; files/scope/mustRead are
@@ -3894,7 +3905,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 				if (lease.leaseEntries) resumeLeaseEntries.set(planIdx, lease.leaseEntries);
 			}
 			const runItems = plans.map((p) => p.item);
-			checkCall(runItems, params.cwd, notes, plans); // Finish resume scope expansion before selecting checks.
+			checkCall(runItems, params.cwd ?? ctx.cwd, notes, plans); // Finish resume scope expansion before selecting checks.
 			const { roots: checksRoots, projects } = await validateChecksCall(runItems, params.cwd, ctx, notes);
 			const built = validateItems(runItems, ctx as any, params.cwd);
 			notes.push(...parallelNotes(runItems, built));
@@ -3927,7 +3938,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 						// block), never from the injected block: a peer's files and scope are not instructions to read.
 						const env = mustReadEnv(s.ownPrompt ?? s.prompt, s.cwd, s.files ?? item.files, skillFiles.length ? [...(item.mustRead ?? []), ...skillFiles] : item.mustRead, {
 							home: os.homedir(),
-							exists: fs.existsSync,
+							exists: (p) => !isUnreachableNetworkPath(p) && fs.existsSync(p),
 							readFile: (p) => fs.readFileSync(p, "utf8"),
 							attachedSkillPath: skillPaths.size ? (p) => skillPaths.get(realNative(p)) : undefined,
 							extractMustReads,
@@ -4229,11 +4240,12 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 	const validateItems = (items: Item[], ctx: any, callCwd?: string): ChildSpec[][] => items.map((it) => buildSpecs(it, ctx, it.cwd ?? callCwd));
 
 	/**
-	 * The pre-dispatch checks of one call: the batch size, plus the notes for the lead.
+	 * The pre-dispatch checks of one call: the batch size and the hosts of its files, plus the notes for the lead. `folder` is where
+	 * an item without a cwd of its own runs.
 	 * A scheduled call runs them when it is scheduled, so a batch that could never start is refused
 	 * then instead of failing at fire time; the firing runs them again through this same path.
 	 */
-	const checkCall = (items: Item[], callCwd: string | undefined, notes: string[], plans: ResumePlan[] = []): void => {
+	const checkCall = (items: Item[], folder: string, notes: string[], plans: ResumePlan[] = []): void => {
 		if (items.length > MAX_BATCH) throw new Error(`At most ${MAX_BATCH} tasks per call.`);
 		for (const v of briefGuardOn() ? briefGuardViolations(items) : []) notes.push(noteLine(`brief "${v.description}" (${v.role}): ${briefMissingText(v.missing)}`));
 		// A resume starts a new child process: its files are the item's, else the recorded ones, plus what its [Scope] names.
@@ -4245,6 +4257,10 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 			item.files = [...own, ...added.map((a) => a.file)];
 			if (added.length) notes.push(noteLine(`added to the files ${key} may edit: ${added.map((a) => a.raw).join(", ")}`));
 			if (refused.length) notes.push(noteLine(`not added to the files ${key} may edit (outside its repository or protected): ${refused.join(", ")}`));
+		}
+		for (const it of items) {
+			const lost = unreachableFile([...(it.files ?? []), ...(it.mustRead ?? [])], path.resolve(it.cwd ?? folder), testDeps?.platform as NodeJS.Platform | undefined);
+			if (lost !== undefined) throw new Error(`"${it.description}": the network host of ${lost} does not answer. Name a local copy of the file, or send the task again when the host is back.`);
 		}
 	};
 	const parallelNotes = (items: Item[], specs: ChildSpec[][]): string[] => {
@@ -4356,7 +4372,7 @@ export default function xiegentTask(pi: ExtensionAPI, testDeps?: TaskTestDeps) {
 		// Checks are validated at registration too (roles, format, cwd boundary, resolution), exactly
 		// like a direct call; the firing re-enters execute and drops the bad ones again there.
 		const notes: string[] = batchChecksNotes(call);
-		checkCall(items, call.cwd, notes);
+		checkCall(items, call.cwd ?? callCtx.cwd, notes);
 		await validateChecksCall(items, call.cwd, callCtx, notes);
 		// The items are built the same way too, so an empty prompt, an
 		// unknown role, both role and category, or an unknown thinking level is refused now instead of at

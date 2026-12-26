@@ -29,6 +29,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { runControlledGit } from "./agy-acceptance.ts";
+import { normalizePiPath } from "../shared/pi-path.ts";
 import { type ExecRunner, type GitLifecycleFsOps, type ProcessStartTimeReader, lifecycleLockHint, sharedNodeModulesRoots, WINDOWS_SHARED_DEPS, writeSessionLease } from "../shared/git-lifecycle.ts";
 
 /** Everything needed to run in a worktree, remap paths into it, and report it afterwards. */
@@ -71,9 +72,6 @@ export function git(cwd: string, args: string[], timeoutMs = 60_000): Promise<Gi
 const oneLine = (s: string): string => s.trim().replace(/\s+/g, " ").slice(0, 400);
 const message = (e: unknown): string => oneLine(e instanceof Error ? e.message : String(e));
 
-/** "~/x" (and a bare "~") expanded against the home directory; anything else unchanged. */
-const expandHome = (p: string): string => (p === "~" || p.startsWith("~/") || p.startsWith("~\\") ? path.join(os.homedir(), p.slice(1)) : p);
-
 /**
  * True where the file system folds case: Windows by definition, and macOS, whose default APFS volume is
  * case-insensitive. Linux is exact. One constant for both path functions, so the remap rule they
@@ -108,9 +106,8 @@ function insideRepoIgnoringCase(abs: string, root: string): string | undefined {
 
 /**
  * The path `entry` has inside `info`'s worktree when it lies under the repository root, else the
- * entry unchanged (a trailing "/" marks a directory and is kept). A leading "@" (pi's file syntax)
- * and "~/" are resolved first and the "@" is kept on the way out, because a follow-up message passes
- * these entries back to the child's file tools.
+ * entry unchanged (a trailing "/" marks a directory and is kept). "~/" and `file://` are resolved first,
+ * the way pi's file tools read them; a leading "@" is part of a folder name, so such an entry is relative.
  *
  * The comparison follows the file system: case- and slash-insensitive on Windows (where git reports
  * `C:/Users/...` while the caller may hold `c:\users\...`) and on macOS, whose default APFS volume folds
@@ -120,17 +117,20 @@ function insideRepoIgnoringCase(abs: string, root: string): string | undefined {
  */
 export function remapPath(entry: string, info: WorktreeInfo): string {
 	const raw = String(entry ?? "");
-	const at = raw.startsWith("@") ? "@" : "";
-	const body = at ? raw.slice(1) : raw;
-	const dir = /[\\/]$/.test(body);
-	const expanded = expandHome(body);
-	if (!expanded || !path.isAbsolute(expanded)) return raw; // a relative entry resolves against the child's worktree cwd anyway
+	const dir = /[\\/]$/.test(raw);
+	let expanded: string;
+	try {
+		expanded = normalizePiPath(raw);
+	} catch {
+		return raw; // a malformed file URL: the child's tools fail on it too
+	}
+	if (!path.isAbsolute(expanded)) return raw; // a relative entry resolves against the child's worktree cwd anyway
 	const abs = path.resolve(expanded);
 	// `path` folds case itself on Windows; on macOS it does not, and the default APFS volume does.
 	const rel = insideRepo(abs, info.repoRoot) ?? (foldsCase ? insideRepoIgnoringCase(abs, info.repoRoot) : undefined);
 	if (rel === undefined) return raw;
 	const out = rel ? path.join(info.path, rel) : info.path;
-	return `${at}${out}${dir ? "/" : ""}`;
+	return `${out}${dir ? "/" : ""}`;
 }
 
 /** Remaps a `files` / `mustRead` list into the worktree (undefined stays undefined). */
@@ -245,7 +245,7 @@ export async function createWorktree(opts: {
 		// Lease this candidate before add touches .git/worktrees.
 		const preLease = await writeSessionLease({ ...leaseOpts, cwd: repoRoot, paths: [wtPath], branches: [branch] });
 		if (!preLease.ok)
-			return { ok: false, error: `worktree activation held (${preLease.reason}): the git lifecycle lease was not confirmed${preLease.lockPath ? ` (lock: ${preLease.lockPath})` : ""}; git worktree add was not run and the task was NOT started in ${wtPath}.${preLease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(preLease.lockPath)}`}` };
+			return { ok: false, error: `worktree activation held (${preLease.reason}): the git lifecycle lease was not confirmed; git worktree add was not run and the task was NOT started in ${wtPath}.${preLease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(preLease.lockPath)}`}` };
 		try {
 			fs.mkdirSync(parent, { recursive: true });
 		} catch (e) {
@@ -272,7 +272,7 @@ export async function createWorktree(opts: {
 		const removed = await git(repoRoot, ["worktree", "remove", "--", wtPath], 60_000);
 		if (removed.code === 0) await git(repoRoot, ["branch", "-D", branch]);
 		const kept = removed.code === 0 ? "" : ` The just-made worktree could not be removed and is kept: ${wtPath} (branch ${branch}).`;
-		return { ok: false, error: `worktree activation held (${lease.reason}): the git lifecycle lease was not confirmed${lease.lockPath ? ` (lock: ${lease.lockPath})` : ""}; the task was NOT started in ${wtPath}.${kept}${lease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(lease.lockPath)}`}` };
+		return { ok: false, error: `worktree activation held (${lease.reason}): the git lifecycle lease was not confirmed; the task was NOT started in ${wtPath}.${kept}${lease.reason === "worktree-reaped" ? "" : ` ${lifecycleLockHint(lease.lockPath)}`}` };
 	}
 	const info = { repoRoot, path: wtPath, branch, base, cwd: leaseCwd };
 	const warnings: string[] = [];

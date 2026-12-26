@@ -852,6 +852,7 @@ test("R2 finding 2: Windows .exe and non-benign preceding commands fail closed; 
 		`cd "${ordSlash}" && npm ci && npm run typecheck`,
 		`echo ok && npm ci`,
 		`pwd && npm ci`,
+		`df -h . | tail -1 && du -sh . && uptime && npm ci`,
 	]) {
 		assertAllowed(linkedDeps.findLinkedDepsBlock(cmd, fx.ordinaryWt), `pure benign antecedent: ${cmd}`);
 		assertAllowed(lead.bash(cmd, fx.ordinaryWt), `lead bash benign antecedent: ${cmd}`);

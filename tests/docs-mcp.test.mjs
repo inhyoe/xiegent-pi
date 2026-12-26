@@ -1192,7 +1192,7 @@ test("Security Finding 1(b): rejected fullOutputPath outside tmp and dual {text,
 	assert.equal(fs.readFileSync(victim).equals(victimBytes), true, "the sweep never touched the forged target");
 });
 
-test("Security Finding 3(c): @, ~/ and file:// aliases of tmp paths are blocked under quarantine", () => {
+test("Security Finding 3(c): ~/, file:// and other spellings of tmp paths are blocked under quarantine", () => {
 	const roots = makeRoots();
 	const tmpFile = path.join(roots.tmp, "secret.txt");
 	fs.writeFileSync(tmpFile, "s");
@@ -1203,9 +1203,16 @@ test("Security Finding 3(c): @, ~/ and file:// aliases of tmp paths are blocked 
 	const inst = reg({ env: { XIEGENT_DOCS_MCP_QUARANTINED: "1", HOME: roots.base, USERPROFILE: roots.base } }, {}, roots);
 	const read = (p) => inst.toolCall({ toolName: "read", input: { path: p } }, { cwd: roots.cwd });
 	const rel = path.relative(roots.base, tmpFile).split(path.sep).join("/");
-	for (const p of ["@" + tmpFile, "~/" + rel, pathToFileURL(tmpFile).href, spaceFile.replace("a b", "a\u00A0b")]) {
+	for (const p of ["~/" + rel, pathToFileURL(tmpFile).href, spaceFile.replace("a b", "a\u00A0b")]) {
 		assert.deepEqual(read(p), { block: true, reason: QUARANTINE_BLOCK }, p);
 	}
+	assert.equal(read("@" + tmpFile), undefined, "a leading @ names a folder under the cwd, so tmp is not opened");
+	// Links into tmp from the cwd: the place as written, and a place pi tries after it, close the path alike.
+	fs.symlinkSync(roots.tmp, path.join(roots.cwd, "@types"), "junction");
+	fs.symlinkSync(roots.tmp, path.join(roots.cwd, "it\u2019s"), "junction");
+	assert.deepEqual(read("@types/secret.txt"), { block: true, reason: QUARANTINE_BLOCK });
+	assert.equal(read("types/secret.txt"), undefined);
+	assert.deepEqual(read("it's/secret.txt"), { block: true, reason: QUARANTINE_BLOCK });
 	if (process.platform === "win32") {
 		const msys = tmpFile.replace(/^([A-Za-z]):\\/, (_m, d) => `/${d.toLowerCase()}/`).replace(/\\/g, "/");
 		assert.deepEqual(read(msys), { block: true, reason: QUARANTINE_BLOCK }, msys);

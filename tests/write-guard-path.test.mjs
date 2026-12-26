@@ -8,15 +8,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
+import { VERSION, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
 import xiegentWriteGuard, { WRITE_GUARD_REASON } from "../extensions/xiegent-guard/write-guard/index.ts";
 import * as identity from "../extensions/xiegent-guard/write-guard/identity.ts";
-import { MalformedFileUrlError, classifyTarget, resolvePiToolPath } from "../extensions/xiegent-guard/write-guard/identity.ts";
+import { MalformedFileUrlError, classifyTarget, resolvePiReadPath, resolvePiToolPath } from "../extensions/xiegent-guard/write-guard/identity.ts";
 import { isKnown } from "../extensions/xiegent-guard/write-guard/registry.ts";
 import { tmpDir, tmpHome } from "./tmp.mjs";
 
 const HOME = tmpHome("xg-wgpath-home-");
 const WIN = process.platform === "win32";
+/** pi takes a path as written since 1.11.0. The guard follows that, so an older installed pi cannot be the oracle for `@` and Unicode spaces. */
+const PI_AS_WRITTEN = VERSION.localeCompare("1.11.0", "en", { numeric: true }) >= 0;
+const OLD_PI = !PI_AS_WRITTEN && `the installed pi ${VERSION} still strips @ and Unicode spaces`;
 let seq = 0;
 const uid = (prefix) => `${prefix}${++seq}`;
 const newSession = () => uid("path-session-");
@@ -94,18 +97,19 @@ test("Scenario 2-1: many spellings of one file are one identity", async () => {
 	const g = wire();
 	const ctx = ctxFor(root, newSession());
 
-	const spellings = (abs, rel) => [abs, rel, `./${rel.split("/")[0]}/../${rel}`, `@${rel}`, `@${abs}`, pathToFileURL(abs).href];
+	const spellings = (abs, rel) => [abs, rel, `./${rel.split("/")[0]}/../${rel}`, pathToFileURL(abs).href];
 	await g.result(readResult(file), ctx);
 	for (const s of spellings(file, "d/F.txt")) {
 		assert.equal(await g.call(writeCall(s), ctx), undefined, `read file via spelling ${s} passes`);
 	}
 	for (const s of spellings(unseen, "e/F.txt")) {
 		assert.equal((await g.call(writeCall(s), ctx))?.block, true, `unread file via spelling ${s} blocks`);
+		assert.equal(await g.call(writeCall(`@${s}`), ctx), undefined, `@${s} is a new file under a folder whose name starts with @`);
 	}
-	await g.result(readResult(spaced), ctx);
-	assert.equal(await g.call(writeCall("d/a\u00A0b.txt"), ctx), undefined, "the NBSP spelling of the read spaced file passes");
-	assert.equal((await g.call(writeCall("e/a\u00A0b.txt"), ctx))?.block, true, "the NBSP spelling of an unread spaced file blocks");
-	void spacedUnseen;
+	assert.equal(await g.call(writeCall("e/a\u00A0b.txt"), ctx), undefined, "write creates the NBSP name beside the unread spaced file");
+	assert.equal((await g.call(writeCall(spacedUnseen), ctx))?.block, true);
+	await g.result(readResult("d/a\u00A0b.txt"), ctx);
+	assert.equal(await g.call(writeCall(spaced), ctx), undefined, "a read of the NBSP spelling opened the spaced file");
 
 	await g.result(readResult(homeFile), ctx);
 	assert.equal(await g.call(writeCall("~/home.txt"), ctx), undefined, "~/ reaches the read home file");
@@ -461,7 +465,9 @@ test("Scenario 2-6: oracle — the guard and the real SDK write/read tools point
 		if (short) spellings.push({ label: "8.3 short name", spelling: short });
 		else t.diagnostic("this volume makes no 8.3 short names; the 2-6 8.3 case is skipped");
 	}
-	await oracle({ cwd: root, target, body: "old", spellings, watch: [root] });
+	const comparable = (list) => list.filter(({ spelling }) => PI_AS_WRITTEN || !/^@|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(spelling));
+	if (OLD_PI) t.diagnostic(`2-6: ${OLD_PI}; those spellings are left out`);
+	await oracle({ cwd: root, target, body: "old", spellings: comparable(spellings), watch: [root] });
 
 	// The ~/ spellings against their own target under the (temp) home.
 	const homeTarget = makeFile(HOME, "H file.txt", "home-old");
@@ -472,7 +478,100 @@ test("Scenario 2-6: oracle — the guard and the real SDK write/read tools point
 		{ label: "home file-url", spelling: pathToFileURL(homeTarget).href },
 		...(WIN ? [{ label: "~\\F", spelling: "~\\H file.txt" }] : []),
 	];
-	await oracle({ cwd: root, target: homeTarget, body: "home-old", spellings: homeSpellings, watch: [root, HOME] });
+	await oracle({ cwd: root, target: homeTarget, body: "home-old", spellings: comparable(homeSpellings), watch: [root, HOME] });
+});
+
+test("a leading @ is part of the name: @types/a.d.ts and types/a.d.ts are two files to the guard", async () => {
+	const root = tmpDir("xg-wgpath-");
+	const scoped = makeFile(root, "@types/a.d.ts", "scoped\n");
+	const plain = makeFile(root, "types/a.d.ts", "plain\n");
+	const blocks = async (g, p, ctx) => (await g.call(writeCall(p), ctx))?.block === true;
+	for (const seen of ["none", "types/a.d.ts", "@types/a.d.ts"]) {
+		const g = wire();
+		const ctx = ctxFor(root, newSession());
+		if (seen !== "none") await g.result(readResult(seen), ctx);
+		for (const p of ["@types/a.d.ts", scoped, pathToFileURL(scoped).href]) assert.equal(await blocks(g, p, ctx), seen !== "@types/a.d.ts", `write ${p} after reading ${seen}`);
+		for (const p of ["types/a.d.ts", plain]) assert.equal(await blocks(g, p, ctx), seen !== "types/a.d.ts", `write ${p} after reading ${seen}`);
+	}
+});
+
+test("an edit credits the file pi changed, and a write only the name as written", async () => {
+	const root = tmpDir("xg-wgpath-");
+	const spaced = makeFile(root, "a b.txt");
+	const g = wire();
+	const afterWrite = ctxFor(root, newSession());
+	await g.result({ ...readResult("a\u3000b.txt"), toolName: "write" }, afterWrite);
+	assert.equal((await g.call(writeCall(spaced), afterWrite))?.block, true, "the write made another file");
+	const afterEdit = ctxFor(root, newSession());
+	await g.result({ ...readResult("a\u3000b.txt"), toolName: "edit" }, afterEdit);
+	assert.equal(await g.call(writeCall(spaced), afterEdit), undefined);
+	const ideographic = makeFile(root, "a\u3000b.txt");
+	const both = ctxFor(root, newSession());
+	await g.result(readResult("a\u3000b.txt"), both);
+	assert.equal(await g.call(writeCall(ideographic), both), undefined, "the name as written wins when it exists");
+	assert.equal((await g.call(writeCall(spaced), both))?.block, true);
+});
+
+/** Every shape is laid out in its own folder; `raw` is what the tool gets, `opens` the place read and edit must take. */
+const READ_CASES = [
+	{ label: "an @ folder as written", files: ["@types/a.d.ts", "types/a.d.ts"], raw: "@types/a.d.ts", opens: "@types/a.d.ts" },
+	{ label: "no stripped fallback", files: ["types/a.d.ts"], raw: "@types/a.d.ts", opens: "@types/a.d.ts" },
+	{ label: "@ alone", files: ["@"], raw: "@", opens: "@" },
+	{ label: "@/abs is relative", files: ["@/abs/x"], raw: "@/abs/x", opens: "@/abs/x" },
+	{ label: "@~/x is relative", files: ["@~/x"], raw: "@~/x", opens: "@~/x" },
+	{ label: "U+3000 as written", files: ["a\u3000b", "a b"], raw: "a\u3000b", opens: "a\u3000b" },
+	{ label: "U+3000 typed for a space", files: ["a b"], raw: "a\u3000b", opens: "a b" },
+	{ label: "screenshot name", files: ["Shot 9.41\u202FAM.png"], raw: "Shot 9.41 AM.png", opens: "Shot 9.41\u202FAM.png" },
+	{ label: "curly apostrophe", files: ["it\u2019s"], raw: "it's", opens: "it\u2019s" },
+	{ label: "a folder as written wins", files: ["a\u3000b/in", "a b"], raw: "a\u3000b", opens: "a\u3000b" },
+	// Windows answers "not found" there, and pi's own lookup goes on.
+	{ label: "a file where a folder was expected stops the lookup, except on Windows", files: ["a\u3000b", "a b/c"], raw: "a\u3000b/c", opens: WIN ? "a b/c" : "a\u3000b/c" },
+	{ label: "nothing there", files: [], raw: "a\u3000b", opens: "a\u3000b" },
+	{ label: "file URL with %40", files: ["@types/x y", "types/x y"], url: "@types/x\u00A0y", opens: "@types/x y" },
+];
+
+for (const { label, files, raw, url, opens } of READ_CASES) {
+	test(`read and edit take pi's first existing place: ${label}`, async (t) => {
+		const root = tmpDir("xg-wgread-");
+		for (const f of files) makeFile(root, f, "old text\n");
+		const spelling = raw ?? pathToFileURL(path.join(root, url)).href;
+		if (url) assert.match(spelling.replaceAll("@", "%40"), /%40types/);
+		const expected = path.join(root, opens);
+		assert.equal(resolvePiReadPath(spelling, root), expected);
+		if (url) assert.equal(resolvePiReadPath(spelling.replaceAll("@", "%40"), root), expected);
+		assert.equal(resolvePiToolPath(spelling, root), path.join(root, raw ?? url), "write takes it as written");
+		if (OLD_PI) return t.diagnostic(OLD_PI);
+		const before = snapshot([root]);
+		await createEditTool(root).execute(uid("e"), { path: spelling, edits: [{ oldText: "old", newText: "new" }] }).catch(() => {});
+		const changed = [...snapshot([root]).files].filter(([f, bytes]) => !before.files.get(f)?.equals(bytes)).map(([f]) => f);
+		assert.deepEqual(changed, before.files.has(expected) ? [expected] : [], "the real edit tool changed that file and no other");
+	});
+}
+
+test("read and edit take a dangling link named as written, and the decomposed name when only that exists", (t) => {
+	const root = tmpDir("xg-wgread-");
+	makeFile(root, "a b");
+	makeFile(root, "cafe\u0301");
+	const folds = fs.existsSync(path.join(root, "caf\u00E9")); // macOS finds either form as written
+	assert.equal(resolvePiReadPath("caf\u00E9", root), path.join(root, folds ? "caf\u00E9" : "cafe\u0301"));
+	try {
+		fs.symlinkSync(path.join(root, "gone"), path.join(root, "a\u3000b"));
+	} catch (e) {
+		return t.skip(`file symlinks unavailable here (${e.code ?? e.message})`);
+	}
+	assert.equal(resolvePiReadPath("a\u3000b", root), path.join(root, "a\u3000b"));
+});
+
+test("Windows shapes: drives, ~\\ and file URLs still resolve, and @ stays in front of them", () => {
+	const at = (raw) => resolvePiToolPath(raw, "C:\\work", { platform: "win32", home: "H:\\me" });
+	assert.equal(at("/c/x/@types/a"), "C:\\x\\@types\\a");
+	assert.equal(at("/mnt/d/x"), "D:\\x");
+	assert.equal(at("~\\@types\\x"), "H:\\me\\@types\\x");
+	assert.equal(at("file:///C:/x/%40types/a"), "C:\\x\\@types\\a");
+	assert.equal(at("@types\\a"), "C:\\work\\@types\\a");
+	assert.equal(at("@/c/x"), "C:\\work\\@\\c\\x");
+	assert.equal(at("@~\\x"), "C:\\work\\@~\\x");
+	assert.equal(at("a\u3000b"), "C:\\work\\a\u3000b");
 });
 
 test("Scenario 2-6 (§13.3-2): on Windows an ADS read returns the stream's body and credits nothing", { skip: !WIN && "win32 ADS only" }, async (t) => {

@@ -7,8 +7,9 @@
  * The pi.on wiring and the execute() call sites stay in index.ts.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { isUnreachableNetworkPath } from "../shared/network.ts";
+import { type PiPathOptions, piToolTarget, withoutMention } from "../shared/pi-path.ts";
 import { findRepoRoot, isInsidePath } from "./checks.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -257,7 +258,7 @@ export function followupFileExtension(prompt: string, files: readonly string[] |
 	const root = findRepoRoot(home) ?? home;
 	for (const raw of outside) {
 		const file = resolveScopePath(cwd, raw.replace(/\\/g, "/"));
-		const real = realNearest(file);
+		const real = isUnreachableNetworkPath(file) ? undefined : realNearest(file);
 		const inGit = [file, real ?? ""].some((p) => p.split(/[\\/]/).some((seg) => seg.toLowerCase() === ".git"));
 		if (real && !inGit && isInsidePath(real, root)) out.added.push({ raw, file });
 		else out.refused.push(raw);
@@ -312,11 +313,17 @@ export interface ScopeSpec {
 	routeText?: string;
 }
 
-/** Resolves a scope entry the way pi's file tools do (leading "@", "~/", relative to cwd). */
-function resolveScopePath(cwd: string, p: unknown): string {
-	let s = String(p ?? "").replace(/^@/, "");
-	if (s === "~" || s.startsWith("~/")) s = path.join(os.homedir(), s.slice(1));
-	return path.resolve(cwd, s);
+/** The place a `files` entry or a path in the lead's prose names: a mention without its "@", then the file pi's `edit` opens for it, which child-guards compares. */
+function resolveScopePath(cwd: string, p: unknown, opts?: PiPathOptions): string {
+	return piToolTarget("edit", withoutMention(String(p ?? ""), cwd, opts), cwd, opts);
+}
+
+/**
+ * The first of a call's `files` and `mustRead` entries on a network host that does not answer. Many later steps open these files (the
+ * required reads, an agy copy, the write scope), and each would hold pi for many seconds, so such a call is refused before any of them.
+ */
+export function unreachableFile(entries: readonly string[], cwd: string, platform?: NodeJS.Platform): string | undefined {
+	return entries.find((p) => isUnreachableNetworkPath(resolveScopePath(cwd, p, { platform }), undefined, platform));
 }
 
 const editsFiles = (spec: ScopeSpec) => spec.tools.includes("edit") || spec.tools.includes("write");

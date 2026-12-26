@@ -72,6 +72,7 @@ if (!nested) {
 		if (
 			key.startsWith("PI_TASK_") ||
 			key === "XIEGENT_RETRO" ||
+			key === "XIEGENT_GIT_LIFECYCLE" ||
 			key === "XIEGENT_COLAB_JUDGE_MODE" ||
 			key === "XIEGENT_CHECKPOINT_STORE" ||
 			key === "XIEGENT_CHECKPOINT_TURN"

@@ -36,7 +36,8 @@
  *   full file's path, "read that file first" and as many goal lines as still fit (a path too long for that
  *   falls back to AGY_SPEC_LIMIT). Any other long file (repo docs, ~/.claude/agents, a live checkout, a link) is
  *   blocked.
- * - A path that cannot be read with certainty is blocked: an unknown variable, a command substitution, stdin
+ * - A path that cannot be read with certainty is blocked: an unknown variable (one the command sets is known only when it
+ *   starts with it: `S=/tmp/a.md; orca ... --spec-file "$S"`), a command substitution, stdin
  *   (`-`) from a pipe, a missing or unreadable file, or a relative path after a `cd`/`pushd` earlier in the same call
  *   (a `cd` inside `( ... )` ends at its `)`, and `env -C <dir> cmd` changes the folder of `cmd` only).
  * - Text that is in the command itself is measured, not rewritten (issue #106): a `--spec-file -` fed by a heredoc
@@ -62,6 +63,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type BashSegment, type HeredocRange, closeBacktick, findHeredocRanges, findSubstitutions, matchCloseParen, parseBash } from "../../shared/bash-parse.ts";
+import { leadingAssignments } from "../../shared/leading-assignments.ts";
 
 /** agy 1.5.20 overwrites the front of a paste longer than this many UTF-16 units (xiegent-agy #238). */
 export const AGY_PASTE_HARD_LIMIT = 4096;
@@ -134,8 +136,10 @@ interface ShellWord {
 	text: string;
 	/** Part of it expands at run time to something not known here (unknown variable, `$(...)`, backtick). */
 	dynamic: boolean;
-	/** Starts with an unquoted `~`, so bash expands it to the home folder. */
+	/** Starts with an unquoted `~` (or is `NAME=~...`), so bash expands it to the home folder. */
 	tilde: boolean;
+	/** The first variable in it that has no known value, as `$NAME` (for the block reason). */
+	unknown?: string;
 }
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
@@ -193,7 +197,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 		const close = matchCloseParen(raw, open);
 		return close === -1 ? raw.length : close + 1;
 	};
-	const expand = (i: number): number => {
+	const expand = (i: number, quoted: boolean): number => {
 		// raw[i] === "$"; returns the index after the expansion.
 		const w = begin();
 		const rest = raw.slice(i + 1);
@@ -203,8 +207,11 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 		const name = braced?.[1] ?? plain?.[0];
 		if (name !== undefined) {
 			const got = env[name];
-			if (got === undefined || got === "") w.dynamic = true;
-			else w.text += got;
+			// Outside quotes bash splits a value at a space and expands a glob in it.
+			if (got === undefined || got === "" || (!quoted && /[\s*?[]/.test(got))) {
+				w.dynamic = true;
+				w.unknown ??= `$${name}`;
+			} else w.text += got;
 			return i + 1 + (braced ? braced[0].length : name.length);
 		}
 		w.dynamic = true;
@@ -281,7 +288,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 					if (raw[j + 1] !== "\n") w.text += raw[j + 1];
 					j++;
 				} else if (d === "$") {
-					j = expand(j) - 1;
+					j = expand(j, true) - 1;
 				} else if (d === "`") {
 					w.dynamic = true;
 					const close = closeBacktick(raw, j);
@@ -301,7 +308,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 			continue;
 		}
 		if (c === "$") {
-			i = expand(i);
+			i = expand(i, false);
 			continue;
 		}
 		if (c === "`") {
@@ -311,7 +318,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 			continue;
 		}
 		const w = begin();
-		if (c === "~" && w.text === "" && !w.dynamic) w.tilde = true;
+		if (c === "~" && (w.text === "" || ARRAY_ASSIGN_RE.test(w.text)) && !w.dynamic) w.tilde = true;
 		w.text += c;
 		i++;
 	}
@@ -413,6 +420,8 @@ function readFlags(words: ShellWord[], cdBefore: boolean): WorkerStartCall {
 	return call;
 }
 
+/** The Orca CLI word this guard looks for, in any case (scanSegment compares it in lower case too). */
+const WORKER_START_RE = /worker-start/i;
 /** How deep `$(...)` inside `$(...)` is followed. */
 const MAX_SUBST_DEPTH = 4;
 /** Redirections that write their target with the command's output. */
@@ -464,12 +473,13 @@ function substitutionTexts(seg: BashSegment, bodies: readonly HeredocRange[]): s
 /**
  * Every `orca orchestration worker-start ...` in the command, in order (top-level segments: `&&`, `;`, `|`,
  * `&` and newlines split them; the commands inside `$(...)` and backticks are read too, issue #106). `env`
- * fills `$NAME` values.
+ * and the assignments the command starts with fill `$NAME` values (leadingAssignments).
  */
 export function findWorkerStarts(command: string, env: NodeJS.ProcessEnv = {}): WorkerStartCall[] {
-	if (typeof command !== "string" || !command.includes("worker-start")) return [];
+	if (typeof command !== "string" || !WORKER_START_RE.test(command)) return [];
 	const found: WorkerStartCall[] = [];
-	scanStarts(command.replaceAll("\0", ""), env, { cdBefore: false, writes: [], subshells: [] }, found, 0);
+	const source = command.replaceAll("\0", "");
+	scanStarts(source, shellEnv(source, env), { cdBefore: false, writes: [], subshells: [] }, found, 0);
 	return found;
 }
 
@@ -486,7 +496,7 @@ function scanStarts(command: string, env: NodeJS.ProcessEnv, state: ScanState, f
 		// The commands inside `$(...)`/backticks run first. A `cd` there stays in its subshell; a file it writes does not.
 		if (depth < MAX_SUBST_DEPTH) {
 			for (const inner of substitutionTexts(seg, bodies)) {
-				if (inner.includes("worker-start") || /<</.test(inner)) scanStarts(inner, env, { cdBefore: state.cdBefore, writes: state.writes, subshells: [] }, found, depth + 1);
+				if (WORKER_START_RE.test(inner) || /<</.test(inner)) scanStarts(inner, env, { ...state, subshells: [] }, found, depth + 1);
 			}
 		}
 		// A heredoc body is data: read the command line without it, past newlines in quotes and line continuations
@@ -497,6 +507,18 @@ function scanStarts(command: string, env: NodeJS.ProcessEnv, state: ScanState, f
 		// A `cd` inside `( ... )` ends at its `)` (PR #159 review, finding 2).
 		for (let n = 0; n < line.closes && state.subshells.length > 0; n++) state.cdBefore = state.subshells.pop() === true;
 	}
+}
+
+/** `env` as the command's commands see it: with the values its first statements set, and without a variable another part of it may set. */
+function shellEnv(source: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const out: NodeJS.ProcessEnv = { ...env };
+	for (const [, name] of source.matchAll(/(?<![\w$/.\\-])([A-Za-z_]\w*)\+?=/g)) delete out[name];
+	for (const [, names] of source.matchAll(/(?<![\w$/.\\-])(?:read|unset|for|getopts|printf[ \t]+-v)[ \t]([^;&|\n<]*)/g)) for (const [name] of names.matchAll(/[A-Za-z_]\w*/g)) delete out[name];
+	for (const [name, value] of leadingAssignments(source).values) {
+		if (!value.startsWith("~/")) out[name] = value;
+		else if (out.HOME) out[name] = out.HOME + value.slice(1);
+	}
+	return out;
 }
 
 /** One segment's command: a `cd`, a `cat <<'EOF' > F` write, or an `orca orchestration worker-start`. */
@@ -566,14 +588,16 @@ interface PathEnv {
 
 /** The file a `--spec-file` value names, or why it cannot be named with certainty. */
 function resolveSpecPath(w: ShellWord, cdBefore: boolean, p: PathEnv): { path: string } | { why: string } {
-	if (w.dynamic) return { why: `\`--spec-file\` path contains a variable or command substitution that cannot be resolved here (${w.text || "empty"}).` };
+	if (w.dynamic) return { why: `\`--spec-file\` path contains a variable or command substitution that cannot be resolved here (${w.unknown ?? (w.text || "command substitution")}).` };
 	let v = w.text;
-	if (v === "" || v === "-") return { why: "`--spec-file -` (stdin) length cannot be measured." };
+	if (v === "") return { why: "`--spec-file` value is empty." };
+	if (v === "-") return { why: "`--spec-file -` (stdin) length cannot be measured." };
 	if (w.tilde && (v === "~" || v.startsWith("~/"))) v = path.join(p.home, v.slice(1));
-	// Git Bash writes C: as /c/.
+	// Git Bash writes C: as /c/ and mounts the user's temp folder at /tmp.
 	if (p.platform === "win32") {
 		const m = /^\/([A-Za-z])(\/.*)?$/.exec(v);
 		if (m) v = `${m[1].toUpperCase()}:${m[2] ?? "/"}`;
+		else if (v === "/tmp" || v.startsWith("/tmp/")) v = path.join(p.tmpDir ?? os.tmpdir(), v.slice(4));
 	}
 	const absolute = path.isAbsolute(v) || /^[A-Za-z]:[\\/]/.test(v);
 	if (!absolute && cdBefore) return { why: `Relative path \`${v}\` follows \`cd\` or another folder change in the same command, so which file it refers to is uncertain.` };
@@ -700,9 +724,10 @@ const isInside = (child: string, parent: string, platform: NodeJS.Platform): boo
 	return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 };
 
+/** The real path; `.native` also turns a Windows 8.3 short name into the long one. */
 function realOrSelf(p: string): string {
 	try {
-		return fs.realpathSync(p);
+		return fs.realpathSync.native(p);
 	} catch {
 		return p;
 	}

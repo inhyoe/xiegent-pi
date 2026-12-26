@@ -14,6 +14,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../shared/flags.ts";
+import { isUnreachableNetworkPath } from "../shared/network.ts";
+import { MalformedFileUrlError, piToolTarget, resolvePiToolPath } from "../shared/pi-path.ts";
 import { taskDepth } from "../shared/task-env.ts";
 import { registerAgySpec } from "../xiegent-ux/agy-spec/index.ts";
 import {
@@ -28,7 +30,6 @@ import {
 	planRestore,
 	recordAfter,
 	recordTurn,
-	resolveToolPath,
 	type RestorePlan,
 	type RestoreResult,
 	type TurnRecord,
@@ -144,8 +145,11 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 			const turn = Number(process.env[TURN_ENV] ?? "");
 			if (!store || !Number.isInteger(turn) || turn < 1) return undefined;
 			const raw = event?.input?.path;
-			const abs = typeof raw === "string" ? resolveToolPath(raw, ctx?.cwd ?? process.cwd()) : undefined;
-			if (!abs) return undefined;
+			if (typeof raw !== "string" || raw === "") return undefined;
+			const cwd = ctx?.cwd ?? process.cwd();
+			// Reading the file of a host that does not answer would hold the call for many seconds; the tool reports it.
+			if (isUnreachableNetworkPath(resolvePiToolPath(raw, cwd))) return undefined;
+			const abs = piToolTarget(event.toolName, raw, cwd);
 			if (after) recordAfter(store, abs);
 			else {
 				const backup = backupFile(store, turn, abs);
@@ -153,6 +157,7 @@ export default function xiegentCheckpoint(pi: ExtensionAPI): void {
 				else if (backup?.skipped) warn(ctx, `checkpoint: ${abs} is larger than 5MB, so /rewind will not restore it.`);
 			}
 		} catch (e) {
+			if (e instanceof MalformedFileUrlError) return undefined; // the tool fails on it too, so nothing changes
 			warn(ctx, `checkpoint: could not record this ${after ? "edit" : "backup"} (${reason(e)}); /rewind may be incomplete.`);
 		}
 		return undefined;

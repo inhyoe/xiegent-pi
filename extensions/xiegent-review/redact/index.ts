@@ -7,8 +7,9 @@
  * importers of this entry file keep working.
  */
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isUnreachableNetworkPath } from "../../shared/network.ts";
+import { piToolTarget } from "../../shared/pi-path.ts";
 import { redact } from "../../shared/redact.ts";
 
 export { redact };
@@ -39,7 +40,8 @@ export default function xiegentRedact(pi: ExtensionAPI) {
 		} else if (event.toolName === "write") {
 			let before = 0;
 			try {
-				before = marks(fs.readFileSync(path.resolve(ctx.cwd, String(input.path ?? "")), "utf8"));
+				const file = piToolTarget(event.toolName, String(input.path ?? ""), ctx.cwd);
+				if (marks(input.content) > 0 && !isUnreachableNetworkPath(file)) before = marks(fs.readFileSync(file, "utf8"));
 			} catch {}
 			added = marks(input.content) - before;
 		} else return;

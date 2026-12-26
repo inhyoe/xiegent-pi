@@ -152,6 +152,31 @@ test("identical output requires the basename in the producing call or that same 
 	assert.equal(await g.call(call, ctx), undefined);
 });
 
+test("a file the model wrote itself in an earlier command is known while its text is unchanged", async () => {
+	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
+	const g = wire();
+	const text = "fix(mcp): first line\n\n- second line of the message\n";
+	const file = makeFile(ctx.cwd, "commit4.txt", text);
+	const call = writeCall(file);
+	const current = assistantCalls(call.toolCallId);
+	const heredoc = `cat > commit4.txt <<'EOF'\n${text}EOF\ngit status --short`;
+	const refused = { block: true, reason: WRITE_GUARD_REASON };
+	for (const [name, branch] of Object.entries({
+		otherFile: [bashCall(heredoc.replace("commit4.txt", "commit5.txt")), current],
+		partOfIt: [bashCall("cat > commit4.txt <<'EOF'\nfix(mcp): first line\nEOF"), current],
+		compacted: [bashCall(heredoc), { type: "compaction" }, current],
+		sameResponse: [{ ...current, message: { ...current.message, content: [...bashCall(heredoc).message.content, ...current.message.content] } }],
+		typedByUser: [{ type: "message", message: { role: "user", content: [{ type: "text", text: heredoc }] } }, current],
+	})) {
+		ctx.sessionManager.getBranch = () => branch;
+		assert.deepEqual(await g.call(call, ctx), refused, name);
+	}
+	ctx.sessionManager.getBranch = () => [bashCall(heredoc), bashOutput(""), current];
+	assert.equal(await g.call(call, ctx), undefined);
+	fs.appendFileSync(file, "a line from another program\n");
+	assert.deepEqual(await g.call(call, ctx), refused, "changed since");
+});
+
 test("the basename must be a literal whole path component, with platform case rules", async () => {
 	const ctx = ctxFor(tmpDir("xg-wg-"), newSession());
 	const g = wire();
@@ -611,17 +636,15 @@ test("Scenario 3-6 (events): malformed or irrelevant tool_results fill nothing a
 	assert.equal((await g.call(writeCall(file), ctx))?.block, true);
 });
 
-test("Scenario 3-7: a read that only succeeded via pi's variant lookup does not fill (known limit)", async () => {
+test("Scenario 3-7: a read that succeeded via pi's variant lookup credits the file it opened", async () => {
 	const root = tmpDir("xg-wg-");
 	const curly = makeFile(root, "it\u2019s.txt");
 	const g = wire();
 	const ctx = ctxFor(root, newSession());
-	// pi's read tool may open the curly-quote file from the straight-quote spelling;
-	// the guard resolves the given spelling only, sees it as absent, and fills nothing.
+	assert.equal((await g.call(writeCall(curly), ctx))?.block, true, "unread");
+	// pi's read tool opens the curly-quote file from the straight-quote spelling when only that one exists.
 	await g.result(readResult(path.join(root, "it's.txt")), ctx);
-	assert.equal((await g.call(writeCall(curly), ctx))?.block, true, "the variant read did not credit the real file");
-	await g.result(readResult(curly), ctx);
-	assert.equal(await g.call(writeCall(curly), ctx), undefined, "reading the real spelling does");
+	assert.equal(await g.call(writeCall(curly), ctx), undefined, "the read showed the curly-quote file");
 });
 
 test("Scenario 4-1: through the real guard group entry point", async () => {
@@ -688,7 +711,8 @@ test("Scenario 4-3 (§13.4-1): scoped and limited-edit children; the scope guard
 		const alone = wire({ env: { ...scopedEnv } });
 		const ctxAlone = ctxFor(root, newSession());
 		assert.equal((await alone.call(writeCall(path.join("docs", "a.md")), ctxAlone))?.reason, WRITE_GUARD_REASON, "(a) alone");
-		assert.equal((await alone.call(writeCall(nbspSpelling), ctxAlone))?.reason, WRITE_GUARD_REASON, "(b) the NBSP spelling resolves to the spaced file");
+		assert.equal((await alone.call(writeCall(path.join("docs", "a b.md")), ctxAlone))?.reason, WRITE_GUARD_REASON, "(b) the spaced file is unread");
+		assert.equal(await alone.call(writeCall(nbspSpelling), ctxAlone), undefined, "(b) write takes the NBSP spelling as written: a new file");
 
 		// Combined, in process order: child guards first, then the write guard.
 		process.chdir(root); // the scope guard resolves its "docs/" entry against the child cwd
@@ -699,12 +723,13 @@ test("Scenario 4-3 (§13.4-1): scoped and limited-edit children; the scope guard
 		const ctx = ctxFor(root, newSession());
 		const resA = await combined.call(writeCall(path.join("docs", "a.md")), ctx);
 		assert.match(resA?.reason ?? "", /write replaces the whole file and would erase other workers' parallel edits/, "(a) the scope guard speaks first");
-		const resB = await combined.call(writeCall(nbspSpelling), ctx);
-		// Until 2026-12-23 the scope guard judged the literal spelling, let the call through and left a lock on it for the write guard's block.
-		assert.equal(resB?.block, true);
-		assert.match(resB.reason, /write replaces the whole file and would erase other workers' parallel edits/, "(b) the scope guard sees the spaced file too");
-		assert.equal(fs.existsSync(lockDir), false, "(b) no lock on the literal NBSP spelling");
-		assert.equal(fs.readFileSync(spaced, "utf8"), "data\n", "(b) the spaced file is untouched");
+		const nbspWrite = writeCall(nbspSpelling);
+		assert.equal(await combined.call(nbspWrite, ctx), undefined, "(b) both guards see a new file in docs/ (pi 1.11: a path is taken as written)");
+		assert.equal(fs.existsSync(lockDir), true, "(b) the lock is on the file the write creates");
+		await combined.result({ ...nbspWrite, isError: false }, ctx);
+		assert.equal(fs.existsSync(lockDir), false, "(b) and is released after it");
+		const resB = await combined.call(writeCall(path.relative(root, spaced)), ctx);
+		assert.match(resB?.reason ?? "", /write replaces the whole file and would erase other workers' parallel edits/, "(b) the spaced file itself stays protected");
 		void a;
 
 		// (c) reviewer child (PI_TASK_EDIT_LIMIT=small): since 2026-12-07 (user decision: review in one round, the reviewer
@@ -827,7 +852,7 @@ test("Scenario 4-7: docs/features.md carries the one-line guide right after xieg
 	assert.ok(i >= 0, "the xiegent-reads line exists");
 	assert.equal(
 		lines[i + 1],
-		"- **xiegent-write-guard**: 이미 있는 파일을 이번 세션에서 읽지 않고 `write`로 덮어쓰려 하면 막고, 먼저 `read`하거나 `edit`을 쓰라고 알려 줍니다. 이번 세션에서 읽었거나 쓴 파일, 새 파일, 앞선 도구 결과(`cat` 등)에 현재 내용 전체가 그대로 나오고 그 호출이나 결과에 파일 이름이 있는 파일은 해당 없습니다. 끄려면 `XIEGENT_WRITE_GUARD=off`를 씁니다.",
+		"- **xiegent-write-guard**: 이미 있는 파일을 이번 세션에서 읽지 않고 `write`로 덮어쓰려 하면 막고, 먼저 `read`하거나 `edit`을 쓰라고 알려 줍니다. 이번 세션에서 읽었거나 쓴 파일, 새 파일, 앞선 도구 결과(`cat` 등)나 모델이 직접 쓴 앞선 명령(`cat > 파일 <<'EOF'`)에 현재 내용 전체가 그대로 나오고 그 호출이나 결과에 파일 이름이 있는 파일은 해당 없습니다. 끄려면 `XIEGENT_WRITE_GUARD=off`를 씁니다.",
 	);
 	assert.equal(typeof globalThis[WRITE_GUARD_KEY], "object", "the shared slot was used through the factories");
 });

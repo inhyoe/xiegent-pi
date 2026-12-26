@@ -4514,7 +4514,7 @@ test("S9: aborted-error strips NUL/C0/C1 controls, caps at 300 code points befor
 	const detail = headLine.slice("auto-review: ABORTED (implementer error: ".length, -1);
 	assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(detail), false, "no control chars");
 	assert.ok(detail.endsWith(`&amp;${emoji}`), `emoji at index 299 preserved intact: ${detail.slice(-10)}`);
-	const unescaped = detail.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+	const unescaped = detail.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 	assert.equal(Array.from(unescaped).length, 300);
 
 	// Emoji starting right past code point 300 is excluded cleanly without lone surrogates

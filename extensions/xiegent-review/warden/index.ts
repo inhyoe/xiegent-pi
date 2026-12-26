@@ -13,6 +13,7 @@ import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { classifyJev } from "../../shared/jev-fallback.ts";
 import { isOff } from "../../shared/flags.ts";
+import { piToolTarget } from "../../shared/pi-path.ts";
 import { redactText } from "../../shared/redact.ts";
 import { buildJudgeInput, findWardenFile, formatVerdict, parseWardenRules, rulesForFile, selectRules } from "./rules.ts";
 import type { WardenRule } from "./rules.ts";
@@ -75,7 +76,7 @@ export default function xiegentWarden(pi: ExtensionAPI): void {
 			const inputPath = event.input?.path;
 			if (typeof inputPath !== "string" || inputPath === "") return undefined;
 			const cwd = ctx?.cwd ?? process.cwd();
-			const file = path.resolve(cwd, inputPath);
+			const file = piToolTarget(event.toolName, inputPath, cwd);
 			const wardenFile = findWardenFile(file, cwd, fs.existsSync);
 			if (!wardenFile) return undefined;
 			const rules = loadRules(wardenFile);

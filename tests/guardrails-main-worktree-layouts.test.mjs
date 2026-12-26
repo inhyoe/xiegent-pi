@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultReachable, setDefaultReachable } from "../extensions/xiegent-guard/guardrails/network.ts";
+import { defaultReachable, setDefaultReachable } from "../extensions/shared/network.ts";
 import { classifyWorktreeFromFs, GIT_TIMEOUT_MS, isMainWorktree, mainWorktreeVerdict } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import { tmpDir } from "./tmp.mjs";
 

@@ -21,6 +21,7 @@
 import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import type { Socket } from "node:net";
 import * as path from "node:path";
 
 /** Environment variable that tags every process one git call starts (inherited by hooks and their children). */
@@ -132,13 +133,23 @@ interface ExecResult {
 /** Runs a program asynchronously (never blocks the event loop) and resolves with its exit code and stdout. */
 type ExecAsyncFn = (file: string, args: string[], timeoutMs: number) => Promise<ExecResult>;
 
-const execAsync: ExecAsyncFn = (file, args, timeoutMs) =>
+const execAsync = (file: string, args: string[], timeoutMs: number, unref = false): Promise<ExecResult> =>
 	new Promise((resolve) => {
 		try {
-			execFile(file, args, { timeout: timeoutMs, windowsHide: true, encoding: "utf8", killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+			let timer: NodeJS.Timeout | undefined;
+			// execFile's own timeout timer keeps the process alive, so an unref'd run gets its own.
+			const child = execFile(file, args, { timeout: unref ? 0 : timeoutMs, windowsHide: true, encoding: "utf8", killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+				clearTimeout(timer);
 				const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : null) : 0;
 				resolve({ code, stdout: String(stdout ?? "") });
 			});
+			if (unref) {
+				timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+				timer.unref();
+				child.unref();
+				(child.stdout as Socket | null)?.unref();
+				(child.stderr as Socket | null)?.unref();
+			}
 		} catch {
 			resolve({ code: null, stdout: "" });
 		}
@@ -218,6 +229,8 @@ export interface ReapWin32Options {
 	/** Date.now() just after spawnSync returned. */
 	killedAt: number;
 	env?: NodeJS.ProcessEnv;
+	/** The cleanup must not keep this process alive: an exit does not wait for it (a call that holds no lock). */
+	unref?: boolean;
 	/** Test seam: the program runner. */
 	exec?: ExecAsyncFn;
 	/** Test seam: the MSYS shell (null: none). */
@@ -232,7 +245,7 @@ export interface ReapWin32Options {
 export async function reapTimedOutGitWin32(o: ReapWin32Options): Promise<boolean> {
 	if (!Number.isInteger(o.pid) || o.pid <= 0 || !/^[0-9a-f]{8,64}$/.test(o.marker)) return false;
 	const env = o.env ?? process.env;
-	const exec = o.exec ?? execAsync;
+	const exec: ExecAsyncFn = o.exec ?? ((file, args, timeoutMs) => execAsync(file, args, timeoutMs, o.unref));
 	const ps = path.win32.join(systemRoot(env), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 	const native = await exec(ps, ["-NoProfile", "-NonInteractive", "-Command", nativeReapScript(o.pid, o.startedAt, o.killedAt, process.pid)], 20_000);
 	const sh = o.msysShell === undefined ? gitMsysShell(env) : o.msysShell;

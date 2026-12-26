@@ -7,6 +7,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import xiegentCheckpoint, { BASH_NOTICE } from "../extensions/xiegent-checkpoint/index.ts";
 import { STORE_ENV, TURN_ENV, MAX_BYTES, checkpointRoot, cleanupStores, pathKey, planRestore, recordAfter } from "../extensions/xiegent-checkpoint/checkpoint.ts";
 import { tmpDir } from "./tmp.mjs";
@@ -103,6 +104,69 @@ test("edit then rewind restores the bytes the file had before the turn", async (
 	assert.match(s.last(), /1 restored/);
 	assert.ok(s.last().includes(path.basename(file)), "the report names the restored file");
 	assert.ok(s.last().includes(BASH_NOTICE), "the report says bash changes are not rewound");
+});
+
+for (const [name, other] of [["@types/a.d.ts", "types/a.d.ts"], ["\u3000a.txt", "a.txt"]]) {
+	for (const toolName of ["write", "edit"]) {
+		test(`rewind after ${toolName} of ${JSON.stringify(name)} restores that file and leaves ${other} alone`, async () => {
+			const { cwd } = sandbox();
+			const file = path.join(cwd, name);
+			const neighbour = path.join(cwd, other);
+			for (const f of [file, neighbour]) fs.mkdirSync(path.dirname(f), { recursive: true });
+			write(file, "original\n");
+			write(neighbour, "neighbour\n");
+			const s = session(xiegentCheckpoint, { cwd });
+			await s.fire("session_start");
+			await prompt(s, "change it");
+			await tool(s, { tool: toolName, file: name, write: () => write(file, "changed\n") });
+			write(neighbour, "changed by hand\n");
+			await s.commands.rewind.handler("1", s.ctx);
+			assert.equal(read(file), "original\n");
+			assert.equal(read(neighbour), "changed by hand\n");
+		});
+	}
+}
+
+test("rewind after a write that created @types/a.d.ts deletes it, not types/a.d.ts", async () => {
+	const { cwd } = sandbox();
+	const file = path.join(cwd, "@types", "a.d.ts");
+	const neighbour = path.join(cwd, "types", "a.d.ts");
+	for (const f of [file, neighbour]) fs.mkdirSync(path.dirname(f));
+	const s = session(xiegentCheckpoint, { cwd });
+	await s.fire("session_start");
+	await prompt(s, "create it");
+	await tool(s, { tool: "write", file: "@types/a.d.ts", write: () => write(file, "new\n") });
+	write(neighbour, "made by hand\n");
+	await s.commands.rewind.handler("1", s.ctx);
+	assert.equal(fs.existsSync(file), false);
+	assert.equal(read(neighbour), "made by hand\n");
+});
+
+test("an edit whose name was typed with another space is rewound in the file pi changed", async () => {
+	const { cwd } = sandbox();
+	const file = path.join(cwd, "Shot 9.41\u202FAM.txt");
+	write(file, "original\n");
+	const s = session(xiegentCheckpoint, { cwd });
+	await s.fire("session_start");
+	await prompt(s, "change it");
+	await tool(s, { file: "Shot 9.41 AM.txt", write: () => write(file, "changed\n") });
+	await s.commands.rewind.handler("1", s.ctx);
+	assert.equal(read(file), "original\n");
+});
+
+test("a file URL is backed up at its decoded place, and a malformed one gives no warning", async () => {
+	const { cwd } = sandbox();
+	const file = path.join(cwd, "@types", "x.txt");
+	fs.mkdirSync(path.dirname(file));
+	write(file, "original\n");
+	const s = session(xiegentCheckpoint, { cwd });
+	await s.fire("session_start");
+	await prompt(s, "change it");
+	await s.fire("tool_call", { toolName: "write", toolCallId: "bad", input: { path: "file:///foo%ZZ" } });
+	assert.deepEqual(s.notices, []);
+	await tool(s, { tool: "write", file: pathToFileURL(file).href.replaceAll("@", "%40"), write: () => write(file, "changed\n") });
+	await s.commands.rewind.handler("1", s.ctx);
+	assert.equal(read(file), "original\n");
 });
 
 test("rewind deletes a file the write tool created", async () => {

@@ -88,7 +88,7 @@ const realSpawnSync = spawnSync;
 export type Reachable = (root: string) => boolean;
 
 const PROBE_TIMEOUT_MS = 1000;
-/** How long a host that did not answer is remembered across processes (every hook is a process of its own). */
+/** How long a host that did not answer is remembered, in one process and across them (every hook is a process of its own). */
 const DOWN_TTL_MS = 30_000;
 
 /**
@@ -110,8 +110,8 @@ function childProbe(root: string): boolean {
 }
 
 /**
- * A reachability check that asks `probe` once per share root for the life of the process, and remembers a host that did not answer
- * for 30 seconds in a small file of the user's temp folder, so the hooks of one tool call (each a process of its own) do not each
+ * A reachability check that asks `probe` once per share root for the life of the process. A host that did not answer is asked again
+ * after 30 seconds (a pi session runs for days and the host may be back), remembered also in a small file of the user's temp folder, so the hooks of one tool call (each a process of its own) do not each
  * wait a second for the same dead host. The cache file is only used where the caller names one (agy: the hooks' own state folder, which the
  * model cannot write; the temp folder it can). Seams (arguments): the probe, the cache file, the clock, the time to remember.
  */
@@ -120,7 +120,9 @@ export function createReachable(opts: { probe?: (root: string) => boolean; cache
 	const cachePath = opts.cachePath;
 	const now = opts.now ?? Date.now;
 	const ttl = opts.ttlMs ?? DOWN_TTL_MS;
-	const answers = new Map<string, boolean>();
+	const up = new Set<string>();
+	/** Each host that did not answer, with the time it may be asked again. */
+	const down = new Map<string, number>();
 	const readDown = (): Record<string, number> => {
 		if (cachePath === undefined) return {};
 		try {
@@ -131,28 +133,27 @@ export function createReachable(opts: { probe?: (root: string) => boolean; cache
 		}
 	};
 	return (root) => {
-		const known = answers.get(root);
-		if (known !== undefined) return known;
-		const until = readDown()[root];
-		let reachable: boolean;
+		if (up.has(root)) return true;
+		const until = down.get(root) ?? readDown()[root];
 		// An entry that claims to outlast the time to remember is not ours: the file is read as data.
-		if (typeof until === "number" && until > now() && until <= now() + ttl) reachable = false;
-		else {
-			reachable = probe(root);
-			if (!reachable && cachePath !== undefined) {
-				try {
-					fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-					const fresh: Record<string, number> = {};
-					for (const [k, t] of Object.entries(readDown())) if (typeof t === "number" && t > now()) fresh[k] = t;
-					fresh[root] = now() + ttl;
-					fs.writeFileSync(cachePath, JSON.stringify(fresh));
-				} catch {
-					// No cache file: the next process asks again.
-				}
+		if (typeof until === "number" && until > now() && until <= now() + ttl) return false;
+		if (probe(root)) {
+			up.add(root);
+			return true;
+		}
+		down.set(root, now() + ttl);
+		if (cachePath !== undefined) {
+			try {
+				fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+				const fresh: Record<string, number> = {};
+				for (const [k, t] of Object.entries(readDown())) if (typeof t === "number" && t > now()) fresh[k] = t;
+				fresh[root] = now() + ttl;
+				fs.writeFileSync(cachePath, JSON.stringify(fresh));
+			} catch {
+				// No cache file: the next process asks again.
 			}
 		}
-		answers.set(root, reachable);
-		return reachable;
+		return false;
 	};
 }
 
@@ -164,7 +165,7 @@ export function setDefaultReachable(reachable: Reachable): void {
 }
 
 /** True when `p` is on another host that does not answer in time: such a path is judged by its spelling and never opened. */
-export function isUnreachableNetworkPath(p: string, reachable: Reachable = defaultReachable): boolean {
-	const root = networkRootToProbe(p);
+export function isUnreachableNetworkPath(p: string, reachable: Reachable = defaultReachable, platform: NodeJS.Platform = process.platform): boolean {
+	const root = networkRootToProbe(p, platform);
 	return root !== undefined && !reachable(root);
 }
