@@ -1245,7 +1245,7 @@ test("[#10] a temp folder given by its 8.3 short name is the same folder", (t) =
 	assert.equal(checkAgyWorkerStart(`${START} "${fwd(other)}"`, opts(dir, { tmpDir: path.join(dir, "elsewhere") })).action, "block");
 });
 
-test("[#10] a variable set earlier in the same command is read", () => {
+test("[#10] a variable the command starts with is read", () => {
 	const dir = tmp();
 	const home = path.join(dir, "home");
 	fs.mkdirSync(home);
@@ -1264,7 +1264,9 @@ test("[#10] a variable set earlier in the same command is read", () => {
 	}
 	fs.writeFileSync(path.join(home, "s.md"), specOf(900));
 	assert.equal(checkAgyWorkerStart(`SPEC=~/s.md; ${START} "$SPEC"`, opts(dir, { env, home })).action, "rewrote");
-	assert.equal(checkAgyWorkerStart(`cat > "${fwd(dir)}/h.md" <<'EOF'\nshort\nEOF\nS="${fwd(dir)}/h.md"\n${START} "$S"`, opts(dir, { env })).action, "pass");
+	// The value the command sets counts, not an older one of env.
+	const long = fwd(writeSpec(dir, specOf(900), "b.md"));
+	assert.equal(checkAgyWorkerStart(`S=${long}; ${START} "$S"`, opts(dir, { env: { HOME: home, S: p } })).action, "rewrote");
 });
 
 test("[#10] a variable whose value is not certain still blocks, also when env has an older value", () => {
@@ -1276,12 +1278,26 @@ test("[#10] a variable whose value is not certain still blocks, also when env ha
 		[`S=${a}; for S in ${b}; do ${START} "$S"; done`, {}],
 		[`S=${a}; read S; ${START} "$S"`, {}],
 		[`S=$(pick); ${START} "$S"`, {}],
-		[`S=${b}; ${START} "$S"`, { S: a }],
+		[`echo x; S=${a}; ${START} "$S"`, {}],
+		// What the review of #286 found: a value that is not the one bash passes.
+		[`read S <<< ${b}; ${START} "$S"`, { S: a }],
+		[`read S <<< ${b}; X=$S; ${START} "$X"`, { S: a }],
+		[`S="${path.dirname(a)}/spec draft.md"; ${START} $S`, {}],
+		[`${START} $S`, { S: `${path.dirname(a)}/spec draft.md` }],
+		[`(S=${a}); ${START} "$S"`, {}],
+		[`false && S=${a}; ${START} "$S"`, {}],
+		[`if false; then\nS=${a}\nfi\n${START} "$S"`, {}],
+		[`S=${a} && true & ${START} "$S"`, {}],
+		[`S=${a} | cat; ${START} "$S"`, {}],
+		[`S=${a}; unset S; ${START} "$S"`, { S: a }],
+		[`S=${a}; source ./env.sh; ${START} "$S"`, {}],
+		[`S=~"/s.md"; ${START} "$S"`, { HOME: "/h" }],
 	]) {
 		const v = checkAgyWorkerStart(cmd, opts(dir, { env }));
 		assert.equal(v.action, "block", cmd);
-		assert.match(v.reason, /cannot be resolved here \(\$S\)/, cmd);
+		assert.match(v.reason, /cannot be resolved here \(\$[SX]\)/, cmd);
 	}
+	assert.match(checkAgyWorkerStart(`HOME=/x/new; S=~/s.md; ${START} "$S"`, opts(dir, { env: { HOME: "/h" } })).reason, /cannot be resolved here/);
 	// `NAME=x cmd` does not set the variable the shell expands in that same command.
 	assert.equal(checkAgyWorkerStart(`S=${a} ${START} "$S"`, opts(dir)).action, "block");
 	assert.equal(fs.readFileSync(b, "utf8"), specOf(900));

@@ -24,6 +24,8 @@ const CASES = [
 	["options of a git command", "extensions/xiegent-task/child-guards.ts", "m.gitWriteSubcommand(s)", `git\t-${"-!\t-".repeat(60)}`, null],
 	["folders of a git command", "extensions/xiegent-task/child-guards.ts", "m.gitWriteSubcommand(s)", `git\t${"-C\t-!\t".repeat(60)}`, null],
 	["a git config key", "extensions/xiegent-guard/gate/gate.ts", "m.isReadOnlyBash(s)", `git config A.${"-.".repeat(60)}+`, false],
+	["variables a command starts with", "extensions/shared/leading-assignments.ts", "m.leadingAssignments(s).end", `S=${"$aa".repeat(60)} tool`, 0],
+	["a PATH built from many variables", "extensions/xiegent-ux/agy-spec/limit.ts", "m.findWorkerStarts(s).length", `PATH=${"$SOME_LONG_NAME/bin:".repeat(12)}$PATH orca orchestration worker-start --agent antigravity --spec-file /tmp/a.md`, 1],
 	["negations in front of an array", "extensions/xiegent-guard/reads/bash-guard.ts", "typeof m.bashWriteViolation(s)", `!${"\t !".repeat(60)} a=1 b-=(c) ls`, undefined],
 ];
 

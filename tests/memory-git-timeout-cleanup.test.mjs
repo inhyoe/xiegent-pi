@@ -501,6 +501,55 @@ test("exit wait (#20): a timed-out write's pending cleanup is waited for, within
 	assert.ok(stuck.ms < 3_000, `bounded, also when asked twice: ${stuck.ms} ms`);
 });
 
+test("exit wait: a timed-out migration's slow index reset does not hold the exit past its limit, and the lock goes only after it", () => {
+	const r = runAsWindows(`
+const fs = (await import("node:fs")).default;
+const windows = (on) => Object.defineProperty(process, "platform", { value: on ? "win32" : ${JSON.stringify(process.platform)}, configurable: true });
+const { spawn } = cp;
+const cwd = path.join(home, "work"), mem = path.join(home, "mem"), resetDone = path.join(home, "reset-done");
+const lock = store.lockPath(mem);
+let armed = false;
+// The commit outlives its timeout; the reset takes 3 s and notes, once it is done, whether the memory lock was still held.
+const slowReset = "setTimeout(() => { const [lock, out, ...a] = process.argv.slice(1); const r = require('child_process').spawnSync('git', a); require('fs').writeFileSync(out, String(require('fs').existsSync(lock))); process.exit(r.status); }, 3_000)";
+const patched = (run) => (file, args, o) => {
+	if (armed && args.includes("commit")) return run(process.execPath, ["-e", "setTimeout(() => {}, 20_000)"], { ...o, timeout: 300 });
+	if (armed && args.includes("reset")) return run(process.execPath, ["-e", slowReset, "--", lock, resetDone, ...args], o);
+	return run(file, args, o);
+};
+cp.spawnSync = patched(spawnSync);
+cp.spawn = patched(spawn);
+syncBuiltinESMExports();
+windows(false);
+fs.mkdirSync(cwd);
+spawnSync("git", ["init", "-q"], { cwd });
+store.ensureRepo(mem);
+const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).stdout.trim();
+const legacy = path.join(mem, "projects", store.projectIdentity(cwd).slug + "-" + store.legacySha8(top));
+fs.mkdirSync(legacy, { recursive: true });
+fs.writeFileSync(path.join(legacy, "rules.md"), "## all\\n- legacy rule\\n");
+store.git(mem, ["add", "-A"]);
+store.git(mem, ["commit", "-qm", "legacy"]);
+windows(true);
+armed = true;
+const migrated = store.migrateProvenLegacyProjects(mem, cwd);
+t0 = Date.now();
+const ended = await store.waitForMemoryWrites(1_000);
+const waited = Date.now() - t0;
+const heldAtLimit = fs.existsSync(lock);
+const again = await store.waitForMemoryWrites(15_000);
+windows(false);
+say({ migrated, ended, waited, heldAtLimit, again, heldAfterReset: fs.readFileSync(resetDone, "utf8"), heldAtEnd: fs.existsSync(lock), staged: store.git(mem, ["diff", "--cached", "--name-only"]) });
+process.exit(0);`, 100);
+	assert.equal(r.migrated, false, "the merge commit timed out");
+	assert.equal(r.ended, false, "the reset was still running at the limit");
+	assert.ok(r.waited < 2_000, `bounded: ${r.waited} ms for a limit of 1000 ms`);
+	assert.equal(r.heldAtLimit, true, "the lock is held while the reset runs");
+	assert.equal(r.again, true);
+	assert.equal(r.heldAfterReset, "true", "the lock is released only after the reset");
+	assert.equal(r.heldAtEnd, false, "and then it is released");
+	assert.equal(r.staged, "", "the index was reset");
+});
+
 test("print mode (#20): a pending guard cleanup does not keep the process alive", () => {
 	const r = runAsWindows(`execGit(["status"], home, { timeoutMs: 300 }); await new Promise((ok) => setImmediate(ok)); say({ returnedAt: Date.now() });`, 8_000);
 	assert.deepEqual(r.cleanups, ["powershell.exe"], "the cleanup had started");

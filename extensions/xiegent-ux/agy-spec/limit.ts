@@ -36,7 +36,8 @@
  *   full file's path, "read that file first" and as many goal lines as still fit (a path too long for that
  *   falls back to AGY_SPEC_LIMIT). Any other long file (repo docs, ~/.claude/agents, a live checkout, a link) is
  *   blocked.
- * - A path that cannot be read with certainty is blocked: an unknown variable, a command substitution, stdin
+ * - A path that cannot be read with certainty is blocked: an unknown variable (one the command sets is known only when it
+ *   starts with it: `S=/tmp/a.md; orca ... --spec-file "$S"`), a command substitution, stdin
  *   (`-`) from a pipe, a missing or unreadable file, or a relative path after a `cd`/`pushd` earlier in the same call
  *   (a `cd` inside `( ... )` ends at its `)`, and `env -C <dir> cmd` changes the folder of `cmd` only).
  * - Text that is in the command itself is measured, not rewritten (issue #106): a `--spec-file -` fed by a heredoc
@@ -62,6 +63,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type BashSegment, type HeredocRange, closeBacktick, findHeredocRanges, findSubstitutions, matchCloseParen, parseBash } from "../../shared/bash-parse.ts";
+import { leadingAssignments } from "../../shared/leading-assignments.ts";
 
 /** agy 1.5.20 overwrites the front of a paste longer than this many UTF-16 units (xiegent-agy #238). */
 export const AGY_PASTE_HARD_LIMIT = 4096;
@@ -173,7 +175,7 @@ const REDIRECT_RE = /^(?:&>>?|<<<|<<-?|<>|>>|>\||>&|<&|>|<)/;
  * `--spec-file "a.md">out.txt` reads `a.md`. An array assignment `NAME=( ... )` is one word whose value is not
  * read (PR #159 review, finding 3): its elements are not a command.
  */
-function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<string, string | undefined>): ShellLine {
+function shellWords(raw: string, env: NodeJS.ProcessEnv): ShellLine {
 	const words: ShellWord[] = [];
 	const redirects: ShellRedirect[] = [];
 	let opens = 0;
@@ -195,7 +197,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<strin
 		const close = matchCloseParen(raw, open);
 		return close === -1 ? raw.length : close + 1;
 	};
-	const expand = (i: number): number => {
+	const expand = (i: number, quoted: boolean): number => {
 		// raw[i] === "$"; returns the index after the expansion.
 		const w = begin();
 		const rest = raw.slice(i + 1);
@@ -204,8 +206,9 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<strin
 		const plain = NAME_RE.exec(rest);
 		const name = braced?.[1] ?? plain?.[0];
 		if (name !== undefined) {
-			const got = vars.has(name) ? vars.get(name) : env[name];
-			if (got === undefined || got === "") {
+			const got = env[name];
+			// Outside quotes bash splits a value at a space and expands a glob in it.
+			if (got === undefined || got === "" || (!quoted && /[\s*?[]/.test(got))) {
 				w.dynamic = true;
 				w.unknown ??= `$${name}`;
 			} else w.text += got;
@@ -285,7 +288,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<strin
 					if (raw[j + 1] !== "\n") w.text += raw[j + 1];
 					j++;
 				} else if (d === "$") {
-					j = expand(j) - 1;
+					j = expand(j, true) - 1;
 				} else if (d === "`") {
 					w.dynamic = true;
 					const close = closeBacktick(raw, j);
@@ -305,7 +308,7 @@ function shellWords(raw: string, env: NodeJS.ProcessEnv, vars: ReadonlyMap<strin
 			continue;
 		}
 		if (c === "$") {
-			i = expand(i);
+			i = expand(i, false);
 			continue;
 		}
 		if (c === "`") {
@@ -419,10 +422,6 @@ function readFlags(words: ShellWord[], cdBefore: boolean): WorkerStartCall {
 
 /** The Orca CLI word this guard looks for, in any case (scanSegment compares it in lower case too). */
 const WORKER_START_RE = /worker-start/i;
-/** A word that could name a variable to set: not part of a path or flag, and not a `$NAME`/`${NAME}` use. */
-const NAMED_RE = /(?<![\w$/.\\-])(?<!\$\{)[A-Za-z_]\w*/g;
-/** Bash builtins that assign their `NAME=value` arguments. */
-const DECLARE_WORDS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "readonly"]);
 /** How deep `$(...)` inside `$(...)` is followed. */
 const MAX_SUBST_DEPTH = 4;
 /** Redirections that write their target with the command's output. */
@@ -431,10 +430,6 @@ const WRITE_OPS: ReadonlySet<string> = new Set([">", ">|", ">>", "&>", "&>>"]);
 interface ScanState {
 	cdBefore: boolean;
 	writes: HeredocWrite[];
-	/** Variables assigned so far in the call; undefined when the value is not certain here. */
-	vars: Map<string, string | undefined>;
-	/** How often the whole call names each word outside a path and a `$NAME`/`${NAME}` use: more than once is a second assignment, `read`, a loop. */
-	named: ReadonlyMap<string, number>;
 	/** `cdBefore` as it was at each open subshell `(`, restored at its `)` (PR #159 review, finding 2). */
 	subshells: boolean[];
 }
@@ -478,15 +473,13 @@ function substitutionTexts(seg: BashSegment, bodies: readonly HeredocRange[]): s
 /**
  * Every `orca orchestration worker-start ...` in the command, in order (top-level segments: `&&`, `;`, `|`,
  * `&` and newlines split them; the commands inside `$(...)` and backticks are read too, issue #106). `env`
- * and the assignments earlier in the command fill `$NAME` values.
+ * and the assignments the command starts with fill `$NAME` values (leadingAssignments).
  */
 export function findWorkerStarts(command: string, env: NodeJS.ProcessEnv = {}): WorkerStartCall[] {
 	if (typeof command !== "string" || !WORKER_START_RE.test(command)) return [];
 	const found: WorkerStartCall[] = [];
 	const source = command.replaceAll("\0", "");
-	const named = new Map<string, number>();
-	for (const [name] of source.matchAll(NAMED_RE)) named.set(name, (named.get(name) ?? 0) + 1);
-	scanStarts(source, env, { cdBefore: false, writes: [], vars: new Map(), named, subshells: [] }, found, 0);
+	scanStarts(source, shellEnv(source, env), { cdBefore: false, writes: [], subshells: [] }, found, 0);
 	return found;
 }
 
@@ -508,31 +501,24 @@ function scanStarts(command: string, env: NodeJS.ProcessEnv, state: ScanState, f
 		}
 		// A heredoc body is data: read the command line without it, past newlines in quotes and line continuations
 		// (PR #159 review, finding 8).
-		const line = shellWords(bodies.length > 0 ? blankBodies(seg.raw, bodies) : seg.raw, env, state.vars);
+		const line = shellWords(bodies.length > 0 ? blankBodies(seg.raw, bodies) : seg.raw, env);
 		for (let n = 0; n < line.opens; n++) state.subshells.push(state.cdBefore);
-		noteAssignments(line.words, env, state);
 		scanSegment(seg, bodies, line, state, found);
 		// A `cd` inside `( ... )` ends at its `)` (PR #159 review, finding 2).
 		for (let n = 0; n < line.closes && state.subshells.length > 0; n++) state.cdBefore = state.subshells.pop() === true;
 	}
 }
 
-/**
- * Keeps the variables a segment sets for the commands after it (`SPEC=/tmp/a.md`, `export SPEC=...`; `NAME=x cmd` sets
- * it for `cmd` only). A value is certain only when nothing else in the call names the variable (a second assignment,
- * `read`, `unset`, a loop) and env has none, so an assignment that did not run can only leave it empty.
- */
-function noteAssignments(words: ShellWord[], env: NodeJS.ProcessEnv, state: ScanState): void {
-	const cmd = commandWords(words).words;
-	if (cmd.length > 0 && !DECLARE_WORDS.has(cmd[0].text)) return;
-	for (const w of words) {
-		const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=/.exec(w.text);
-		if (m === null) continue;
-		const [head, name, plus] = m;
-		let value: string | undefined = w.text.slice(head.length);
-		if (w.tilde && (value === "~" || value.startsWith("~/"))) value = env.HOME ? env.HOME + value.slice(1) : undefined;
-		state.vars.set(name, w.dynamic || plus !== "" || env[name] || state.named.get(name) !== 1 ? undefined : value);
+/** `env` as the command's commands see it: with the values its first statements set, and without a variable another part of it may set. */
+function shellEnv(source: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const out: NodeJS.ProcessEnv = { ...env };
+	for (const [, name] of source.matchAll(/(?<![\w$/.\\-])([A-Za-z_]\w*)\+?=/g)) delete out[name];
+	for (const [, names] of source.matchAll(/(?<![\w$/.\\-])(?:read|unset|for|getopts|printf[ \t]+-v)[ \t]([^;&|\n<]*)/g)) for (const [name] of names.matchAll(/[A-Za-z_]\w*/g)) delete out[name];
+	for (const [name, value] of leadingAssignments(source).values) {
+		if (!value.startsWith("~/")) out[name] = value;
+		else if (out.HOME) out[name] = out.HOME + value.slice(1);
 	}
+	return out;
 }
 
 /** One segment's command: a `cd`, a `cat <<'EOF' > F` write, or an `orca orchestration worker-start`. */

@@ -239,14 +239,16 @@ test("the protection is offered on macOS only, and has a switch", () => {
 	assert.equal(liveShieldAvailable("linux"), false);
 	assert.equal(liveShieldAvailable("win32"), false);
 	const saved = process.env.XIEGENT_LIVE_SHIELD;
-	process.env.XIEGENT_LIVE_SHIELD = "off";
 	try {
+		process.env.XIEGENT_LIVE_SHIELD = "off";
 		assert.equal(liveShieldAvailable("darwin"), false);
+		// The caller may have it switched off.
+		delete process.env.XIEGENT_LIVE_SHIELD;
+		if (MAC) assert.equal(liveShieldAvailable(), true);
 	} finally {
 		if (saved === undefined) delete process.env.XIEGENT_LIVE_SHIELD;
 		else process.env.XIEGENT_LIVE_SHIELD = saved;
 	}
-	if (MAC) assert.equal(liveShieldAvailable(), true);
 });
 
 test("quotes, line breaks and a root with a quote or Hangul survive the wrapping", { skip: MAC ? false : "needs macOS sandbox-exec" }, (t) => {

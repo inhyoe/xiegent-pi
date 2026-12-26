@@ -8,7 +8,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { defaultReachable, setDefaultReachable } from "../extensions/shared/network.ts";
-import { piToolTarget, resolvePiReadPath, withoutMention } from "../extensions/shared/pi-path.ts";
+import { piToolTarget, resolvePiReadPath, resolvePiToolPath, withoutMention } from "../extensions/shared/pi-path.ts";
+import { isPiOlder, piVersionOf } from "../extensions/shared/pi-version.ts";
 import { STORE_ENV, TURN_ENV } from "../extensions/xiegent-checkpoint/checkpoint.ts";
 import xiegentCheckpoint from "../extensions/xiegent-checkpoint/index.ts";
 import reads from "../extensions/xiegent-guard/reads/index.ts";
@@ -138,4 +139,39 @@ test("no guard opens a file of a host that does not answer", { skip: process.pla
 	const added = followupFileExtension("[Scope]\nEdit //203.0.113.77/share/src/x.ts too.", ["a.ts"], work);
 	assert.deepEqual(added.added, []);
 	assert.ok(performance.now() - start < 10_000, `${Math.round(performance.now() - start)} ms`);
+});
+
+test("a pi before 1.11 is judged by its own rule: one @ dropped, Unicode spaces read as plain ones", (t) => {
+	const { work } = folders(t);
+	const old = { beforePi111: true };
+	const at = (...parts) => path.join(work, ...parts);
+	for (const [raw, was, is] of [
+		["@types/a.d.ts", at("types", "a.d.ts"), at("@types", "a.d.ts")],
+		["@@types/a.d.ts", at("@types", "a.d.ts"), at("@@types", "a.d.ts")],
+		["a\u3000b.md", at("a b.md"), at("a\u3000b.md")],
+	]) {
+		assert.equal(resolvePiToolPath(raw, work, old), was);
+		assert.equal(resolvePiToolPath(raw, work), is);
+	}
+	fs.mkdirSync(at("types"));
+	fs.writeFileSync(at("types", "a.d.ts"), "x");
+	assert.equal(resolvePiReadPath("@types/a.d.ts", work, old), at("types", "a.d.ts"));
+	assert.equal(withoutMention("@types/a.d.ts", work, old), "types/a.d.ts");
+});
+
+test("the version of the running pi is read from the package its cli.js belongs to", (t) => {
+	const { work } = folders(t);
+	const cli = (version, name = "@earendil-works/pi-coding-agent") => {
+		const dir = path.join(work, `pi-${version}-${name.length}`);
+		fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
+		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version }));
+		fs.writeFileSync(path.join(dir, "dist", "cli.js"), "");
+		return path.join(dir, "dist", "cli.js");
+	};
+	assert.deepEqual(piVersionOf(cli("1.10.4")), [1, 10, 4]);
+	const than = [1, 11, 0];
+	assert.deepEqual(["1.10.4", "0.80.0", "1.11.0", "1.12.0", "2.0.0", "1.10.0-beta.1"].map((v) => isPiOlder(cli(v), than)), [true, true, false, false, false, true]);
+	assert.equal(isPiOlder(cli("1.0.0", "another"), than), false);
+	assert.equal(isPiOlder(process.argv[1], than), false, "a test process is no pi");
+	assert.equal(isPiOlder(undefined, than), false);
 });

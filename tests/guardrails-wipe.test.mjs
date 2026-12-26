@@ -22,10 +22,54 @@ function harness(t) {
 
 test("removing or moving the home folder is refused, in bash and bg_run", (t) => {
 	const call = harness(t);
-	for (const command of ["rm -rf ~", "rm -rf ~/", "rm -rf $HOME", 'rm -rf "$HOME"', "rm -rf ~/*", 'rm -rf "$HOME"/*', "cd ~ && rm -rf .", "cd ~ && rm -rf *", "cd ~/x/.. && rm -rf ./", `rm -rf ${HOME}`, `rm -rf ${path.posix.dirname(HOME)}`, "mv ~ /tmp/old", "find ~ -delete", "find ~ -type f -delete", "bash -c 'rm -rf ~'", "true; sudo rm -fr -- ~"]) {
+	for (const command of ["rm -rf ~", "rm -rf ~/", "rm -rf $HOME", 'rm -rf "$HOME"', "rm -rf ~/*", 'rm -rf "$HOME"/*', "cd ~ && rm -rf .", "cd ~ && rm -rf *", "cd ~/x/.. && rm -rf ./", `rm -rf "${HOME}"`, `rm -rf "${path.posix.dirname(HOME)}"`, "mv ~ /tmp/old", "find ~ -delete", "find ~ -type f -delete", "bash -c 'rm -rf ~'", "true; sudo rm -fr -- ~"]) {
 		for (const tool of ["bash", "bg_run"]) assert.match(String(call(command, tool)?.reason), /was not run: it removes or moves/, `${tool}: ${command}`);
 	}
 	assert.match(String(call("rm -rf *", "bash", os.homedir())?.reason), /was not run/, "a session that runs in the home folder");
+});
+
+test("the GNU names of the removing commands count as the plain ones", (t) => {
+	const call = harness(t);
+	for (const command of ["grm -rf ~", "gmv ~ /tmp/old", "grmdir ~", "gunlink ~", "gshred ~", "/opt/homebrew/bin/grm -rf ~", "find /tmp -name x -exec grm -rf ~ {} +"]) {
+		assert.match(String(call(command)?.reason), /was not run: it removes or moves/, command);
+	}
+	for (const command of ["grm -rf ./build", "gmv ~/a ~/b", "gfind ~ -name .DS_Store -delete"]) assert.equal(call(command), undefined, command);
+});
+
+test("a find test that may take the start folder or everything in it does not excuse the removal", (t) => {
+	const call = harness(t);
+	for (const command of [
+		"find ~ -name '*' -delete",
+		"find ~ -name \\* -delete",
+		"find ~ -iname '?*' -delete",
+		"find ~ -name '*.*' -type f -delete",
+		"find ~ -path '*' -delete",
+		'find ~ -path "$HOME/*" -delete',
+		"cd ~ && find . -path './*' -delete",
+		"find ~ -regex '.*' -delete",
+		"find ~ -size +0 -delete",
+		"find ~ -size +0 -print0 | xargs -0 rm -f",
+		"find ~ -type d -mtime +0 -exec rm -rf {} +",
+		"find ~ -mtime +0 -delete",
+		"find ~ -user me -delete",
+		// Tests that pick something, but not what is removed.
+		"find ~ -not -name keep -delete",
+		"find ~ '!' -name keep -delete",
+		"find ~ -not \\( -name a -o -name b \\) -delete",
+		"find ~ -delete -name x",
+		"find ~ -name keep -prune -o -delete",
+		"find ~ \\( -name x -o -type f \\) -delete",
+		"find ~ -name '*.log' -print -o -exec rm {} +",
+		"bash -c 'find ~ -name \"*\" -delete'",
+		"bash -c 'find ~ -name '\\''*'\\'' -delete' && echo 'x'",
+		// A command find runs is judged by its own words.
+		"find /tmp -name x -exec rm -rf ~ {} +",
+		"find /tmp -name '*.log' -exec rm {} \\; -exec rm -rf ~ \\;",
+		"find ~ -name .DS_Store -exec sh -c 'rm -rf ~' \\;",
+		"find /tmp -name x -exec find ~ -name '*' -delete \\;",
+	]) {
+		assert.match(String(call(command)?.reason), /was not run: it removes or moves/, command);
+	}
 });
 
 test("removing the disk or a system folder is refused", { skip: POSIX ? false : "POSIX paths" }, (t) => {
@@ -49,6 +93,18 @@ test("ordinary removals pass", (t) => {
 		"find ~/x -type d -empty -delete",
 		"find / -name core -mtime +3 -delete 2>/dev/null",
 		"find ~ -maxdepth 2 -name '*.log' -print0 | xargs -0 rm -f",
+		"find ~ \\( -name '*.log' -o -name '*.tmp' \\) -delete",
+		"find ~ \\\n  -name '*.log' \\\n  -delete",
+		"find ~ -name '* copy*' -delete",
+		"find ~ -name node_modules -prune -exec rm -rf {} +",
+		"find ~ -path '*/.git' -prune -o -name '*.pyc' -print | xargs rm",
+		"cd ~ && find . -name lib -exec rm -rf {} +",
+		"find ~ -type d -empty -delete",
+		"find ~/x -name '*' -delete",
+		"find /tmp -name '*.pdf' -exec mv {} ~ \\;",
+		'find "/private/tmp/$n" -type l -delete 2>/dev/null',
+		'find "$D"/ -name bin -exec rm -rf {} +',
+		"bash -c \"find ~ -name '*.log' -delete\" && echo \"x\"",
 		"mv ~/a ~/b",
 		"mv a.txt ~",
 		"cp -r . ~",
@@ -59,6 +115,16 @@ test("ordinary removals pass", (t) => {
 		'T=$(mktemp -d); rm -rf "$T"',
 	]) {
 		assert.equal(call(command), undefined, command);
+	}
+});
+
+test("a long find is read in time that grows with its length", () => {
+	const n = 40_000;
+	const texts = ["find ~ " + "-name '*a*b' ".repeat(n / 10), "find ~ -name '" + "*a".repeat(n) + "b'", "find ~ " + "\\( ".repeat(n), "find ~ " + "! ".repeat(n), "find " + '\\"'.repeat(n), "find " + "$(".repeat(n), "find " + "/".repeat(n) + "x -name x", "find ~ -regex " + "[^/".repeat(n / 2), "find ~ -name x; ".repeat(n / 10)];
+	for (const text of texts) {
+		const t0 = performance.now();
+		findWipeTarget(`${text} -delete`, "/w");
+		assert.ok(performance.now() - t0 < 5000, text.slice(0, 40));
 	}
 });
 

@@ -533,27 +533,40 @@ export function orcaWorkerState(): Readonly<OrcaWorkerState> {
 	return { ...getState() };
 }
 
-/** The text of a stored user message: its string content, or its text parts. */
-function storedText(content: unknown): string {
+/** The text of a user message: its string content, or its text parts. */
+export function userMessageText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
-	return content.map((part: { text?: unknown } | null) => (typeof part?.text === "string" ? part.text : "")).join("\n");
+	return content.flatMap((part: { text?: unknown } | null) => (typeof part?.text === "string" ? [part.text] : [])).join("\n");
 }
+
+/**
+ * Custom session entry written right before a user message that an extension queued into a run, with that message's
+ * timestamp: pi stores such a message like a typed one, without its source.
+ */
+export const EXTENSION_MESSAGE_ENTRY = "xiegent-extension-message";
 
 /**
  * Clears captured prompt/session Orca worker state, then reads the user messages the session already has (`branch`,
  * root first), so a resumed or forked session keeps the answer of its first prompt (#2). A compaction with no user
  * message before it means the first prompt is gone: the session counts as a lead's, and no later paste can change that.
+ * A message marked by `EXTENSION_MESSAGE_ENTRY` is no prompt. The timestamp has to match too: a fork from just before a
+ * marked message keeps the mark, and what the person types there is a prompt. Sessions from before the mark have none.
  */
 export function resetOrcaWorker(env: NodeJS.ProcessEnv = process.env, branch: readonly { type: string }[] = []): void {
 	const st = getState();
 	clearState(st);
 	delete (st as unknown as Record<string, unknown>)[FIRST_PROMPT_PROP];
+	let marked: unknown;
 	for (const entry of branch) {
 		if (entry.type === "compaction") syncOrcaWorkerFromPrompt("", env, true);
+		const { customType, data } = entry as { customType?: unknown; data?: { timestamp?: unknown } };
+		if (entry.type === "custom" && customType === EXTENSION_MESSAGE_ENTRY) marked = data?.timestamp;
 		if (entry.type !== "message") continue;
-		const message = (entry as { message?: { role?: unknown; content?: unknown } }).message;
-		if (message?.role === "user") syncOrcaWorkerFromPrompt(storedText(message.content), env, true);
+		const message = (entry as { message?: { role?: unknown; content?: unknown; timestamp?: unknown } }).message;
+		if (message?.role !== "user") continue;
+		if (marked === undefined || message.timestamp !== marked) syncOrcaWorkerFromPrompt(userMessageText(message.content), env, true);
+		marked = undefined;
 	}
 }
 

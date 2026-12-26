@@ -4225,11 +4225,38 @@ const SYSTEM_FOLDERS = [
 ];
 
 /** Commands that remove or move what they are given; every other command is not looked at. */
-const REMOVER_RE = /(?<![\w-])(?:rm|rmdir|unlink|shred|mv|del|erase|rd|ri|remove-item|move-item)(?![\w-])|-delete\b/i;
+const REMOVER_RE = /(?<![\w-])(?:g?(?:rm|rmdir|unlink|shred|mv)|del|erase|rd|ri|remove-item|move-item)(?![\w-])|-delete\b/i;
 
-/** `find` with a test that picks files (`find ~ -name .DS_Store -delete`, `... | xargs rm`) removes what matches, not the folder. */
-const PICKING_FIND_RE =
-	/(?<![\w-])find(?=\s[^;|&\n]{0,400}\s-(?:i?name|i?l?path|i?wholename|i?regex|[acm](?:time|min)|[ac]?newer\w*|size|empty|user|group|perm|inum|links|samefile)\b)[^;|&\n]{0,2000}/g;
+/** A `find` with its arguments, up to the end of the command (a `\;` belongs to it). */
+const FIND_RE = /(?<![\w-])g?find(?=\s)(?:[^;|&\n\\]|\\[\s\S]){0,4000}/g;
+
+/** What an `-exec` runs, up to its `;` or `+`. */
+const FIND_EXEC_RE = /\s-(?:exec|execdir|ok|okdir)\s+([\s\S]*?)(?=\s(?:\\;|["'];["']|\+)|$)/g;
+
+/** A `find` test that picks entries by name: its value has a letter or digit next to the wildcards (not `'*'`). A negated one, or one in a negated group, picks everything else. */
+const NAMING_TEST_RE = /(?<!(?:!|-not)["']?\s{1,4}(?:\\?\(\s{1,4})?)-(?:(?:i?name|i?lname|i?path|i?wholename|i?regex|samefile|inum)\s+(?:"[^"]*[\p{L}\p{N}]|'[^']*[\p{L}\p{N}]|[^\s"']*[\p{L}\p{N}])|empty\b)/u;
+
+/**
+ * The command with every `find` that picks what it removes by name (`find ~ -name .DS_Store -delete`, `... | xargs rm`) taken out: it removes what
+ * matches, not the folder. Each `-o` branch needs such a test, in front of what it does. The commands of `-exec` stay, judged by their own words. The
+ * expression is read as text, not evaluated: a `find` it cannot place is judged by its start folder, and one that names a system folder in its test
+ * (`find / -name usr`) is taken for a pick.
+ */
+function withoutPickingFinds(command: string, home: string): string {
+	return command.replace(FIND_RE, (whole) => {
+		const commands: string[] = [];
+		const tests = whole
+			.replace(FIND_EXEC_RE, (_all, run: string) => (commands.push(run), " -delete"))
+			// `-path "$HOME/*"` names the home folder, not entries in it.
+			.replace(/\$\{?HOME\}?|~/g, "")
+			.replaceAll(home, "");
+		const picks = tests.split(/\s-or?(?=\s)/).every((branch) => {
+			const at = branch.search(NAMING_TEST_RE);
+			return at !== -1 && !/\s-delete\b/.test(branch.slice(0, at));
+		});
+		return picks ? ["true", ...commands].join("; ") : whole;
+	});
+}
 
 /**
  * The folder a bash command would remove or move that no task removes: the home folder, the disk, a top-level system folder, a folder that holds
@@ -4246,7 +4273,7 @@ export function findWipeTarget(
 	const system = process.platform === "win32" ? [process.env.SystemRoot, process.env.ProgramFiles] : SYSTEM_FOLDERS;
 	const roots = [home, ...system].flatMap((p) => (p === undefined || p === "" || p === "/" ? [] : [normalizePathForCompare(p)]));
 	return findBashWriteTarget(
-		command.replace(PICKING_FIND_RE, "true"),
+		withoutPickingFinds(command, home),
 		cwd,
 		{
 			matchesAbs: () => false,

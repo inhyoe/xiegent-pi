@@ -3,8 +3,8 @@
 // it (xiegent-pi, xiegent-agy), in any URL form or case. Names that only start the same way (the real
 // private memory repo, xiegent-pix) are not code repos and still pass to the later checks.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import * as remoteGuard from "../extensions/xiegent-memory/remote-guard.ts";
@@ -326,7 +326,7 @@ test("#3: an SSH host alias that leads to github.com is blocked for a code repo,
 
 test("#3: without an injected lookup the alias is resolved by `ssh -G`", { skip: process.platform === "win32" }, async () => {
 	const bin = tmpDir("xmem-guard-bin-");
-	writeFileSync(join(bin, "ssh"), '#!/bin/sh\n[ "$1 $2 $3" = "-G -- work" ] && echo "user git" && echo "hostname github.com"\n', { mode: 0o755 });
+	writeFileSync(join(bin, "ssh"), '#!/bin/sh\n[ "$1 $2 $3" = "-G -- git@work" ] && echo "user git" && echo "hostname github.com"\n', { mode: 0o755 });
 	const home = storeWithOrigin("git@work:inhyoe/xiegent-pi.git");
 	const savedPath = process.env.PATH;
 	process.env.PATH = `${bin}${delimiter}${savedPath}`;
@@ -337,4 +337,107 @@ test("#3: without an injected lookup the alias is resolved by `ssh -G`", { skip:
 	} finally {
 		process.env.PATH = savedPath;
 	}
+});
+
+/** Runs `run` with `env` set (undefined removes a name), and puts the old values back. */
+async function withEnv(env, run) {
+	const saved = Object.keys(env).map((key) => [key, process.env[key]]);
+	const set = (key, value) => (value === undefined ? delete process.env[key] : (process.env[key] = value));
+	for (const [key, value] of Object.entries(env)) set(key, value);
+	try {
+		return await run();
+	} finally {
+		for (const [key, value] of saved) set(key, value);
+	}
+}
+
+const NO_GIT_SSH = { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined };
+
+/** Pulls from `url` with a stand-in ssh that runs `body` and logs its arguments, one call a line. */
+async function pullWithFakeSsh(url, body, { config, env = {} } = {}) {
+	const bin = tmpDir("xmem-guard-bin-");
+	const log = join(bin, "log");
+	writeFileSync(join(bin, "ssh"), `#!/bin/sh\necho "$*" >> '${log}'\n${body}\n`, { mode: 0o755 });
+	const home = storeWithOrigin(url);
+	if (config !== undefined) execFileSync("git", ["config", "core.sshCommand", config], { cwd: home });
+	const res = await withEnv({ ...NO_GIT_SSH, PATH: `${bin}${delimiter}${process.env.PATH}`, ...env }, () =>
+		checkRemote(home, { agentDir: tmpDir("xmem-guard-agent-"), op: "pull" }),
+	);
+	return { res, home, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+}
+
+test("an SSH alias is looked up with the user name of the URL, as git gives it to ssh", { skip: process.platform === "win32" }, async () => {
+	// ssh config: `Match originalhost work user git` is a private host, any other user reaches github.com.
+	const byUser = 'case "$*" in *git@work) echo "hostname git.internal.example" ;; *) echo "hostname github.com" ;; esac';
+	for (const url of ["git@work:inhyoe/xiegent-pi.git", "ssh://git@work:2222/inhyoe/xiegent-pi.git", "ssh://gi%74@work/inhyoe/xiegent-pi.git"]) {
+		const { res, calls } = await pullWithFakeSsh(url, byUser);
+		assert.equal(res.ok, true, `${url}: ${res.reason}`);
+		assert.deepEqual(calls, ["-G -- git@work"], url);
+	}
+	for (const [url, call] of [["work:inhyoe/xiegent-pi.git", "-G -- work"], ["ssh://me@work/inhyoe/xiegent-pi.git", "-G -- me@work"]]) {
+		const { res, calls } = await pullWithFakeSsh(url, byUser);
+		assert.match(res.reason ?? "", BLOCKED_REASON, url);
+		assert.deepEqual(calls, [call], url);
+	}
+});
+
+test("an SSH alias is looked up with the -F, -i, -o and -p options of the ssh command git uses", { skip: process.platform === "win32" }, async () => {
+	const answers = 'case "$*" in *private*) echo "hostname git.internal.example" ;; *) echo "hostname github.com" ;; esac';
+	const url = "git@work:inhyoe/xiegent-pi.git";
+	const passes = [
+		[{ config: "ssh -F /etc/private" }, () => "-G -F /etc/private -- git@work"],
+		[{ config: "ssh -F ~/private" }, () => `-G -F ${process.env.HOME}/private -- git@work`],
+		[{ config: "ssh -Fprivate -p 443" }, (home) => `-G -F ${home}/private -p 443 -- git@work`],
+		[{ config: "/usr/bin/ssh -F '/etc/my private' -o \"HostName x\"" }, () => "-G -F /etc/my private -o HostName x -- git@work"],
+		[{ config: "ssh", env: { GIT_SSH_COMMAND: "ssh -F /etc/private" } }, () => "-G -F /etc/private -- git@work"],
+	];
+	for (const [opts, call] of passes) {
+		const { res, home, calls } = await pullWithFakeSsh(url, answers, opts);
+		assert.equal(res.ok, true, `${JSON.stringify(opts)}: ${res.reason}`);
+		assert.deepEqual(calls, [call(home)], JSON.stringify(opts));
+	}
+	const blocked = [
+		[{ config: "ssh -oPort=443" }, "-G -o Port=443 -- git@work"],
+		[{ config: "ssh -4 -vv -p 443" }, "-G -p 443 -- git@work"],
+		[{ config: "ssh -i /keys/id_work -o IdentitiesOnly=yes" }, "-G -i /keys/id_work -o IdentitiesOnly=yes -- git@work"],
+		[{ config: "ssh -F /etc/private", env: { GIT_SSH_COMMAND: "ssh -p22" } }, "-G -p 22 -- git@work"],
+		[{ config: "ssh", env: { GIT_SSH: "/opt/other" } }, "-G -- git@work"],
+		[{ env: { GIT_SSH: "/usr/bin/ssh" } }, "-G -- git@work"],
+	];
+	for (const [opts, call] of blocked) {
+		const { res, calls } = await pullWithFakeSsh(url, answers, opts);
+		assert.match(res.reason ?? "", BLOCKED_REASON, JSON.stringify(opts));
+		assert.deepEqual(calls, [call], JSON.stringify(opts));
+	}
+});
+
+test("with an ssh command the guard cannot read, the alias passes as written and no program is run", { skip: process.platform === "win32" }, async () => {
+	const dir = tmpDir("xmem-guard-cmd-");
+	const ran = join(dir, "ran");
+	const wrapper = join(dir, "wrapper");
+	writeFileSync(wrapper, `#!/bin/sh\ntouch '${ran}'\necho "hostname github.com"\n`, { mode: 0o755 });
+	const commands = [wrapper, `${wrapper} -F x`, `ssh -F "$(${wrapper})"`, `ssh -p 22; ${wrapper}`, `X=1 ssh`, "ssh -F $HOME/c", "ssh -F ~other/c", "ssh -F", "ssh -W a:1", "ssh 'open"];
+	for (const opts of [...commands.flatMap((c) => [{ config: c }, { env: { GIT_SSH_COMMAND: c } }]), { env: { GIT_SSH: wrapper } }, { env: { GIT_SSH: "ssh -p 22" } }]) {
+		const { res, calls } = await pullWithFakeSsh("git@work:inhyoe/xiegent-pi.git", 'echo "hostname github.com"', opts);
+		assert.equal(res.ok, true, `${JSON.stringify(opts)}: ${res.reason}`);
+		assert.deepEqual(calls, [], JSON.stringify(opts));
+		assert.equal(existsSync(ran), false, JSON.stringify(opts));
+	}
+	// github.com written out needs no lookup and stays blocked.
+	const { res } = await pullWithFakeSsh("git@github.com:inhyoe/xiegent-pi.git", "", { config: wrapper });
+	assert.match(res.reason ?? "", BLOCKED_REASON);
+});
+
+const HAS_SSH = spawnSync("ssh", ["-V"], { stdio: "ignore" }).status === 0;
+test("the real ssh reads the config file of core.sshCommand and its Match user", { skip: process.platform === "win32" || !HAS_SSH }, async () => {
+	const home = storeWithOrigin("git@work:inhyoe/xiegent-pi.git");
+	const config = join(tmpDir("xmem-guard-ssh-"), "config");
+	execFileSync("git", ["config", "core.sshCommand", `ssh -F '${config}'`], { cwd: home });
+	const pull = () => withEnv(NO_GIT_SSH, () => checkRemote(home, { agentDir: tmpDir("xmem-guard-agent-"), op: "pull" }));
+	const write = (git, others) =>
+		writeFileSync(config, `Match originalhost work user git\n\tHostName ${git}\nMatch originalhost work user *,!git\n\tHostName ${others}\n`);
+	write("github.com", "git.internal.example");
+	assert.match((await pull()).reason ?? "", BLOCKED_REASON);
+	write("git.internal.example", "github.com");
+	assert.equal((await pull()).ok, true);
 });

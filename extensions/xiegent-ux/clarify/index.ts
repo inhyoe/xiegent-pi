@@ -2,12 +2,15 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../../shared/orca-worker.ts";
+import { EXTENSION_MESSAGE_ENTRY, resetOrcaWorker, syncOrcaWorkerFromPrompt, userMessageText } from "../../shared/orca-worker.ts";
 import { isShortAnswer } from "../../shared/short-answer.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 
 const DEFAULT_DESIGN_DIR = "docs/specs";
+
+/** pi's appendEntry (docs/extensions.md), which the typecheck stub does not declare. */
+type EntryHost = { appendEntry?: (customType: string, data?: unknown) => void };
 
 interface ClarifyConfig {
 	designDir: string;
@@ -47,10 +50,33 @@ export default function xiegentClarify(pi: ExtensionAPI): void {
 		if (event?.reason !== "reload") resetOrcaWorker(process.env, ctx?.sessionManager?.getBranch?.());
 	});
 	// A first prompt typed while an injected notice's run is going is queued into that run: no before_agent_start follows.
+	// It counts when it is delivered (message_start), because another input handler may still handle or change it. Only
+	// `input` tells who sent it: a delivered text that matches no input was changed there, and is the next one pi delivers
+	// (steers before follow-ups, oldest first).
+	const queued: { text: string; steer: boolean; extension: boolean }[] = [];
+	let startsRun = false;
 	pi.on("input", (event) => {
-		if (event.streamingBehavior !== undefined && event.source !== "extension") syncOrcaWorkerFromPrompt(event.text, process.env, true);
+		if (event.streamingBehavior !== undefined) {
+			queued.push({ text: event.text, steer: event.streamingBehavior === "steer", extension: event.source === "extension" });
+		}
+	});
+	pi.on("message_start", (event) => {
+		if (event.message.role !== "user") return;
+		if (startsRun) {
+			startsRun = false; // before_agent_start read it
+			return;
+		}
+		const text = userMessageText(event.message.content);
+		const sent = queued.find((q) => q.text === text) ?? queued.find((q) => q.steer) ?? queued[0];
+		if (sent) queued.splice(queued.indexOf(sent), 1);
+		if (sent?.extension) (pi as ExtensionAPI & EntryHost).appendEntry?.(EXTENSION_MESSAGE_ENTRY, { timestamp: event.message.timestamp });
+		else syncOrcaWorkerFromPrompt(text, process.env, true);
+	});
+	pi.on("agent_settled", (_event, ctx) => {
+		if (!ctx.hasPendingMessages()) queued.length = 0; // what is left was handled, never delivered
 	});
 	pi.on("before_agent_start", (event) => {
+		startsRun = event.messageType === "user";
 		// A user message with only an image has no text, but it is the first prompt.
 		syncOrcaWorkerFromPrompt("prompt" in event ? event.prompt : "", process.env, event.messageType === "user" ? true : undefined);
 	});

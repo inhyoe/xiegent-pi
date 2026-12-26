@@ -22,7 +22,11 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --legacy-peer-deps --ignore-scripts
+      # The runner's temp folder is given by its 8.3 short name, which git and realpath answer with the long one.
       - shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           node --test --test-concurrency=4 --import ./tests/hermetic-env.mjs \
             tests/agy-acceptance.test.mjs \

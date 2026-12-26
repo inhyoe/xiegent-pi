@@ -2752,10 +2752,11 @@ export function migrateProvenLegacyProjects(home: string, cwd: string): boolean 
 			if (ownCleanups.length > 0) {
 				const toReset = deferredReset;
 				const releaseJob: Promise<void> = Promise.allSettled(ownCleanups)
-					.then(() => {
+					.then(async () => {
 						if (toReset && toReset.length > 0 && fs.existsSync(path.join(home, ".git"))) {
 							try {
-								git(home, ["reset", "-q", "--", ...toReset]);
+								// Asynchronous: an exit waits for this job, and its time limit needs the event loop (waitForMemoryWrites).
+								await gitAsync(home, ["reset", "-q", "--", ...toReset]);
 							} catch {
 								/* best effort */
 							}

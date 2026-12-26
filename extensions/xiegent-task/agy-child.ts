@@ -378,9 +378,10 @@ function canonicalPath(p: string, platform: string): string {
 	return platform === "win32" ? norm.toLowerCase() : norm;
 }
 
+/** Native calls: they expand a Windows 8.3 short name, as the input files are resolved, so a home folder given by its short name still covers them. */
 function resolveWithRealAncestors(p: string): string {
 	try {
-		return fs.realpathSync(p);
+		return fs.realpathSync.native(p);
 	} catch {
 		const abs = path.resolve(p);
 		const tail: string[] = [];
@@ -391,7 +392,7 @@ function resolveWithRealAncestors(p: string): string {
 			tail.unshift(path.basename(cur));
 			cur = parent;
 			try {
-				return path.join(fs.realpathSync(cur), ...tail);
+				return path.join(fs.realpathSync.native(cur), ...tail);
 			} catch {
 				/* keep climbing */
 			}
@@ -904,16 +905,16 @@ export async function runAgyChild(spec: ChildSpec, state: ChildState, maxConcurr
 		else if (result.status !== "SUCCESS") error = `agy result ${String(result.status)}: ${typeof result.error === "string" && result.error ? result.error : "no error text"}`;
 		else if (writeDenied) error = "cannot confirm success or permission approval";
 		else if (conversationMismatch) error = `${AGY_RESUME_FAILED}: cannot confirm continuation of the same conversation (${conversation})`;
-		else if (noVerdict) {
-			error = AGY_NO_VERDICT;
+		else if (noVerdict) error = AGY_NO_VERDICT;
+		else error = "agy finished without a text answer";
+		// A review that ended or was cut off before its verdict: the retrier clears output before the next reviewer, and the item keeps what agy said for the lead.
+		if (noVerdict) {
 			state.output = output;
-			// The retrier clears output before the next reviewer; the item keeps what agy said for the lead.
 			if (output) {
 				state.items.push({ type: "text", text: output });
 				if (state.items.length > MAX_ITEMS_KEPT) state.items.splice(0, state.items.length - MAX_ITEMS_KEPT);
 			}
 		}
-		else error = "agy finished without a text answer";
 		if (writeDenied && error !== AGY_NOT_FOUND && !error.startsWith("timed out") && !error.startsWith(AGY_RESUME_FAILED)) error = `agy write rejected: ${error}`;
 		const excerpt = stderrExcerpt(stderr);
 		if (error !== AGY_NOT_FOUND && excerpt) error += `\nstderr: ${excerpt.slice(-1000)}`;

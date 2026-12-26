@@ -164,7 +164,7 @@ test("a file URL is backed up at its decoded place, and a malformed one gives no
 	await prompt(s, "change it");
 	await s.fire("tool_call", { toolName: "write", toolCallId: "bad", input: { path: "file:///foo%ZZ" } });
 	assert.deepEqual(s.notices, []);
-	await tool(s, { tool: "write", file: pathToFileURL(file).href.replace("@", "%40"), write: () => write(file, "changed\n") });
+	await tool(s, { tool: "write", file: pathToFileURL(file).href.replaceAll("@", "%40"), write: () => write(file, "changed\n") });
 	await s.commands.rewind.handler("1", s.ctx);
 	assert.equal(read(file), "original\n");
 });

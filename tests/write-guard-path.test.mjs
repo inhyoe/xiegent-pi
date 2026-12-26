@@ -524,7 +524,8 @@ const READ_CASES = [
 	{ label: "screenshot name", files: ["Shot 9.41\u202FAM.png"], raw: "Shot 9.41 AM.png", opens: "Shot 9.41\u202FAM.png" },
 	{ label: "curly apostrophe", files: ["it\u2019s"], raw: "it's", opens: "it\u2019s" },
 	{ label: "a folder as written wins", files: ["a\u3000b/in", "a b"], raw: "a\u3000b", opens: "a\u3000b" },
-	{ label: "a file where a folder was expected stops the lookup", files: ["a\u3000b", "a b/c"], raw: "a\u3000b/c", opens: "a\u3000b/c" },
+	// Windows answers "not found" there, and pi's own lookup goes on.
+	{ label: "a file where a folder was expected stops the lookup, except on Windows", files: ["a\u3000b", "a b/c"], raw: "a\u3000b/c", opens: WIN ? "a b/c" : "a\u3000b/c" },
 	{ label: "nothing there", files: [], raw: "a\u3000b", opens: "a\u3000b" },
 	{ label: "file URL with %40", files: ["@types/x y", "types/x y"], url: "@types/x\u00A0y", opens: "@types/x y" },
 ];
@@ -534,10 +535,10 @@ for (const { label, files, raw, url, opens } of READ_CASES) {
 		const root = tmpDir("xg-wgread-");
 		for (const f of files) makeFile(root, f, "old text\n");
 		const spelling = raw ?? pathToFileURL(path.join(root, url)).href;
-		if (url) assert.match(spelling.replace("@", "%40"), /%40types/);
+		if (url) assert.match(spelling.replaceAll("@", "%40"), /%40types/);
 		const expected = path.join(root, opens);
 		assert.equal(resolvePiReadPath(spelling, root), expected);
-		if (url) assert.equal(resolvePiReadPath(spelling.replace("@", "%40"), root), expected);
+		if (url) assert.equal(resolvePiReadPath(spelling.replaceAll("@", "%40"), root), expected);
 		assert.equal(resolvePiToolPath(spelling, root), path.join(root, raw ?? url), "write takes it as written");
 		if (OLD_PI) return t.diagnostic(OLD_PI);
 		const before = snapshot([root]);

@@ -2,14 +2,16 @@
  * The place a path given to pi's file tools names, as pi 1.11 and later resolve it (read from 1.12.0:
  * dist/core/tools/path-utils.js and dist/utils/paths.js, which pi does not export). A path is taken as written: a leading
  * `@` and Unicode spaces are part of the name. `write` uses that place; `read`, `edit`, `grep`, `find` and `ls` take the
- * first of its other spellings that exists. The guards that judge a tool's path resolve it here, so they judge the file
- * the tool opens (design-gate does not yet). No pi imports.
+ * first of its other spellings that exists. Before 1.11 every tool dropped one leading `@` and turned Unicode spaces into
+ * plain ones first; the pi that runs this process decides. The guards that judge a tool's path resolve it here, so they
+ * judge the file the tool opens (design-gate does not yet). No pi imports.
  */
 import { existsSync, lstatSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultReachable, isUnreachableNetworkPath, type Reachable } from "./network.ts";
+import { isPiOlder } from "./pi-version.ts";
 
 /**
  * Thrown only when `fileURLToPath` rejects a `file://` spelling — including `URIError` for bad percent escapes
@@ -26,12 +28,13 @@ export class MalformedFileUrlError extends Error {
 
 /**
  * `platform` picks the path module, so tests can drive win32 shapes on any host; `home` is what `~` expands to; `reachable` tells
- * whether another host answers.
+ * whether another host answers; `beforePi111` picks the rule of an older pi.
  */
 export interface PiPathOptions {
 	platform?: NodeJS.Platform;
 	home?: string;
 	reachable?: Reachable;
+	beforePi111?: boolean;
 }
 
 const isWindows = (opts?: PiPathOptions): boolean => (opts?.platform ?? process.platform) === "win32";
@@ -67,14 +70,24 @@ export function normalizePiPath(raw: string, opts?: PiPathOptions): string {
 	return normalized;
 }
 
-/** pi's `resolveToCwd`: the place `raw` names as written, which is what `write` creates. */
-export function resolvePiToolPath(raw: string, cwd: string, opts?: PiPathOptions): string {
-	const p = isWindows(opts) ? path.win32 : path.posix;
-	const normalized = normalizePiPath(raw, opts);
-	return p.isAbsolute(normalized) ? p.resolve(normalized) : p.resolve(normalizePiPath(cwd, opts), normalized);
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+let runningPiIsOld: boolean | undefined;
+
+/** `raw` as the running pi reads it. */
+function asRead(raw: string, opts?: PiPathOptions): string {
+	const old = opts?.beforePi111 ?? (runningPiIsOld ??= isPiOlder(process.argv[1], [1, 11, 0]));
+	return old ? raw.replace(UNICODE_SPACES, " ").replace(/^@/, "") : raw;
 }
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+/** pi's `resolveToCwd`: the place `raw` names as written, which is what `write` creates. */
+export const resolvePiToolPath = (raw: string, cwd: string, opts?: PiPathOptions): string => placeOf(asRead(raw, opts), cwd, opts);
+
+function placeOf(name: string, cwd: string, opts?: PiPathOptions): string {
+	const p = isWindows(opts) ? path.win32 : path.posix;
+	const normalized = normalizePiPath(name, opts);
+	return p.isAbsolute(normalized) ? p.resolve(normalized) : p.resolve(normalizePiPath(cwd, opts), normalized);
+}
 
 /** `name`, then the spellings macOS gives names a model types otherwise: U+202F before AM/PM, NFD accents, a curly apostrophe. */
 function variants(name: string): string[] {
@@ -125,14 +138,15 @@ export function piToolTarget(toolName: string | undefined, raw: string, cwd: str
 export function withoutMention(raw: string, cwd: string, opts?: PiPathOptions): string {
 	if (!raw.startsWith("@") || isUnreachableNetworkPath(cwd, opts?.reachable ?? defaultReachable, opts?.platform)) return raw;
 	const top = raw.split(/[\\/]/)[0];
-	const exists = (p: string): boolean => existsSync(resolvePiToolPath(p, cwd, opts));
+	const exists = (p: string): boolean => existsSync(placeOf(p, cwd, opts));
 	return !exists(top) && exists(top.slice(1) || "/") ? raw.slice(1) : raw;
 }
 
 /** pi's `readCandidates`: every place a tool that needs an existing entry may open for `raw`, in the order tried, as written first. */
 export function piReadCandidates(raw: string, cwd: string, opts?: PiPathOptions): string[] {
-	const spellings = raw.startsWith("file://") ? [raw, ...urlForms(raw)] : forms(raw);
-	return [...new Set(spellings.map((spelling) => resolvePiToolPath(spelling, cwd, opts)))];
+	const name = asRead(raw, opts);
+	const spellings = name.startsWith("file://") ? [name, ...urlForms(name)] : forms(name);
+	return [...new Set(spellings.map((spelling) => placeOf(spelling, cwd, opts)))];
 }
 
 /**

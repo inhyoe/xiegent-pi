@@ -503,6 +503,20 @@ test("#3: package names under an sk- name pass, and a real sk- token split over 
 	}
 });
 
+test("an sk- token whose pieces have the shape of names with capitals or digits is refused at every cut", async () => {
+	const home = freshHome();
+	const token = ["sk", "-", "Abcd12", "EfghIjklMnop34"].join("");
+	await assertRefused(home, [rulesReq(`${token.slice(0, 9)}\n${token.slice(9)}`)], [token.slice(9)]);
+	for (const key of [token, ["sk", "-", "learn", "Zebra42", "Quick-Lion77"].join("")]) {
+		for (let at = 1; at < key.length; at++) {
+			for (const brk of ["\n", "\r\n", "\n- "]) assert.equal(screen.screenWholeText(`${key.slice(0, at)}${brk}${key.slice(at)}`).ok, false, `cut at ${at} ${JSON.stringify(brk)}`);
+		}
+	}
+	for (const text of ["sk-learn\nXGBoost\nLightGBM\nh5py", "* sk-learn\n* scikit-image\n* typing_extensions\n* Jinja2"]) {
+		assert.equal(screen.screenWholeText(text).ok, true, JSON.stringify(text));
+	}
+});
+
 test("#21, #3: 200,000 characters of near-matches are screened in under a second", () => {
 	for (const unit of ["password=Correct\nplain;x\n", "sk-learn\n", "sk-a\nb\n", "--BEGIN PRIVATE KEY\n", "> - 1. PK", "| - PK", "-PK", "\n"]) {
 		const text = `${PW_HALF_A}\nx\n${unit.repeat(Math.ceil(200_000 / unit.length))}`;

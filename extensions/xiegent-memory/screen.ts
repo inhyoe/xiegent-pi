@@ -688,14 +688,16 @@ function lineStartTokenMatches(joined: string, candStarts: number[], bearerStart
 	return false;
 }
 
-/** Plain words joined by hyphens or underscores, as package names are ("learn", "numpy-array-tools", "PyTorch"). A run of 15+ letters is no word. */
-const NAME = "[A-Z]?[a-z]{1,14}(?:[A-Z][a-z]{1,14})*\\d{0,2}(?:[-_][A-Z]?[a-z]{1,14}(?:[A-Z][a-z]{1,14})*\\d{0,2})*(?![\\w-])";
+/** Package names with capitals or digits. Any other name with them is not told from a piece of a key, so it is no name below. */
+const KNOWN_NAMES = "PyTorch|TensorFlow|NumPy|SciPy|Pandas|Matplotlib|Seaborn|Keras|Pillow|Cython|XGBoost|LightGBM|CatBoost|OpenCV|PyYAML|Jinja2|jinja2|h5py|boto3|urllib3|psycopg2";
+/** A known package name, or small-letter words joined by hyphens or underscores ("learn", "numpy-array-tools"). A run of 15+ letters is no word. */
+const NAME = `(?:${KNOWN_NAMES}|[a-z]{1,14}(?:[-_][a-z]{1,14})*)(?![\\w-])`;
 /** An "sk-" name and up to 20 names after it (20 reach the 20 characters of the token shape whatever their length). */
 const SK_NAME_RE = new RegExp(`\\bsk-(${NAME})(?=((?:\\s+(?:[-*]\\s+)?${NAME}){1,20}))`, "g");
 /**
  * A comma after an "sk-" package name that a list of plain names follows ("sk-learn", then "numpy-array-tools"), so joining
  * the lines does not make an sk- token of them. Only when the names alone fill the 20 characters the shape needs: a key
- * split over lines does not read as words there and is left as it is.
+ * split over lines has a capital or a digit there and is left as it is.
  */
 const separateSkNames = (norm: string): string =>
 	norm.includes("sk-") ? norm.replace(SK_NAME_RE, (whole, name: string, rest: string) => ((name + rest).replace(/\s+(?:[-*]\s+)?/g, "").length >= 20 ? `${whole},` : whole)) : norm;

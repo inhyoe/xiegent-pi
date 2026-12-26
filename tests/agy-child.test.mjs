@@ -430,6 +430,10 @@ test("#17: a run agy's own --print-timeout ended before pi's deadline is a timeo
 		assert.equal(state.status, "error", name);
 		assert.match(state.error, /^timed out after 1 min/, name);
 		assert.equal(state.limit, undefined, name);
+		if (name.startsWith("review")) {
+			assert.equal(state.output, "Reading files", "what the reviewer said before the cut is kept");
+			assert.ok(state.items.some((i) => i.type === "text" && i.text === "Reading files"));
+		}
 	}
 });
 
