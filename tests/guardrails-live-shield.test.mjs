@@ -51,24 +51,32 @@ function guard(liveRoot, cwd, opts = {}) {
 	let n = 0;
 	return {
 		/** What the handlers do with the call: the refusal, or the command that would run. */
-		call(command, toolName = "bash") {
-			const event = { type: "tool_call", toolName, toolCallId: `c${++n}`, input: { command, ...(toolName === "bg_run" ? { label: "t" } : {}) } };
+		call(command, toolName = "bash", toolCallId = `c${++n}`) {
+			const event = { type: "tool_call", toolName, toolCallId, input: { command, ...(toolName === "bg_run" ? { label: "t" } : {}) } };
 			for (const fn of handlers.tool_call) {
 				const res = fn(event, { cwd });
 				if (res?.block) return { id: event.toolCallId, refused: String(res.reason) };
 			}
 			return { id: event.toolCallId, runs: event.input.command };
 		},
-		result(id, text, isError = false) {
-			const event = { type: "tool_result", toolName: "bash", toolCallId: id, input: {}, content: [{ type: "text", text }], isError };
+		resultEvent(id, text, isError = false, extra = {}) {
+			const event = { type: "tool_result", toolName: "bash", toolCallId: id, input: {}, content: [{ type: "text", text }], isError, ...extra };
 			for (const fn of handlers.tool_result) {
 				const res = fn(event, { cwd });
-				if (res?.content) return res.content.map((c) => c.text).join("\n");
+				if (res?.content) return res;
 			}
-			return text;
+		},
+		result(id, text, isError = false) {
+			return this.resultEvent(id, text, isError)?.content.map((c) => c.text).join("\n") ?? text;
 		},
 	};
 }
+
+/** What the guard adds to the output of a command. */
+const hintOf = (result, output) => {
+	assert.ok(result.startsWith(output));
+	return result.slice(output.length).trim();
+};
 
 const run = (command, cwd) => {
 	const r = spawnSync("/bin/bash", ["-c", command], { cwd, encoding: "utf8", timeout: 30_000 });
@@ -97,7 +105,14 @@ for (const folder of ["live-shield-", "live shield "]) test(`bash that only read
 		const r = run(res.runs, work);
 		assert.equal(r.status, 0, `${command}\n${r.out}`);
 		assert.ok(r.out.includes(expected), `${command}\n${r.out}`);
-		assert.equal(g.result(res.id, r.out), r.out, "no note on a command that worked");
+		const hint = hintOf(g.result(res.id, r.out), r.out);
+		assert.ok(hint.startsWith(`[guardrails] This command ran with ${root} write-protected`), command);
+		assert.match(hint, /could not remove or rename files or write into a \.git folder either/);
+		// The failed step may be a write into the checkout or directly into .git, which would work when run alone.
+		assert.ok(
+			hint.includes(`only if it does not write below ${root} or directly into a .git folder; to change files below ${root}, use \`git worktree add\` and work in that worktree, and to change a repository, use git itself.`),
+			hint,
+		);
 	}
 	assert.equal(fingerprint(root), before);
 });
@@ -250,7 +265,7 @@ test("code that only speaks of a .git folder runs, with every .git folder write-
 		const r = run(res.runs, work);
 		assert.equal(r.status, 0, `${command}\n${r.out}`);
 		assert.ok(fs.existsSync(path.join(work, file)), command);
-		assert.equal(g.result(res.id, r.out), r.out, "no note on a command that worked");
+		assert.match(hintOf(g.result(res.id, r.out), r.out), /^\[guardrails\] This command ran with every \.git folder, also in temp folders, write-protected[^\n]*$/);
 	}
 	// Code that speaks of both: both are protected.
 	const before = fingerprint(root);
@@ -262,6 +277,121 @@ test("code that only speaks of a .git folder runs, with every .git folder write-
 	assert.match(g.result(both.id, "mkdir: Operation not permitted", true), /in every folder, writes into a \.git folder and to a push verification record/);
 	assert.equal(fingerprint(root), before);
 	assert.deepEqual([fs.existsSync(path.join(work, "b.txt")), fs.existsSync(path.join(work, ".git"))], [true, false]);
+});
+
+test("the hint and refusal note leave the structured bash result as received", (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(root, work);
+	const command = `${reads(root)[0][0]}\n${speaks[0][0]}`;
+	for (const [output, exit_code] of [["ok\n", 0], ["Operation not permitted\n", 1]]) {
+		const structuredContent = { output, exit_code, truncated: false, wall_time_seconds: 0 };
+		const res = g.resultEvent(g.call(command).id, output, exit_code !== 0, { structuredContent });
+		assert.deepEqual(res.content[0], { type: "text", text: output });
+		assert.ok(res.content[1].text.startsWith(exit_code ? `[guardrails] This command ran with ${root} write-protected:` : `[guardrails] This command ran with ${root} and every .git folder, also in temp folders, write-protected`));
+		assert.equal(res.structuredContent, structuredContent);
+		assert.equal(res.structuredContent.output, output);
+		const masked = g.resultEvent(g.call(command).id, output, exit_code !== 0);
+		assert.equal(Object.hasOwn(masked, "structuredContent"), false);
+	}
+	const record = g.call(`python3 -c 'print("xiegent-verify.json")'`);
+	assert.match(record.runs, /sandbox-exec/);
+	assert.match(hintOf(g.result(record.id, "xiegent-verify.json\n"), "xiegent-verify.json\n"), /xiegent-verify\.json/);
+});
+
+test("an interrupted protected call does not leave a hint on a plain call reusing its id", (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(root, work);
+	const first = g.call(speaks[0][0]);
+	assert.match(first.runs, /sandbox-exec/);
+	// Pi skips tool_result when the call is aborted or another guard blocks it before execution.
+	const next = g.call("echo plain", "bash", first.id);
+	assert.equal(next.runs, "echo plain");
+	assert.equal(g.result(next.id, "plain\n"), "plain\n");
+});
+
+test("a refused write that the output hides still leaves a hint", { skip: MAC ? false : "needs macOS sandbox-exec" }, (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(root, work);
+	// As with a test file that makes repositories in temp folders: the pipe hides the reason and the exit code.
+	fs.writeFileSync(path.join(work, "suite.sh"), "mkdir repo && git init -q repo && echo pass 1 || echo fail 1\n");
+	const res = g.call(`${speaks[1][0]}\nbash suite.sh 2>&1 | grep -E 'pass|fail'`);
+	const r = run(res.runs, work);
+	assert.deepEqual([r.status, r.out], [0, "fail 1\n"]);
+	const gitHint = hintOf(g.result(res.id, r.out), r.out);
+	assert.match(gitHint, /every \.git folder, also in temp folders, write-protected.*`git init`/);
+	assert.ok(gitHint.includes("only if it does not write directly into a .git folder or to xiegent-verify.json; to change a repository, use git itself."), gitHint);
+	assert.equal(g.result("other", r.out), r.out, "a command that ran without the protection has no note");
+
+	// A heredoc script that directly writes .git/config runs shielded and leaves the script on disk: the hint must not advise running it alone.
+	execFileSync("git", ["init", "-q", work]);
+	const beforeConfig = fs.readFileSync(path.join(work, ".git", "config"), "utf8");
+	const hiddenGitWrite = `cat > edit_git.py <<'E'\nopen(".git/config", "a").write("\\n# injected\\n")\nE\npython3 edit_git.py >/dev/null 2>&1 || echo fail`;
+	for (const [label, command, checkRoot] of [
+		["gitDirs only", hiddenGitWrite, false],
+		["both", `${reads(root)[0][0]}\n${hiddenGitWrite}`, true],
+	]) {
+		const c = g.call(command);
+		assert.equal(c.refused, undefined, label);
+		assert.match(c.runs, /sandbox-exec/, label);
+		const out = run(c.runs, work);
+		assert.equal(out.status, 0, `${label}: ${out.out}`);
+		assert.ok(out.out.endsWith("fail\n"), `${label}: ${out.out}`);
+		assert.equal(fs.readFileSync(path.join(work, ".git", "config"), "utf8"), beforeConfig, label);
+		const h = hintOf(g.result(c.id, out.out), out.out);
+		if (checkRoot) {
+			assert.match(h, /Outside the temp and cache folders it could not remove or rename files either\./, label);
+			assert.ok(h.includes(`only if it does not write below ${root} or directly into a .git folder or to xiegent-verify.json; to change files below ${root}, use \`git worktree add\` and work in that worktree, and to change a repository, use git itself.`), h);
+		} else {
+			assert.ok(h.includes("only if it does not write directly into a .git folder or to xiegent-verify.json; to change a repository, use git itself."), h);
+		}
+	}
+});
+
+test("every statement in shieldHint matches sandbox-exec for root only, gitDirs only, and both", { skip: MAC ? false : "needs macOS sandbox-exec" }, (t) => {
+	const { base, root, work } = checkout(t);
+	const outside = path.join(base, "outside");
+	const scratch = path.join(base, "scratch");
+	fs.mkdirSync(outside);
+	fs.mkdirSync(scratch);
+	const probe = (protection) => {
+		const dir = fs.mkdtempSync(path.join(outside, "o-"));
+		const tmp = fs.mkdtempSync(path.join(scratch, "s-"));
+		for (const d of [dir, tmp]) {
+			fs.writeFileSync(path.join(d, "rm.txt"), "x");
+			fs.writeFileSync(path.join(d, "mv.txt"), "x");
+			fs.mkdirSync(path.join(d, ".git"));
+			fs.writeFileSync(path.join(d, ".git", "config"), "c");
+		}
+		const script = [
+			"import os",
+			"def ok(fn):",
+			"    try:",
+			"        fn()",
+			"        return '1'",
+			"    except OSError:",
+			"        return '0'",
+			`print(','.join([`,
+			`    ok(lambda: open(${JSON.stringify(path.join(root, "w.txt"))}, 'w').write('x')),`,
+			`    ok(lambda: os.unlink(${JSON.stringify(path.join(dir, "rm.txt"))})),`,
+			`    ok(lambda: os.rename(${JSON.stringify(path.join(dir, "mv.txt"))}, ${JSON.stringify(path.join(dir, "mv2.txt"))})),`,
+			`    ok(lambda: os.unlink(${JSON.stringify(path.join(tmp, "rm.txt"))})),`,
+			`    ok(lambda: os.rename(${JSON.stringify(path.join(tmp, "mv.txt"))}, ${JSON.stringify(path.join(tmp, "mv2.txt"))})),`,
+			`    ok(lambda: open(${JSON.stringify(path.join(dir, ".git", "config"))}, 'a').write('x')),`,
+			`    ok(lambda: open(${JSON.stringify(path.join(tmp, ".git", "config"))}, 'a').write('x')),`,
+			`    ok(lambda: open(${JSON.stringify(path.join(dir, "xiegent-verify.json"))}, 'w').write('{}')),`,
+			`    ok(lambda: open(${JSON.stringify(path.join(tmp, "xiegent-verify.json"))}, 'w').write('{}')),`,
+			`]))`,
+		].join("\n");
+		const probeFile = path.join(work, "probe.py");
+		fs.writeFileSync(probeFile, `${script}\n`);
+		const r = run(shieldedCommand(`python3 ${JSON.stringify(probeFile)}`, protection, [scratch]), work);
+		assert.equal(r.status, 0, r.out);
+		return r.out.trim();
+	};
+	// Order: rootWrite, outRm, outRename, tmpRm, tmpRename, outGit, tmpGit, outVerify, tmpVerify
+	assert.equal(probe({ root }), "0,0,0,1,1,0,1,1,1", "root only");
+	assert.equal(probe({ gitDirs: true }), "1,1,1,1,1,0,0,0,0", "gitDirs only");
+	assert.equal(probe({ root, gitDirs: true }), "0,0,0,1,1,0,0,0,0", "both");
 });
 
 test("a write into a .git folder that the text hides fails under the protection, in any spelling, and git still reads", { skip: MAC ? false : "needs macOS sandbox-exec" }, (t) => {

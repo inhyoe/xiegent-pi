@@ -63,7 +63,7 @@ import {
 	type GuardrailsState,
 } from "./gate.ts";
 import { buildLinkedDepsErrorReason, findLinkedDepsBlock, type LinkedDepsOptions } from "./linked-deps.ts";
-import { liveShieldAvailable, mayRunShielded, type Protection, shieldedCommand, shieldNote } from "./live-shield.ts";
+import { liveShieldAvailable, mayRunShielded, type Protection, shieldedCommand, shieldHint, shieldNote } from "./live-shield.ts";
 import {
 	canonicalPathForCompare,
 	findPackageRoot,
@@ -265,6 +265,8 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			return undefined;
 		};
 		try {
+			// An aborted or blocked call can miss tool_result, and a later call can reuse its id.
+			if (event.toolName === "bash" || event.toolName === POWERSHELL_TOOL) shielded.delete(event.toolCallId);
 			const ctxCwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
 			// bg_run runs its command with bash in its own cwd, and powershell its script with
 			// pwsh, so every guard below judges it as that bash call (design: 2026-11-08 bg parity).
@@ -448,7 +450,11 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			if (protection !== undefined) {
 				shielded.delete(event.toolCallId);
 				const refused = event.content.some((part) => part.type === "text" && /operation not permitted/i.test(part.text));
-				return refused ? { content: [...event.content, { type: "text", text: shieldNote(protection) }] } : undefined;
+				// Pi drops the typed bash result on a content replacement unless we return it too.
+				return {
+					content: [...event.content, { type: "text", text: refused ? shieldNote(protection) : shieldHint(protection) }],
+					...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+				};
 			}
 			if (!bashToolResultSucceeded(event)) return undefined;
 			const input: unknown = (event as { input?: unknown }).input ?? {};

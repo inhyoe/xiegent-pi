@@ -23,6 +23,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isOff } from "../../shared/flags.ts";
+import { SHIELD_NOTE_START } from "../../shared/shield-note.ts";
 import { VERIFY_RECORD_FILENAME } from "./gate.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -104,18 +105,41 @@ export function shieldedCommand(command: string, { root, gitDirs }: Protection, 
 	return `exec ${[SANDBOX_EXEC, ...params].join(" ")} -p ${quoted(profile)} "\${BASH:-/bin/bash}" -c ${quoted(command)}`;
 }
 
+/**
+ * Added to the result of a protected command that shows no refused write. A pipe or a redirection can hide one, and the exit code with it: a test
+ * file that creates git repositories in temp folders failed in 21 places, and nothing in the output said why.
+ */
+export function shieldHint({ root, gitDirs }: Protection): string {
+	const folders = [...(root === undefined ? [] : [root]), ...(gitDirs === true ? ["every .git folder, also in temp folders,"] : [])].join(" and ");
+	const records = gitDirs === true ? ` and writes to ${VERIFY_RECORD_FILENAME} blocked` : "";
+	const ran = `${SHIELD_NOTE_START}${folders} write-protected${records}, because its text names such a path or a pattern that could be one. `;
+	const gitTarget = gitDirs === true ? `a .git folder or to ${VERIFY_RECORD_FILENAME}` : "a .git folder";
+	if (root === undefined) {
+		return (
+			`${ran}If a step failed without a reason (a test that runs \`git init\`), run it as a command of its own ` +
+			`only if it does not write directly into ${gitTarget}; to change a repository, use git itself.`
+		);
+	}
+	// Run alone, a step whose text does not name the checkout or .git has no protection: the advice must not send a write there.
+	return (
+		`${ran}Outside the temp and cache folders it could not remove or rename files${gitDirs === true ? "" : " or write into a .git folder"} either. ` +
+		`If a step failed without a reason, run it as a command of its own only if it does not write below ${root} or directly into ${gitTarget}; ` +
+		`to change files below ${root}, use \`git worktree add\` and work in that worktree, and to change a repository, use git itself.`
+	);
+}
+
 /** Added to the result of a protected command that a refused write made fail. */
 export function shieldNote({ root, gitDirs }: Protection): string {
 	const nested = "A program that sets up a sandbox of its own fails with that message too. ";
 	if (root === undefined) {
 		return (
-			"[guardrails] This command ran with every .git folder and the push verification records write-protected: its code names a .git path, or a pattern " +
+			`${SHIELD_NOTE_START}every .git folder and the push verification records write-protected: its code names a .git path, or a pattern ` +
 			'that could be one, and the text did not show that it only reads. Writes there fail with "Operation not permitted". ' +
 			`${nested}What came before the failed step has run. To change a repository, use git itself in a command of its own.`
 		);
 	}
 	return (
-		`[guardrails] This command ran with ${root} write-protected: it is the xiegent checkout pi has loaded, and the text of the command did not ` +
+		`${SHIELD_NOTE_START}${root} write-protected: it is the xiegent checkout pi has loaded, and the text of the command did not ` +
 		'show that it only reads. Reads work. These fail with "Operation not permitted": writes below that folder and, outside the temp and cache folders, ' +
 		`removing or renaming files${gitDirs === true ? "; in every folder, writes into a .git folder and to a push verification record" : " and writes into a .git folder"}. ` +
 		`${nested}What came before the failed step has run. Run the part that does not need that folder as ` +

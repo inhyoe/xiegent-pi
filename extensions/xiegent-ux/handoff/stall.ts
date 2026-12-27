@@ -4,9 +4,16 @@
  * holds after a restart and after /tree. No pi imports.
  */
 import { nestedCallsOf } from "../../shared/nested-calls.ts";
+import { SHIELD_NOTE_START } from "../../shared/shield-note.ts";
 
 /** The message xiegent-ux/evict adds for each eviction. */
 export const EVICTED_TYPE = "xiegent-evict:index";
+/** The message that says why a run was stopped. */
+export const STOPPED_TYPE = "xiegent-handoff:stopped";
+/** Bound repeated recovery even when the estimate is low or keepRecentTokens is zero. */
+export const MAX_STALLED = 8;
+/** Leave two more rounds for a prompt that does change something. */
+const RESUME_CAP = MAX_STALLED - 2;
 /** An output is new when unseen pieces (lines, or the fields of JSON on one line) hold this share of the characters of its different ones. One line that differs every time must not hide a loop. */
 const NEW_MIN_SHARE = 0.1;
 /** Clock and counter changes alone aren't evidence of progress. Keep numbers in paths and other data. */
@@ -15,7 +22,7 @@ const COUNTER = /^(?:ok\s+|\{?"?(?:count|counter|elapsed|timestamp|pid|duration_
 const PID = /\bpid[=:]\d+\b/gi;
 
 type Block = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown };
-export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean } };
+export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; toolName?: string; content?: unknown; toolCallId?: string; isError?: boolean; stopReason?: string } };
 
 const blocksOf = (content: unknown): Block[] => (Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : []);
 
@@ -45,8 +52,13 @@ function addsNew(branch: readonly BranchEntry[], at: number, seen: Set<string>):
 	for (const write of writes) seen.add(write);
 	// What an extension adds (the result of a child task) is read like an output.
 	const output = message?.role === "toolResult" ? message.content : type === "custom_message" ? content : undefined;
+	// The guard appends its note as a later text block on a bash result (and recall_output replays those blocks).
+	const mayHaveShieldNote = message?.role === "toolResult" && (message.toolName === undefined || message.toolName === "bash" || message.toolName === "recall_output");
 	const pieces = new Set<string>();
-	for (const block of blocksOf(output)) {
+	const blocks = blocksOf(output);
+	for (let i = 0; i < blocks.length; i++) {
+		const block = blocks[i];
+		if (mayHaveShieldNote && i > 0 && block.type === "text" && typeof block.text === "string" && block.text.startsWith(SHIELD_NOTE_START)) continue;
 		for (const piece of block.type === "text" ? (block.text ?? "").split(/[\n,]/) : [JSON.stringify(block)]) {
 			const text = piece.replace(CLOCK, "").trim();
 			if (text && !COUNTER.test(text)) pieces.add(text.replace(PID, "pid"));
@@ -66,23 +78,53 @@ function addsNew(branch: readonly BranchEntry[], at: number, seen: Set<string>):
 
 const madeRoom = (entry: BranchEntry): boolean => entry.type === "compaction" || (entry.type === "custom_message" && entry.customType === EVICTED_TYPE);
 
-/** How many times in a row room was made since the branch last got anything new: an output, a file change, a user message. */
+/**
+ * How many times in a row room was made since the branch last got anything new: an output, a file change, a user message.
+ * The prompt after a stop is not new by itself. "Go on" would repeat the whole loop, so the run gets room once and then
+ * keeps as much as before the stop.
+ */
 export function stalledRounds(branch: readonly BranchEntry[], minimum = 1): number {
 	// Below the line, don't scan any output text unless there have been enough recoveries to stop.
 	let count = 0;
+	let prompted = false;
 	for (let i = branch.length - 1; i >= 0 && count < minimum; i--) {
-		if (branch[i].message?.role === "user") break;
+		const { message, customType } = branch[i];
+		if (customType === STOPPED_TYPE) {
+			if (count === 0 || count + RESUME_CAP < minimum) return 0;
+			prompted = false;
+		} else if (prompted && (message?.role === "toolResult" || message?.role === "user")) break;
+		else if (message?.role === "user") prompted = true;
 		if (madeRoom(branch[i])) count++;
 	}
 	if (count < minimum) return 0;
 	const seen = new Set<string>();
 	let rounds = 0;
 	let progress = true;
+	let resuming: "stopped" | "prompt" | undefined;
 	for (let i = 0; i < branch.length; i++) {
-		if (madeRoom(branch[i])) {
-			rounds = progress ? 1 : rounds + 1;
+		const { message, customType } = branch[i];
+		if (customType === STOPPED_TYPE) {
+			rounds = Math.min(rounds, RESUME_CAP);
+			progress = true;
+			resuming = "stopped";
+		} else if (madeRoom(branch[i])) {
+			rounds++;
 			progress = false;
-		} else if (addsNew(branch, i, seen)) progress = true;
+		} else {
+			// Only the first prompt after the stop and what extensions add to it. A completion notice can resume the run without a
+			// prompt: the reply ends that too, but not the aborted response that Pi records right after the stop.
+			const role = message?.role;
+			const replied = role === "assistant" && message?.stopReason !== "aborted";
+			if (role === "toolResult" || replied || (resuming === "prompt" && role === "user")) resuming = undefined;
+			else if (resuming && role !== "assistant") {
+				if (role === "user") resuming = "prompt";
+				continue;
+			}
+			if (addsNew(branch, i, seen)) {
+				rounds = 0;
+				progress = true;
+			}
+		}
 	}
 	return progress ? 0 : rounds;
 }

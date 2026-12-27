@@ -52,13 +52,10 @@ import {
 	type BuildInput,
 	type BuildResult,
 } from "./handoff.ts";
-import { stalledRounds } from "./stall.ts";
+import { MAX_STALLED, STOPPED_TYPE, stalledRounds } from "./stall.ts";
 
 /** How far a run may fill the window when what it needs does not fit below the line. The rest is for the next outputs and the reply. */
 const ROOM_SHARE = 0.9;
-/** Bound repeated recovery even when the estimate is low or keepRecentTokens is zero. */
-const MAX_STALLED = 8;
-const STOPPED_TYPE = "xiegent-handoff:stopped";
 
 export interface HandoffDeps {
 	buildSummary?: (input: BuildInput) => BuildResult;
