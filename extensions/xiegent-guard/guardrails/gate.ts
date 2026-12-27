@@ -8,7 +8,7 @@
  */
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { findOpenerHeredocBodies, parseBash, parseBashShared, withParseMemo } from "../../shared/bash-parse.ts";
+import { findOpenerHeredocBodies, parseBash, parseBashShared, skipData, withoutHeredocTexts, withParseMemo } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
 import {
 	baseName,
@@ -17,6 +17,7 @@ import {
 	isPipeBefore,
 	reinterpCodes,
 	scanCommandWords,
+	ShellFolders,
 	SHELLS,
 } from "../../shared/bash-analyze.ts";
 import { parseGitInvocation } from "../../shared/git-invocation.ts";
@@ -508,7 +509,12 @@ function cmdAsBash(line: string): string {
 	text = text.replace(/((?:^|[&|()])\s*)(?:cd|chdir)\s+\/d\s+/gi, "$1cd ");
 	// The switches of a copy (`copy /Y a b`, `xcopy a b /E /I`) are no files.
 	text = text.replace(/(?:^|[&|()])\s*(?:x?copy|move)\s[^&|]*/gi, (one) => one.replace(/\s\/-?[a-z](?::[^\s"]*)?(?=[\s)]|$)/gi, ""));
-	return text.replace(/(^\s*|[&|()]\s*)(rd|rmdir|del|erase|copy|xcopy|move|ren|rename)(?=[\s/])(\/)?/gi, (_m, before: string, name: string, slash?: string) => `${before}${CMD_PROGRAMS[name.toLowerCase()]}${slash === undefined ? "" : " /"}`);
+	text = text.replace(/(^\s*|[&|()]\s*)(rd|rmdir|del|erase|copy|xcopy|move|ren|rename)(?=[\s/])(\/)?/gi, (_m, before: string, name: string, slash?: string) => `${before}${CMD_PROGRAMS[name.toLowerCase()]}${slash === undefined ? "" : " /"}`);
+	// `a & b` runs one after the other in cmd.exe; in bash the first would run in the background.
+	return text
+		.split('"')
+		.map((part, i) => (i % 2 === 0 ? part.replace(/(?<![&<>])&(?![&>])/g, ";") : part))
+		.join('"');
 }
 
 /** One visited segment: effective command words plus the dir it runs in (cd tracked). */
@@ -531,6 +537,17 @@ export interface SegmentVisit {
 }
 
 const MAX_WALK_DEPTH = 4;
+
+/** The branch of a `case` that is taken for the one that ran, while a line is read once for each (findBashWriteTarget). */
+let caseBranchTaken: number | undefined;
+/** Most branches that are read one by one. */
+const MAX_CASE_BRANCHES = 64;
+/** How many branches the `case`s of a command have at most, 0 when no `cd` stands behind the first. (Two searches: one pattern for both reads the rest of the text again at every `case`.) */
+function caseBranchCount(command: string): number {
+	const first = command.search(/\bcase\s/);
+	if (first === -1 || !/\b(?:cd|chdir|pushd|popd)\b/.test(command.slice(first + 5))) return 0;
+	return (command.match(/;;&?|;&|\bcase\s/g) ?? []).length;
+}
 
 /**
  * Returns `words` unchanged when every entry has non-whitespace text (the words `words.filter((w) => w.text.trim() !== "")` keeps),
@@ -572,11 +589,11 @@ export function walkSegments(
 		const decoded = decodeAnsiCQuoting(command);
 		// A heredoc body goes with the segment that opened it (agy #204): in `bash <<'EOF' && echo ok` it is what bash runs.
 		const segments = sharedParse ? parseBashShared(decoded, { bodiesToOpener: true }) : parseBash(decoded, { bodiesToOpener: true });
-		let curDir = unknownStart ? "" : path.resolve(cwd || process.cwd());
-		// OLDPWD: the directory before the last cd in this command.
-		let prevDir: string | undefined;
+		const folders = new ShellFolders(decoded, segments, unknownStart ? "" : path.resolve(cwd || process.cwd()), caseBranchTaken);
 		for (let idx = 0; idx < segments.length; idx++) {
 			const segment = segments[idx];
+			folders.enter(idx);
+			const curDir = folders.cur;
 			try {
 				const words = expandEnvSplitWords(nonBlankWords(segment.words));
 				const scan = words.length > 0 ? scanCommandWords(words) : { index: 0, evalIndex: -1 };
@@ -607,20 +624,18 @@ export function walkSegments(
 				for (const code of cmdStringCodes(segment, commandWords)) walkSegments(code, curDir, visit, depth + 1, false, {}, undefined, sharedParse, true);
 				if (base === "cd" || base === "pushd" || base === "chdir") {
 					const args = rawCdArgs(segment) ?? commandWords.slice(1).map((w) => w.text);
-					const next = cdTargetDir(args, curDir, prevDir);
-					prevDir = curDir;
 					// "" means the cd target could not be determined: later
 					// segments run in an unknown directory.
-					curDir = next ?? "";
+					folders.move(idx, cdTargetDir(args, curDir, folders.prev) ?? "");
 				} else if (base === "popd") {
 					// The directory stack popd restores is not tracked.
-					prevDir = curDir;
-					curDir = "";
+					folders.move(idx, "");
 				}
 			} catch {
 				// One bad segment must not stop the rest of the walk.
 				judgmentThrowCount++;
 			}
+			folders.leave(idx);
 		}
 	} catch {
 		// Fail open: callers treat "nothing found" as allow.
@@ -676,9 +691,10 @@ function hasGhAndMergeFallback(command: unknown): boolean {
 	return lower.includes("gh") && lower.includes("merge");
 }
 
+/** For a command that could not be read (also: past MAX_AUTO_SCOPES or MAX_AUTO_BRACE_LISTS): refused when its words may be spelled in pieces (`g\h`, `m{erge,x}`). */
 function hasGhAndMergeExceptionFallback(command: unknown): boolean {
 	if (typeof command !== "string") return false;
-	if (/['"\\$`\0]/.test(command)) return true;
+	if (/['"\\$`\0{]/.test(command)) return true;
 	return hasGhAndMergeFallback(command);
 }
 
@@ -1231,6 +1247,9 @@ function autoAddLit(b: AutoBuilder, text: string, quoted: boolean): void {
 }
 function autoAddExp(b: AutoBuilder, part: AutoPartExp): void { b.has = true; b.parts.push(part); }
 
+/** Most brackets open at once outside quotes: every segment notes all of them, so 10,000 took 2 GB of memory. */
+const MAX_AUTO_SCOPES = 500;
+
 function autoLex(source: string): AutoSegment[] {
 	const s = source;
 	const segments: AutoSegment[] = [];
@@ -1243,7 +1262,7 @@ function autoLex(source: string): AutoSegment[] {
 	let pending: Array<{ delim: string; stripTabs: boolean; quoted: boolean }> = [];
 	const newSeg = (): AutoSegment => ({ tokens: [], extras: [], hereStrings: [], heredocs: [], pipeBefore: nextPipeBefore, scopePath: [...scopePath], opBefore: nextOpBefore, opAfter: "" });
 	const flushToken = (): void => { if (cur.has) seg.tokens.push({ parts: cur.parts }); cur = autoNewBuilder(); };
-	const flushSegment = (sep = ""): void => { flushToken(); seg.opAfter = sep; const pushed = seg.tokens.length > 0 || seg.extras.length > 0 || seg.hereStrings.length > 0 || seg.heredocs.length > 0; if (pushed) segments.push(seg); if (sep === "(") scopePath = [...scopePath, nextScopeId++]; else if (sep === ")") scopePath = scopePath.length > 1 ? scopePath.slice(0, -1) : [0]; const keepPending = !pushed && ["&&", "||", "|", "|&", "&", "("].includes(seg.opBefore); nextPipeBefore = keepPending ? seg.pipeBefore : sep === "|" || sep === "|&"; nextOpBefore = keepPending ? seg.opBefore : sep; seg = newSeg(); };
+	const flushSegment = (sep = ""): void => { flushToken(); seg.opAfter = sep; const pushed = seg.tokens.length > 0 || seg.extras.length > 0 || seg.hereStrings.length > 0 || seg.heredocs.length > 0; if (pushed) segments.push(seg); if (sep === "(") { if (scopePath.length > MAX_AUTO_SCOPES) throw new RangeError("too many open brackets to read"); scopePath = [...scopePath, nextScopeId++]; } else if (sep === ")") scopePath = scopePath.length > 1 ? scopePath.slice(0, -1) : [0]; const keepPending = !pushed && ["&&", "||", "|", "|&", "&", "("].includes(seg.opBefore); nextPipeBefore = keepPending ? seg.pipeBefore : sep === "|" || sep === "|&"; nextOpBefore = keepPending ? seg.opBefore : sep; seg = newSeg(); };
 
 	function parseSingle(i: number, b: AutoBuilder): number { const end = s.indexOf("'", i + 1); autoAddLit(b, end === -1 ? s.slice(i + 1) : s.slice(i + 1, end), true); return end === -1 ? s.length : end + 1; }
 	function parseAnsi(i: number, b: AutoBuilder): number { let j = i + 2; let text = ""; for (; j < s.length;) { const c = s[j]; if (c === "'") { j++; break; } if (c === "\\" && j + 1 < s.length) { const decoded = autoDecodeAnsiAt(s, j); text += decoded.text; j = decoded.end; continue; } text += c; j++; } autoAddLit(b, text, true); return j; }
@@ -1315,17 +1334,26 @@ function autoLex(source: string): AutoSegment[] {
 }
 
 type AutoCell = { type: "ch"; ch: string; quoted: boolean } | { type: "exp"; part: AutoPartExp };
-function autoBraceExpand(cells: AutoCell[]): AutoCell[][] {
-	for (let open = 0; open < cells.length; open++) {
-		const first = cells[open]; if (first.type !== "ch" || first.ch !== "{" || first.quoted) continue;
-		let depth = 0; const commas: number[] = []; let close = -1;
-		for (let j = open; j < cells.length; j++) { const cell = cells[j]; if (cell.type !== "ch" || cell.quoted) continue; if (cell.ch === "{") depth++; else if (cell.ch === "}") { depth--; if (depth === 0) { close = j; break; } } else if (cell.ch === "," && depth === 1) commas.push(j); }
-		if (close === -1 || commas.length === 0) continue;
-		const bounds = [open, ...commas, close]; const out: AutoCell[][] = [];
-		for (let k = 0; k + 1 < bounds.length; k++) { const variant = [...cells.slice(0, open), ...cells.slice(bounds[k] + 1, bounds[k + 1]), ...cells.slice(close + 1)]; for (const expanded of autoBraceExpand(variant)) { out.push(expanded); if (out.length >= 32) return out; } }
-		return out;
+/** Most lists of one word that are spelled out: each copies the word. */
+const MAX_AUTO_BRACE_LISTS = 64;
+/** The first `{a,b}` of a word: where it opens, its commas, where it closes. */
+function autoFirstBraceList(cells: AutoCell[]): number[] | undefined {
+	const open: number[][] = []; let first: number[] | undefined;
+	for (let j = 0; j < cells.length; j++) {
+		const cell = cells[j]; if (cell.type !== "ch" || cell.quoted) continue;
+		if (cell.ch === "{") open.push([j]);
+		else if (cell.ch === ",") open[open.length - 1]?.push(j);
+		else if (cell.ch === "}") { const list = open.pop(); if (list !== undefined && list.length > 1 && (first === undefined || list[0] < first[0])) first = [...list, j]; }
 	}
-	return [cells];
+	return first;
+}
+function autoBraceExpand(cells: AutoCell[], lists = 0): AutoCell[][] {
+	const bounds = autoFirstBraceList(cells);
+	if (bounds === undefined) return [cells];
+	if (lists >= MAX_AUTO_BRACE_LISTS) throw new RangeError("too many brace lists to spell out");
+	const open = bounds[0]; const close = bounds[bounds.length - 1]; const out: AutoCell[][] = [];
+	for (let k = 0; k + 1 < bounds.length; k++) { const variant = [...cells.slice(0, open), ...cells.slice(bounds[k] + 1, bounds[k + 1]), ...cells.slice(close + 1)]; for (const expanded of autoBraceExpand(variant, lists + 1)) { out.push(expanded); if (out.length >= 32) return out; } }
+	return out;
 }
 
 function autoSoleVar(vars: AutoVars, name: string): string | undefined { const entry = vars.get(name); return entry !== undefined && entry !== "dynamic" && entry.size === 1 ? [...entry][0] : undefined; }
@@ -2487,6 +2515,8 @@ interface BashScanOptions {
 	seen?: Set<string>;
 	/** Another program runs the command (a shell, `xargs`, `find -exec`, a `!` alias), or bash fills something into the PowerShell code it stands in: see SegmentVisit. */
 	nested?: boolean;
+	/** A second reading of a whole command (brace lists spelled out, no branch of a `case` taken): it starts no further one. */
+	again?: boolean;
 }
 
 /** Variables that move git's work tree, git dir, index or object store. Always tracked across a line, whatever the cap. Names are upper-case: Windows reads environment names without case. */
@@ -2868,6 +2898,13 @@ function homeSpelled(raw: string): string {
 	return raw.replace(/^(?:\$\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%)(?=$|[\\/])/i, "~").replace(/^\$\{?PWD\}?(?=$|[\\/])/, ".");
 }
 
+/** Words of a compound command that stand in front of a command and change nothing for it. */
+const COMMAND_OPENERS = new Set(["do", "then", "else", "elif", "if", "while", "until", "{", "(", "!"]);
+/** True with an assignment or a program like `sudo` and `env` in front of the command. */
+function hasWrapper(v: SegmentVisit): boolean {
+	return v.words.slice(0, v.words.length - v.commandWords.length).some((w) => !COMMAND_OPENERS.has(w.text));
+}
+
 /** `inside` of findBashWriteTarget: a guarded target named by a path word run in `dir`, or undefined. */
 function guardedTargetOf(raw: string, dir: string, matcher: BashWriteMatcher, resolve: CandidateResolver): string | undefined {
 	if (dir === "" && !isRootedPath(raw)) {
@@ -2876,7 +2913,13 @@ function guardedTargetOf(raw: string, dir: string, matcher: BashWriteMatcher, re
 		return matcher.matchesUnknownDir?.(raw);
 	}
 	const abs = resolve(raw, dir);
-	return abs !== "" && matcher.matchesAbs(abs) ? abs : undefined;
+	if (abs !== "") return matcher.matchesAbs(abs) ? abs : undefined;
+	// `rm "<guarded folder>/$f"`, `sed -i ... src/*.ts`: the folder in front of what is only known when it runs.
+	const folder = /^([^$`*?{}[\]]*)[\\/][^\\/]*[$`*?{}[\]]/.exec(raw)?.[1];
+	const inFolder = folder === undefined || folder === "" ? "" : resolve(folder, dir);
+	if (inFolder !== "" && matcher.matchesAbs(inFolder)) return inFolder;
+	// `"$X"/.git/config`: whatever folder that is, the name decides.
+	return /^[$`]/.test(raw) ? matcher.matchesUnknownDir?.(raw) : undefined;
 }
 
 /**
@@ -2911,6 +2954,31 @@ function findBashWriteTarget(
 	scan: BashScanOptions = {},
 ): string | undefined {
 	if (typeof command !== "string" || command.trim() === "") return undefined;
+	if (scan.again !== true && scan.nested !== true && scan.depth === undefined) {
+		const again = (text: string): string | undefined => findBashWriteTarget(text, cwd, matcher, resolve, aliasResolver, new Set(seenAliases), { ...scan, noPowerShell: true, again: true });
+		// `touch <guarded folder>{/a,/b}`: each word the list stands for.
+		const lists = spelledBraceLists(command);
+		const inList = lists.text === command ? undefined : again(lists.text);
+		if (inList !== undefined) return inList;
+		const branches = caseBranchCount(command);
+		// What is not read to its end is refused when the command names the guarded folder. When it does not, the line is judged as it stands.
+		if (lists.over || branches > MAX_CASE_BRANCHES) {
+			const named = matcher.rawInterpreterHit(slashedForSpelling(command), true);
+			if (named !== undefined) return named;
+		}
+		// `case $x in a) cd b;; c) ls;; esac; rm d`: `rm` runs where the branch that matched left the shell, or where the `case` began.
+		if (branches > 0) {
+			const read = branches > MAX_CASE_BRANCHES ? 0 : branches;
+			try {
+				for (caseBranchTaken = -1; caseBranchTaken < read; caseBranchTaken++) {
+					const hit = again(command);
+					if (hit !== undefined) return hit;
+				}
+			} finally {
+				caseBranchTaken = undefined;
+			}
+		}
+	}
 	// One judgment works each command line out once (the readings of the commands a command runs, the PowerShell reading and
 	// the write checks below read the same lines again); the results are the same as working them out anew each time.
 	if (readOnlyLineMemo === undefined) return withJudgmentMemo(() => findBashWriteTarget(command, cwd, matcher, resolve, aliasResolver, seenAliases, scan));
@@ -2919,7 +2987,9 @@ function findBashWriteTarget(
 	// A command run by a command run by a command ... is read as text from here on (fail closed when it names the root).
 	if (depth > MAX_RUNNER_DEPTH) return matcher.rawInterpreterHit(slashedForSpelling(command), true);
 	// `$HOME/x`, `${HOME}/x`, `$USERPROFILE\x` and `$PWD` are spelled the way the shell expands them (the PowerShell reading knows them; this one did not).
-	const inside = (raw: string, dir: string): string | undefined => guardedTargetOf(homeSpelled(raw), dir, matcher, resolve);
+	// The guarded folder the last `cd` went to or below: of `cd "<guarded folder>/$f"` the walk does not know where that is, but it is inside.
+	let cdInto: string | undefined;
+	const inside = (raw: string, dir: string): string | undefined => guardedTargetOf(homeSpelled(raw), dir, matcher, resolve) ?? (cdInto !== undefined && dir === cdInto && /^[^$`\\/~]*[*?[{][^$`\\/]*$/.test(raw) ? cdInto : undefined);
 	let found: string | undefined;
 	// Set once an earlier segment may have changed the environment git runs with.
 	let envTouched = scan.envTouched === true;
@@ -3156,8 +3226,15 @@ function findBashWriteTarget(
 	// Read `NAME+=value` as the assignment it is, so `GIT_DIR+=x git ...` is a git command with an environment.
 	const walkCommand = command.replace(/\\\r?\n/g, "").replace(APPEND_ASSIGNMENT_RE, "$1$2=");
 	const walkUnknown = scan.unknownStart === true;
-	const visitSegment = (v: SegmentVisit): void => {
+	const visitSegment = (visited: SegmentVisit): void => {
 		if (found !== undefined) return;
+		const v = visited.cwd === "" && cdInto !== undefined ? { ...visited, cwd: cdInto } : visited;
+		if (v.base === "cd" || v.base === "pushd" || v.base === "chdir" || v.base === "popd") {
+			const args = v.base === "popd" ? [] : (rawCdArgs(v.segment) ?? v.commandWords.slice(1).map((w) => w.text));
+			const open = args.find((a) => /[$`*?{[]/.test(a));
+			const to = args.length === 0 ? undefined : (cdTargetDir(args, v.cwd, undefined) ?? (open === undefined ? undefined : guardedTargetOf(homeSpelled(open), v.cwd, matcher, resolve)));
+			cdInto = to !== undefined && matcher.matchesAbs(to) ? to : undefined;
+		}
 		// A new pipeline (a segment no pipe joins to the one before) starts the list of items over; a substitution inside a segment adds to the pipeline it is in,
 		// so does a compound command (if/while/for/case/{ }/( )) that a pipe feeds, and shell code run by a segment a pipe feeds inherits what that pipeline named.
 		let state = pipeStates.get(v.scope);
@@ -3347,7 +3424,7 @@ function findBashWriteTarget(
 			// PowerShell started from bash (also inside `bash -c` or a sh alias body) runs its own syntax.
 			// Words in front of it (`FOO=1`, `env`, `timeout 30`) are bash, not PowerShell, so it is read from the pwsh word on,
 			// and anything in front that may change the environment (an earlier `export`, an assignment, a wrapper) reaches the git it runs.
-			const envInFront = envBefore || segmentEnvMap(v).size > 0 || v.words.length !== v.commandWords.length;
+			const envInFront = envBefore || segmentEnvMap(v).size > 0 || hasWrapper(v);
 			// The words bash decoded (`"pwsh"`, `\"` inside a payload) are read as well as the raw text: the raw text keeps a quoted Windows
 			// path's backslashes, the decoded words keep what bash really hands PowerShell.
 			const pwshArgs = v.commandWords.slice(1).map((w) => w.text);
@@ -3548,7 +3625,7 @@ function findBashWriteTarget(
 		if (guarded.length === 0 && v.cwd !== "" && matcher.matchesAbs(v.cwd)) found = v.cwd;
 	};
 	const walkMemo = walkSegmentsMemo;
-	const walkKey = walkMemo === undefined ? undefined : `${walkUnknown ? "1" : "0"}\u0000${cwd}\u0000${walkCommand}`;
+	const walkKey = walkMemo === undefined ? undefined : `${walkUnknown ? "1" : "0"}${caseBranchTaken === undefined ? "" : `c${caseBranchTaken}`}\u0000${cwd}\u0000${walkCommand}`;
 	const cachedVisits = walkKey === undefined ? undefined : walkMemo?.get(walkKey);
 	if (cachedVisits !== undefined) {
 		for (let i = 0; i < cachedVisits.length; i++) {
@@ -4332,6 +4409,90 @@ function withoutPickingFinds(command: string, home: string): string {
 	});
 }
 
+/** Most characters the lists of one command are spelled out to: `{a,b}{a,b}...` doubles with each list. */
+const MAX_BRACE_TEXT = 200_000;
+/** `over`: a list was not spelled out to its end, so nobody knows what it names. */
+interface BraceBudget {
+	left: number;
+	over: boolean;
+}
+
+/** The words a bash word with brace lists stands for: `~/{,b}` is `~/` and `~/b`. Quoted braces and `{a..z}` stay as they are. Undefined without a list. */
+function braceWords(word: string, budget: BraceBudget): string[] | undefined {
+	let open = -1;
+	const parts: string[] = [];
+	let from = 0;
+	let depth = 0;
+	for (let i = 0; i < word.length; i++) {
+		const c = word[i];
+		if (c === "\\") i++;
+		else if (c === "'" || c === '"') i = skipData(word, i) - 1;
+		else if (c === "$" && (word[i + 1] === "{" || word[i + 1] === "(")) {
+			const end = word.indexOf(word[i + 1] === "{" ? "}" : ")", i);
+			if (end === -1) return undefined;
+			i = end;
+		} else if (c === "{") {
+			if (depth++ === 0) {
+				open = i;
+				from = i + 1;
+				parts.length = 0;
+			}
+		} else if (depth === 1 && c === ",") {
+			parts.push(word.slice(from, i));
+			from = i + 1;
+		} else if (c === "}" && depth > 0 && --depth === 0 && parts.length > 0) {
+			parts.push(word.slice(from, i));
+			const out: string[] = [];
+			for (const part of parts) {
+				const one = word.slice(0, open) + part + word.slice(i + 1);
+				if ((budget.left -= one.length + 1) < 0) budget.over = true;
+				// (Of a list that is cut the folder in front of it is one word: a part may be empty.)
+				if (budget.over) return [word.slice(0, open), ...out];
+				for (const spelled of braceWords(one, budget) ?? [one]) out.push(spelled);
+			}
+			return out;
+		}
+	}
+	return undefined;
+}
+
+/** The words of a list as one text. `{,x}{,x}...` stands for few words many times: a repeated one says nothing new, but the last (the target of `cp a{,}`) stays the last. */
+function joinedOnce(words: string[]): string {
+	return [...new Set(words.slice(0, -1)), ...words.slice(-1)].join(" ");
+}
+
+/** A bash command with its brace lists spelled out, also in the code of `bash -c '...'` and `eval '...'`. */
+function withoutBraceLists(command: string, budget: BraceBudget, depth = 0): string {
+	const first = command.indexOf("{");
+	if (first === -1 || !command.includes(",", first)) return command;
+	const inner = depth > 3 ? command : command.replace(/((?:\s-\w*c|\beval)\s+)(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")/g, (_all, lead: string, single: string | undefined, double: string | undefined) => (single !== undefined ? `${lead}'${withoutBraceLists(single, budget, depth + 1)}'` : `${lead}"${withoutBraceLists(double ?? "", budget, depth + 1)}"`));
+	return inner.replace(/(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\$\([^()\n]*\)|[^\s;&|<>()'"\\])+/g, (word) => {
+		const words = word.includes("{") && word.includes(",") ? braceWords(word, budget) : undefined;
+		return words === undefined ? word : joinedOnce(words);
+	});
+}
+
+/** {@link withoutBraceLists} of a whole command. `over`: a list that a shell reads was cut. */
+function spelledBraceLists(command: string): { text: string; over: boolean } {
+	const budget = { left: MAX_BRACE_TEXT, over: false };
+	const text = withoutBraceLists(command, budget);
+	if (!budget.over) return { text, over: false };
+	// JSON on one line in a heredoc or in `python3 -c '...'` is no list: the line itself has some, and the code a shell runs (there any list counts now).
+	const line = { left: MAX_BRACE_TEXT, over: false };
+	let data = "";
+	let pos = 0;
+	for (const body of findOpenerHeredocBodies(command)) {
+		data += command.slice(pos, body.start) + command.slice(body.start, body.end).replaceAll("{", " ");
+		pos = body.end;
+	}
+	const withoutData = withoutBraceLists(data + command.slice(pos), line, MAX_WALK_DEPTH);
+	const code = { left: 0, over: false };
+	walkSegments(command, "", (v) => {
+		if (v.depth > 0 && !code.over) withoutBraceLists(withoutHeredocTexts(v.segment.raw), code);
+	}, 0, true, {}, undefined, true);
+	return line.over || code.over ? { text, over: true } : { text: withoutData, over: false };
+}
+
 /**
  * The folder a bash command would remove or move that no task removes: the home folder, the disk, a top-level system folder, a folder that holds
  * one of them, or everything in one (`rm -rf ~/*`). Undefined for every other command. Reads the text of the command, not what a script does.
@@ -4346,8 +4507,8 @@ export function findWipeTarget(
 	if (!REMOVER_RE.test(command)) return undefined;
 	const system = process.platform === "win32" ? [process.env.SystemRoot, process.env.ProgramFiles] : SYSTEM_FOLDERS;
 	const roots = [home, ...system].flatMap((p) => (p === undefined || p === "" || p === "/" ? [] : [normalizePathForCompare(p)]));
-	return findBashWriteTarget(
-		withoutPickingFinds(command, home),
+	const judge = (text: string): string | undefined => findBashWriteTarget(
+		withoutPickingFinds(text, home),
 		cwd,
 		{
 			matchesAbs: () => false,
@@ -4365,6 +4526,11 @@ export function findWipeTarget(
 		resolve,
 		aliasResolver,
 	);
+	const found = judge(command);
+	if (found !== undefined) return found;
+	const lists = spelledBraceLists(command);
+	if (lists.over) return "a brace list too long to read";
+	return lists.text === command ? undefined : judge(lists.text);
 }
 
 /** Reason of a refused removal of the home folder or a system folder. */
@@ -5157,10 +5323,12 @@ function liveGitWriteTarget(
 	envTouched: boolean,
 ): string | undefined {
 	// With no explicit git dir, git finds it from the folder it runs in, even when `--work-tree` names another folder.
-	const aimed = [target.workTree ?? target.dir, target.gitDir, target.workTree !== undefined && target.gitDir === undefined ? target.dir : undefined].find((d): d is string => d !== undefined && d !== "" && matcher.matchesAbs(d));
+	const aimed = [target.workTree ?? target.dir, target.gitDir, target.workTree !== undefined && target.gitDir === undefined ? target.dir : undefined].find((d): d is string => d !== undefined && d !== "" && matcher.matchesAbs(d))
+		// `git -C "<live checkout>/$f"`: the folder is known up to the variable.
+		?? rawOptionValues(rawToks, "-C").filter((folder) => /[$`*?{[]/.test(folder)).map((folder) => guardedTargetOf(homeSpelled(folder), v.cwd, matcher, resolve)).find((hit) => hit !== undefined);
 	if (aimed === undefined) return undefined;
 	// Anything in front of git (assignments, env/sudo/timeout wrappers) may change its environment.
-	const envSet = envTouched || segmentEnvMap(v).size > 0 || v.words.length !== v.commandWords.length;
+	const envSet = envTouched || segmentEnvMap(v).size > 0 || hasWrapper(v);
 	// The P5 non-interactive flags are read as absent, for reads and for the other two kinds alike.
 	const plain = withoutNoninteractiveFlags(
 		v.commandWords.slice(1).map((w) => w.text),

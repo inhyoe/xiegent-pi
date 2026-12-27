@@ -2583,3 +2583,25 @@ test("read-only roles: a configured allowlist shows its own entries, and counts 
 	assert.ok(cut.length <= 900, `${cut.length} characters`);
 	assert.match(cut, / Allowed: tool0 check0; tool1 check1; .*; and [0-9]+ more\. /);
 });
+
+test("a role whose tool list names pi's powershell tool is judged like bash", async () => {
+	const load = (env) => {
+		const handlers = [];
+		registerChildGuards({ on: (event, handler) => { if (event === "tool_call") handlers.push(handler); }, registerTool() {}, sendMessage() {} }, { PI_TASK_DEPTH: "1", ...env });
+		return async (command) => {
+			const event = { toolName: "powershell", input: { command } };
+			for (const handler of handlers) {
+				const result = await handler(event, { cwd: process.cwd() });
+				if (result?.block) return result.reason;
+			}
+			assert.equal(typeof event.input.timeout, "number", "the default time limit");
+			assert.equal(event.input.command, command, "the script itself is not changed");
+			return undefined;
+		};
+	};
+	const worker = load({ PI_TASK_ROLE: "backend" });
+	for (const command of ["git push --force", "$x = git push", "if ($?) { git commit -m x }"]) assert.match(String(await worker(command)), /reserved for the devops role/, command);
+	for (const command of ["git log -1", "Get-ChildItem src"]) assert.equal(await worker(command), undefined, command);
+	const reader = load({ PI_TASK_ROLE: "reviewer", PI_TASK_BASH_ALLOW: JSON.stringify(["git log"]) });
+	assert.ok(await reader("Remove-Item src -Recurse"), "a role with a list of allowed commands runs no script");
+});

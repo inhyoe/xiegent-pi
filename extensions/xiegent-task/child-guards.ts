@@ -22,6 +22,7 @@ import { parseGitInvocation } from "../shared/git-invocation.ts";
 import { readTaskEnv } from "../shared/task-env.ts";
 import { isOff } from "../shared/flags.ts";
 import { piToolTarget } from "../shared/pi-path.ts";
+import { POWERSHELL_TOOL, asShellToolCall } from "../shared/shell-call.ts";
 import { UNITTEST_PATTERN, fullSuiteCommand, readTestScript, repoRunsTestsInCi, scopedTestSuggestion } from "./checks.ts";
 import { assistantReportText } from "./narration.ts";
 import { isTimeUp } from "../shared/task-mailbox.ts";
@@ -1747,10 +1748,12 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 	const allow = t.bashAllow;
 	const gitWrite = t.gitWrite;
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash") return;
+		// A role whose tool list names pi's `powershell` tool is judged on what bash would run: `pwsh -Command '<script>'`.
+		if (event.toolName !== "bash" && event.toolName !== POWERSHELL_TOOL) return;
 		const input = event.input as { command?: unknown; timeout?: unknown };
 		if (input.timeout === undefined || input.timeout === null) input.timeout = CHILD_BASH_TIMEOUT_S;
-		const cmd = String(input.command ?? "").trim();
+		const judged = asShellToolCall(event.toolName, input, undefined).input as { command?: unknown };
+		const cmd = String(judged.command ?? "").trim();
 		// The one command the allowlist checks judge (cmd without a leading `cd <dir> &&` and without the filters piped after
 		// it), and the folder it runs in. The git-write floor and the full-suite guard below still read the whole cmd.
 		let one = cmd;
@@ -1855,7 +1858,8 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 				const cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
 				if (repoRunsTestsInCi(cwd)) {
 					const testScript = readTestScript(cwd);
-					if (fullSuiteCommand(cmd, { testScript }) !== undefined) {
+					// (A script of the powershell tool is read as written: `npm test` means the same in both.)
+					if (fullSuiteCommand(event.toolName === POWERSHELL_TOOL ? String(input.command ?? "") : cmd, { testScript }) !== undefined) {
 						return { block: true, reason: `full test suite blocked: CI runs every test before merge; run only the test files for this change, e.g. "${scopedTestSuggestion(testScript)}"` };
 					}
 				}

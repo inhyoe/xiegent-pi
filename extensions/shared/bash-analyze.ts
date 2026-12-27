@@ -24,7 +24,7 @@
  * No pi imports: node tests import this file directly.
  */
 
-import { decodeAnsiCEscapes, findHeredocRanges, parseBash } from "./bash-parse.ts";
+import { decodeAnsiCEscapes, findHeredocRanges, parseBash, skipData, withoutHeredocTexts } from "./bash-parse.ts";
 
 export { decodeAnsiCEscapes };
 import type { BashSegment, BashWord } from "./bash-parse.ts";
@@ -852,6 +852,158 @@ export function separatorBefore(command: string, segments: readonly BashSegment[
 	if (!(prevAt >= 0 && at >= 0)) return undefined;
 	const between = command.slice(prevAt + entry.lengths[idx - 1], at);
 	return between.trim() || (between.includes("\n") ? ";" : "");
+}
+
+/** How many brackets of a text close one that was opened before it, and how many it leaves open (`for ((i=0`, `x=(`). */
+function openBrackets(text: string): { closed: number; left: number } {
+	let closed = 0;
+	let left = 0;
+	let escaped = -1;
+	for (let i = 0; i < text.length; i++) {
+		const behind = skipData(text, i);
+		if (behind > i) {
+			i = behind - 1;
+			escaped = i;
+		} else if (text[i] === "#" && (i === 0 || (/\s/.test(text[i - 1]) && escaped !== i - 1))) i = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
+		else if (text[i] === "(") left++;
+		else if (text[i] === ")") {
+			if (left > 0) left--;
+			else closed++;
+		}
+	}
+	return { closed, left };
+}
+
+/** What may stand in front of a command: a bracket or keyword that opens a compound command or goes on in one, or the head of a function. */
+const COMMAND_HEAD_RE = /^(?:(\()(?!\()|(\{|if|while|until|then|else|elif|do|time\s+-p|time|coproc|!)(?=[\s(]|$)|(for|select)\s|(?:function\s+)?[\w.:+-]+\s*\(\s*\)|function\s+[\w.:+-]+)\s*/;
+const COMPOUND_ENDS: Record<string, string> = { "}": "{", fi: "if", done: "do", esac: "case" };
+
+interface ShellFolder {
+	cur: string;
+	prev: string | undefined;
+}
+
+/**
+ * The folder a shell is in while the segments of one command line are read in order. A `cd` in a subshell, in a part of a pipeline or in a
+ * list run in the background moves only that part: what comes after it is where the shell was before.
+ */
+export class ShellFolders {
+	cur: string;
+	/** OLDPWD: the folder before the last `cd`. */
+	prev: string | undefined;
+	#command: string;
+	#segments: readonly BashSegment[];
+	/** The folder where the list (`a && b`) that is read began. */
+	#list: ShellFolder;
+	/** `data`: a bracket that is no subshell, as in `for ((i=0`. */
+	#open: Array<ShellFolder & { kind: string; piped: boolean; list: ShellFolder; data?: boolean; branch?: number; taken?: ShellFolder }> = [];
+	/** How many branches of a `case` were read. */
+	#branches = 0;
+	#taken: number | undefined;
+
+	/** `taken`: the branch of a `case` (counted over the line) whose `cd` holds behind `esac`; -1 for none. Without it the last one of each. */
+	constructor(command: string, segments: readonly BashSegment[], cur: string, taken?: number) {
+		this.#taken = taken;
+		this.#command = command;
+		this.#segments = segments;
+		this.cur = cur;
+		this.#list = { cur, prev: undefined };
+	}
+
+	#separator(idx: number): string {
+		return idx <= 0 || idx >= this.#segments.length ? "" : (separatorBefore(this.#command, this.#segments, idx) ?? "");
+	}
+
+	/** Before segment `idx` is read. */
+	enter(idx: number): void {
+		const before = this.#separator(idx);
+		// Only one branch of a `case` runs: the next one starts where the `case` did. (`;&` goes on from the branch before.)
+		const around = this.#open.at(-1);
+		if (around?.kind === "case" && /^;[;&]/.test(before) && !/^esac(?![\w-])/.test(this.#segments[idx].raw)) this.#nextBranch(around, before);
+		if (!/^(?:&&|\|\|?|\|&)$/.test(before)) this.#list = { cur: this.cur, prev: this.prev };
+		let piped = before === "|" || before === "|&";
+		const segment = this.#segments[idx];
+		let text = segment.raw.includes("<<") ? withoutHeredocTexts(segment.raw) : segment.raw;
+		const open = (kind: string): void => {
+			this.#open.push({ kind, piped, cur: this.cur, prev: this.prev, list: this.#list, ...(kind === "case" ? { branch: this.#branches++ } : {}) });
+			this.#list = { cur: this.cur, prev: this.prev };
+			piped = false;
+		};
+		// The pattern of a branch is a segment of its own (parseBash): its bracket opens and closes nothing.
+		const inCase = this.#open.at(-1)?.kind === "case";
+		if (inCase && text.endsWith(")") && !/^esac(?![\w-])/.test(text) && (/^;[;&]/.test(before) || /(?:^|[\s({!])case\s[\s\S]*\sin$/.test(this.#segments[idx - 1].raw))) text = "";
+		for (;;) {
+			if (/^case\s/.test(text)) {
+				open("case");
+				text = "";
+			}
+			// `((a; b) | c)`: two subshells; arithmetic closes both brackets in one segment.
+			if (text.startsWith("((") && !text.includes("))")) {
+				open("(");
+				text = text.slice(1);
+			}
+			const m = COMMAND_HEAD_RE.exec(text);
+			if (m === null) break;
+			const word = m[1] ?? m[2] ?? m[3];
+			if (word === "(" || word === "{" || word === "if") open(word);
+			else if (word === "while" || word === "until" || word === "for" || word === "select") open("do");
+			text = text.slice(m[0].length);
+			if (word === "for" || word === "select") break;
+		}
+		this.#rest = text;
+		this.#piped = piped;
+	}
+
+	#rest = "";
+	#piped = false;
+
+	/** After a `cd` in segment `idx`; `""` is a folder that is not known. */
+	move(idx: number, to: string): void {
+		const after = /[)}]\s*$/.test(this.#rest) ? "" : this.#separator(idx + 1);
+		if (this.#piped || after === "|" || after === "|&") return;
+		this.prev = this.cur;
+		this.cur = to;
+	}
+
+	/** After segment `idx` was read. */
+	leave(idx: number): void {
+		const after = this.#separator(idx + 1);
+		const end = COMPOUND_ENDS[/^(?:\}|fi|done|esac)(?=[\s)<>\d]|$)/.exec(this.#rest)?.[0] ?? ""];
+		if (end !== undefined) this.#close(end, after);
+		const { closed, left } = openBrackets(this.#rest);
+		for (let n = closed; n > 0; n--) this.#close("(", after);
+		for (let n = left; n > 0; n--) this.#open.push({ kind: "(", data: true, piped: false, cur: this.cur, prev: this.prev, list: this.#list });
+		if (after === "&") ({ cur: this.cur, prev: this.prev } = this.#list);
+	}
+
+	/** One branch of `around` ends and the next begins. */
+	#nextBranch(around: ShellFolder & { branch?: number; taken?: ShellFolder }, separator: string): void {
+		const ran = around.branch === this.#taken;
+		if (ran) around.taken = { cur: this.cur, prev: this.prev };
+		around.branch = this.#branches++;
+		const goesOn = separator !== ";;" && (ran || this.#taken === undefined);
+		if (!goesOn) ({ cur: this.cur, prev: this.prev } = around);
+		else if (ran) this.#taken = around.branch;
+	}
+
+	#close(kind: string, after: string): void {
+		let at = this.#open.length - 1;
+		// A bracket inside a `case` that opened none is that of a pattern.
+		while (at >= 0 && this.#open[at].kind !== kind) at = kind === "(" && this.#open[at].kind === "case" ? -1 : at - 1;
+		if (at < 0) return;
+		const from = this.#open[at];
+		this.#open.length = at;
+		const piped = from.piped || after === "|" || after === "|&";
+		if (kind === "case" && this.#taken !== undefined && !piped) {
+			const held = from.branch === this.#taken ? { cur: this.cur, prev: this.prev } : from.taken;
+			({ cur: this.cur, prev: this.prev } = held ?? from);
+			// (The branch around this `case` ran as well then.)
+			let outer = this.#open.length - 1;
+			while (outer >= 0 && this.#open[outer].kind !== "case") outer--;
+			if (held !== undefined && outer >= 0) this.#taken = this.#open[outer].branch;
+		} else if (from.data !== true && (kind === "(" || piped)) ({ cur: this.cur, prev: this.prev } = from);
+		this.#list = from.list;
+	}
 }
 
 function pipeOffsets(command: string, segments: readonly BashSegment[]): PipeOffsets {
