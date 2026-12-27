@@ -308,10 +308,47 @@ test("in a repository whose git folder has another name than .git, code that spe
 	fs.renameSync(path.join(at("symlinked"), ".git"), at("store3"));
 	fs.symlinkSync(at("store3"), path.join(at("symlinked"), ".git"));
 	git(base, "init", "-q", "--bare", at("bare"));
+	git(base, "init", "-q", "--separate-git-dir", at(".git "), at("spaced"));
 	const [[speak]] = speaks;
-	for (const name of ["unborn", "separate", "linked", "symlinked", "bare"]) assert.match(String(guard(root, at(name)).call(speak).refused), /files inside the git directory/, name);
+	for (const name of ["unborn", "separate", "linked", "symlinked", "bare", "spaced"]) assert.match(String(guard(root, at(name)).call(speak).refused), /files inside the git directory/, name);
 	git(root, "worktree", "add", "-q", at("usual"));
 	for (const dir of [work, at("usual")]) assert.equal(guard(at("live"), dir).call(speak).refused, undefined, dir);
+	// The environment can make git answer for another repository than the one the folder lies in, or for none.
+	const callWith = (env, dir) => {
+		const saved = Object.keys(env).map((name) => [name, process.env[name]]);
+		Object.assign(process.env, env);
+		try {
+			return guard(at("live"), dir).call(speak).refused;
+		} finally {
+			for (const [name, value] of saved) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	};
+	const sub = path.join(at("separate"), "sub");
+	fs.mkdirSync(sub);
+	fs.mkdirSync(at("tree-data"));
+	fs.writeFileSync(path.join(at("tree-data"), "HEAD"), "ref: refs/heads/main\n");
+	fs.writeFileSync(path.join(at("tree-data"), "commondir"), `${path.join(root, ".git")}\n`);
+	for (const [env, dir] of [
+		[{ GIT_DIR: path.join(root, ".git") }, at("separate")],
+		[{ GIT_DIR: at("missing") }, at("separate")],
+		[{ GIT_COMMON_DIR: path.join(root, ".git") }, at("separate")],
+		[{ GIT_CEILING_DIRECTORIES: at("separate") }, sub],
+		[{ GIT_DIR: at("store2") }, work],
+		[{ GIT_DIR: at("tree-data") }, work],
+	]) assert.match(String(callWith(env, dir)), /files inside the git directory/, JSON.stringify(env));
+	for (const [env, dir] of [
+		[{ GIT_DIR: path.join(root, ".git") }, work],
+		[{ GIT_DIR: ".git" }, path.join(root, "config")],
+		[{ GIT_CEILING_DIRECTORIES: base }, at("usual")],
+	]) assert.equal(callWith(env, dir), undefined, JSON.stringify(env));
+	// A git that gives no answer says nothing about the folder.
+	fs.mkdirSync(at("bin"));
+	assert.match(String(callWith({ PATH: at("bin") }, root)), /files inside the git directory/, "no git");
+	fs.writeFileSync(path.join(at("bin"), "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	assert.match(String(callWith({ PATH: at("bin") }, root)), /files inside the git directory/, "a git that prints nothing");
 });
 
 test("a write into a .git folder that the guard can read, and what the protection does not cover, stays refused", (t) => {
