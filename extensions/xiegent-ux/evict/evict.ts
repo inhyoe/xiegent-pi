@@ -62,6 +62,26 @@ function callText({ name, arguments: args = {} }: Block): string {
 	return sanitizeStateText(`${name} ${main}`, CALL_MAX_CP);
 }
 
+/** How many ids a compaction carries over: the newest ones. */
+const CARRIED_MAX = 50;
+
+/** The rows of every list on the branch, each id once: a compaction drops the lists, and recall_output needs the ids. */
+export function removedOutputs(branch: readonly { type?: string; customType?: string; content?: unknown }[]): string[] {
+	const rows = new Map<string, string>();
+	for (const { type, customType, content } of branch) {
+		if (type !== "custom_message" || customType !== EVICTED_TYPE || typeof content !== "string") continue;
+		for (const row of content.split("\n")) {
+			const id = /^(\S+) \| .* \| \d+$/.exec(row)?.[1];
+			if (id === undefined) continue;
+			// Listed again after a recall: it counts as new, but only the first row names the call that made it.
+			const first = rows.get(id) ?? row;
+			rows.delete(id);
+			rows.set(id, first);
+		}
+	}
+	return [...rows.values()].slice(-CARRIED_MAX);
+}
+
 /** The entry whose output a recall_output result repeats, so the list always names the original. */
 export function recalledId({ toolName, details }: { toolName?: string; details?: unknown }): string | undefined {
 	return toolName === RECALL_TOOL ? (details as { recalled?: string } | undefined)?.recalled : undefined;

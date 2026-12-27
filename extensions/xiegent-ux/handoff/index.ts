@@ -32,7 +32,7 @@ import { readSharedSnapshots } from "../../shared/handoff-state.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
-import { evictionOn, planEviction, type ProjectedEntry } from "../evict/evict.ts";
+import { evictionOn, planEviction, removedOutputs, type ProjectedEntry } from "../evict/evict.ts";
 import {
 	handoffMessages,
 	buildStructuredSummary,
@@ -149,6 +149,7 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			cwd: isRecord(ctx) && typeof ctx.cwd === "string" ? ctx.cwd : undefined,
 			tasks: snapshots.tasks,
 			bg: snapshots.bg,
+			...(evictionOn() && Array.isArray(branchEntries) ? { removedOutputs: removedOutputs(branchEntries) } : {}),
 		};
 	};
 

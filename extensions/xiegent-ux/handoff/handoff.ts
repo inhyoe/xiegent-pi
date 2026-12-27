@@ -49,6 +49,8 @@ export const SECTION_TODOS = "## Todo state";
 export const SECTION_TASKS = "## Running or unreported child tasks (task)";
 export const SECTION_BG = "## Background jobs (bg_run)";
 export const SECTION_FILES = "## Changed files (edit/write)";
+const SECTION_REMOVED = "## Removed tool outputs (recall_output)";
+const REMOVED_RULE = "Call recall_output with an id to read one of these again; do not guess what it said.\nid | call | tokens";
 export const EMPTY_MARKER = "(none)";
 export const UNAVAILABLE_MARKER = "(unavailable)";
 export const EMPTY_TEXT_PLACEHOLDER = "(empty)";
@@ -666,6 +668,8 @@ export interface BuildInput {
 	cwd?: string;
 	tasks?: TaskSnapshotItem[] | undefined;
 	bg?: BgSnapshotItem[] | undefined;
+	/** Rows of the lists xiegent-ux/evict wrote, cleaned there. */
+	removedOutputs?: string[];
 }
 
 export interface BuildResult {
@@ -687,6 +691,7 @@ interface Collected {
 	tasks: TaskSnapshotItem[] | undefined;
 	bg: BgSnapshotItem[] | undefined;
 	files: string[];
+	removed: string[];
 	promptsCarryBad: boolean;
 	decisionsCarryBad: boolean;
 	baseIncomplete: boolean;
@@ -718,6 +723,7 @@ function collect(input: BuildInput): Collected {
 		tasks,
 		bg,
 		files: collectChangedFiles(entries, input.cwd),
+		removed: input.removedOutputs ?? [],
 		promptsCarryBad: carry.wholeUnavailable || carry.promptsDropped,
 		decisionsCarryBad: carry.wholeUnavailable || carry.decisionsDropped,
 		baseIncomplete:
@@ -726,6 +732,7 @@ function collect(input: BuildInput): Collected {
 }
 
 interface RenderKnobs {
+	removedShown: number;
 	rationaleShown: number;
 	filesShown: number;
 	reports: string[];
@@ -852,6 +859,8 @@ function render(c: Collected, k: RenderKnobs, rows: RenderRows): string {
 	}
 	if (c.files.length > filesShown) lines.push(`- ... and ${c.files.length - filesShown} more`);
 
+	if (k.removedShown > 0) lines.push(SECTION_REMOVED, REMOVED_RULE, ...c.removed.slice(-k.removedShown));
+
 	return STATE_OPEN + lines.join("\n") + STATE_CLOSE;
 }
 
@@ -883,6 +892,7 @@ export function buildStructuredSummary(input: BuildInput): BuildResult {
 		...(c.rationale.length > 0 ? { rationale: c.rationale } : {}),
 	};
 	const knobs: RenderKnobs = {
+		removedShown: c.removed.length,
 		rationaleShown: c.rationale.length,
 		filesShown: Math.min(CHANGED_FILES_MAX, c.files.length),
 		reports: [...c.reports],
@@ -897,7 +907,17 @@ export function buildStructuredSummary(input: BuildInput): BuildResult {
 		rationale: c.rationale.map(renderRationale),
 	};
 	let summary = render(c, knobs, rows);
-	// 0. decision evidence, oldest first: it never costs anything else its place
+	// 0. removed outputs, then decision evidence, oldest first: they never cost anything else its place
+	if (!fits(summary) && knobs.removedShown > 0) {
+		const size = measure(summary);
+		while (!fitsSize(size) && knobs.removedShown > 0) {
+			const row = measure(`\n${c.removed[c.removed.length - knobs.removedShown]}`);
+			size.bytes -= row.bytes;
+			size.codePoints -= row.codePoints;
+			knobs.removedShown--;
+		}
+		summary = render(c, knobs, rows);
+	}
 	while (!fits(summary) && knobs.rationaleShown > 0) {
 		knobs.rationaleShown--;
 		summary = render(c, knobs, rows);

@@ -11,6 +11,7 @@ import { tmpDir } from "./tmp.mjs";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { default: evictFactory } = await import("../extensions/xiegent-ux/evict/index.ts");
 const { default: handoffFactory } = await import("../extensions/xiegent-ux/handoff/index.ts");
+const { buildStructuredSummary, SUMMARY_MAX_BYTES, SUMMARY_MAX_CP } = await import("../extensions/xiegent-ux/handoff/handoff.ts");
 const { EVICTED_TYPE } = await import("../extensions/xiegent-ux/handoff/stall.ts");
 const { HANDOFF_STATE_KEY } = await import("../extensions/shared/handoff-state.ts");
 
@@ -64,17 +65,18 @@ function run(manager, { compaction = { thresholdPercent: 60 } } = {}) {
 	fs.writeFileSync(settingsPath, JSON.stringify({ compaction }));
 	const { handlers } = wire(handoffFactory, { settingsPath });
 	const notices = [];
-	const end = async (tokens, over = {}) => {
-		const ctx = {
+	const contextOf = (tokens) => ({
 			mode: "tui", hasUI: true, cwd: ROOT, isProjectTrusted: () => false,
 			model: { provider: "anthropic", id: "m", contextWindow: WINDOW },
 			ui: { notify: (text, level) => void notices.push([text, level]) },
 			getContextUsage: () => ({ tokens, contextWindow: WINDOW }),
 			sessionManager: manager,
-		};
+	});
+	const before = () => handlers.get("session_before_compact")({ preparation: { firstKeptEntryId: "k", tokensBefore: 1 }, branchEntries: manager.getBranch(), reason: "manual" }, contextOf(1));
+	const end = async (tokens, over = {}) => {
 		const result = await handlers.get("turn_end")({
 			type: "turn_end", outcome: "completed", toolResults: [{}], entries: [], context: { contextEntries: manager.buildSessionProjection().entries }, ...over,
-		}, ctx);
+		}, contextOf(tokens));
 		for (const draft of result?.entries ?? []) {
 			if (draft.type === "context_edit") manager.appendContextEdit(draft.targetId, draft.replacement);
 			else if (draft.type === "compaction") manager.appendCompaction(draft.summary, draft.firstKeptEntryId, tokens, draft.details, true);
@@ -82,7 +84,7 @@ function run(manager, { compaction = { thresholdPercent: 60 } } = {}) {
 		}
 		return result?.entries;
 	};
-	return { end, notices };
+	return { end, before, notices };
 }
 
 const listOf = (manager) => manager.buildSessionProjection().messages.filter((m) => m.customType === EVICTED_TYPE).map((m) => m.content);
@@ -220,6 +222,101 @@ test("when the words alone fill half of the line, the structured compaction make
 	const { end, notices } = run(manager);
 	assert.deepEqual((await end(600_001)).map(({ type }) => type), ["compaction"]);
 	assert.deepEqual(notices, []);
+});
+
+test("a structured compaction after an eviction keeps the newest ids, so the outputs can still be recalled", async () => {
+	const { manager, turn, big, ids } = session();
+	const { end, before } = run(manager);
+	await end(600_001);
+	manager.appendMessage({ role: "user", content: "길게 ".repeat(120_000), timestamp: 99 });
+	for (let i = 6; i < 12; i++) turn("read", { path: `late${i}.ts` }, big(`L${i}`));
+	const row = `${ids.call2} | bash npm test -- a | `;
+	assert.ok((await before()).compaction.summary.includes(row), "a compaction of Pi's");
+	assert.deepEqual((await end(600_001)).map(({ type }) => type), ["compaction"]);
+	const kept = JSON.stringify(manager.buildSessionProjection().messages);
+	assert.equal(listOf(manager).length, 0, "the list itself is gone");
+	assert.ok(kept.includes(row) && kept.includes("recall_output"), "a compaction between turns");
+
+	manager.appendCustomMessageEntry(EVICTED_TYPE, `id | call | tokens\n${ids.call2} | recall_output ${ids.call2} | 6000`, false);
+	assert.ok((await before()).compaction.summary.includes(row), "a recalled output still says which call made it");
+
+	// Only the newest: a long session has thousands of them.
+	for (let i = 0; i < 60; i++) manager.appendCustomMessageEntry(EVICTED_TYPE, `id | call | tokens\nid${i} | read x${i}.ts | 300`, false);
+	const { summary } = (await before()).compaction;
+	assert.ok(summary.includes("id59 | read x59.ts | 300") && summary.includes("id10 | "));
+	assert.ok(!summary.includes("id9 | ") && !summary.includes(row));
+	delete process.env.XIEGENT_EVICT;
+	assert.ok(!(await before()).compaction.summary.includes("recall_output"), "no tool, no list");
+});
+
+test("at the size cap, removed outputs are dropped oldest first in one re-render without crowding out other sections", () => {
+	const removed = Array.from({ length: 50 }, (_, i) => `id${String(i).padStart(2, "0")} | read src/module/file-${i}.ts | 6000`);
+	const makeInput = (promptCount, withRemoved) => {
+		let renders = 0;
+		const prompts = Array.from({ length: promptCount }, (_, i) => ({
+			id: `p${i}`,
+			source: "interactive",
+			text: `instruction ${i} ${"x".repeat(1850)}`,
+		}));
+		const branchEntries = [
+			{ type: "compaction", id: "c1", details: { v: 1, prompts, decisions: [], rationale: [{ kind: "reason", text: "keep rationale" }] } },
+			{ type: "message", id: "r1", message: { role: "assistant", content: [{ type: "text", text: `report 1 ${"a".repeat(2800)}` }] } },
+			{ type: "message", id: "r2", message: { role: "assistant", content: [{ type: "text", text: `report 2 ${"b".repeat(2800)}` }] } },
+		];
+		const tasks = [{ id: "t1", status: "running", delivered: false, get label() { renders++; return "worker"; } }];
+		return {
+			input: { branchEntries, tasks, bg: [], ...(withRemoved ? { removedOutputs: removed } : {}) },
+			renders: () => renders,
+		};
+	};
+
+	// Partial drop: base (~62.5k cp) fits with room for only the newest rows, keeping every other section verbatim.
+	const basePartial = buildStructuredSummary(makeInput(30, false).input);
+	const partial = makeInput(30, true);
+	const builtPartial = buildStructuredSummary(partial.input);
+	assert.equal(builtPartial.incomplete, false);
+	assert.ok(Buffer.byteLength(builtPartial.summary, "utf8") <= SUMMARY_MAX_BYTES);
+	assert.ok([...builtPartial.summary].length <= SUMMARY_MAX_CP);
+	const sectionAt = builtPartial.summary.indexOf("\n## Removed tool outputs (recall_output)\n");
+	assert.ok(sectionAt > 0, "newest removed rows still fit");
+	const keptRows = builtPartial.summary.slice(sectionAt).split("\n").filter((l) => /^id\d+ \| /.test(l));
+	assert.ok(keptRows.length > 0 && keptRows.length < removed.length, `expected partial drop, got ${keptRows.length}`);
+	assert.deepEqual(keptRows, removed.slice(-keptRows.length), "oldest removed rows are dropped first");
+	assert.ok([...`${builtPartial.summary}\n${removed[removed.length - keptRows.length - 1]}`].length > SUMMARY_MAX_CP, "does not drop an extra row");
+	assert.equal(`${builtPartial.summary.slice(0, sectionAt)}\n</xiegent-state>`, basePartial.summary, "other sections stay verbatim");
+	assert.ok(partial.renders() <= 2, `partial drop rendered ${partial.renders()} times`);
+
+	// Full drop: base already over the 64k cp cap drops all 50 removed rows in one extra render.
+	const baseFullIn = makeInput(32, false);
+	const baseFull = buildStructuredSummary(baseFullIn.input);
+	const full = makeInput(32, true);
+	const builtFull = buildStructuredSummary(full.input);
+	assert.equal(builtFull.summary, baseFull.summary, "dropping all removed rows leaves the exact same summary");
+	assert.equal(builtFull.incomplete, baseFull.incomplete);
+	assert.equal(full.renders(), baseFullIn.renders() + 1, `full drop rendered ${full.renders()} times vs ${baseFullIn.renders()} without removed outputs`);
+
+	// Byte cap with multi-byte rows: drops oldest first down to <= SUMMARY_MAX_BYTES in one re-render.
+	const mbRemoved = Array.from({ length: 50 }, (_, i) => `id${String(i).padStart(2, "0")} | read 문서/계획-${i}-🙂.md | 6000`);
+	let mbRenders = 0;
+	const mbBase = {
+		branchEntries: [{ type: "compaction", id: "c1", details: { v: 1, prompts: Array.from({ length: 22 }, (_, i) => ({ id: `k${i}`, source: "interactive", text: `지시 ${i} ${"가".repeat(1950)}` })), decisions: [] } }],
+		tasks: [{ id: "t1", status: "running", delivered: false, get label() { mbRenders++; return "worker"; } }],
+		bg: [],
+	};
+	const mbWithout = buildStructuredSummary(mbBase);
+	mbRenders = 0;
+	const mbBuilt = buildStructuredSummary({ ...mbBase, removedOutputs: mbRemoved });
+	assert.equal(mbBuilt.incomplete, false);
+	assert.ok(Buffer.byteLength(mbBuilt.summary, "utf8") <= SUMMARY_MAX_BYTES);
+	assert.ok([...mbBuilt.summary].length <= SUMMARY_MAX_CP);
+	const mbAt = mbBuilt.summary.indexOf("\n## Removed tool outputs (recall_output)\n");
+	assert.ok(mbAt > 0, "newest multi-byte rows fit under byte cap");
+	const mbKept = mbBuilt.summary.slice(mbAt).split("\n").filter((l) => /^id\d+ \| /.test(l));
+	assert.ok(mbKept.length > 0 && mbKept.length < mbRemoved.length, `expected partial byte-cap drop, got ${mbKept.length}`);
+	assert.deepEqual(mbKept, mbRemoved.slice(-mbKept.length), "oldest multi-byte rows drop first");
+	assert.ok(Buffer.byteLength(`${mbBuilt.summary}\n${mbRemoved[mbRemoved.length - mbKept.length - 1]}`, "utf8") > SUMMARY_MAX_BYTES, "does not drop an extra multi-byte row");
+	assert.equal(`${mbBuilt.summary.slice(0, mbAt)}\n</xiegent-state>`, mbWithout.summary);
+	assert.ok(mbRenders <= 2, `multi-byte partial drop rendered ${mbRenders} times`);
 });
 
 test("the half-line budget includes both messages of a previous compaction", async () => {
