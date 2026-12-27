@@ -40,11 +40,11 @@ const REMOVES_RE =
 
 /** git subcommands that write a repository. A linked worktree keeps its data below the main checkout, so these could fail halfway. */
 const GIT_WRITES_RE =
-	/\bgit\b(?:[^\n;|&]|\\\n){0,400}?\s(?:add|am|apply|bisect|branch|checkout|cherry-pick|clean|clone|commit|config|fetch|gc|init|maintenance|merge|mv|notes|pull|push|rebase|remote|repack|reset|restore|revert|rm|sparse-checkout|stash|submodule|switch|tag|update-index|update-ref|worktree)(?=$|[\s"'`;|&)])/m;
+	/\bgit\b(?:[^\n;|&]|\\\n){0,400}?\s(?:add|am|apply|bisect|branch|checkout(?:-index)?|cherry-pick|clean|clone|commit|config|fetch|gc|init|maintenance|merge|mv|notes|pull|push|rebase|remote|repack|reset|restore|revert|rm|sparse-checkout|stash|submodule|switch|tag|update-index|update-ref|worktree)(?=$|[\s"'`;|&)])/m;
 
 /** The same in the argument lists of code: `run(["git", "commit"])`, `execFileSync("git", ["add"])`, `git("push")`. A list may put each word on its own line. */
 const GIT_CALL_WRITES_RE =
-	/(?:["'`]git["'`]\s*,|\bgit\()(?:[^\n;|&]|(?<=[,[(])\n){0,400}?["'`](?:(?:add|am|apply|checkout|cherry-pick|clean|clone|commit|drop|fetch|gc|init|merge|mv|pop|prune|pull|push|read-tree|rebase|remove|repack|reset|restore|revert|rm|stage|switch|update-index|update-ref)["'`]|stash["'`]\s*[\])]|branch["'`]\s*,\s*["'`](?:[^-"'`]|-[dDfmM])|tag["'`]\s*,\s*["'`](?:[^-"'`]|-[adfs])|config["'`]\s*,\s*["'`][^-"'`][^"'`\n]*["'`]\s*,\s*["'`])/;
+	/(?:["'`](?:[^"'`\s]*\/)?git["'`]\s*,|\bgit\()(?:[^\n;|&]|(?<=[,[(])\n){0,400}?["'`](?:(?:add|am|apply|checkout(?:-index)?|cherry-pick|clean|clone|commit|drop|fetch|gc|init|merge|mv|pop|prune|pull|push|read-tree|rebase|remove|repack|reset|restore|revert|rm|stage|switch|update-index|update-ref)["'`]|stash["'`]\s*[\])]|branch["'`]\s*,\s*["'`](?:[^-"'`]|-[dDfmM])|tag["'`]\s*,\s*["'`](?:[^-"'`]|-[adfs])|config["'`]\s*,\s*["'`][^-"'`][^"'`\n]*["'`]\s*,\s*["'`])/;
 
 /** Less common ones, read only right behind git and its options because their names are ordinary words, and programs that run git to write. */
 const REPOSITORY_WRITES_RE =
@@ -87,12 +87,10 @@ const quoted = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
 export interface Protection {
 	root?: string;
 	gitDirs?: boolean;
-	/** The git folder (a real path) of the repository the command starts in, when it is not named `.git`. */
-	gitFolder?: string;
 }
 
 /** `command` in a shell of the same kind, under the protection. With a `root`, files can be removed only below `scratch`. */
-export function shieldedCommand(command: string, { root, gitDirs, gitFolder }: Protection, scratch: readonly string[] = scratchFolders()): string {
+export function shieldedCommand(command: string, { root, gitDirs }: Protection, scratch: readonly string[] = scratchFolders()): string {
 	const elsewhere = `(require-not (require-any ${scratch.map((_, i) => `(subpath (param "SCRATCH${i}"))`).join("")}))`;
 	// The last rule that matches decides, so the checkout stays protected inside a temp folder too.
 	const profile = [
@@ -101,9 +99,8 @@ export function shieldedCommand(command: string, { root, gitDirs, gitFolder }: P
 		...(root === undefined ? [] : [`(deny file-write-unlink ${elsewhere})`, `(deny file-write* (require-all (regex #"/\\.git(/|$)") ${elsewhere}))`, '(deny file-write* (subpath (param "LIVE")))']),
 		// (`.GIT` is the same folder on a disk that ignores case.)
 		...(gitDirs === true ? [`(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)") (regex #"/${VERIFY_RECORD_FILENAME.replaceAll(".", "\\.")}$"))`] : []),
-		...(gitFolder === undefined ? [] : ['(deny file-write* (subpath (param "GITDIR")))']),
 	].join("");
-	const params = [...(root === undefined ? [] : [`LIVE=${root}`, ...scratch.map((p, i) => `SCRATCH${i}=${p}`)]), ...(gitFolder === undefined ? [] : [`GITDIR=${gitFolder}`])].map((p) => `-D ${quoted(p)}`);
+	const params = (root === undefined ? [] : [`LIVE=${root}`, ...scratch.map((p, i) => `SCRATCH${i}=${p}`)]).map((p) => `-D ${quoted(p)}`);
 	return `exec ${[SANDBOX_EXEC, ...params].join(" ")} -p ${quoted(profile)} "\${BASH:-/bin/bash}" -c ${quoted(command)}`;
 }
 

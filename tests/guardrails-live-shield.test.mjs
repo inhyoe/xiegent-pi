@@ -175,7 +175,7 @@ test("only a mention in the text of code runs protected; an error in that judgem
 	);
 	assert.equal(mayRunShielded(`: ${"x".repeat(200_001)}`, mention), false, "too long for one argument");
 	// Long lines of the words the rules look for cost time in proportion to their length.
-	for (const word of ["git ", "git -c ", "git(", '"git",', '"git",\n', "git \\\n", "from os import ", "chmod ", "ssh", "rm-"]) {
+	for (const word of ["git ", "git -c ", "git(", '"git",', '"a/', '"/git",', '"git",\n', "git \\\n", "from os import ", "chmod ", "ssh", "rm-"]) {
 		const t0 = performance.now();
 		mayRunShielded(word.repeat(Math.floor(190_000 / word.length)), mention);
 		assert.ok(performance.now() - t0 < 2000, `${word}: ${Math.round(performance.now() - t0)} ms`);
@@ -286,20 +286,6 @@ test("a write into a .git folder that the text hides fails under the protection,
 		assert.equal(fingerprint(path.join(root, ".git")), before, body);
 		assert.equal(fs.existsSync(path.join(root, "xiegent-verify.json")), false, body);
 	}
-	// A git folder with another name: `git init --separate-git-dir`, and a `.git` that is a symlink.
-	for (const link of [false, true]) {
-		const { base, root: other } = checkout(t);
-		const store = path.join(base, "store it's");
-		if (link) {
-			fs.renameSync(path.join(other, ".git"), store);
-			fs.symlinkSync(store, path.join(other, ".git"));
-		} else execFileSync("git", ["init", "-q", "--separate-git-dir", store], { cwd: other });
-		const was = fingerprint(store);
-		const res = guard(path.join(base, "elsewhere"), other).call(code(`open("../store it's/config","a").write("x")`));
-		assert.equal(res.refused, undefined);
-		assert.match(run(res.runs, other).out, /operation not permitted/i);
-		assert.equal(fingerprint(store), was);
-	}
 	const read = run(shieldedCommand("git status --short && git log --oneline && git diff && echo y > new.txt && cat new.txt", { gitDirs: true }), root);
 	assert.equal(read.status, 0, read.out);
 	assert.match(read.out, /first[\s\S]*y/);
@@ -308,6 +294,24 @@ test("a write into a .git folder that the text hides fails under the protection,
 		const shown = run(shieldedCommand("ps -o pid= -p $$ >/dev/null && top -l 1 -n 0 >/dev/null && echo shown", protection), work);
 		assert.deepEqual(shown, { status: 0, out: "shown\n" });
 	}
+});
+
+test("in a repository whose git folder has another name than .git, code that speaks of one stays refused", { skip: process.platform === "win32" && "symlinks" }, (t) => {
+	const { base, root, work } = checkout(t);
+	const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+	const at = (name) => path.join(base, name);
+	git(base, "init", "-q", "--separate-git-dir", at("store"), at("unborn"));
+	git(base, "init", "-q", "--separate-git-dir", at("store2"), at("separate"));
+	git(at("separate"), "commit", "-q", "--allow-empty", "-m", "a");
+	git(at("separate"), "worktree", "add", "-q", at("linked"));
+	fs.cpSync(root, at("symlinked"), { recursive: true });
+	fs.renameSync(path.join(at("symlinked"), ".git"), at("store3"));
+	fs.symlinkSync(at("store3"), path.join(at("symlinked"), ".git"));
+	git(base, "init", "-q", "--bare", at("bare"));
+	const [[speak]] = speaks;
+	for (const name of ["unborn", "separate", "linked", "symlinked", "bare"]) assert.match(String(guard(root, at(name)).call(speak).refused), /files inside the git directory/, name);
+	git(root, "worktree", "add", "-q", at("usual"));
+	for (const dir of [work, at("usual")]) assert.equal(guard(at("live"), dir).call(speak).refused, undefined, dir);
 });
 
 test("a write into a .git folder that the guard can read, and what the protection does not cover, stays refused", (t) => {
@@ -329,6 +333,8 @@ test("a write into a .git folder that the guard can read, and what the protectio
 			`subprocess.run(["git", "add", "-A"], check=True)`,
 			`subprocess.run(["git","-C",d,"commit","-qam","x"])`,
 			`subprocess.run([\n    "git",\n    "commit",\n    "-qam",\n    "x",\n])`,
+			`subprocess.run(["/usr/bin/git", "add", "a"], check=True)`,
+			`subprocess.run(["git", "checkout-index", "-a", "-f"])`,
 			`subprocess.run(["git", "stash"])`,
 			`subprocess.run(["git", "branch", "-D", "x"])`,
 			`subprocess.run(["git", "tag", "v1"])`,
@@ -341,12 +347,13 @@ test("a write into a .git folder that the guard can read, and what the protectio
 		`node - <<'E'\nrequire("fs").writeFileSync("a","/r/.git/config");\nrequire("fs-extra").moveSync("old", "new");\nE`,
 		`${speak}\ngit \\\n  commit -am x`,
 		`${speak}\ngit stage a`,
+		`${speak}\ngit checkout-index -a -f`,
 		`${speak}\ngit -c a.b=c symbolic-ref HEAD refs/heads/x`,
 		`${speak}\ngh pr checkout 5`,
 		`${speak}\nnpm version patch`,
 	]) assert.match(String(g.call(command).refused), /files inside the git directory/, command);
 	// Code that only asks git still runs.
-	for (const line of [`"git", "log", "--oneline"`, `"git", "stash", "list"`, `"git", "branch", "--show-current"`, `"git", "worktree", "list"`, `"git", "config", "--get", "a.b"`]) {
+	for (const line of [`"git", "log", "--oneline"`, `"/usr/bin/git", "log"`, `"git", "stash", "list"`, `"git", "branch", "--show-current"`, `"git", "worktree", "list"`, `"git", "config", "--get", "a.b"`]) {
 		assert.equal(g.call(`python3 - <<'E'\nimport subprocess\nopen("a","w").write("/r/.git/config")\nsubprocess.run([${line}])\nE`).refused, undefined, line);
 	}
 });

@@ -68,6 +68,7 @@ import {
 	canonicalPathForCompare,
 	findPackageRoot,
 	gitAliasResolvesToPush,
+	gitFolderHasOtherName,
 	hasGitRepoOverrideEnv,
 	mainWorktreeVerdict,
 	normalizeRealPath,
@@ -351,13 +352,10 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 						);
 					const target = judge(false);
 					if (target !== undefined) {
-						if (!shield || event.toolName !== "bash" || !mayRunShielded(command, () => judge(true))) {
+						if (!shield || event.toolName !== "bash" || !mayRunShielded(command, () => judge(true)) || gitFolderHasOtherName(cwd)) {
 							return { block: true, reason: buildGitDirWriteReason(target) };
 						}
 						protect = { command, gitDirs: true };
-						// `git init --separate-git-dir`, or a `.git` that is a symlink: the folder has another name.
-						const gitFolder = resolveRepo(cwd)?.gitDir;
-						if (gitFolder !== undefined && !isGitDirOrVerifyPath(gitFolder)) protect = { ...protect, gitFolder };
 					}
 				}
 			}
