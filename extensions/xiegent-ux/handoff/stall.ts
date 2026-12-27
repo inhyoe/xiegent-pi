@@ -21,7 +21,7 @@ const COUNTER = /^(?:ok\s+|\{?"?(?:count|counter|elapsed|timestamp|pid|duration_
 const PID = /\bpid[=:]\d+\b/gi;
 
 type Block = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown };
-export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean } };
+export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean; stopReason?: string } };
 
 const blocksOf = (content: unknown): Block[] => (Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : []);
 
@@ -105,9 +105,11 @@ export function stalledRounds(branch: readonly BranchEntry[], minimum = 1): numb
 			rounds++;
 			progress = false;
 		} else {
-			// Only the first prompt after the stop and what extensions add to it.
+			// Only the first prompt after the stop and what extensions add to it. A completion notice can resume the run without a
+			// prompt: the reply ends that too, but not the aborted response that Pi records right after the stop.
 			const role = message?.role;
-			if (role === "toolResult" || (resuming === "prompt" && (role === "assistant" || role === "user"))) resuming = undefined;
+			const replied = role === "assistant" && message?.stopReason !== "aborted";
+			if (role === "toolResult" || replied || (resuming === "prompt" && role === "user")) resuming = undefined;
 			else if (resuming && role !== "assistant") {
 				if (role === "user") resuming = "prompt";
 				continue;

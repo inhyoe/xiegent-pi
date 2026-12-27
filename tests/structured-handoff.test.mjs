@@ -1047,6 +1047,16 @@ test("S3-5i only the first prompt after a stop inherits the stall, even without 
 	const reply = [...stopped, entry(userMsg("Explain")), entry(asstText("It did not fit.")), compactionEntry()];
 	assert.equal(stalledRounds(reply), 7);
 	assert.equal(stalledRounds([...reply, entry(userMsg("Next task")), compactionEntry()]), 1);
+	// A completion notice can start the run without a prompt. The aborted response right after the stop is no reply.
+	const notice = (content) => ({ type: "custom_message", customType: "xiegent-bg:completion", content });
+	const aborted = entry({ role: "assistant", content: [], stopReason: "aborted" });
+	const resumed = [...stopped, aborted, notice("first job done")];
+	assert.equal(stalledRounds([...resumed, compactionEntry()]), 7);
+	// In RPC mode Pi can deliver a queued steer before the aborted response.
+	assert.equal(stalledRounds([...stopped, entry(userMsg("Go on")), aborted, notice("first job done"), compactionEntry()]), 7);
+	const noted = [...resumed, entry(asstText("Noted.")), compactionEntry()];
+	assert.equal(stalledRounds(noted), 7);
+	assert.equal(stalledRounds([...noted, notice("second job done, with another result"), compactionEntry()]), 1);
 });
 
 test("S3-5j below the line the stop caps the count before any output is scanned", () => {
