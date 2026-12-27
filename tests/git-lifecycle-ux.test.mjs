@@ -221,7 +221,10 @@ test("R1-8: tool_result reaps only after a successful real `gh pr merge` bash re
 
 	// #95: aged only now, after the session_start scan (whose drift `git status` may refresh the index).
 	ageWorktrees(repo.root); // #95: past both idle limits, so only the rule under test decides
-	await handlers.tool_result[0]({ toolName: "powershell", input: { command: "gh pr merge 42 --squash --delete-branch" }, isError: false, details: { exitCode: 0 } }, ctx);
+	await handlers.tool_result[0]({ toolName: "powershell", input: { command: "$text = 'gh pr merge 42'; $text" }, isError: false, details: { exitCode: 0 } }, ctx);
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(fs.existsSync(wt), true, "a text is no execution in PowerShell either");
+	await handlers.tool_result[0]({ toolName: "powershell", input: { command: "if ($ok) { $r = gh pr merge 42 --squash --delete-branch }; $r" }, isError: false, details: { exitCode: 0 } }, ctx);
 	await st.inFlight;
 	assert.equal(fs.existsSync(wt), false, "successful merge invalidates the PR cache and reaps immediately");
 });

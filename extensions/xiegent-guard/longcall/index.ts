@@ -18,8 +18,9 @@ export default function xiegentLongcall(pi: ExtensionAPI): void {
 	if (isOff("XIEGENT_LONGCALL")) return;
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "bash" && event.toolName !== POWERSHELL_TOOL) return undefined;
-		const command = (event.input as { command?: unknown } | null | undefined)?.command;
-		const cause = detectLeadPolling(event.toolName === POWERSHELL_TOOL ? (asShellToolCall(POWERSHELL_TOOL, event.input, undefined).input as { command: string }).command : command);
+		// bg_run은 bash로 실행하므로, 안내에도 `pwsh -Command`로 감싼 명령을 적는다.
+		const command = (asShellToolCall(event.toolName, event.input, undefined).input as { command?: unknown } | null | undefined)?.command;
+		const cause = detectLeadPolling(command);
 		if (cause === undefined) return undefined;
 		return { block: true, reason: buildLeadPollingReason(cause, String(command)) };
 	});

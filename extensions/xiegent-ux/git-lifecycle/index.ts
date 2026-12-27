@@ -428,7 +428,8 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					input != null && typeof input === "object" && typeof (input as { command?: unknown }).command === "string"
 						? (input as { command: string }).command
 						: "";
-				onMergeSucceeded(ctx, command);
+				// `$r = gh pr merge 5 --squash` and `if ($?) { gh pr merge 5 }` run it too.
+				onMergeSucceeded(ctx, toolName === POWERSHELL_TOOL ? command.replace(/\$[\w:]+\s*\+?=(?!=)|[{}]/g, ";") : command);
 				return undefined;
 			} catch {
 				return undefined;

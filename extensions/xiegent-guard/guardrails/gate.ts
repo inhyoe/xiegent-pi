@@ -5277,21 +5277,29 @@ export function collectGitPushes(command: string, cwd: string): GitPushInvocatio
 }
 
 /** The last answer of windowsShellCommands: several judges ask about the same call. */
-let lastWindowsShell: { command: string; cwd: string; env: string; found: string[] } | undefined;
+let lastWindowsShell: { command: string; cwd: string; env: string; found: string[]; withChanges: string[] } | undefined;
+/** Stands for a change of files that no command in the list says. */
+const CHANGES_FILES = "rm -r .";
 
 /**
  * What the PowerShell (`pwsh -Command '...'`, a powershell call) and the `cmd /c` text in a bash command do, as bash commands for the
  * judges that read only bash: each program they run and each file they write (`: > <file>`), with the `cd` to where they do so. Empty
- * without either. Removals in PowerShell are left out: the judges of removals read it themselves (findBashWriteTarget).
+ * without either. Removals in PowerShell are left out: the judges of removals read it themselves (findBashWriteTarget). `changes` puts an
+ * `rm` in the list for each of them, and for code that may change files the reader cannot name: for the judge that asks whether anything did.
  */
-export function windowsShellCommands(command: string, cwd: string): string[] {
+export function windowsShellCommands(command: string, cwd: string, changes = false): string[] {
 	// Bash drops quotes and backslashes inside a word (`p''wsh`).
 	if (!/pwsh|powershell|\bcmd\b/i.test(`${command}\n${command.replace(/['"\\]/g, "")}`)) return [];
 	const env = JSON.stringify(process.env);
-	if (lastWindowsShell?.command === command && lastWindowsShell.cwd === cwd && lastWindowsShell.env === env) return lastWindowsShell.found;
+	if (lastWindowsShell?.command === command && lastWindowsShell.cwd === cwd && lastWindowsShell.env === env) return changes ? lastWindowsShell.withChanges : lastWindowsShell.found;
 	// Each command once between two commits: the judges parse every entry, and a script may name the same files at each of its writes.
 	const out: string[] = [];
+	const withChanges: string[] = [];
 	const since = new Set<string>();
+	const changed = (): boolean => {
+		if (withChanges.at(-1) !== CHANGES_FILES) withChanges.push(CHANGES_FILES);
+		return false;
+	};
 	const add = (bash: string, dirs: string[]): boolean => {
 		const places = dirs.length > 0 ? dirs.map((d) => bashQuote(d.replaceAll(path.sep, "/"))) : [UNRESOLVED_BASH];
 		for (const one of places.map((place) => `cd ${place} && ${bash}`)) {
@@ -5299,6 +5307,7 @@ export function windowsShellCommands(command: string, cwd: string): string[] {
 			if (/\bcommit\b/.test(bash)) since.clear();
 			else since.add(one);
 			out.push(one);
+			withChanges.push(one);
 		}
 		return false;
 	};
@@ -5307,20 +5316,25 @@ export function windowsShellCommands(command: string, cwd: string): string[] {
 		if (v.commandWords.length === 0 || !/(?:pwsh|powershell)(?:\.exe)?$/i.test(v.commandWords[0].text)) return;
 		const [program, ...args] = windowsWords(v.segment, v.commandWords);
 		if (!/^(?:pwsh|powershell)(?:\.exe)?$/i.test(baseName(program))) return;
-		const scripts = [{ text: ["pwsh", ...args.map(psSingleQuoted)].join(" "), script: false }];
-		if (pwshReadsStdin(args)) for (const h of v.segment.heredocs) scripts.push({ text: h.body, script: true });
+		// A call that a heredoc feeds: that it reads a script is no change of its own. Code among its words runs (`powershell 'git push' <<EOF`).
+		const fed = v.segment.heredocs.length > 0 && pwshReadsStdin(args);
+		const call = [/^powershell/i.test(baseName(program)) ? "powershell" : "pwsh", ...(fed ? args.filter((a) => a !== "-") : args).map(psSingleQuoted)].join(" ");
+		const scripts = [{ text: call, script: false }, ...(fed ? v.segment.heredocs.map((h) => ({ text: h.body, script: true })) : [])];
 		for (const { text: scriptText, script } of scripts) scanPowerShell(scriptText, v.cwd, {
 			native: (bash, dirs) => {
+				add(bash, dirs);
 				if (/(?:^|\s)cmd\s/.test(bash)) for (const dir of dirs.length > 0 ? dirs : [""]) walkSegments(bash, dir, visit, 1, dir === "");
-				return add(bash, dirs);
+				return false;
 			},
-			target: (text, dirs, deleting, written) => deleting !== true && add(written ?? `: > ${bashQuote(text)}`, dirs),
-			opaque: (_raw, _expanded, dirs, _writeish, _strict, _viaStdin, _foldersFollowed, _gaveUp, written) => written !== undefined && add(written, dirs),
+			target: (text, dirs, deleting, written) => (deleting === true ? changed() : add(written ?? `: > ${bashQuote(text)}`, dirs)),
+			// (The text of a nested shell is told as a whole, and then what it runs.)
+			opaque: (raw, _expanded, dirs, writeish, strict, viaStdin, _foldersFollowed, _gaveUp, written) =>
+				written !== undefined ? add(written, dirs) : (writeish || (strict && viaStdin !== true)) && !(fed && !script && raw.trim() === call) && changed(),
 		}, { initialEnv: segmentEnvMap(v), workedOutOnly: true, script });
 	};
 	walkSegments(command, cwd, visit);
-	lastWindowsShell = { command, cwd, env, found: out };
-	return lastWindowsShell.found;
+	lastWindowsShell = { command, cwd, env, found: out, withChanges };
+	return changes ? withChanges : out;
 }
 
 /** Whitespace-collapsed command text for verify matching. */

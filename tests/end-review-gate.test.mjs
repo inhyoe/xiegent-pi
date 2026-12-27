@@ -295,6 +295,15 @@ test("a commit through PowerShell or cmd answers to its own worktree's mark only
 	for (const command of [`cmd /c "type ${wtA}\\f > f & git commit -am x"`, `pwsh <<'EOF'\nCopy-Item ${wtA}/f f\ngit commit -am x\nEOF`, "pwsh sync.ps1; pwsh -c 'git commit -am a'", `powershell "Copy-Item ${wtA}/f f; git commit -am x"`, "powershell -File sync.ps1; pwsh -c 'git commit -am a'", `git commit -m a; pwsh -c 'Copy-Item ${wtA}/f f; git commit -am b'`, `npm test; pwsh -c 'git commit -m a'`, `cp ${wtA}/f f & pwsh -c 'git commit -am a'`, `(pwsh -c 'git commit -am a'; cp ${wtA}/f f) & sleep 1`]) assert.ok(blocked(bash(g, command, wtB)), command);
 	for (const command of [`cp ${wtA}/f f && pwsh -c 'git commit -am x'`, `pwsh -c 'git commit -m a; Copy-Item ${wtA}/f f' && git commit -am b`, `pwsh -c '[IO.File]::Copy("${wtA}/f", "f", $true); git commit -m a'; git commit -am b`, "pwsh -File sync.ps1; pwsh -c 'git commit -am a'"])
 		assert.ok(blocked(bash(g, command, wtB)), command);
+	// What is removed, what the reader cannot follow and what the shell around the script writes are changes too.
+	for (const script of ["Remove-Item f; git add -A; git commit -m x", "$a = 'f'; Remove-Item $a; git commit -am x", "Get-ChildItem *.x | Remove-Item; git commit -am x", "try { Remove-Item f } catch {}; git commit -am x", "[IO.File]::Delete('f'); git commit -am x", "Invoke-Expression $x; git commit -am x", "& $x; git commit -am x", "Start-Process node x.mjs -Wait; git commit -am x"])
+		assert.deepEqual(both(script, wtB), [true, true], script);
+	for (const script of ["git add -A; git commit -m x; Remove-Item f", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; git add -A; git commit -m x", "$b = git branch --show-current; git commit -am \"x $b\"", "$d = [DateTime]::Now.ToString('yyyy'); git commit -m $d", "$m = @('a', 'b') -join ' '; git commit -m $m"])
+		assert.deepEqual(both(script, wtB), [false, false], script);
+	for (const command of [`cmd /c "pwsh -c 'Copy-Item ${wtA}/f f' & git commit -am x"`, `cmd /c "pwsh -c 'Remove-Item f' & git commit -am x"`, `pwsh -c 'cmd /c "powershell Remove-Item f & git commit -am x"'`]) assert.ok(blocked(bash(g, command, wtB)), command);
+	assert.ok(!blocked(bash(g, `cmd /c "pwsh -c 'git add -A' & git commit -m x"`, wtB)));
+	assert.ok(blocked(bash(g, "pwsh -c 'git add -A; git commit -m x' > f", wtB)), "the file is changed before the script starts");
+	assert.ok(!blocked(bash(g, "pwsh -c 'git add -A; git commit -m x' > /dev/null 2>&1", wtB)));
 });
 
 test("a commit does not carry another worktree's unreviewed changes, however they got here", (t) => {

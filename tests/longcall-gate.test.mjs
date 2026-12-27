@@ -270,6 +270,13 @@ test("lead: genuinely backgrounded waits pass", () => {
 	}
 });
 
+test("the bg_run line of the refusal runs in bash, also for a PowerShell script", () => {
+	const toolCall = wireDefault().handlers.tool_call[0];
+	const reason = (toolName, command) => toolCall({ toolName, input: { command } }, {})?.reason ?? "";
+	assert.ok(reason("powershell", "if ($x) { gh run watch 5 }").includes(`bg_run({command: "pwsh -NoProfile -Command 'if ($x) { gh run watch 5 }'"`));
+	assert.ok(reason("bash", "gh run watch 5").includes('bg_run({command: "gh run watch 5"'));
+});
+
 test("PowerShell: a wait is a command, not a text, a comment, a key or a background job", () => {
 	const toolCall = wireDefault().handlers.tool_call[0];
 	const call = (toolName, command) => toolCall({ toolName, input: { command } }, {})?.block === true;
@@ -282,11 +289,13 @@ test("PowerShell: a wait is a command, not a text, a comment, a key or a backgro
 		(w) => `'it''s'; '${w}'`, (w) => `@(\n  'a'\n  '${w}'\n) | ForEach-Object { npm run $_ }`, (w) => `$o = @{\n  "a" = 1\n  "${w}" = 'b'\n}`,
 		(w) => `switch ($m) {\n  '${w}' { npm test }\n}`, (w) => `$job = Start-Job {\n  npm start; ${w}\n}\nnpm test`, (w) => `Start-ThreadJob { ${w} } | Out-Null; npm test`,
 		(w) => `function Wait-It { ${w} }`, (w) => `$c = '${w}'; $c`, (w) => `gh pr comment 5 --body "a\`n${w}"`,
+		(w) => `$job = Start-Job { Write-Host "}"; ${w} }; npm test`,
 	];
 	const code = [
 		(w) => w, (w) => `npm test; ${w}`, (w) => `Write-Host 'it''s'; ${w}`, (w) => `Write-Host "say \`"hi\`""; ${w}`, (w) => `# don't\n${w}`, (w) => `<# it's #> ${w}`,
 		(w) => `git commit -m @'\nit's\n'@; ${w}`, (w) => `git commit -m @'\nit's\n'@\n${w}`, (w) => `if ($x) { ${w} }`, (w) => `try { ${w} } finally { 1 }`,
 		(w) => `$job = Start-Job { npm start }; ${w}`, (w) => `$o = @{\n  watch = 1\n}\n${w}`, (w) => `'a', 'b'; ${w}`, (w) => `$r = $(${w})`, (w) => `npm test \`\n  --silent; ${w}`,
+		(w) => `Write-Host "Start-Job {"; ${w}`, (w) => `$job = Start-Job { Write-Host "{" }; ${w}`, (w) => `Write-Output Start-Job; ${w}`,
 	];
 	for (const w of waits) {
 		for (const form of data) assert.deepEqual(both(form(w)), [false, false], form(w));
@@ -295,7 +304,7 @@ test("PowerShell: a wait is a command, not a text, a comment, a key or a backgro
 	for (const script of ["$o = @{ watch = $true; sleep = 100 }", "$o = @{\n  watch = $true\n}", "switch ($m) { watch { npm run watch } }", "npm run watch", "$watch = 1; $watch", "@(\n  'watch'\n)"]) assert.deepEqual(both(script), [false, false], script);
 	for (const script of ["gh run watch", "gh run `\n  watch 5", "gh pr checks 5 `\n  --watch"]) assert.deepEqual(both(script), [true, true], script);
 	// One pass, however many texts stay open.
-	for (const part of ["<#\n", "'", "\"", "`", "@'\n", "''", "#\n", " ", "( ", "Start-Job {"]) {
+	for (const part of ["<#\n", "'", "\"", "`", "@'\n", "''", "#\n", " ", "( ", "Start-Job {", "Start-Job "]) {
 		const started = performance.now();
 		both(part.repeat(20_000));
 		assert.ok(performance.now() - started < 5_000, JSON.stringify(part));

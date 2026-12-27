@@ -1245,7 +1245,7 @@ const MAX_SPELLED = 200;
 const MAX_LIST_WORDS = 50;
 
 /** A text as it stands inside double quotes. */
-const inQuotes = (text: string): string => text.replace(/\\/g, "/").replace(/["$`]/g, "\\$&");
+const inQuotes = (text: string): string => text.replace(/[\\"$`]/g, (c) => (c === "\\" ? "/" : `\\${c}`));
 const quoteInBash = (text: string): string => `"${inQuotes(text)}"`;
 /** Two texts inside double quotes, one behind the other: `$n` and `x` are `${n}x`. */
 const glue = (a: string, b: string): string => (/^\w/.test(b) ? a.replace(/(?<!\\)\$(\w+)$/, "${$1}") : a) + b;
@@ -1254,10 +1254,10 @@ const glue = (a: string, b: string): string => (/^\w/.test(b) ? a.replace(/(?<!\
  * The bash command that writes the file a word names: `: > "out/$n.txt"`, in the loops its variables come from. The bash judges give
  * a loop, a temp folder and a path that is only partly known the answer they give a bash script.
  */
-function writeInBash(ctx: PsCtx, word: PsWord, folder: boolean): string {
+function writeInBash(ctx: PsCtx, word: PsWord, making = ": >"): string {
 	const used = new Set<string>();
 	ctx.budget.spelled = 0;
-	return inLoops(ctx, `${folder ? "mkdir -p" : ": >"} "${wordInBash(ctx, word, used, 0)}"`, used);
+	return inLoops(ctx, `${making} "${wordInBash(ctx, word, used, 0)}"`, used);
 }
 
 /** A bash line in the loops that the variables in it come from. */
@@ -1409,9 +1409,9 @@ function listInBash(ctx: PsCtx, src: string, depth: number): string {
 	return words.length === 0 ? LIST_IN_BASH : words.slice(0, MAX_LIST_WORDS).map((w) => `"${wordInBash(ctx, w, new Set(), depth + 1)}"`).join(" ");
 }
 
-function report(ctx: PsCtx, text: string | null, dirs: string[] = ctx.dirs, deleting = false, word?: PsWord, folder = false): void {
+function report(ctx: PsCtx, text: string | null, dirs: string[] = ctx.dirs, deleting = false, word?: PsWord, making?: string): void {
 	if (ctx.stopped) return;
-	const inBash = (w: PsWord | undefined): string | undefined => (w === undefined || !ctx.script || !ctx.tellsWrites ? undefined : writeInBash(ctx, w, folder));
+	const inBash = (w: PsWord | undefined): string | undefined => (w === undefined || !ctx.script || !ctx.tellsWrites ? undefined : writeInBash(ctx, w, making));
 	if (text === null) {
 		// A write target the reader cannot resolve (`(Join-Path ...)`, `$(...)`, `@(...)`, a computed variable):
 		// a live path spelled anywhere in the text still counts; a target with no path in sight stays the documented fail-open.
@@ -1422,7 +1422,7 @@ function report(ctx: PsCtx, text: string | null, dirs: string[] = ctx.dirs, dele
 	if (fs === null) return;
 	if (/^nul$/i.test(fs)) return;
 	// A plain path says it all. A pipeline object (`"logs/$_.txt"`) is each path that came down the pipeline.
-	if (ctx.hooks.target(fs, dirs, deleting, folder || (word !== undefined && wordText(ctx, word) !== text) ? inBash(word) : undefined)) ctx.stopped = true;
+	if (ctx.hooks.target(fs, dirs, deleting, making !== undefined || (word !== undefined && wordText(ctx, word) !== text) ? inBash(word) : undefined)) ctx.stopped = true;
 }
 
 /** `NAME=` at the start of an unquoted word: a bash assignment (PowerShell has no such statement). */
@@ -2662,11 +2662,15 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 		if (upstream.words.length === 0 || upstream.unknown) report(ctx, null);
 		for (const u of upstream.words) report(ctx, u.text, u.dirs, deletes);
 	}
-	// What is only removed is no file written, and a folder that is made is none either.
-	const folder = cmd.name === "new-item" && (/^\s*(?:mkdir|md)\b/i.test(el.raw) || [...bound].some(([p, ws]) => p.names[0] === "itemtype" && /^["']?d/i.test(ws[0]?.raw ?? "")));
-	if (ctx.tellsWrites && cmd.name === "remove-item") return;
+	// What is only removed is no file written, and a folder or a link that is made is none either.
+	const itemType = cmd.name !== "new-item" ? "" : /^\s*(?:mkdir|md)\b/i.test(el.raw) ? "d" : ([...bound].find(([p]) => p.names[0] === "itemtype")?.[1][0]?.raw ?? "").replace(/^["']/, "").slice(0, 1).toLowerCase();
+	const making = itemType === "d" ? "mkdir -p" : /^[sjh]/.test(itemType) ? "ln -s ps_target" : undefined;
+	if (ctx.tellsWrites && cmd.name === "remove-item") {
+		if (ctx.hooks.target(".", ctx.dirs, true)) ctx.stopped = true;
+		return;
+	}
 	// (A source that is moved away is a changed source for that judge, as with `mv`.)
-	for (const { text, word } of written) report(ctx, text, ctx.dirs, !ctx.tellsWrites && deletingSources.has(text), word, folder);
+	for (const { text, word } of written) report(ctx, text, ctx.dirs, !ctx.tellsWrites && deletingSources.has(text), word, making);
 }
 
 function uniq(list: string[]): string[] {
@@ -2733,7 +2737,7 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 			ctx.stopped = true;
 			return;
 		}
-		if (ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) {
+		if (!ctx.tellsWrites && ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) {
 			ctx.stopped = true;
 			return;
 		}
@@ -2749,7 +2753,7 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 		base === "git" &&
 		ctx.env.size > 0 &&
 		[...ctx.env.values()].some((e) => e.value === null && /^git_(?:dir|work_tree|index_file|object_directory|common_dir)$/i.test(e.name));
-	if (base === "git" && (gitEnvUnknown || gitWordMayBeOption(words)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
+	if (base === "git" && !ctx.tellsWrites && (gitEnvUnknown || gitWordMayBeOption(words)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
 		ctx.stopped = true;
 		return;
 	}

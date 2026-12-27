@@ -1874,11 +1874,14 @@ function initialEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfigState 
  * Checks whether a bash command may invoke an npm install/mutation targeting a
  * linked `node_modules` directory (or an ambiguous/unverifiable npm install).
  * Returns `{ reason }` to block, or `undefined` to allow. Never fails open on error.
+ * `inScript`: the commands of the PowerShell and `cmd /c` text in it (windowsShellCommands), in their order. Each is a line of its own,
+ * and a program in front of an install counts as it does in bash.
  */
 export function findLinkedDepsBlock(
 	command: string,
 	cwd: string,
 	opts: LinkedDepsOptions = {},
+	inScript: string[] = [],
 ): GuardBlock | undefined {
 	try {
 		if (typeof command !== "string" || command.trim() === "") return undefined;
@@ -1896,6 +1899,8 @@ export function findLinkedDepsBlock(
 		let npmShadowed = false;
 		let sawAnyNpmCall = false;
 		let nestedTargetUncertain = false;
+		let beforeScript: string | undefined;
+		let startsShell = false;
 
 		const runWalk = (
 			cmdText: string,
@@ -1903,9 +1908,10 @@ export function findLinkedDepsBlock(
 			outerLevel: number,
 			unknownStart: boolean,
 			inheritedEnv: EnvConfigState,
+			before?: string,
 		): string | undefined => {
 			if (blocked !== undefined) return;
-			let precedingRisk: string | undefined;
+			let precedingRisk = before;
 			const decoded = decodeAnsiCQuoting(cmdText);
 			const topSegments = parseBash(decoded, { bodiesToOpener: true });
 			let visitedTopCount = 0;
@@ -1932,7 +1938,7 @@ export function findLinkedDepsBlock(
 						subshellStack: [],
 						envConfig: cloneEnvConfig(inheritedEnv),
 						shellVars: new Map<string, string>(),
-						precedingRisk: undefined,
+						precedingRisk: before,
 						lastSeg: undefined,
 						sourceText,
 						cursor: 0,
@@ -2008,6 +2014,11 @@ export function findLinkedDepsBlock(
 						unwrapped.envConfig.hasWorkspacesFlag !== inheritedEnv.hasWorkspacesFlag) nestedTargetUncertain = true;
 					const cmdWords = unwrapped.words;
 					const firstBase = cmdWords.length > 0 ? normalizeCommandBase(cmdWords[0].text) : "";
+					// (Of two shells in one call the first one counts: the second one would name the first as what ran before.)
+					if (!startsShell && v.depth === 0 && cmdWords.length > 0 && /^(?:pwsh|powershell|cmd)(?:\.exe)?$/.test(extractFileNameLower(cmdWords[0].text))) {
+						startsShell = true;
+						beforeScript = st.precedingRisk;
+					}
 
 					// Track `alias npm=...` and `hash -p ... npm` shadowing
 					if (firstBase === "alias") {
@@ -2186,6 +2197,13 @@ export function findLinkedDepsBlock(
 				: process.cwd();
 
 		runWalk(command, initialCwd, 0, false, baseEnv);
+		for (const one of inScript) {
+			nestedTargetUncertain = false;
+			startsShell = false;
+			const risk = runWalk(one, initialCwd, 0, false, baseEnv, beforeScript);
+			// What a `cmd /c` runs is told in the entries behind it.
+			if (!startsShell) beforeScript = risk;
+		}
 
 		return blocked;
 	} catch {

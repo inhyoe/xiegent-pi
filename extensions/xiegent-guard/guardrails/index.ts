@@ -281,7 +281,13 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				const command = stringField(input, "command");
 				if (command !== undefined && command !== "") {
 					// A script that bash reads alike is judged as written: its merge alone, read out of `pwsh -Command`, would look unchecked.
-					for (const one of [script, ...windowsShellCommands(script, cwd)]) {
+					let inScript: string[] = [];
+					try {
+						inScript = windowsShellCommands(script, cwd);
+					} catch {
+						// The guards below still judge the command.
+					}
+					for (const one of [script, ...inScript]) {
 						const block = findGhPrMergeAutoBlock(one) ?? findGhPrMergeBucketBlock(one, bucketHelperOpts);
 						if (block !== undefined) return { block: true, reason: block.reason };
 					}
@@ -310,7 +316,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				if (command !== undefined && command !== "") {
 					let linkedBlock: GuardBlock | undefined;
 					try {
-						for (const one of [command, ...windowsShellCommands(command, cwd)]) linkedBlock ??= findLinkedDepsBlock(one, cwd, opts.linkedDeps);
+						linkedBlock = findLinkedDepsBlock(command, cwd, opts.linkedDeps, windowsShellCommands(command, cwd));
 					} catch {
 						linkedBlock = { reason: buildLinkedDepsErrorReason() };
 					}

@@ -3230,7 +3230,7 @@ function leavesFilesAsTheyAre(seg: BashSegment, depth: number): boolean {
 	return (
 		seg.assignments.length === 0 &&
 		!seg.words.some((w) => w.uncertain) &&
-		!seg.redirects.some((r) => r.op.includes(">") && !/^(?:\/dev\/(?:null|stdout|stderr)|\d+|-)$/.test(r.target)) &&
+		writesNoFile(seg) &&
 		seg.substitutions.every((inner) => commitsWhatIsThere(inner, depth + 1))
 	);
 }
@@ -3254,7 +3254,8 @@ const WINDOWS_SHELL_RE = new RegExp(
 );
 /** Commands of cmd and PowerShell scripts that print, set the code page or change the drive. */
 const WINDOWS_PRINTERS_RE = /^(?:chcp|type|dir|findstr|where|ver|more|[a-z]:)(?:\.(?:com|exe))?$/i;
-const printsInWindows = (seg: BashSegment): boolean => WINDOWS_PRINTERS_RE.test(seg.words[0]?.text ?? "") && seg.assignments.length === 0 && seg.substitutions.length === 0 && seg.redirects.every((r) => !r.op.includes(">") || /^(?:\/dev\/null|\d+)$/.test(r.target));
+const writesNoFile = (seg: BashSegment): boolean => seg.redirects.every((r) => !r.op.includes(">") || /^(?:\/dev\/(?:null|stdout|stderr)|\d+|-)$/.test(r.target));
+const printsInWindows = (seg: BashSegment): boolean => WINDOWS_PRINTERS_RE.test(seg.words[0]?.text ?? "") && seg.assignments.length === 0 && seg.substitutions.length === 0 && writesNoFile(seg);
 
 /**
  * True when nothing in the call can put other content into a work tree before its last commit is done. Only then does the work tree as
@@ -3269,7 +3270,9 @@ export function commitsWhatIsThere(command: string, depth = 0, inScript: string[
 	if (last >= 0) {
 		const isScript = (seg: BashSegment): boolean => WINDOWS_SHELL_RE.test(headline(seg));
 		const around = segments.slice(0, untilCommitted(command, segments, (seg) => isScript(seg) && /commit/i.test(seg.raw)) || segments.length);
-		if (![...inScript.slice(0, last + 1).flatMap((one) => parseBash(one)), ...around].every((seg) => isScript(seg) || printsInWindows(seg) || leavesFilesAsTheyAre(seg, depth + 1))) return false;
+		// What a shell inside a `cmd /c` text does stands behind that text in the list: `cmd /c "pwsh -c 'Remove-Item f' & git commit -am x"`.
+		const inside = parseBash(inScript[last]).some(isScript) ? inScript : inScript.slice(0, last + 1);
+		if (![...inside.flatMap((one) => parseBash(one)), ...around].every((seg) => (isScript(seg) && writesNoFile(seg)) || printsInWindows(seg) || leavesFilesAsTheyAre(seg, depth + 1))) return false;
 	}
 	return segments.slice(0, depth > 0 ? segments.length : untilCommitted(command, segments)).every((seg) => leavesFilesAsTheyAre(seg, depth));
 }

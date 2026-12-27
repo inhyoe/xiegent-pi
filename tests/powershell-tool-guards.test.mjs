@@ -12,6 +12,7 @@ import { guardrailsExtension } from "../extensions/xiegent-guard/guardrails/inde
 import { scanPowerShell } from "../extensions/xiegent-guard/guardrails/powershell.ts";
 import xiegentReads from "../extensions/xiegent-guard/reads/index.ts";
 import { markPending, resetEndReviewStore, resolveRepo } from "../extensions/shared/end-review-state.ts";
+import { readsSameInPowerShell } from "../extensions/shared/shell-call.ts";
 
 const slash = (p) => p.replaceAll("\\", "/");
 
@@ -326,6 +327,33 @@ test("an install into linked node_modules is refused", (t) => {
 	}
 });
 
+test("a program that ran before an install counts, as in bash: it may have linked node_modules", (t) => {
+	const { call } = session(t);
+	for (const script of ["node -e \"require('fs').symlinkSync('a','node_modules')\"; npm ci", "New-Item -ItemType SymbolicLink node_modules -Target ../a; npm ci", "node x.mjs\nnpm ci"]) {
+		for (const [tool, command] of bothWays(script)) assert.match(String(call(command, tool)), /A program that ran earlier/, `${tool}: ${command}`);
+	}
+	for (const shell of ["pwsh", "/usr/local/bin/pwsh", '"/c/Program Files/PowerShell/7/pwsh.exe"']) assert.match(String(call(`node x.mjs; ${shell} -c 'npm ci'`, "bash")), /A program that ran earlier/, shell);
+	for (const script of ["npm ci; npm test", "Write-Host 'x'; npm ci", "$env:CI = '1'; npm ci", "npm ci; node x.mjs; npm test"]) {
+		for (const [tool, command] of bothWays(script)) assert.equal(call(command, tool), undefined, `${tool}: ${command}`);
+	}
+	for (const command of ["echo x; pwsh -c 'npm ci'", "pwsh -c 'npm ci'; pwsh -c 'npm test'", 'pwsh -c \'npm ci\'; cmd /c "npm test"']) assert.equal(call(command, "bash"), undefined, command);
+});
+
+test("bash and PowerShell read the words of a check alike only when each quote ends its word", () => {
+	for (const text of ["node a.mjs 'src/a''b.ts'", "node a.mjs 'a'b", "node a.mjs 'a'\"b\"", "node a.mjs ''"]) assert.equal(readsSameInPowerShell(text), false, text);
+	for (const text of ["npm test -- 'a b' && git push", "npm test -- --x='a b'", 'git commit -m "a b"']) assert.equal(readsSameInPowerShell(text), true, text);
+});
+
+test("a role may write below a temp folder with a drive in inline code, not elsewhere on that drive", (t) => {
+	const { call } = session(t);
+	const before = process.env.TEMP;
+	t.after(() => (before === undefined ? delete process.env.TEMP : (process.env.TEMP = before)));
+	process.env.TEMP = "D:\\a\\_temp";
+	for (const at of ["D:\\a\\_temp/x.yml", "D:/a/_temp/x.yml"]) assert.equal(call(`python3 -c "open(r'${at}','w').write('a')"`, "bash"), undefined, at);
+	// One letter in front of a colon is a drive at the start of a word only: these name the file behind the colon.
+	for (const at of ["D:\\a\\repo/x.yml", "D:/a/repo/x.yml", "D:\\a\\_temp/../x.yml", "/tmp/x:/repo/x.yml", "/tmp/a-b:/repo/x.yml", "-o:/repo/x.yml", "build/x:/repo/x.yml"]) assert.match(String(call(`python3 -c "open(r'${at}','w').write('a')"`, "bash")), /Do not modify source files/, at);
+});
+
 test("a forced push and an amend are refused, in the powershell tool and in pwsh started from bash", (t) => {
 	const { call } = session(t);
 	for (const script of [
@@ -356,7 +384,8 @@ test("a forced push and an amend are refused, in the powershell tool and in pwsh
 		for (const [tool, command] of bothWays(script)) assert.match(String(call(command, tool)), /force push, amend, and branch deletion are blocked/, `${tool}: ${command}`);
 	}
 	for (const command of ['cmd /c "git push --force"', "cmd //c git commit --amend", '"C:\\Windows\\System32\\cmd.exe" /c "git push --force"', '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c "git push --force"']) assert.match(String(call(command, "bash")), /force push, amend, and branch deletion are blocked/, command);
-	for (const command of ["pwsh <<'EOF'\ngit push --force\nEOF", "p''wsh -c 'git push --force'"]) assert.match(String(call(command, "bash")), /force push, amend, and branch deletion are blocked/, command);
+	// (The last one: code among the words of Windows PowerShell runs, whatever its stdin holds.)
+	for (const command of ["pwsh <<'EOF'\ngit push --force\nEOF", "p''wsh -c 'git push --force'", "powershell -NoProfile 'git push --force' <<'EOF'\nx\nEOF"]) assert.match(String(call(command, "bash")), /force push, amend, and branch deletion are blocked/, command);
 	assert.equal(call('cmd /c git commit -m "never use --amend"', "bash"), undefined, "a quoted message");
 	for (const script of ["$h['a-b'] = 'git push --force'", "$x = @{ a = 'git push --force' }", "$x -eq 'git push --force'", "$x = 'git push --force'", '$x = "a = git push --force"', "$r = git status --short; $r.Count", "cmd /c dir", 'cmd /c "git push origin main"', "git commit -m 'never git push --force'", "Write-Output 'git push --force'", "# git commit --amend\ngit status"]) {
 		for (const [tool, command] of bothWays(script)) assert.equal(call(command, tool), undefined, `${tool}: ${command}`);

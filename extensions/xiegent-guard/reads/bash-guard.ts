@@ -1320,6 +1320,13 @@ function lastPathArg(words: string[]): string | undefined {
 	return args[args.length - 1];
 }
 
+/**
+ * What parts the words of inline code. The colon of a drive does not: `\\temp\\x.ts` is not the file that `C:\\temp\\x.ts` names. A drive is
+ * one letter at the start of a word: `/tmp/x:/repo/a.ts` is a list of two paths.
+ */
+const CODE_GAP_RE = /(?:[\s(),;'"`]|(?<!(?:^|[\s(),;'"`=])[A-Za-z]):(?=[\\/])|:(?![\\/]))+/;
+const CODE_GAP_OR_EQUALS_RE = /(?:[\s(),;'"`=]|(?<!(?:^|[\s(),;'"`=])[A-Za-z]):(?=[\\/])|:(?![\\/]))+/;
+
 /** First guarded path in inline code (the segment raw text, heredoc bodies included). */
 function firstGuardedInCode(text: string): string | undefined {
 	const clean = (part: string): string => part.trim().replace(/^[([]+/, "").replace(/[,;:)\]]+$/, "");
@@ -1331,13 +1338,13 @@ function firstGuardedInCode(text: string): string | undefined {
 	let m: RegExpExecArray | null;
 	while ((m = quoted.exec(text)) !== null) {
 		const inner = m[1] ?? m[2] ?? m[3] ?? "";
-		for (const part of [inner, ...inner.split(/[\s(),;:'"`]+/)]) {
+		for (const part of [inner, ...inner.split(CODE_GAP_RE)]) {
 			const s = clean(part);
 			if (s === "" || s.startsWith("-")) continue;
 			if (isGuardedPath(s, text)) return s;
 		}
 	}
-	for (const part of text.split(/[\s(),;:'"`=]+/)) {
+	for (const part of text.split(CODE_GAP_OR_EQUALS_RE)) {
 		const s = clean(part);
 		if (s === "" || s.startsWith("-")) continue;
 		if (isGuardedPath(s, text)) return s;

@@ -52,7 +52,7 @@ function endReviewBlock(toolName: string, input: Record<string, unknown>, cwd: s
 		// A commit carries only the worktree it runs in, and that worktree is judged as it is now: only a call that changes no file
 		// before its last commit is read that way. Any other one answers to every mark of the repository, as a merge does.
 		const inScript = windowsShellCommands(command, cwd);
-		const alone = commitsWhatIsThere(command, 0, inScript);
+		const alone = commitsWhatIsThere(command, 0, windowsShellCommands(command, cwd, true));
 		// Bash expands a leading `~` and `$HOME` (`cd ~/B`, `git -C "$HOME/B"`) before the directory is used. It is this session's home
 		// only in such a call; any other one may set HOME first, and its `~/B` stays a folder nobody can read. In Git Bash `/c/B` is `C:\B`.
 		const home = alone ? env.HOME || os.homedir() : "";

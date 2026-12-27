@@ -33,7 +33,8 @@ export function readsSameInPowerShell(text: string): boolean {
 	if (/(?:^|&)\s*["']/.test(text)) return false;
 	// `iex "..."` runs its text there and is an unknown program in bash.
 	if (/\b(?:iex|invoke-expression)\b/i.test(text)) return false;
-	return /^(?:[\w ./:=+&~-]|'[^'\r\n\u2018-\u201b]*'|"[^"\\`$\r\n\u201c-\u201e]*")*$/.test(text);
+	// A quote is the end of its word: `'a''b'` is `a'b` there and `ab` in bash, and `'a'b` is two words there.
+	return /^(?:[\w ./:=+&~-]|(?:'[^'\r\n\u2018-\u201b]+'|"[^"\\`$\r\n\u201c-\u201e]+")(?=[ &]|$))*$/.test(text);
 }
 
 /**

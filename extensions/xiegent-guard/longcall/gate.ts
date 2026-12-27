@@ -68,11 +68,34 @@ function ghPolls(args: BashWord[]): boolean {
 
 /** PowerShell 블록의 시작(`if ($?) {`, `else {`, `try {`): 본문을 이어진 명령으로 한 번 읽는다. */
 const PS_BLOCK_RE = /(\)|\b(?:else|try|finally|catch))\s*\{/gi;
-/** 백그라운드에서 도는 블록의 시작(`Start-Job {`). */
-const PS_JOB_RE = /\bstart-(?:thread)?job\b[^;{}\n]*\{/gi;
+/** 백그라운드 작업의 이름, 그리고 문장과 블록의 경계. */
+const PS_JOB_RE = /\bstart-(?:thread)?job\b|[;{}\n]/gi;
 
 /** PowerShell 글의 데이터: 주석, here-string, 따옴표 문자열, 백틱 이스케이프. 닫히지 않은 것은 글 끝까지다. */
 const PS_DATA_RE = /<#[\s\S]*?(?:#>|$)|(?<![^\s;(){}|&,])#[^\n]*|@(['"])[ \t]*\r?\n[\s\S]*?(?:\r?\n\1@|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"`]|`[\s\S]|"")*(?:"|$)|`\r?\n|`[\s\S]?/g;
+
+/** 백그라운드에서 도는 블록(`Start-Job { ... }`)을 뺀 글. 앞에서 뒤로 한 번만 읽는다. 문자열의 중괄호는 미리 지워져 있다. */
+function withoutJobs(text: string): string {
+	let out = "";
+	let from = 0;
+	let job = -1;
+	let depth = 0;
+	for (const { 0: mark, index } of text.matchAll(PS_JOB_RE)) {
+		if (depth > 0) {
+			depth += mark === "{" ? 1 : mark === "}" ? -1 : 0;
+			if (depth === 0) from = index + 1;
+		} else if (mark.length > 1) {
+			if (job < 0) job = index;
+		} else {
+			if (mark === "{" && job >= 0) {
+				out += text.slice(from, job);
+				depth = 1;
+			}
+			job = -1;
+		}
+	}
+	return depth > 0 ? out : out + text.slice(from);
+}
 
 /**
  * PowerShell 글을 이 판정에 필요한 만큼만 bash처럼 읽는다. 주석·here-string, 문장 첫머리의 문자열(`'watch' = 1`: 값이지 명령이 아니다),
@@ -87,20 +110,11 @@ function powershellAsBash(code: string): string {
 			let before = at - 1;
 			while (before >= 0 && (code[before] === " " || code[before] === "\t")) before--;
 			if (before < 0 || /[;{(\n]/.test(code[before])) return "_";
-			return data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, "");
+			// 문자열에 적힌 `Start-Job {`은 작업이 아니다.
+			return (data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, "")).replace(/[{}]|-(?=(?:thread)?job\b)/gi, "_");
 		})
 		.replace(/(^|[;{(\n])([ \t]*)(?:watch(?![ \t]+[-\w"'$])|sleep(?=[ \t]*[={]))/gi, "$1$2_");
-	let out = "";
-	let from = 0;
-	for (const job of text.matchAll(PS_JOB_RE)) {
-		if (job.index < from) continue;
-		let depth = 1;
-		let i = job.index + job[0].length;
-		for (; i < text.length && depth > 0; i++) depth += text[i] === "{" ? 1 : text[i] === "}" ? -1 : 0;
-		out += text.slice(from, job.index);
-		from = i;
-	}
-	return (out + text.slice(from)).replace(PS_BLOCK_RE, "$1; ");
+	return withoutJobs(text).replace(PS_BLOCK_RE, "$1; ");
 }
 
 /** sleep 명령어의 기간 합계(GNU처럼 인자를 합산). 무한대 표기는 Infinity. */
