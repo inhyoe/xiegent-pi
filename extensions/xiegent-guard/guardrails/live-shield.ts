@@ -15,11 +15,15 @@
  * - it may hand work to a process outside the sandbox (`ssh`, `osascript`, a terminal's command line);
  * - no `sandbox-exec`: Linux and Windows.
  * This is a safety net for a cooperating agent (docs/adr/0002-read-guard-threat-model.md), not a boundary against hidden code.
+ *
+ * The guard of the `.git` folders uses it by the same rules. It refused edit scripts because a regex in their code (`.*`) could name `.git`, or
+ * because a text they write speaks of `.git/config`. Those run with every `.git` folder and the push verification records write-protected.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isOff } from "../../shared/flags.ts";
+import { VERIFY_RECORD_FILENAME } from "./gate.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -32,11 +36,19 @@ const HANDS_OVER_RE =
 
 /** Commands that say they remove, move or change whole trees. The system stops the ones that do not say it, but only halfway through. */
 const REMOVES_RE =
-	/(?<![\w.-])(?:rm|rmdir|mv|unlink|shred|truncate|dd|ditto|rimraf|trash)(?![\w-])|(?<![\w.-])ch(?:mod|own|grp|flags)\s[^\n;|&]{0,400}-\w*R|-delete\b|--(?:del|remove-source-files)|\b(?:rm|rmdir|unlink|rename)(?:Sync)?\s*\(|rmtree|rm_rf?\b|remove_(?:dir|entry|tree)|\b(?:os|shutil)\.(?:remove|unlink|rename|replace|move)|\b(?:File|Dir|FileUtils)\.(?:delete|unlink|remove|rm|mv|move)/;
+	/(?<![\w.-])(?:rm|rmdir|mv|unlink|shred|truncate|dd|ditto|rimraf|trash)(?![\w-])|(?<![\w.-])ch(?:mod|own|grp|flags)\s[^\n;|&]{0,400}-\w*R|-delete\b|--(?:del|remove-source-files)|\b(?:rm|rmdir|unlink|rename)(?:Sync)?\s*\(|rmtree|rm_rf?\b|remove_(?:dir|entry|tree)|\b(?:os|shutil)\.(?:remove|unlink|rename|replace|move)|\bfrom\s+(?:os|shutil)\s+import\b[^\n]{0,400}?\b(?:remove|unlink|rename|replace|move)|\b(?:remove|move|emptyDir)Sync\s*\(|\b(?:File|Dir|FileUtils)\.(?:delete|unlink|remove|rm|mv|move)/;
 
 /** git subcommands that write a repository. A linked worktree keeps its data below the main checkout, so these could fail halfway. */
 const GIT_WRITES_RE =
-	/\bgit\b[^\n;|&]{0,400}?\s(?:add|am|apply|bisect|branch|checkout|cherry-pick|clean|clone|commit|config|fetch|gc|init|maintenance|merge|mv|notes|pull|push|rebase|remote|repack|reset|restore|revert|rm|sparse-checkout|stash|submodule|switch|tag|update-index|update-ref|worktree)(?=$|[\s"'`;|&)])/m;
+	/\bgit\b(?:[^\n;|&]|\\\n){0,400}?\s(?:add|am|apply|bisect|branch|checkout(?:-index)?|cherry-pick|clean|clone|commit|config|fetch|gc|init|maintenance|merge|mv|notes|pull|push|rebase|remote|repack|reset|restore|revert|rm|sparse-checkout|stash|submodule|switch|tag|update-index|update-ref|worktree)(?=$|[\s"'`;|&)])/m;
+
+/** The same in the argument lists of code: `run(["git", "commit"])`, `execFileSync("git", ["add"])`, `git("push")`. A list may put each word on its own line. */
+const GIT_CALL_WRITES_RE =
+	/(?:["'`](?:[^"'`\s]*\/)?git["'`]\s*,|\bgit\()(?:[^\n;|&]|(?<=[,[(])\n){0,400}?["'`](?:(?:add|am|apply|checkout(?:-index)?|cherry-pick|clean|clone|commit|drop|fetch|gc|init|merge|mv|pop|prune|pull|push|read-tree|rebase|remove|repack|reset|restore|revert|rm|stage|switch|update-index|update-ref)["'`]|stash["'`]\s*[\])]|branch["'`]\s*,\s*["'`](?:[^-"'`]|-[dDfmM])|tag["'`]\s*,\s*["'`](?:[^-"'`]|-[adfs])|config["'`]\s*,\s*["'`][^-"'`][^"'`\n]*["'`]\s*,\s*["'`])/;
+
+/** Less common ones, read only right behind git and its options because their names are ordinary words, and programs that run git to write. */
+const REPOSITORY_WRITES_RE =
+	/\bgit(?:\s+-(?:[cC]\s+\S+|(?![cC]\s)\S+)){0,8}\s+(?:stage|read-tree|pack-refs|prune|replace|filter-branch|filter-repo|subtree|symbolic-ref\s+[^-\s]\S*\s+refs\/\S+|reflog\s+(?:expire|delete)|lfs\s+(?:checkout|fetch|install|migrate|prune|pull|push|track))(?![\w-])|\bgh\s+(?:pr\s+checkout|repo\s+(?:clone|fork|sync))(?![\w-])|\b(?:npm|pnpm|yarn)\s+version\s+[\w-]|\b(?:pre-commit|husky|lefthook)\s+(?:init|install|uninstall)(?![\w-])/;
 
 /** True where commands can be run under the protection: macOS with its sandbox tool, unless switched off. */
 export function liveShieldAvailable(platform: NodeJS.Platform = process.platform): boolean {
@@ -49,7 +61,7 @@ export function liveShieldAvailable(platform: NodeJS.Platform = process.platform
  */
 export function mayRunShielded(command: string, targetBeyondMention: () => string | undefined): boolean {
 	if (command.length > MAX_COMMAND_CHARS || command.includes("\0")) return false;
-	if (HANDS_OVER_RE.test(command) || REMOVES_RE.test(command) || GIT_WRITES_RE.test(command)) return false;
+	if ([HANDS_OVER_RE, REMOVES_RE, GIT_WRITES_RE, GIT_CALL_WRITES_RE, REPOSITORY_WRITES_RE].some((re) => re.test(command))) return false;
 	try {
 		return targetBeyondMention() === undefined;
 	} catch {
@@ -71,26 +83,42 @@ function scratchFolders(): string[] {
 
 const quoted = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
 
-/** `command` in a shell of the same kind, under the protection. `root` is a real path; files can be removed only below `scratch`. */
-export function shieldedCommand(command: string, root: string, scratch: readonly string[] = scratchFolders()): string {
+/** What a command must not write: the live checkout at `root` (a real path), every `.git` folder and verification record, or both. */
+export interface Protection {
+	root?: string;
+	gitDirs?: boolean;
+}
+
+/** `command` in a shell of the same kind, under the protection. With a `root`, files can be removed only below `scratch`. */
+export function shieldedCommand(command: string, { root, gitDirs }: Protection, scratch: readonly string[] = scratchFolders()): string {
 	const elsewhere = `(require-not (require-any ${scratch.map((_, i) => `(subpath (param "SCRATCH${i}"))`).join("")}))`;
 	// The last rule that matches decides, so the checkout stays protected inside a temp folder too.
 	const profile = [
-		"(version 1)(allow default)",
-		`(deny file-write-unlink ${elsewhere})`,
-		`(deny file-write* (require-all (regex #"/\\.git(/|$)") ${elsewhere}))`,
-		'(deny file-write* (subpath (param "LIVE")))',
+		// The system starts no setuid program inside a sandbox: these two only show processes and write no file, so they run outside it.
+		'(version 1)(allow default)(allow process-exec* (literal "/bin/ps") (literal "/usr/bin/top") (with no-sandbox))',
+		...(root === undefined ? [] : [`(deny file-write-unlink ${elsewhere})`, `(deny file-write* (require-all (regex #"/\\.git(/|$)") ${elsewhere}))`, '(deny file-write* (subpath (param "LIVE")))']),
+		// (`.GIT` is the same folder on a disk that ignores case.)
+		...(gitDirs === true ? [`(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)") (regex #"/${VERIFY_RECORD_FILENAME.replaceAll(".", "\\.")}$"))`] : []),
 	].join("");
-	const params = [`LIVE=${root}`, ...scratch.map((p, i) => `SCRATCH${i}=${p}`)].map((p) => `-D ${quoted(p)}`).join(" ");
-	return `exec ${SANDBOX_EXEC} ${params} -p ${quoted(profile)} "\${BASH:-/bin/bash}" -c ${quoted(command)}`;
+	const params = (root === undefined ? [] : [`LIVE=${root}`, ...scratch.map((p, i) => `SCRATCH${i}=${p}`)]).map((p) => `-D ${quoted(p)}`);
+	return `exec ${[SANDBOX_EXEC, ...params].join(" ")} -p ${quoted(profile)} "\${BASH:-/bin/bash}" -c ${quoted(command)}`;
 }
 
 /** Added to the result of a protected command that a refused write made fail. */
-export function shieldNote(root: string): string {
+export function shieldNote({ root, gitDirs }: Protection): string {
+	const nested = "A program that sets up a sandbox of its own fails with that message too. ";
+	if (root === undefined) {
+		return (
+			"[guardrails] This command ran with every .git folder and the push verification records write-protected: its code names a .git path, or a pattern " +
+			'that could be one, and the text did not show that it only reads. Writes there fail with "Operation not permitted". ' +
+			`${nested}What came before the failed step has run. To change a repository, use git itself in a command of its own.`
+		);
+	}
 	return (
 		`[guardrails] This command ran with ${root} write-protected: it is the xiegent checkout pi has loaded, and the text of the command did not ` +
 		'show that it only reads. Reads work. These fail with "Operation not permitted": writes below that folder and, outside the temp and cache folders, ' +
-		"removing or renaming files and writes into a .git folder. What came before the failed step has run. Run the part that does not need that folder as " +
+		`removing or renaming files${gitDirs === true ? "; in every folder, writes into a .git folder and to a push verification record" : " and writes into a .git folder"}. ` +
+		`${nested}What came before the failed step has run. Run the part that does not need that folder as ` +
 		"a command of its own; to change files there, use `git worktree add` and work in that worktree. If the edit is deliberate, run /allow-live-edit on first."
 	);
 }

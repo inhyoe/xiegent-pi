@@ -16,7 +16,7 @@ import { GIT_CALL_MARKER_ENV, newGitCallMarker, reapTimedOutGitWin32 } from "../
 import { defaultReachable, isUnreachableNetworkPath, type Reachable } from "../../shared/network.ts";
 import { piToolTarget } from "../../shared/pi-path.ts";
 import { LIVE_PACKAGE_NAMES } from "../../shared/platform.ts";
-import { classifyGitAliasValue, normalizePathForCompare } from "./gate.ts";
+import { classifyGitAliasValue, isGitDirOrVerifyPath, normalizePathForCompare } from "./gate.ts";
 
 /** Local read-only git timeout for guard lookups (matches git-lifecycle-core precedent, fits within 10 s hook ceiling). */
 export const GIT_TIMEOUT_MS = 2_500;
@@ -789,6 +789,24 @@ function defaultGitProbe(args: string[], cwd: string, timeoutMs: number, baseEnv
  * (a linked worktree whose main repository was deleted), or a `.git` file git cannot parse.
  */
 const GIT_NOT_A_REPO_RE = /not a git repository|gitfile does not point to a valid repository|invalid gitfile format/i;
+
+/**
+ * True when the repository `dir` is in keeps its data in a folder that is not named `.git` (`git init --separate-git-dir`, a `.git` that is a
+ * symlink, a bare repository), or when git cannot say: a rule about the name `.git` does not cover it.
+ */
+export function gitFolderHasOtherName(dir: string): boolean {
+	const otherName = (env: NodeJS.ProcessEnv): boolean => {
+		const res = defaultGitProbe(["rev-parse", "--git-dir", "--git-common-dir"], dir, GIT_TIMEOUT_MS, env);
+		if (res.errorCode !== undefined || res.status !== 0) return !(res.status === 128 && GIT_NOT_A_REPO_RE.test(res.stderr));
+		// Not trimmed: `.git ` is another name.
+		const folders = res.stdout.split("\n").filter((line) => line !== "");
+		return folders.length !== 2 || !folders.every((folder) => isGitDirOrVerifyPath(normalizeRealPath(path.resolve(dir, folder))));
+	};
+	if (otherName(process.env)) return true;
+	// With one of these set, git answered for the repository they name, or for none: ask for the one `dir` lies in too.
+	const named = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"].filter((name) => process.env[name] !== undefined);
+	return named.length > 0 && otherName({ ...process.env, ...Object.fromEntries(named.map((name) => [name, undefined])) });
+}
 
 export interface MainWorktreeOptions {
 	/** The git runner for a layout the filesystem cannot classify (tests pass a slow or failing one). */

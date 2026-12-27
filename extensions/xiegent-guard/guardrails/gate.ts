@@ -4605,18 +4605,19 @@ export function findGitDirBashTarget(
 	cwd: string,
 	resolve: CandidateResolver = (raw, dir) => resolveCandidatePath(raw, dir),
 	aliasResolver?: GitAliasResolver,
+	ignoreMentions = false,
 ): string | undefined {
 	return findBashWriteTarget(
 		command,
 		cwd,
 		{
 			matchesAbs: (abs) => isGitDirOrVerifyPath(abs),
-			rawInterpreterHit: (rawNorm) =>
-				rawNorm.includes(VERIFY_RECORD_FILENAME)
-					? VERIFY_RECORD_FILENAME
-					: rawNorm.includes("/.git/") || rawNorm.endsWith("/.git")
-						? ".git"
-						: undefined,
+			ignoreMentions,
+			rawInterpreterHit: (rawNorm, gaveUp) => {
+				if (ignoreMentions && gaveUp !== true) return undefined;
+				if (rawNorm.includes(VERIFY_RECORD_FILENAME)) return VERIFY_RECORD_FILENAME;
+				return rawNorm.includes("/.git/") || rawNorm.endsWith("/.git") ? ".git" : undefined;
+			},
 			// A relative `.git/...` or record name is one in whatever
 			// directory an unreadable cd landed in, so the name decides.
 			matchesUnknownDir: (raw) => (isGitDirOrVerifyPath(path.resolve(path.sep, raw)) ? raw.trim() : undefined),

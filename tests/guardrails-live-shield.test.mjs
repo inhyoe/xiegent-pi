@@ -126,7 +126,7 @@ test("a write that the text hides fails under the protection, and the result say
 		`ln '${root}/config/a.json' hard.json && echo x >> hard.json`,
 		`nohup bash -c 'sleep 0.3; echo x > "${root}/late.txt"' > nohup.log 2>&1 &\nsleep 1; cat nohup.log`,
 	]) {
-		assert.match(run(shieldedCommand(command, root), work).out, /operation not permitted/i, command);
+		assert.match(run(shieldedCommand(command, { root }), work).out, /operation not permitted/i, command);
 	}
 	assert.equal(fingerprint(root), before, "the checkout is unchanged");
 });
@@ -142,7 +142,7 @@ test("a removal that the text hides fails too, outside the temp and cache folder
 	execFileSync("git", ["init", "-q", neighbour]);
 	execFileSync("git", ["-C", neighbour, "add", "keep.txt"]);
 	const before = fingerprint(neighbour);
-	const inside = (command) => run(shieldedCommand(command, root, [scratch]), work);
+	const inside = (command) => run(shieldedCommand(command, { root }, [scratch]), work);
 	for (const command of [
 		`ruby -rfileutils -e 'FileUtils.rm_rf(ARGV[0])' '${neighbour}'; ls '${neighbour}/keep.txt'`,
 		`python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' '${neighbour}'`,
@@ -175,7 +175,7 @@ test("only a mention in the text of code runs protected; an error in that judgem
 	);
 	assert.equal(mayRunShielded(`: ${"x".repeat(200_001)}`, mention), false, "too long for one argument");
 	// Long lines of the words the rules look for cost time in proportion to their length.
-	for (const word of ["git ", "chmod ", "ssh", "rm-"]) {
+	for (const word of ["git ", "git -c ", "git(", '"git",', '"a/', '"/git",', '"git",\n', "git \\\n", "from os import ", "chmod ", "ssh", "rm-"]) {
 		const t0 = performance.now();
 		mayRunShielded(word.repeat(Math.floor(190_000 / word.length)), mention);
 		assert.ok(performance.now() - t0 < 2000, `${word}: ${Math.round(performance.now() - t0)} ms`);
@@ -229,6 +229,172 @@ test("what the protection does not cover stays refused", (t) => {
 	assert.match(String(guard(root, work, { shield: false }).call(read).refused), /Blocked a change to the live xiegent checkout/);
 });
 
+/** Commands of the kinds the guard of the .git folders refused in recorded sessions although their code only speaks of one. */
+const speaks = [
+	[`python3 - <<'E'\nt="see /repo/.git/config"\nopen('note.txt','w').write(t)\nE`, "note.txt"],
+	[`python3 - <<'E'\nimport glob,re\nfor p in glob.glob('*.md'): pass\nopen('out.txt','w').write(re.sub(r"a|.*", "b", "a"))\nE`, "out.txt"],
+	[`cat > e.mjs <<'E'\nimport fs from "node:fs";\nfs.writeFileSync("rec.txt", "/w/.git/xiegent-verify.json");\nE\nnode e.mjs`, "rec.txt"],
+];
+
+test("code that only speaks of a .git folder runs, with every .git folder write-protected", (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(root, work);
+	const old = guard(root, work, { shield: false });
+	for (const [command, file] of speaks) {
+		assert.match(String(old.call(command).refused), /files inside the git directory/, command);
+		assert.match(String(g.call(command, "bg_run").refused), /files inside the git directory/, command);
+		const res = g.call(command);
+		assert.equal(res.refused, undefined, command);
+		assert.notEqual(res.runs, command, `runs without the protection: ${command}`);
+		if (!MAC) continue;
+		const r = run(res.runs, work);
+		assert.equal(r.status, 0, `${command}\n${r.out}`);
+		assert.ok(fs.existsSync(path.join(work, file)), command);
+		assert.equal(g.result(res.id, r.out), r.out, "no note on a command that worked");
+	}
+	// Code that speaks of both: both are protected.
+	const before = fingerprint(root);
+	const both = g.call(`python3 - <<'E'\nimport os\nopen("b.txt","w").write("/x/.git/config")\nfor f in (lambda: open("${root}/config/a.json","a").write("x"), lambda: os.mkdir("."+"git")):\n    try: f()\n    except PermissionError: print("stopped")\nE`);
+	assert.equal(both.refused, undefined);
+	if (!MAC) return;
+	assert.equal(run(both.runs, work).out, "stopped\nstopped\n");
+	// This checkout is in a temp folder: the note must not say that writes into a .git folder work there.
+	assert.match(g.result(both.id, "mkdir: Operation not permitted", true), /in every folder, writes into a \.git folder and to a push verification record/);
+	assert.equal(fingerprint(root), before);
+	assert.deepEqual([fs.existsSync(path.join(work, "b.txt")), fs.existsSync(path.join(work, ".git"))], [true, false]);
+});
+
+test("a write into a .git folder that the text hides fails under the protection, in any spelling, and git still reads", { skip: MAC ? false : "needs macOS sandbox-exec" }, (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(path.join(work, "elsewhere"), root);
+	const before = fingerprint(path.join(root, ".git"));
+	const code = (body) => `python3 - <<'E'\nimport os\nnote="/r/.git/config"\n${body}\nE`;
+	for (const body of [
+		`open("."+"git/config","w").write("x")`,
+		`open("."+"GIT/config","a").write("x")`,
+		`os.symlink("."+"git","l"); open("l/config","w").write("x")`,
+		`os.link("."+"git/config","h"); open("h","w").write("x")`,
+		`os.mkdir("."+"git/hooks2")`,
+		`os.chmod("."+"git/config",0o777)`,
+		`open("xiegent-"+"verify.json","w").write("{}")`,
+	]) {
+		const res = g.call(code(body));
+		assert.notEqual(res.runs, undefined, `${body}: ${res.refused}`);
+		const r = run(res.runs, root);
+		assert.match(r.out, /operation not permitted/i, body);
+		assert.match(g.result(res.id, r.out, true), /ran with every \.git folder and the push verification records write-protected/, body);
+		assert.equal(fingerprint(path.join(root, ".git")), before, body);
+		assert.equal(fs.existsSync(path.join(root, "xiegent-verify.json")), false, body);
+	}
+	const read = run(shieldedCommand("git status --short && git log --oneline && git diff && echo y > new.txt && cat new.txt", { gitDirs: true }), root);
+	assert.equal(read.status, 0, read.out);
+	assert.match(read.out, /first[\s\S]*y/);
+	// ps and top are setuid: the system refuses to start them inside a sandbox.
+	for (const protection of [{ gitDirs: true }, { root }]) {
+		const shown = run(shieldedCommand("ps -o pid= -p $$ >/dev/null && top -l 1 -n 0 >/dev/null && echo shown", protection), work);
+		assert.deepEqual(shown, { status: 0, out: "shown\n" });
+	}
+});
+
+test("in a repository whose git folder has another name than .git, code that speaks of one stays refused", { skip: process.platform === "win32" && "symlinks" }, (t) => {
+	const { base, root, work } = checkout(t);
+	const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+	const at = (name) => path.join(base, name);
+	git(base, "init", "-q", "--separate-git-dir", at("store"), at("unborn"));
+	git(base, "init", "-q", "--separate-git-dir", at("store2"), at("separate"));
+	git(at("separate"), "commit", "-q", "--allow-empty", "-m", "a");
+	git(at("separate"), "worktree", "add", "-q", at("linked"));
+	fs.cpSync(root, at("symlinked"), { recursive: true });
+	fs.renameSync(path.join(at("symlinked"), ".git"), at("store3"));
+	fs.symlinkSync(at("store3"), path.join(at("symlinked"), ".git"));
+	git(base, "init", "-q", "--bare", at("bare"));
+	git(base, "init", "-q", "--separate-git-dir", at(".git "), at("spaced"));
+	const [[speak]] = speaks;
+	for (const name of ["unborn", "separate", "linked", "symlinked", "bare", "spaced"]) assert.match(String(guard(root, at(name)).call(speak).refused), /files inside the git directory/, name);
+	git(root, "worktree", "add", "-q", at("usual"));
+	for (const dir of [work, at("usual")]) assert.equal(guard(at("live"), dir).call(speak).refused, undefined, dir);
+	// The environment can make git answer for another repository than the one the folder lies in, or for none.
+	const callWith = (env, dir) => {
+		const saved = Object.keys(env).map((name) => [name, process.env[name]]);
+		Object.assign(process.env, env);
+		try {
+			return guard(at("live"), dir).call(speak).refused;
+		} finally {
+			for (const [name, value] of saved) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	};
+	const sub = path.join(at("separate"), "sub");
+	fs.mkdirSync(sub);
+	fs.mkdirSync(at("tree-data"));
+	fs.writeFileSync(path.join(at("tree-data"), "HEAD"), "ref: refs/heads/main\n");
+	fs.writeFileSync(path.join(at("tree-data"), "commondir"), `${path.join(root, ".git")}\n`);
+	for (const [env, dir] of [
+		[{ GIT_DIR: path.join(root, ".git") }, at("separate")],
+		[{ GIT_DIR: at("missing") }, at("separate")],
+		[{ GIT_COMMON_DIR: path.join(root, ".git") }, at("separate")],
+		[{ GIT_CEILING_DIRECTORIES: at("separate") }, sub],
+		[{ GIT_DIR: at("store2") }, work],
+		[{ GIT_DIR: at("tree-data") }, work],
+	]) assert.match(String(callWith(env, dir)), /files inside the git directory/, JSON.stringify(env));
+	for (const [env, dir] of [
+		[{ GIT_DIR: path.join(root, ".git") }, work],
+		[{ GIT_DIR: ".git" }, path.join(root, "config")],
+		[{ GIT_CEILING_DIRECTORIES: base }, at("usual")],
+	]) assert.equal(callWith(env, dir), undefined, JSON.stringify(env));
+	// A git that gives no answer says nothing about the folder.
+	fs.mkdirSync(at("bin"));
+	assert.match(String(callWith({ PATH: at("bin") }, root)), /files inside the git directory/, "no git");
+	fs.writeFileSync(path.join(at("bin"), "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	assert.match(String(callWith({ PATH: at("bin") }, root)), /files inside the git directory/, "a git that prints nothing");
+});
+
+test("a write into a .git folder that the guard can read, and what the protection does not cover, stays refused", (t) => {
+	const { root, work } = checkout(t);
+	const g = guard(root, work);
+	const [[speak]] = speaks;
+	for (const command of [
+		"echo x > .git/config",
+		"echo '{}' > .git/xiegent-verify.json",
+		"cp hook .git/hooks/pre-push",
+		"sed -i '' s/a/b/ .git/config",
+		"tee .git/HEAD < a",
+		"python3 -c 'import shutil; shutil.rmtree(\"/r/.git/hooks\")'",
+		`${speak}\nrm -rf old`,
+		`${speak}\ngit commit -am x`,
+		`${speak}\nssh host true`,
+		// The same change of a repository as code writes it, over two lines, and through other programs: the edit before it would stay without its commit.
+		...[
+			`subprocess.run(["git", "add", "-A"], check=True)`,
+			`subprocess.run(["git","-C",d,"commit","-qam","x"])`,
+			`subprocess.run([\n    "git",\n    "commit",\n    "-qam",\n    "x",\n])`,
+			`subprocess.run(["/usr/bin/git", "add", "a"], check=True)`,
+			`subprocess.run(["git", "checkout-index", "-a", "-f"])`,
+			`subprocess.run(["git", "stash"])`,
+			`subprocess.run(["git", "branch", "-D", "x"])`,
+			`subprocess.run(["git", "tag", "v1"])`,
+			`subprocess.run(["git", "config", "a.b", "c"])`,
+			`git("push", "origin")`,
+			`from shutil import copy, move\nmove("old", "new")`,
+			`from os import remove\nremove("old")`,
+		].map((line) => `python3 - <<'E'\nnote="/r/.git/config"\nopen("a","w").write(note)\n${line}\nE`),
+		`node - <<'E'\nrequire("fs").writeFileSync("a","/r/.git/config");\nrequire("child_process").execFileSync("git", ["commit", "-qam", "x"]);\nE`,
+		`node - <<'E'\nrequire("fs").writeFileSync("a","/r/.git/config");\nrequire("fs-extra").moveSync("old", "new");\nE`,
+		`${speak}\ngit \\\n  commit -am x`,
+		`${speak}\ngit stage a`,
+		`${speak}\ngit checkout-index -a -f`,
+		`${speak}\ngit -c a.b=c symbolic-ref HEAD refs/heads/x`,
+		`${speak}\ngh pr checkout 5`,
+		`${speak}\nnpm version patch`,
+	]) assert.match(String(g.call(command).refused), /files inside the git directory/, command);
+	// Code that only asks git still runs.
+	for (const line of [`"git", "log", "--oneline"`, `"/usr/bin/git", "log"`, `"git", "stash", "list"`, `"git", "branch", "--show-current"`, `"git", "worktree", "list"`, `"git", "config", "--get", "a.b"`]) {
+		assert.equal(g.call(`python3 - <<'E'\nimport subprocess\nopen("a","w").write("/r/.git/config")\nsubprocess.run([${line}])\nE`).refused, undefined, line);
+	}
+});
+
 test("a command that does not touch the live checkout is not changed", (t) => {
 	const { root, work } = checkout(t);
 	const g = guard(root, work);
@@ -255,10 +421,10 @@ test("quotes, line breaks and a root with a quote or Hangul survive the wrapping
 	const { root, work } = checkout(t, "it's 가 \"x\"");
 	const command = `printf '%s|' 'a'\\''b' "c $((1+1))" $'t\\tb'\ncat <<'E'\n$HOME 'q' \\\nE\nexit 3`;
 	const plain = run(command, work);
-	const wrapped = run(shieldedCommand(command, root), work);
+	const wrapped = run(shieldedCommand(command, { root }), work);
 	assert.deepEqual(wrapped, plain);
 	assert.equal(plain.status, 3);
-	const r = run(shieldedCommand(`echo x > "$0"`.replace("$0", path.join(root, "n.txt").replace(/(["\\$`])/g, "\\$1")), root), work);
+	const r = run(shieldedCommand(`echo x > "$0"`.replace("$0", path.join(root, "n.txt").replace(/(["\\$`])/g, "\\$1")), { root }), work);
 	assert.match(r.out, /operation not permitted/i);
 	assert.equal(fs.existsSync(path.join(root, "n.txt")), false);
 });
