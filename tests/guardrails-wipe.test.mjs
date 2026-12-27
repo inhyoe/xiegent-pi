@@ -103,6 +103,21 @@ test("removing the disk or a system folder is refused", { skip: POSIX ? false : 
 	}
 });
 
+test("a brace list that names the home folder or a system folder is refused", (t) => {
+	const call = harness(t);
+	const lists = ["~/{,b}", '"$HOME"/{.,b}', "~/{b,..}", "{~,b}", "{/tmp/x,$HOME}", "~{,/b}", "{a,{b,~}}", `~/${"{a,}".repeat(9)}`, "~/{,$(echo b)}"];
+	for (const list of lists) for (const command of [`rm -rf ${list}`, `sudo rm -rf ${list}`, `if true; then rm -rf ${list}; fi`]) assert.match(String(call(command)?.reason), /was not run: it removes or moves/, command);
+	for (const command of ["bash -c 'rm -rf ~/{,b}'", 'bash -lc "rm -rf ~/{,b}"', "eval 'rm -rf ~/{,b}'", "bash <<'E'\nrm -rf ~/{,b}\nE"]) assert.match(String(call(command)?.reason), /was not run: it removes or moves/, command);
+	if (POSIX) assert.match(String(call("rm -rf /{usr,etc}")?.reason), /was not run: it removes or moves/);
+	for (const command of ["rm -rf ~/{a,b}", "rm -rf ~/x{,.bak}", "rm -rf '{~,b}'", 'rm -rf "{~,b}"', "ls ~/{,b}", "mkdir -p ~/{,b}"]) assert.equal(call(command), undefined, command);
+	const started = performance.now();
+	for (const list of [`/tmp/${"{a,b}".repeat(500)}`, `${"{a,".repeat(1000)}b${"}".repeat(1000)}`, "{a,".repeat(1000)]) call(`rm -rf ${list}`);
+	// What is spelled out has a bound, and behind it the folder in front of a list still counts.
+	assert.equal(findWipeTarget(`rm -rf ${"{a,b}".repeat(20_000)}`, "/work"), undefined);
+	assert.ok(findWipeTarget(`rm -rf ${"{a,b}".repeat(20_000)} ~/{,b}`, "/work"));
+	assert.ok(performance.now() - started < 10_000);
+});
+
 test("ordinary removals pass", (t) => {
 	const call = harness(t);
 	for (const command of [
@@ -115,6 +130,9 @@ test("ordinary removals pass", (t) => {
 		"rm -f /usr/local/bin/tool",
 		// One word for bash, two for the PowerShell reading.
 		'rm -rf "$HOME"/.cache/foo',
+		'sudo rm -rf "$OUT"/lib',
+		'if [ -d "$OUT" ]; then rm -rf "$OUT"/*; fi',
+		'if true; then rm -rf "$HOME"/{.cache,.npm}/foo; fi',
 		'rm -f "$HOME"/x.log',
 		'mv a.txt "$HOME"/b.txt',
 		'OUT=$(mktemp -d); npm test; rm -rf "$OUT"/*',

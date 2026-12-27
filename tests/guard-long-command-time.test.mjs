@@ -2,7 +2,7 @@
 // (xiegent-agy issue #39: 10,000 characters took 3.6 s, 40,000 took about 53 s).
 // The cases below come from xiegent-agy tests/agy-guard-long-command-time.test.mjs;
 // the timing diagnostics and the entry-point test are specific to pi.
-import { findGitDirBashTarget, findLiveBashTarget, windowsShellCommands } from "../extensions/xiegent-guard/guardrails/gate.ts";
+import { findGhPrMergeAutoBlock, findGhPrMergeBucketBlock, findGitDirBashTarget, findLiveBashTarget, windowsShellCommands } from "../extensions/xiegent-guard/guardrails/gate.ts";
 import { normalizeRealPath } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import { isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
 import { bashWriteViolation } from "../extensions/xiegent-guard/reads/bash-guard.ts";
@@ -38,6 +38,7 @@ const MORE_SHAPES = {
 	unquotedHeredoc: (n) => `cat <<EOF\n${rep("text $HOME more\n", n)}EOF`,
 	// One re-interpreted code string per segment, and lines joined by a backslash-newline (their segment text is not in the command).
 	shStrings: (n) => rep("sh -c 'echo a'; ", n),
+	shWords: (n) => rep("bash a ", n),
 	evalStrings: (n) => rep("eval 'echo a'; ", n),
 	lineContinuations: (n) => rep("echo a \\\n", n),
 };
@@ -112,7 +113,7 @@ test("long command: time grows with the length, not with its square (4x the leng
 	// The judgements every hook runs first; the others share the same parser. The shapes are the six plain ones and the
 	// five that were quadratic in a step of their own (re-interpreted strings, joined lines, sibling substitutions, for loops).
 	const growth = { bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget };
-	const growthShapes = { ...SHAPES, pwshArg: MORE_SHAPES.pwshArg, siblings: MORE_SHAPES.siblings, shStrings: MORE_SHAPES.shStrings, lineContinuations: MORE_SHAPES.lineContinuations, forLoops: MORE_SHAPES.forLoops };
+	const growthShapes = { ...SHAPES, pwshArg: MORE_SHAPES.pwshArg, siblings: MORE_SHAPES.siblings, shStrings: MORE_SHAPES.shStrings, shWords: MORE_SHAPES.shWords, lineContinuations: MORE_SHAPES.lineContinuations, forLoops: MORE_SHAPES.forLoops };
 	for (const [shape, make] of Object.entries(growthShapes)) {
 		const small = make(20000);
 		const large = make(20000 * GROWTH_FACTOR);
@@ -123,6 +124,39 @@ test("long command: time grows with the length, not with its square (4x the leng
 		}
 	}
 	timing.assertComplete(Object.keys(growthShapes).length * Object.keys(growth).length * TIMED_PAIR_ROUNDS * 2);
+});
+
+test("long command: a merge check reads many brace lists and brackets in time that grows with the length", (t) => {
+	const timing = timingSamples(t);
+	const shapes = { braceLists: "{a,b}", brackets: "((1" };
+	for (const [shape, part] of Object.entries(shapes)) {
+		const { tSmall, tLarge } = timedPair((command) => timing.measure("findGhPrMergeAutoBlock", shape, (c) => findGhPrMergeAutoBlock(c) ?? findGhPrMergeBucketBlock(c), command), `rm ${rep(part, 10000)}`, `rm ${rep(part, 10000 * GROWTH_FACTOR)}`);
+		assert.ok(tLarge < PURE_CEILING_MS, `${shape}: ${Math.round(tLarge)} ms`);
+		assertLinear(shape, tSmall, tLarge);
+	}
+	const merge = ["gh", "pr", "merge", "5", "--auto"].join(" ");
+	assert.ok(findGhPrMergeAutoBlock(`${"(".repeat(600)}${merge}${")".repeat(600)}`), "too deep to read, with the words of a merge");
+	timing.assertComplete(Object.keys(shapes).length * TIMED_PAIR_ROUNDS * 2);
+});
+
+test("long command: a merge behind many brace lists or brackets is refused, however its words are spelled", () => {
+	const nested = (first, rest) => `${"{".repeat(65)}${first}${`,${rest}}`.repeat(65)}`;
+	const brackets = `: '${"(".repeat(600)}'; `;
+	for (const command of [
+		`${["gh", "pr", "merge"].join(" ")} 5 ${nested("--auto", "--squash")}`,
+		`gh pr ${nested("merge", "5")} --auto`,
+		`gh pr m${nested("erge", "x")} --auto`,
+		`${brackets}g\\h pr mer\\ge 5 --auto`,
+		`${brackets}a=g; "$a"h pr merge 5 --auto`,
+	]) {
+		assert.ok(findGhPrMergeAutoBlock(command), command.slice(-60));
+		assert.ok(findGhPrMergeBucketBlock(command), command.slice(-60));
+	}
+	for (const command of [`${brackets}git merge high`, `echo ${"(".repeat(600)}`]) assert.equal(findGhPrMergeAutoBlock(command) ?? findGhPrMergeBucketBlock(command), undefined, command.slice(-30));
+});
+
+test("long command: a code option on the next line is found whatever its length", () => {
+	for (const letters of [1, 37, 38, 40, 400]) assert.ok(bashWriteViolation(`foo "bash\n-${"x".repeat(letters)}c echo a > f.ts"`), `${letters} letters`);
 });
 
 test("long command: a PowerShell script with writes to unknown paths takes time that grows with its length", (t) => {

@@ -61,6 +61,9 @@ interface HeredocScan {
 
 type ScanFrame = { kind: "$(" | "<("; depth: number; start: number };
 
+/** `$((1<<2))`, `((x <<= 1))`: arithmetic that ends on its line. With a quote or an escape (`((echo \)) )` is a subshell) it is not taken for one. */
+const ARITHMETIC_RE = /\$?\(\((?:[^()\n'"`\\]|\((?:[^()\n'"`\\]|\((?:[^()\n'"`\\]|\([^()\n'"`\\]*\))*\))*\))*\)\)/y;
+
 /**
  * One pass over a command that finds its heredoc markers and bodies the way bash reads them (agy #204):
  * - A marker counts only at the code level: not in a quote, not in a comment, not inside another body. Once the
@@ -81,8 +84,14 @@ function scanHeredocs(command: string): HeredocScan {
 	// Transient single-quote states; double quotes, backticks and substitution frames are a stack.
 	let quote: "'" | "$'" | null = null;
 	const stack: Array<'"' | "`" | ScanFrame> = [];
+	// Arithmetic being read, with the stack height at its start: a `<<` at that height is a shift, one in a `$(...)` inside it opens a heredoc.
+	const arithmetic: Array<{ end: number; height: number }> = [];
 	let escaped = false;
 	let atWordStart = true;
+	const inArithmetic = (i: number): boolean => {
+		while (arithmetic.length > 0 && arithmetic[arithmetic.length - 1].end <= i) arithmetic.pop();
+		return arithmetic.length > 0 && arithmetic[arithmetic.length - 1].height === stack.length;
+	};
 	const openFrame = (kind: "$(" | "<(", start: number) => {
 		stack.push({ kind, depth: 0, start });
 	};
@@ -118,6 +127,7 @@ function scanHeredocs(command: string): HeredocScan {
 		// Code level: the top of the command, or inside a substitution.
 		if (c === "\n" && pending.length > 0) {
 			const lineEnd = i;
+			const inSubstitution = top !== undefined && top !== "`";
 			let pos = i + 1;
 			for (const m of pending) {
 				const { delim, quoted, uncertain } = markers[m];
@@ -131,6 +141,13 @@ function scanHeredocs(command: string): HeredocScan {
 					if (line.trim() === delim) {
 						termContentEnd = nl === -1 ? command.length : nl;
 						termLineEnd = nl === -1 ? command.length : nl + 1;
+						break;
+					}
+					// `$(cat <<EOF ... EOF)`: bash ends the text in front of that bracket too.
+					const word = inSubstitution && delim !== "" ? line.length - line.replace(/^\t+/, "").length : -1;
+					if (word >= 0 && line.startsWith(delim, word) && /^[ \t]*\)/.test(line.slice(word + delim.length))) {
+						termContentEnd = cur + word + delim.length;
+						termLineEnd = termContentEnd;
 						break;
 					}
 					if (nl === -1) break;
@@ -149,7 +166,7 @@ function scanHeredocs(command: string): HeredocScan {
 				bodies.push(range);
 				pos = termLineEnd;
 			}
-			strip.push([lineEnd, pos === lineEnd + 1 ? lineEnd : pos - 1]);
+			strip.push([lineEnd, pos === lineEnd + 1 ? lineEnd : command[pos - 1] === "\n" || pos === command.length ? pos - 1 : pos]);
 			pending = [];
 			// Go on after the last closing line, at the start of a line.
 			i = pos - 1;
@@ -189,13 +206,19 @@ function scanHeredocs(command: string): HeredocScan {
 			atWordStart = true;
 			continue;
 		}
+		if (command[i + 1] === "(" && (c === "(" || (c === "$" && command[i + 2] === "("))) {
+			ARITHMETIC_RE.lastIndex = i;
+			const m = ARITHMETIC_RE.exec(command);
+			if (m !== null) arithmetic.push({ end: i + m[0].length, height: stack.length });
+			else if (c === "$") arithmetic.length = 0; // `$((a) b)` is a substitution
+		}
 		if (c === "$" && command[i + 1] === "(" && command[i + 2] !== "(") {
 			openFrame("$(", i + 2);
 			i++;
 			atWordStart = true;
 			continue;
 		}
-		if ((c === "<" || c === ">") && command[i + 1] === "(") {
+		if ((c === "<" || c === ">") && command[i + 1] === "(" && !inArithmetic(i)) {
 			openFrame("<(", i + 2);
 			i++;
 			atWordStart = true;
@@ -213,6 +236,11 @@ function scanHeredocs(command: string): HeredocScan {
 			}
 		}
 		if (c === "<" && command[i + 1] === "<") {
+			if (inArithmetic(i)) {
+				i++;
+				atWordStart = false;
+				continue;
+			}
 			const m = parseMarkerAt(command, i);
 			if (m) {
 				pending.push(markers.length);
@@ -334,6 +362,7 @@ export function splitSegments(command: string, opts: SplitOptions = {}): string[
 	let segStart = 0;
 	let quote: string | null = null;
 	let escaped = false;
+	let escapedAt = -1;
 	let atWordStart = true;
 	const pushAt = (endIdx: number) => {
 		if (toOpener) {
@@ -373,6 +402,7 @@ export function splitSegments(command: string, opts: SplitOptions = {}): string[
 		const c = command[i];
 		if (escaped) {
 			escaped = false;
+			escapedAt = i;
 			atWordStart = false;
 			continue;
 		}
@@ -484,9 +514,10 @@ export function splitSegments(command: string, opts: SplitOptions = {}): string[
 			continue;
 		}
 		if (c === "&") {
-			const prev = i > 0 ? command[i - 1] : "";
+			const prev = i > 0 && escapedAt !== i - 1 ? command[i - 1] : "";
 			const next = i + 1 < command.length ? command[i + 1] : "";
-			if (prev === ">" || next === ">") {
+			// (`<&-` and `<&3` are one redirect, as `>&2` is; the `<` of `\<&` is data.)
+			if (prev === ">" || prev === "<" || next === ">") {
 				atWordStart = true;
 				continue;
 			}
@@ -707,8 +738,32 @@ export interface SubstRange {
 	body: string;
 }
 
-/** Index of the ")" closing the "(" at openIdx, quote-aware; -1 when unbalanced. */
+/** The heredoc texts of the string matchCloseParen was last asked about: from the line break in front of each to the end of its closing line. */
+let heredocLines: { text: string; ranges: ReadonlyArray<[number, number]> } = { text: "", ranges: [] };
+
+/** The heredoc texts that have their closing line, also inside quoted substitutions. (One without hides nothing: `$((1<<2))` opens none.) */
+function closedHeredocs(s: string): Array<[number, number]> {
+	const { strip, bodies } = scanHeredocs(s);
+	return bodies.at(-1)?.unterminated === true ? strip.slice(0, -1) : strip;
+}
+
+/** A text without its heredoc texts: what stands in front of them and behind their closing lines. */
+export function withoutHeredocTexts(s: string): string {
+	let out = "";
+	let pos = 0;
+	for (const [from, to] of closedHeredocs(s)) {
+		out += s.slice(pos, from);
+		pos = to < s.length && !/[\n\t )]/.test(s[to]) ? to + 1 : to;
+	}
+	return out + s.slice(pos);
+}
+
+/** Index of the ")" closing the "(" at openIdx, quote-aware; -1 when unbalanced. A heredoc text is skipped: the `'` of `it's` in it opens no quote. */
 export function matchCloseParen(s: string, openIdx: number): number {
+	if (heredocLines.text !== s) heredocLines = { text: s, ranges: closedHeredocs(s) };
+	const { ranges } = heredocLines;
+	let at = 0;
+	while (at < ranges.length && ranges[at][0] < openIdx) at++;
 	let depth = 0;
 	let quote: string | null = null;
 	let escaped = false;
@@ -716,6 +771,11 @@ export function matchCloseParen(s: string, openIdx: number): number {
 		const c = s[i];
 		if (escaped) {
 			escaped = false;
+			continue;
+		}
+		if (at < ranges.length && i === ranges[at][0]) {
+			// (Read on at what ends the closing line: a line break, or the `)` of `EOF)`.)
+			i = Math.max(i, ranges[at++][1] - 1);
 			continue;
 		}
 		if (quote === "'") {
@@ -1570,11 +1630,11 @@ function parseSegment(raw: string): BashSegment {
 		// Strip ends are exclusive but stop one char early when the
 		// terminator is the last line (the trailing "\n" split point is
 		// missing there); extend over the terminator's final char so it never
-		// leaks into words.
+		// leaks into words. (Behind `EOF)` the strip ends at the bracket, which stays.)
 		let out = "";
 		let pos = 0;
 		for (const [s, e] of docs.strip) {
-			const end = e < raw.length && raw[e] !== "\n" ? e + 1 : e;
+			const end = e < raw.length && !/[\n\t )]/.test(raw[e]) ? e + 1 : e;
 			out += raw.slice(pos, s);
 			pos = end;
 		}
@@ -1718,6 +1778,116 @@ function stripLineContinuationsForParseBash(command: string, bodies: HeredocRang
 	return parts.join("");
 }
 
+/** Deepest nesting of quotes and substitutions that is followed. */
+const MAX_NESTED_QUOTES = 100;
+
+/** Index behind the bracket that closes the one at `open`; the end of the text when none does. */
+function skipGroup(s: string, open: number, nested = 0): number {
+	if (nested > MAX_NESTED_QUOTES) return s.length;
+	let depth = 0;
+	for (let i = open; i < s.length; i++) {
+		const behind = skipData(s, i, nested);
+		if (behind > i) i = behind - 1;
+		else if (s[i] === "(") depth++;
+		else if (s[i] === ")" && --depth === 0) return i + 1;
+	}
+	return s.length;
+}
+
+/** Index behind the escape, the quoted text or the `${...}` that starts at `at`: a bracket in there is data. `at` itself when none does. */
+export function skipData(s: string, at: number, nested = 0): number {
+	const c = s[at];
+	if (c === "\\") return at + 2;
+	const ansi = c === "$" && s[at + 1] === "'";
+	const braced = c === "$" && s[at + 1] === "{";
+	if (c !== "'" && c !== '"' && !ansi && !braced) return at;
+	if (nested > MAX_NESTED_QUOTES) return s.length;
+	const end = braced ? "}" : ansi ? "'" : c;
+	for (let i = at + (ansi || braced ? 2 : 1); i < s.length; i++) {
+		if (s[i] === end) return i + 1;
+		if (c === "'") continue;
+		if (s[i] === "\\") i++;
+		else if (ansi) continue;
+		else if (s[i] === "$" && s[i + 1] === "(") i = skipGroup(s, i + 1, nested + 1) - 1;
+		else if (braced || (s[i] === "$" && s[i + 1] === "{")) i = Math.max(i, skipData(s, i, nested + 1) - 1);
+	}
+	return s.length;
+}
+
+/** The length of `case <word> in` and the blanks behind it, up to the first pattern; 0 when the text starts none. */
+function caseHead(s: string): number {
+	if (!/^case\s/.test(s)) return 0;
+	for (let i = 4; i < s.length; i++) {
+		const behind = s[i] === "$" && s[i + 1] === "(" ? skipGroup(s, i + 1) : skipData(s, i);
+		if (behind > i) i = behind - 1;
+		else if (/\s/.test(s[i])) {
+			const m = /^\s+in(?=\s|$)\s*/.exec(s.slice(i, i + 200));
+			if (m !== null && i > 4) return i + m[0].length;
+		}
+	}
+	return 0;
+}
+
+/** The pattern of a `case` branch with its bracket: `a)`, `(a|b)`, `"x y")`. */
+const CASE_PATTERN_RE = /^\(?(?:[^()'"\\]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*\)\s*/;
+/** What may stand in front of a `case` in its segment. */
+const CASE_LEAD_RE = /^(?:\(|(?:\{|if|while|until|then|else|elif|do|time\s+-p|time|!)(?=[\s(])|(?:function\s+)?[\w.:+-]+\s*\(\s*\))\s*/;
+
+/**
+ * Splits the pattern of a `case` branch from the command behind it: in `case x in a) rm b;; c) ls` the commands are `rm b` and `ls`, not
+ * `case` and `c`. The pattern stays a segment of its own, so the segments still cover the whole text.
+ */
+function splitCasePatterns(command: string, raws: string[]): string[] {
+	if (!/(?:^|[\s;&|({])case\s/.test(command)) return raws;
+	const out: string[] = [];
+	let cases = 0;
+	let pos = 0;
+	// The `|` of `a|b)` splits the pattern: its parts up to the bracket are no commands either.
+	let inPattern = false;
+	// `case x in` was the end of the segment before.
+	let expected = false;
+	for (const raw of raws) {
+		const at = command.indexOf(raw, pos);
+		const between = at < 0 ? "" : command.slice(pos, at).trim();
+		if (at >= 0) pos = at + raw.length;
+		let rest = raw;
+		let front = "";
+		let split = false;
+		const take = (m: RegExpExecArray): void => {
+			front += m[0];
+			rest = rest.slice(m[0].length);
+		};
+		if (/^esac(?![\w-])/.test(rest)) cases = Math.max(0, cases - 1);
+		else if (cases > 0 && (inPattern || expected || /^;(?:;|&)/.test(between))) {
+			const m = CASE_PATTERN_RE.exec(rest);
+			inPattern = m === null;
+			if (m !== null) take(m);
+		}
+		expected = false;
+		for (;;) {
+			let lead = 0;
+			for (let m = CASE_LEAD_RE.exec(rest); m !== null; m = CASE_LEAD_RE.exec(rest.slice(lead))) lead += m[0].length;
+			const head = caseHead(rest.slice(lead));
+			if (head === 0) break;
+			cases++;
+			// What the pattern of the branch before leaves in front is a segment too.
+			if (front.trim() !== "") out.push(front.trim());
+			front = rest.slice(0, lead + head);
+			rest = rest.slice(lead + head);
+			const m = CASE_PATTERN_RE.exec(rest);
+			inPattern = m === null && rest !== "";
+			expected = rest === "";
+			if (m !== null) take(m);
+			out.push(front.trim());
+			front = "";
+			split = true;
+		}
+		if (front.trim() !== "") out.push(front.trim());
+		if (rest.trim() !== "" || !(split || front.trim() !== "")) out.push(rest);
+	}
+	return out;
+}
+
 /**
  * The parseBash results of the {@link withParseMemo} scope now running, by text, one map per `bodiesToOpener` value;
  * undefined outside a scope (then every call parses and nothing is kept).
@@ -1736,7 +1906,7 @@ export function parseBashShared(command: string, opts: SplitOptions = {}): reado
 	if (known !== undefined) return known;
 	const bodies = findHeredocRanges(command).bodies;
 	const stripped = stripLineContinuationsForParseBash(command, bodies);
-	const rawSegs = splitSegments(stripped, opts);
+	const rawSegs = splitCasePatterns(stripped, splitSegments(stripped, opts));
 	const segCache = rawSegs.length > 1 ? new Map<string, BashSegment>() : undefined;
 	const segments: BashSegment[] = [];
 	for (let i = 0; i < rawSegs.length; i++) {

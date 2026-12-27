@@ -3958,15 +3958,19 @@ function unescapeShellText(text: string): string {
 	return out;
 }
 
+/** An option with a `c` (`-c`, `-lc`) at the start of the next line. */
+const NEXT_LINE_CODE_OPTION_RE = /\n[-+](?=[A-Za-z]*c)[A-Za-z]*(?![A-Za-z0-9_])/y;
+
 /** True when the text re-parses through a shell or carries an escaped redirect. */
 function hasReinterpTrigger(text: string): boolean {
-	return (
-		/\beval\b/.test(text) ||
-		/\\>/.test(text) ||
-		/\b(?:sh|bash|zsh|dash|ksh)\b[^;|&\n]*?\s[-+][A-Za-z]*c[A-Za-z]*(?:[^A-Za-z0-9_]|$)/.test(text) ||
-		/\|[^;|&\n]*\b(?:sh|bash|zsh|dash|ksh)\b/.test(text) ||
-		/\b(?:sh|bash|zsh|dash|ksh)\b[^;|&\n]*<</.test(text)
-	);
+	if (/\beval\b/.test(text) || /\\>/.test(text) || /\|[^;|&\n]*\b(?:sh|bash|zsh|dash|ksh)\b/.test(text)) return true;
+	// `bash ... -c` and `bash ... <<`: each command with a shell name is read once, from the first name on.
+	for (const { 0: call, index } of text.matchAll(/\b(?:sh|bash|zsh|dash|ksh)\b[^;|&\n]*/g)) {
+		if (call.includes("<<") || /\s[-+](?=[A-Za-z]*c)[A-Za-z]*(?![A-Za-z0-9_])/.test(call)) return true;
+		NEXT_LINE_CODE_OPTION_RE.lastIndex = index + call.length;
+		if (NEXT_LINE_CODE_OPTION_RE.test(text)) return true;
+	}
+	return false;
 }
 
 function beltViolation(command: string): string | undefined {
