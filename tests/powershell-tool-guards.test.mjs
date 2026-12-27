@@ -333,10 +333,11 @@ test("a program that ran before an install counts, as in bash: it may have linke
 		for (const [tool, command] of bothWays(script)) assert.match(String(call(command, tool)), /A program that ran earlier/, `${tool}: ${command}`);
 	}
 	for (const shell of ["pwsh", "/usr/local/bin/pwsh", '"/c/Program Files/PowerShell/7/pwsh.exe"']) assert.match(String(call(`node x.mjs; ${shell} -c 'npm ci'`, "bash")), /A program that ran earlier/, shell);
+	for (const command of ["pwsh -c 'echo x'; node x.mjs; pwsh -c 'npm ci'", "bash -c \"node x.mjs; pwsh -c 'npm ci'\"", "node x.mjs; bash -c \"pwsh -c 'npm ci'\"", "bash -c 'node x.mjs'; pwsh -c 'npm ci'"]) assert.match(String(call(command, "bash")), /A program that ran earlier/, command);
 	for (const script of ["npm ci; npm test", "Write-Host 'x'; npm ci", "$env:CI = '1'; npm ci", "npm ci; node x.mjs; npm test"]) {
 		for (const [tool, command] of bothWays(script)) assert.equal(call(command, tool), undefined, `${tool}: ${command}`);
 	}
-	for (const command of ["echo x; pwsh -c 'npm ci'", "pwsh -c 'npm ci'; pwsh -c 'npm test'", 'pwsh -c \'npm ci\'; cmd /c "npm test"']) assert.equal(call(command, "bash"), undefined, command);
+	for (const command of ["echo x; pwsh -c 'npm ci'", "pwsh -c 'npm ci'; echo x; pwsh -c 'npm test'", "pwsh -c 'npm ci'; node x.mjs", "pwsh -c 'npm ci'; pwsh -c 'npm test'", 'pwsh -c \'npm ci\'; cmd /c "npm test"', "bash -c \"pwsh -c 'npm ci'\"", "bash <<'E'\npwsh -c 'npm ci'\nE"]) assert.equal(call(command, "bash"), undefined, command);
 });
 
 test("bash and PowerShell read the words of a check alike only when each quote ends its word", () => {

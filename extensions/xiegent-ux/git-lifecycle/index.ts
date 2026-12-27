@@ -94,6 +94,27 @@ interface PendingLease {
 	commonGitDir: string;
 }
 
+/** A block that is only stored (`$later = {`, `function Merge($n) {`), or any brace. */
+const PS_STORED_OR_BRACE_RE = /(?:\$[\w:]+\s*=|\b(?:function|filter)\s+[\w:-]+(?:\s*\([^(){}]*\))?)\s*\{|[{}]/gi;
+
+/** A PowerShell script for the bash reader of merges: `$r = gh pr merge 5` and `if ($?) { gh pr merge 5 }` run it, a stored block does not. */
+function whatPowerShellRuns(script: string): string {
+	let out = "";
+	let from = 0;
+	let depth = 0;
+	for (const { 0: mark, index } of script.matchAll(PS_STORED_OR_BRACE_RE)) {
+		if (depth > 0) {
+			depth += mark === "}" ? -1 : 1;
+			if (depth === 0) from = index + 1;
+		} else if (mark.length > 1) {
+			out += `${script.slice(from, index)};`;
+			depth = 1;
+		}
+	}
+	if (depth === 0) out += script.slice(from);
+	return out.replace(/\$[\w:]+\s*\+?=(?!=)|[{}]/g, ";");
+}
+
 /** Factory maker (the clarify pattern): the lead/off guard lives in the default export, tests wire this directly. */
 export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 	return (pi: ExtensionAPI): void => {
@@ -428,8 +449,7 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 					input != null && typeof input === "object" && typeof (input as { command?: unknown }).command === "string"
 						? (input as { command: string }).command
 						: "";
-				// `$r = gh pr merge 5 --squash` and `if ($?) { gh pr merge 5 }` run it too.
-				onMergeSucceeded(ctx, toolName === POWERSHELL_TOOL ? command.replace(/\$[\w:]+\s*\+?=(?!=)|[{}]/g, ";") : command);
+				onMergeSucceeded(ctx, toolName === POWERSHELL_TOOL ? whatPowerShellRuns(command) : command);
 				return undefined;
 			} catch {
 				return undefined;

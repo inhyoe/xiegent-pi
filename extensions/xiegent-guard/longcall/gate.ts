@@ -110,11 +110,13 @@ function powershellAsBash(code: string): string {
 			let before = at - 1;
 			while (before >= 0 && (code[before] === " " || code[before] === "\t")) before--;
 			if (before < 0 || /[;{(\n]/.test(code[before])) return "_";
-			// 문자열에 적힌 `Start-Job {`은 작업이 아니다.
-			return (data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, "")).replace(/[{}]|-(?=(?:thread)?job\b)/gi, "_");
+			// 문자열에 적힌 `Start-Job {`은 작업이 아니다. `"$(if ($a) { ... })"`의 중괄호는 코드지만 작업의 끝을 셀 때는 빠져야 하므로 그동안 다른 글자로 둔다.
+			const runs = data.startsWith('"') && data.includes("$(");
+			return (data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, ""))
+				.replace(/[{}]|-(?=(?:thread)?job\b)/gi, (c) => (!runs || c === "-" ? "_" : c === "{" ? "\uE000" : "\uE001"));
 		})
-		.replace(/(^|[;{(\n])([ \t]*)(?:watch(?![ \t]+[-\w"'$])|sleep(?=[ \t]*[={]))/gi, "$1$2_");
-	return withoutJobs(text).replace(PS_BLOCK_RE, "$1; ");
+		.replace(/(^|[;{(\n\uE000])([ \t]*)(?:watch(?![ \t]+[-\w"'$])|sleep(?=[ \t]*[={]))/gi, "$1$2_");
+	return withoutJobs(text).replace(/\uE000/g, "{").replace(/\uE001/g, "}").replace(PS_BLOCK_RE, "$1; ");
 }
 
 /** sleep 명령어의 기간 합계(GNU처럼 인자를 합산). 무한대 표기는 Infinity. */
@@ -317,7 +319,7 @@ function scanPolling(command: string, depth: number): PollScan {
  * 절대 던지지 않는다.
  */
 export function detectLeadPolling(command: unknown): string | undefined {
-	if (typeof command !== "string" || command.replace(/\s+$/g, "") === "") return undefined;
+	if (typeof command !== "string" || command.trim() === "") return undefined;
 	try {
 		const scan = scanPolling(command, 0);
 		const causes: string[] = [];
@@ -493,52 +495,35 @@ function stripShellComments(command: string): string {
 	return out;
 }
 
-/** `{`의 짝 `}`: 따옴표 인식, 없으면 -1. matchCloseParen의 중괄호版이다. */
-function matchCloseBrace(s: string, openIdx: number): number {
-	let depth = 0;
-	let quote: string | null = null;
-	let escaped = false;
-	for (let i = openIdx; i < s.length; i++) {
+/**
+ * `at`의 `(`나 `{`를 닫는 자리(따옴표를 읽는다). 닫히지 않으면 -1. 한 번 훑으며 그 안의 짝을 모두 `known`에 적어 두므로,
+ * 여는 괄호가 이어져도 글을 여러 번 훑지 않는다.
+ */
+function matchClose(s: string, at: number, known: Map<number, number>): number {
+	const seen = known.get(at);
+	if (seen !== undefined) return seen;
+	const open = s[at];
+	const close = open === "(" ? ")" : "}";
+	const pending: number[] = [];
+	let quote = "";
+	for (let i = at; i < s.length; i++) {
 		const c = s[i];
-		if (escaped) {
-			escaped = false;
-			continue;
-		}
 		if (quote === "'") {
-			if (c === "'") quote = null;
-			continue;
-		}
-		if (quote === '"' || quote === "$'") {
-			if (c === "\\") {
-				escaped = true;
-				continue;
-			}
-			if (c === (quote === '"' ? '"' : "'")) quote = null;
-			continue;
-		}
-		if (c === "\\") {
-			escaped = true;
-			continue;
-		}
-		if (c === "'") {
-			quote = "'";
-			continue;
-		}
-		if (c === '"') {
-			quote = '"';
-			continue;
-		}
-		if (c === "$" && s[i + 1] === "'") {
+			if (c === "'") quote = "";
+		} else if (c === "\\") i++;
+		else if (quote !== "") {
+			if (c === quote.at(-1)) quote = "";
+		} else if (c === "'" || c === '"') quote = c;
+		else if (c === "$" && s[i + 1] === "'") {
 			quote = "$'";
 			i++;
-			continue;
-		}
-		if (c === "{") depth++;
-		else if (c === "}") {
-			depth--;
-			if (depth === 0) return i;
+		} else if (c === open) pending.push(i);
+		else if (c === close) {
+			known.set(pending.pop() ?? at, i);
+			if (pending.length === 0) return i;
 		}
 	}
+	for (const left of pending) known.set(left, -1);
 	return -1;
 }
 
@@ -643,6 +628,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 		if (j === -1) return false;
 		return stripped[j] === "&" && stripped[j + 1] !== "&" && stripped[j + 1] !== ">";
 	};
+	const closes = new Map<number, number>();
 	let quote: string | null = null;
 	let escaped = false;
 	let i = 0;
@@ -678,7 +664,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 			continue;
 		}
 		if (c === "(") {
-			const close = matchCloseParen(stripped, i);
+			const close = matchClose(stripped, i, closes);
 			if (close !== -1 && followedByAmp(close)) spans.push([i, close]);
 			i++;
 			continue;
@@ -688,7 +674,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 			isWordStarter(i === 0 ? undefined : stripped[i - 1]) &&
 			(stripped[i + 1] === " " || stripped[i + 1] === "\t" || stripped[i + 1] === "\n")
 		) {
-			const close = matchCloseBrace(stripped, i);
+			const close = matchClose(stripped, i, closes);
 			if (close !== -1 && followedByAmp(close)) spans.push([i, close]);
 			i++;
 			continue;

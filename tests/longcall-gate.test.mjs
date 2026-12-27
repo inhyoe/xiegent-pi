@@ -296,6 +296,7 @@ test("PowerShell: a wait is a command, not a text, a comment, a key or a backgro
 		(w) => `git commit -m @'\nit's\n'@; ${w}`, (w) => `git commit -m @'\nit's\n'@\n${w}`, (w) => `if ($x) { ${w} }`, (w) => `try { ${w} } finally { 1 }`,
 		(w) => `$job = Start-Job { npm start }; ${w}`, (w) => `$o = @{\n  watch = 1\n}\n${w}`, (w) => `'a', 'b'; ${w}`, (w) => `$r = $(${w})`, (w) => `npm test \`\n  --silent; ${w}`,
 		(w) => `Write-Host "Start-Job {"; ${w}`, (w) => `$job = Start-Job { Write-Host "{" }; ${w}`, (w) => `Write-Output Start-Job; ${w}`,
+		(w) => `Write-Host "$(if ($x) { ${w} })"`, (w) => `$job = Start-Job { Write-Host "$(if ($a) { "x" })" }; ${w}`,
 	];
 	for (const w of waits) {
 		for (const form of data) assert.deepEqual(both(form(w)), [false, false], form(w));
@@ -304,7 +305,7 @@ test("PowerShell: a wait is a command, not a text, a comment, a key or a backgro
 	for (const script of ["$o = @{ watch = $true; sleep = 100 }", "$o = @{\n  watch = $true\n}", "switch ($m) { watch { npm run watch } }", "npm run watch", "$watch = 1; $watch", "@(\n  'watch'\n)"]) assert.deepEqual(both(script), [false, false], script);
 	for (const script of ["gh run watch", "gh run `\n  watch 5", "gh pr checks 5 `\n  --watch"]) assert.deepEqual(both(script), [true, true], script);
 	// One pass, however many texts stay open.
-	for (const part of ["<#\n", "'", "\"", "`", "@'\n", "''", "#\n", " ", "( ", "Start-Job {", "Start-Job "]) {
+	for (const part of ["<#\n", "'", "\"", "`", "@'\n", "''", "#\n", " ", "( ", "Start-Job {", "Start-Job ", "function f { ", "[a]::b(", "% { ", "if ("]) {
 		const started = performance.now();
 		both(part.repeat(20_000));
 		assert.ok(performance.now() - started < 5_000, JSON.stringify(part));
