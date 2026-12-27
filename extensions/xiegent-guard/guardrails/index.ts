@@ -63,7 +63,7 @@ import {
 	type GuardrailsState,
 } from "./gate.ts";
 import { buildLinkedDepsErrorReason, findLinkedDepsBlock, type LinkedDepsOptions } from "./linked-deps.ts";
-import { liveShieldAvailable, mayRunShielded, shieldedCommand, shieldNote } from "./live-shield.ts";
+import { liveShieldAvailable, mayRunShielded, type Protection, shieldedCommand, shieldNote } from "./live-shield.ts";
 import {
 	canonicalPathForCompare,
 	findPackageRoot,
@@ -145,8 +145,8 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 	// current value goes out as soon as the state exists and again on every change below.
 	publishReadOnly(state.readOnly);
 	const shield = opts.shield ?? (opts.liveRoot === undefined && liveShieldAvailable());
-	/** The live root of each bash call that runs write-protected, until its result arrives. */
-	const shielded = new Map<string, string>();
+	/** What each bash call that runs write-protected must not write, until its result arrives. */
+	const shielded = new Map<string, Protection>();
 	let liveInfo: LiveInfo | undefined;
 	let liveComputed = false;
 	const live = (): LiveInfo | undefined => {
@@ -255,12 +255,12 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 	});
 
 	pi.on("tool_call", (event, ctx) => {
-		let protect: { command: string; root: string } | undefined;
+		let protect: (Protection & { command: string }) | undefined;
 		// Every way out that lets the call run goes through here, an error included: a command judged to need the protection never runs without it.
 		const pass = (): undefined => {
 			if (protect === undefined) return undefined;
-			(event as { input: Record<string, unknown> }).input.command = shieldedCommand(protect.command, protect.root);
-			shielded.set(event.toolCallId, protect.root);
+			(event as { input: Record<string, unknown> }).input.command = shieldedCommand(protect.command, protect);
+			shielded.set(event.toolCallId, protect);
 			return undefined;
 		};
 		try {
@@ -338,17 +338,26 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			} else if (toolName === "bash") {
 				const command = stringField(input, "command");
 				if (command !== undefined && command !== "") {
-					const target = findGitDirBashTarget(
-						command,
-						cwd,
-						(raw, dir) => {
-							const abs = resolveCandidatePath(raw, dir);
-							return abs === "" ? "" : normalizeRealPath(abs);
-						},
-						aliasValueIn,
-					);
+					const judge = (ignoreMentions: boolean): string | undefined =>
+						findGitDirBashTarget(
+							command,
+							cwd,
+							(raw, dir) => {
+								const abs = resolveCandidatePath(raw, dir);
+								return abs === "" ? "" : normalizeRealPath(abs);
+							},
+							aliasValueIn,
+							ignoreMentions,
+						);
+					const target = judge(false);
 					if (target !== undefined) {
-						return { block: true, reason: buildGitDirWriteReason(target) };
+						if (!shield || event.toolName !== "bash" || !mayRunShielded(command, () => judge(true))) {
+							return { block: true, reason: buildGitDirWriteReason(target) };
+						}
+						protect = { command, gitDirs: true };
+						// `git init --separate-git-dir`, or a `.git` that is a symlink: the folder has another name.
+						const gitFolder = resolveRepo(cwd)?.gitDir;
+						if (gitFolder !== undefined && !isGitDirOrVerifyPath(gitFolder)) protect = { ...protect, gitFolder };
 					}
 				}
 			}
@@ -391,7 +400,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 							if (!shield || event.toolName !== "bash" || !mayRunShielded(command, () => judge(true))) {
 								return { block: true, reason: buildLiveReason(target, root) };
 							}
-							protect = { command, root };
+							protect = { ...protect, command, root };
 						}
 					}
 				}
@@ -437,11 +446,11 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 	pi.on("tool_result", (event, ctx) => {
 		try {
 			if (event?.toolName !== "bash" && event?.toolName !== POWERSHELL_TOOL) return undefined;
-			const protectedRoot = shielded.get(event.toolCallId);
-			if (protectedRoot !== undefined) {
+			const protection = shielded.get(event.toolCallId);
+			if (protection !== undefined) {
 				shielded.delete(event.toolCallId);
 				const refused = event.content.some((part) => part.type === "text" && /operation not permitted/i.test(part.text));
-				return refused ? { content: [...event.content, { type: "text", text: shieldNote(protectedRoot) }] } : undefined;
+				return refused ? { content: [...event.content, { type: "text", text: shieldNote(protection) }] } : undefined;
 			}
 			if (!bashToolResultSucceeded(event)) return undefined;
 			const input: unknown = (event as { input?: unknown }).input ?? {};
