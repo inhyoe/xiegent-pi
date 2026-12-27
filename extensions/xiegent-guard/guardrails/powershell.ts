@@ -564,11 +564,15 @@ function readElement(src: string, i: number, script: boolean): { el: PsElement; 
 		const words: PsWord[] = [];
 		let w = readWord(src, j, nested);
 		// In a bash line `"$OUT"/lib` and `~/{a,b}` are one word; only PowerShell starts a new one behind the quote and at the brace.
-		while (!script && w.end > j && (w.word.quotedStart || src[w.end] === "{") && !/^(?:[\s;|&<>(),]|\}|$)/.test(src.slice(w.end, w.end + 1))) {
+		const glued: PsWord["parts"] = [];
+		while (!script && w.end > j && (glued.length > 0 || w.word.quotedStart || src[w.end] === "{") && !/^(?:[\s;|&<>(),]|\}|$)/.test(src.slice(w.end, w.end + 1))) {
 			const more = readWord(src, w.end, nested);
 			if (more.end <= w.end) break;
-			w = { end: more.end, word: { ...w.word, parts: [...w.word.parts, ...more.word.parts], quotedStart: true, block: false, raw: src.slice(j, more.end) } };
+			if (glued.length === 0) for (const part of w.word.parts) glued.push(part);
+			for (const part of more.word.parts) glued.push(part);
+			w = { end: more.end, word: w.word };
 		}
+		if (w.end > j && glued.length > 0) w = { end: w.end, word: { ...w.word, parts: glued, quotedStart: true, block: false, raw: src.slice(j, w.end) } };
 		words.push(w.word);
 		j = w.end;
 		for (;;) {

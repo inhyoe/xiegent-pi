@@ -41,6 +41,10 @@ const MORE_SHAPES = {
 	shWords: (n) => rep("bash a ", n),
 	evalStrings: (n) => rep("eval 'echo a'; ", n),
 	lineContinuations: (n) => rep("echo a \\\n", n),
+	// One word of many pieces.
+	gluedBraces: (n) => `echo ""${rep("{}", n)}`,
+	// The word `case` many times, with no `cd` behind any of them.
+	caseWords: (n) => rep("case x ", n),
 };
 const JUDGES = {
 	bashWriteViolation: (c) => bashWriteViolation(c, { allowTemp: false }),
@@ -113,7 +117,7 @@ test("long command: time grows with the length, not with its square (4x the leng
 	// The judgements every hook runs first; the others share the same parser. The shapes are the six plain ones and the
 	// five that were quadratic in a step of their own (re-interpreted strings, joined lines, sibling substitutions, for loops).
 	const growth = { bashWriteViolation: JUDGES.bashWriteViolation, findLiveBashTarget: JUDGES.findLiveBashTarget };
-	const growthShapes = { ...SHAPES, pwshArg: MORE_SHAPES.pwshArg, siblings: MORE_SHAPES.siblings, shStrings: MORE_SHAPES.shStrings, shWords: MORE_SHAPES.shWords, lineContinuations: MORE_SHAPES.lineContinuations, forLoops: MORE_SHAPES.forLoops };
+	const growthShapes = { ...SHAPES, pwshArg: MORE_SHAPES.pwshArg, siblings: MORE_SHAPES.siblings, shStrings: MORE_SHAPES.shStrings, shWords: MORE_SHAPES.shWords, lineContinuations: MORE_SHAPES.lineContinuations, forLoops: MORE_SHAPES.forLoops, gluedBraces: MORE_SHAPES.gluedBraces, caseWords: MORE_SHAPES.caseWords };
 	for (const [shape, make] of Object.entries(growthShapes)) {
 		const small = make(20000);
 		const large = make(20000 * GROWTH_FACTOR);

@@ -896,12 +896,14 @@ export class ShellFolders {
 	/** The folder where the list (`a && b`) that is read began. */
 	#list: ShellFolder;
 	/** `data`: a bracket that is no subshell, as in `for ((i=0`. */
-	#open: Array<ShellFolder & { kind: string; piped: boolean; list: ShellFolder; data?: boolean }> = [];
-	#branchesMove: boolean;
+	#open: Array<ShellFolder & { kind: string; piped: boolean; list: ShellFolder; data?: boolean; branch?: number; taken?: ShellFolder }> = [];
+	/** How many branches of a `case` were read. */
+	#branches = 0;
+	#taken: number | undefined;
 
-	/** `branchesMove`: a `cd` in a branch of a `case` holds behind `esac`. Off: no branch with one was taken. */
-	constructor(command: string, segments: readonly BashSegment[], cur: string, branchesMove = true) {
-		this.#branchesMove = branchesMove;
+	/** `taken`: the branch of a `case` (counted over the line) whose `cd` holds behind `esac`; -1 for none. Without it the last one of each. */
+	constructor(command: string, segments: readonly BashSegment[], cur: string, taken?: number) {
+		this.#taken = taken;
 		this.#command = command;
 		this.#segments = segments;
 		this.cur = cur;
@@ -917,13 +919,13 @@ export class ShellFolders {
 		const before = this.#separator(idx);
 		// Only one branch of a `case` runs: the next one starts where the `case` did. (`;&` goes on from the branch before.)
 		const around = this.#open.at(-1);
-		if (around?.kind === "case" && (this.#branchesMove ? before === ";;" : /^;[;&]/.test(before)) && !/^esac(?![\w-])/.test(this.#segments[idx].raw)) ({ cur: this.cur, prev: this.prev } = around);
+		if (around?.kind === "case" && /^;[;&]/.test(before) && !/^esac(?![\w-])/.test(this.#segments[idx].raw)) this.#nextBranch(around, before);
 		if (!/^(?:&&|\|\|?|\|&)$/.test(before)) this.#list = { cur: this.cur, prev: this.prev };
 		let piped = before === "|" || before === "|&";
 		const segment = this.#segments[idx];
 		let text = segment.raw.includes("<<") ? withoutHeredocTexts(segment.raw) : segment.raw;
 		const open = (kind: string): void => {
-			this.#open.push({ kind, piped, cur: this.cur, prev: this.prev, list: this.#list });
+			this.#open.push({ kind, piped, cur: this.cur, prev: this.prev, list: this.#list, ...(kind === "case" ? { branch: this.#branches++ } : {}) });
 			this.#list = { cur: this.cur, prev: this.prev };
 			piped = false;
 		};
@@ -974,6 +976,16 @@ export class ShellFolders {
 		if (after === "&") ({ cur: this.cur, prev: this.prev } = this.#list);
 	}
 
+	/** One branch of `around` ends and the next begins. */
+	#nextBranch(around: ShellFolder & { branch?: number; taken?: ShellFolder }, separator: string): void {
+		const ran = around.branch === this.#taken;
+		if (ran) around.taken = { cur: this.cur, prev: this.prev };
+		around.branch = this.#branches++;
+		const goesOn = separator !== ";;" && (ran || this.#taken === undefined);
+		if (!goesOn) ({ cur: this.cur, prev: this.prev } = around);
+		else if (ran) this.#taken = around.branch;
+	}
+
 	#close(kind: string, after: string): void {
 		let at = this.#open.length - 1;
 		// A bracket inside a `case` that opened none is that of a pattern.
@@ -981,7 +993,15 @@ export class ShellFolders {
 		if (at < 0) return;
 		const from = this.#open[at];
 		this.#open.length = at;
-		if (from.data !== true && (kind === "(" || (kind === "case" && !this.#branchesMove) || from.piped || after === "|" || after === "|&")) ({ cur: this.cur, prev: this.prev } = from);
+		const piped = from.piped || after === "|" || after === "|&";
+		if (kind === "case" && this.#taken !== undefined && !piped) {
+			const held = from.branch === this.#taken ? { cur: this.cur, prev: this.prev } : from.taken;
+			({ cur: this.cur, prev: this.prev } = held ?? from);
+			// (The branch around this `case` ran as well then.)
+			let outer = this.#open.length - 1;
+			while (outer >= 0 && this.#open[outer].kind !== "case") outer--;
+			if (held !== undefined && outer >= 0) this.#taken = this.#open[outer].branch;
+		} else if (from.data !== true && (kind === "(" || piped)) ({ cur: this.cur, prev: this.prev } = from);
 		this.#list = from.list;
 	}
 }

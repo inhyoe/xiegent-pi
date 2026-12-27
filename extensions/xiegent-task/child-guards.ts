@@ -1858,7 +1858,8 @@ function registerBashGuard(pi: GuardPi, env: Record<string, string | undefined>)
 				const cwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
 				if (repoRunsTestsInCi(cwd)) {
 					const testScript = readTestScript(cwd);
-					if (fullSuiteCommand(cmd, { testScript }) !== undefined) {
+					// (A script of the powershell tool is read as written: `npm test` means the same in both.)
+					if (fullSuiteCommand(event.toolName === POWERSHELL_TOOL ? String(input.command ?? "") : cmd, { testScript }) !== undefined) {
 						return { block: true, reason: `full test suite blocked: CI runs every test before merge; run only the test files for this change, e.g. "${scopedTestSuggestion(testScript)}"` };
 					}
 				}

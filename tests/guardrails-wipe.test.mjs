@@ -112,8 +112,8 @@ test("a brace list that names the home folder or a system folder is refused", (t
 	for (const command of ["rm -rf ~/{a,b}", "rm -rf ~/x{,.bak}", "rm -rf '{~,b}'", 'rm -rf "{~,b}"', "ls ~/{,b}", "mkdir -p ~/{,b}"]) assert.equal(call(command), undefined, command);
 	const started = performance.now();
 	for (const list of [`/tmp/${"{a,b}".repeat(500)}`, `${"{a,".repeat(1000)}b${"}".repeat(1000)}`, "{a,".repeat(1000)]) call(`rm -rf ${list}`);
-	// What is spelled out has a bound, and behind it the folder in front of a list still counts.
-	assert.equal(findWipeTarget(`rm -rf ${"{a,b}".repeat(20_000)}`, "/work"), undefined);
+	// What is spelled out has a bound; nobody knows what a list behind it names.
+	assert.ok(findWipeTarget(`rm -rf ${"{a,b}".repeat(20_000)}`, "/work"));
 	assert.ok(findWipeTarget(`rm -rf ${"{a,b}".repeat(20_000)} ~/{,b}`, "/work"));
 	assert.ok(performance.now() - started < 10_000);
 });

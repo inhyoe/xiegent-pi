@@ -8,7 +8,7 @@
  */
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { findOpenerHeredocBodies, parseBash, parseBashShared, withParseMemo } from "../../shared/bash-parse.ts";
+import { findOpenerHeredocBodies, parseBash, parseBashShared, skipData, withoutHeredocTexts, withParseMemo } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
 import {
 	baseName,
@@ -538,9 +538,16 @@ export interface SegmentVisit {
 
 const MAX_WALK_DEPTH = 4;
 
-/** Off while a line is read as if no branch of a `case` that changes the folder was taken (findBashWriteTarget). */
-let caseBranchesMove = true;
-const CASE_WITH_CD_RE = /\bcase\s[\s\S]*?\b(?:cd|chdir|pushd|popd)\b/;
+/** The branch of a `case` that is taken for the one that ran, while a line is read once for each (findBashWriteTarget). */
+let caseBranchTaken: number | undefined;
+/** Most branches that are read one by one. */
+const MAX_CASE_BRANCHES = 64;
+/** How many branches the `case`s of a command have at most, 0 when no `cd` stands behind the first. (Two searches: one pattern for both reads the rest of the text again at every `case`.) */
+function caseBranchCount(command: string): number {
+	const first = command.search(/\bcase\s/);
+	if (first === -1 || !/\b(?:cd|chdir|pushd|popd)\b/.test(command.slice(first + 5))) return 0;
+	return (command.match(/;;&?|;&|\bcase\s/g) ?? []).length;
+}
 
 /**
  * Returns `words` unchanged when every entry has non-whitespace text (the words `words.filter((w) => w.text.trim() !== "")` keeps),
@@ -582,7 +589,7 @@ export function walkSegments(
 		const decoded = decodeAnsiCQuoting(command);
 		// A heredoc body goes with the segment that opened it (agy #204): in `bash <<'EOF' && echo ok` it is what bash runs.
 		const segments = sharedParse ? parseBashShared(decoded, { bodiesToOpener: true }) : parseBash(decoded, { bodiesToOpener: true });
-		const folders = new ShellFolders(decoded, segments, unknownStart ? "" : path.resolve(cwd || process.cwd()), caseBranchesMove);
+		const folders = new ShellFolders(decoded, segments, unknownStart ? "" : path.resolve(cwd || process.cwd()), caseBranchTaken);
 		for (let idx = 0; idx < segments.length; idx++) {
 			const segment = segments[idx];
 			folders.enter(idx);
@@ -2950,17 +2957,25 @@ function findBashWriteTarget(
 	if (scan.again !== true && scan.nested !== true && scan.depth === undefined) {
 		const again = (text: string): string | undefined => findBashWriteTarget(text, cwd, matcher, resolve, aliasResolver, new Set(seenAliases), { ...scan, noPowerShell: true, again: true });
 		// `touch <guarded folder>{/a,/b}`: each word the list stands for.
-		const spelled = withoutBraceLists(command);
-		const inList = spelled === command ? undefined : again(spelled);
+		const lists = spelledBraceLists(command);
+		const inList = lists.text === command ? undefined : again(lists.text);
 		if (inList !== undefined) return inList;
-		// `case $x in a) cd b;; esac; rm c`: when `a` does not match, `rm` runs where the `case` began.
-		if (CASE_WITH_CD_RE.test(command)) {
-			caseBranchesMove = false;
+		const branches = caseBranchCount(command);
+		// What is not read to its end is refused when the command names the guarded folder. When it does not, the line is judged as it stands.
+		if (lists.over || branches > MAX_CASE_BRANCHES) {
+			const named = matcher.rawInterpreterHit(slashedForSpelling(command), true);
+			if (named !== undefined) return named;
+		}
+		// `case $x in a) cd b;; c) ls;; esac; rm d`: `rm` runs where the branch that matched left the shell, or where the `case` began.
+		if (branches > 0) {
+			const read = branches > MAX_CASE_BRANCHES ? 0 : branches;
 			try {
-				const hit = again(command);
-				if (hit !== undefined) return hit;
+				for (caseBranchTaken = -1; caseBranchTaken < read; caseBranchTaken++) {
+					const hit = again(command);
+					if (hit !== undefined) return hit;
+				}
 			} finally {
-				caseBranchesMove = true;
+				caseBranchTaken = undefined;
 			}
 		}
 	}
@@ -3610,7 +3625,7 @@ function findBashWriteTarget(
 		if (guarded.length === 0 && v.cwd !== "" && matcher.matchesAbs(v.cwd)) found = v.cwd;
 	};
 	const walkMemo = walkSegmentsMemo;
-	const walkKey = walkMemo === undefined ? undefined : `${walkUnknown ? "1" : "0"}${caseBranchesMove ? "" : "c"}\u0000${cwd}\u0000${walkCommand}`;
+	const walkKey = walkMemo === undefined ? undefined : `${walkUnknown ? "1" : "0"}${caseBranchTaken === undefined ? "" : `c${caseBranchTaken}`}\u0000${cwd}\u0000${walkCommand}`;
 	const cachedVisits = walkKey === undefined ? undefined : walkMemo?.get(walkKey);
 	if (cachedVisits !== undefined) {
 		for (let i = 0; i < cachedVisits.length; i++) {
@@ -4394,13 +4409,16 @@ function withoutPickingFinds(command: string, home: string): string {
 	});
 }
 
-/** Most words one brace list is spelled out to. */
-const MAX_BRACE_WORDS = 256;
 /** Most characters the lists of one command are spelled out to: `{a,b}{a,b}...` doubles with each list. */
-const MAX_BRACE_TEXT = 1_000_000;
+const MAX_BRACE_TEXT = 200_000;
+/** `over`: a list was not spelled out to its end, so nobody knows what it names. */
+interface BraceBudget {
+	left: number;
+	over: boolean;
+}
 
 /** The words a bash word with brace lists stands for: `~/{,b}` is `~/` and `~/b`. Quoted braces and `{a..z}` stay as they are. Undefined without a list. */
-function braceWords(word: string, budget: { left: number }): string[] | undefined {
+function braceWords(word: string, budget: BraceBudget): string[] | undefined {
 	let open = -1;
 	const parts: string[] = [];
 	let from = 0;
@@ -4408,11 +4426,8 @@ function braceWords(word: string, budget: { left: number }): string[] | undefine
 	for (let i = 0; i < word.length; i++) {
 		const c = word[i];
 		if (c === "\\") i++;
-		else if (c === "'" || c === '"') {
-			const end = word.indexOf(c, i + 1);
-			if (end === -1) return undefined;
-			i = end;
-		} else if (c === "$" && (word[i + 1] === "{" || word[i + 1] === "(")) {
+		else if (c === "'" || c === '"') i = skipData(word, i) - 1;
+		else if (c === "$" && (word[i + 1] === "{" || word[i + 1] === "(")) {
 			const end = word.indexOf(word[i + 1] === "{" ? "}" : ")", i);
 			if (end === -1) return undefined;
 			i = end;
@@ -4430,10 +4445,10 @@ function braceWords(word: string, budget: { left: number }): string[] | undefine
 			const out: string[] = [];
 			for (const part of parts) {
 				const one = word.slice(0, open) + part + word.slice(i + 1);
-				// (Of a longer list the folder in front of it is one word: a part may be empty.)
-				if ((budget.left -= one.length) < 0) return [word.slice(0, open), ...out];
-				out.push(...(braceWords(one, budget) ?? [one]));
-				if (out.length >= MAX_BRACE_WORDS) return [word.slice(0, open), ...out.slice(0, MAX_BRACE_WORDS - 1)];
+				if ((budget.left -= one.length + 1) < 0) budget.over = true;
+				// (Of a list that is cut the folder in front of it is one word: a part may be empty.)
+				if (budget.over) return [word.slice(0, open), ...out];
+				for (const spelled of braceWords(one, budget) ?? [one]) out.push(spelled);
 			}
 			return out;
 		}
@@ -4441,12 +4456,41 @@ function braceWords(word: string, budget: { left: number }): string[] | undefine
 	return undefined;
 }
 
+/** The words of a list as one text. `{,x}{,x}...` stands for few words many times: a repeated one says nothing new, but the last (the target of `cp a{,}`) stays the last. */
+function joinedOnce(words: string[]): string {
+	return [...new Set(words.slice(0, -1)), ...words.slice(-1)].join(" ");
+}
+
 /** A bash command with its brace lists spelled out, also in the code of `bash -c '...'` and `eval '...'`. */
-function withoutBraceLists(command: string, depth = 0, budget = { left: MAX_BRACE_TEXT }): string {
+function withoutBraceLists(command: string, budget: BraceBudget, depth = 0): string {
 	const first = command.indexOf("{");
 	if (first === -1 || !command.includes(",", first)) return command;
-	const inner = depth > 3 ? command : command.replace(/((?:\s-\w*c|\beval)\s+)(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")/g, (_all, lead: string, single: string | undefined, double: string | undefined) => (single !== undefined ? `${lead}'${withoutBraceLists(single, depth + 1, budget)}'` : `${lead}"${withoutBraceLists(double ?? "", depth + 1, budget)}"`));
-	return inner.replace(/(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\$\([^()\n]*\)|[^\s;&|<>()'"\\])+/g, (word) => (word.includes("{") && word.includes(",") ? (braceWords(word, budget)?.join(" ") ?? word) : word));
+	const inner = depth > 3 ? command : command.replace(/((?:\s-\w*c|\beval)\s+)(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")/g, (_all, lead: string, single: string | undefined, double: string | undefined) => (single !== undefined ? `${lead}'${withoutBraceLists(single, budget, depth + 1)}'` : `${lead}"${withoutBraceLists(double ?? "", budget, depth + 1)}"`));
+	return inner.replace(/(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\$\([^()\n]*\)|[^\s;&|<>()'"\\])+/g, (word) => {
+		const words = word.includes("{") && word.includes(",") ? braceWords(word, budget) : undefined;
+		return words === undefined ? word : joinedOnce(words);
+	});
+}
+
+/** {@link withoutBraceLists} of a whole command. `over`: a list that a shell reads was cut. */
+function spelledBraceLists(command: string): { text: string; over: boolean } {
+	const budget = { left: MAX_BRACE_TEXT, over: false };
+	const text = withoutBraceLists(command, budget);
+	if (!budget.over) return { text, over: false };
+	// JSON on one line in a heredoc or in `python3 -c '...'` is no list: the line itself has some, and the code a shell runs (there any list counts now).
+	const line = { left: MAX_BRACE_TEXT, over: false };
+	let data = "";
+	let pos = 0;
+	for (const body of findOpenerHeredocBodies(command)) {
+		data += command.slice(pos, body.start) + command.slice(body.start, body.end).replaceAll("{", " ");
+		pos = body.end;
+	}
+	const withoutData = withoutBraceLists(data + command.slice(pos), line, MAX_WALK_DEPTH);
+	const code = { left: 0, over: false };
+	walkSegments(command, "", (v) => {
+		if (v.depth > 0 && !code.over) withoutBraceLists(withoutHeredocTexts(v.segment.raw), code);
+	}, 0, true, {}, undefined, true);
+	return line.over || code.over ? { text, over: true } : { text: withoutData, over: false };
 }
 
 /**
@@ -4482,8 +4526,11 @@ export function findWipeTarget(
 		resolve,
 		aliasResolver,
 	);
-	const spelled = withoutBraceLists(command);
-	return judge(command) ?? (spelled === command ? undefined : judge(spelled));
+	const found = judge(command);
+	if (found !== undefined) return found;
+	const lists = spelledBraceLists(command);
+	if (lists.over) return "a brace list too long to read";
+	return lists.text === command ? undefined : judge(lists.text);
 }
 
 /** Reason of a refused removal of the home folder or a system folder. */

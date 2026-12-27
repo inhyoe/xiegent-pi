@@ -168,8 +168,89 @@ test("the command of a case branch is read, not its pattern", () => {
 	assert.equal(refused(`case x in a) cd ${LIVE};; esac; rm -rf src`), true);
 	assert.equal(refused(`cd ${LIVE}; case x in a) cd /tmp; echo x > y;; b) ls;; esac`), false);
 	const words = (command) => parseBash(command).map((s) => s.words.map((w) => w.text).join(" "));
-	assert.deepEqual(words("case x in a) cd b;; (c|d) e f;; esac; g"), ["case x in a", "cd b", "c", "d", "e f", "esac", "g"]);
+	assert.deepEqual(words("case x in a) cd b;; (c|d) e f;; esac; g"), ["case x in a", "cd b", "", "", "e f", "esac", "g"]);
 	for (const command of ["echo case x in a) b", "grep case in x"]) assert.equal(words(command).length, 1, command);
+	// The pattern runs nothing, what is substituted in it does.
+	assert.equal(findLiveBashTarget("case x in a) :;; rm) ls;; esac", LIVE, LIVE), undefined);
+	assert.ok(findLiveBashTarget("case x in a) :;; $(touch f)) ls;; esac", LIVE, LIVE));
+});
+
+test("what follows a case is judged in the folder of each branch that may have run", () => {
+	for (const command of [
+		`case a in a)\ncd ${LIVE}\n;; b) cd /tmp;; esac\ntouch f`,
+		`case $1 in a) cd ${LIVE};; b) cd /tmp;; c) cd /var;; esac; touch f`,
+		`case $1 in a) cd /tmp;; b) cd ${LIVE};; c) cd /var;; *) ls;; esac && git reset --hard`,
+		`case $1 in a) cd ${LIVE};& b) ls;; c) cd /var;; esac; touch f`,
+		`case $1 in a) case $2 in x) cd ${LIVE};; y) cd /tmp;; esac;; b) cd /var;; esac; touch f`,
+		`cd ${LIVE}; case $1 in a) cd /tmp;; b) cd /var;; esac; touch f`,
+	]) assert.equal(refused(command), true, command);
+	for (const command of [
+		`case $1 in a) cd ${LIVE}; git log -1;; b) cd /tmp;; esac; ls`,
+		`case $1 in a) cd /x;; b) cd /tmp;; esac; touch f`,
+		`case $1 in a) cd ${LIVE};; b) cd /tmp;; esac; cd /var; touch f`,
+	]) assert.equal(refused(command), false, command);
+	// More branches than are read one by one: what names the live folder is refused.
+	const many = (dir) => `case $1 in ${Array.from({ length: 80 }, (_, i) => `a${i}) cd ${i === 3 ? dir : "/tmp"};;`).join(" ")} esac; touch f`;
+	assert.equal(refused(many(LIVE)), true);
+	assert.equal(refused(many("/var")), false);
+});
+
+test("a bracket inside a substitution closes no subshell of the line", () => {
+	for (const text of ["`case x in x) echo ok;; esac`", "$(case x in x) echo ok;; esac)", '"$(case x in x) echo ok;; esac)"', "`echo a)`"]) assert.equal(refused(`(cd ${LIVE}; echo ${text}; touch f)`), true, text);
+	assert.equal(refused("(cd /tmp; echo `case x in x) echo ok;; esac`; touch f)"), false);
+});
+
+test("a brace list is read to its end, or the command is refused", () => {
+	const list = (n, last) => `{${Array.from({ length: n }, (_, i) => `a${i}`).join(",")},${last}}`;
+	for (const n of [254, 255, 256, 300, 3000]) {
+		assert.ok(findWipeTarget(`rm -rf ${list(n, "~")}`, "/work"), String(n));
+		assert.equal(refused(`touch ${list(n, `${LIVE}/x`)}`), true, String(n));
+		assert.equal(findWipeTarget(`rm -rf ${list(n, "b")}`, "/work"), undefined, String(n));
+		assert.equal(refused(`touch ${list(n, "b")}`), false, String(n));
+	}
+	assert.ok(findWipeTarget(`rm -rf ${"{a,b}".repeat(40)}`, "/work"));
+	assert.equal(refused(`touch ${LIVE}/${"{a,b}".repeat(40)}`), true);
+	// A long line of JSON in a heredoc is no list.
+	assert.equal(findWipeTarget(`rm -f a.json; cat > a.json <<'E'\n{${Array.from({ length: 40_000 }, (_, i) => `"k${i}":{"a":1,"b":2}`).join(",")}}\nE`, "/work"), undefined);
+});
+
+test("a case pattern with brackets of its own ends where bash ends it, and hides no command behind it", () => {
+	for (const pattern of ["$(echo a))", "+([0-9]))", "@(a|b))", "$((1+2)))", "q|$(echo b))", "q) ls;; $(echo b))", "# one (or two)\na)"]) {
+		assert.ok(findWipeTarget(`case $1 in ${pattern} shift; (rm -rf ~);; esac`, "/work"), pattern);
+		assert.equal(refused(`case $1 in ${pattern} shift; (touch ${LIVE}/f);; esac`), true, pattern);
+		assert.equal(findWipeTarget(`case $1 in ${pattern} shift; (rm -rf b);; esac`, "/work"), undefined, pattern);
+	}
+	// A `case` without a branch is over at once.
+	for (const command of ["case x in esac; (rm -rf ~)", "f() { case $1 in esac; }; (rm -rf ~)", "case $1 in $(echo a)) ls;; esac; (rm -rf ~)"]) assert.ok(findWipeTarget(command, "/work"), command);
+	assert.ok(findLiveBashTarget("bash -c 'case x in esac; yarn'", LIVE, LIVE));
+	const words = (command) => parseBash(command).map((s) => s.words.map((w) => w.text).join(" "));
+	assert.deepEqual(words("case x in # one) or\n@(a|b)) c d;; $(e f)) g;; esac; h"), ["case x in", "# one or", "@ a", "", "c d", "", "g", "esac", "h"]);
+});
+
+test("a line with something too long to read is still judged for the rest of it", () => {
+	const cases = `case $1 in ${"a) cd /tmp;; ".repeat(80)}esac`;
+	const long = `echo ${"{a,b}".repeat(40)}`;
+	const json = `[${Array.from({ length: 20 }, (_, i) => `{"id":${i},"n":"a"}`).join(",")}]`;
+	for (const rest of [cases, long]) {
+		for (const command of [`touch f; ${rest}`, `git reset --hard; ${rest}`, `${rest}; touch f`]) assert.ok(findLiveBashTarget(command, LIVE, LIVE), command);
+		assert.equal(refused(`cd ${path.dirname(LIVE)}; cd ${path.basename(LIVE)}; touch f; ${rest}`), true);
+		assert.equal(refused(`touch f; ${rest}`), false);
+	}
+	assert.equal(refused(`cd ${path.dirname(LIVE)}; bash -c 'touch ${path.basename(LIVE)}/${"{,x}".repeat(40)}'`), true);
+	// JSON on one line is data for everything but a shell.
+	assert.ok(findLiveBashTarget(`cat > a.json <<'E'\n${json}\nE`, LIVE, LIVE));
+	assert.equal(refused(`cat ${LIVE}/a.json; cat > /tmp/a.json <<'E'\n${json}\nE`), false);
+	for (const command of [`python3 -c 'x=${json}'; rm -f a`, `curl -d "${json.replaceAll('"', '\\"')}" http://x; rm -f a`, `cat > a.json <<'E'\n${json}\nE\nbash run.sh; rm -f a.json`]) assert.equal(findWipeTarget(command, "/work"), undefined, command);
+	for (const command of [`cat > a.json <<'E'\n${json}\nE\nrm -rf {~,b}`, `python3 -c 'x=${json}'; bash -c 'rm -rf {~,b}'`, `bash <<'E'\nrm -rf {~,b}${"{,a}".repeat(20)}\nE`]) assert.ok(findWipeTarget(command, "/work"), command);
+});
+
+test("a short brace list that stands for the same words again and again is read once", () => {
+	const started = performance.now();
+	for (const n of [12, 40]) assert.equal(refused(`bash -c 'touch b/${"{,x}".repeat(n)}'`), false);
+	assert.ok(performance.now() - started < 5_000);
+	// The last word stays the last: it is what `cp` writes to.
+	assert.equal(refused(`cp {${LIVE},a,${LIVE}}`), true);
+	assert.equal(refused(`cp {${LIVE}/a,b,/tmp}`), false);
 });
 
 test("a real bash runs each command in the folder the guard worked out", { skip: process.platform === "win32" && "bash with POSIX paths", timeout: 120_000 }, (t) => {

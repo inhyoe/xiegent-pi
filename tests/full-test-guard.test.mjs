@@ -193,10 +193,10 @@ function guardSetup(env, cwd) {
 	registerChildGuards({ on: (ev, fn) => ((handlers[ev] ??= []).push(fn)) }, env);
 	let n = 0;
 	return {
-		call: async (command) => {
+		call: async (command, toolName = "bash") => {
 			let res;
 			for (const h of handlers.tool_call ?? []) {
-				res = await h({ toolName: "bash", toolCallId: `c${++n}`, input: { command } }, { cwd });
+				res = await h({ toolName, toolCallId: `c${++n}`, input: { command } }, { cwd });
 				if (res?.block) break;
 			}
 			return res;
@@ -216,6 +216,8 @@ test("child bash guard: full suite blocked in a CI repo with the scoped suggesti
 	assert.equal((await g.call("cd sub && npm test"))?.block, true);
 	assert.equal(await g.call("node --test --import ./tests/hermetic-env.mjs tests/a.test.mjs"), undefined);
 	assert.equal(await g.call("echo npm test"), undefined);
+	for (const command of ["npm test", "Set-Location sub; npm test"]) assert.equal((await g.call(command, "powershell"))?.block, true, command);
+	for (const command of ["node --test --import ./tests/hermetic-env.mjs tests/a.test.mjs", "Write-Output 'npm test'"]) assert.equal(await g.call(command, "powershell"), undefined, command);
 });
 
 test("child bash guard: gitWrite (devops), flag off, and a repo without CI tests are exempt", async () => {

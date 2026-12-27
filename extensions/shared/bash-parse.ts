@@ -1794,10 +1794,11 @@ function skipGroup(s: string, open: number, nested = 0): number {
 	return s.length;
 }
 
-/** Index behind the escape, the quoted text or the `${...}` that starts at `at`: a bracket in there is data. `at` itself when none does. */
+/** Index behind the escape, the quoted text, the `${...}` or the backticks that start at `at`: a bracket in there is none of the line's own. `at` itself when none does. */
 export function skipData(s: string, at: number, nested = 0): number {
 	const c = s[at];
 	if (c === "\\") return at + 2;
+	if (c === "`") return (closeBacktick(s, at) + 1) || s.length;
 	const ansi = c === "$" && s[at + 1] === "'";
 	const braced = c === "$" && s[at + 1] === "{";
 	if (c !== "'" && c !== '"' && !ansi && !braced) return at;
@@ -1809,6 +1810,7 @@ export function skipData(s: string, at: number, nested = 0): number {
 		if (s[i] === "\\") i++;
 		else if (ansi) continue;
 		else if (s[i] === "$" && s[i + 1] === "(") i = skipGroup(s, i + 1, nested + 1) - 1;
+		else if (s[i] === "`") i = skipData(s, i, nested + 1) - 1;
 		else if (braced || (s[i] === "$" && s[i + 1] === "{")) i = Math.max(i, skipData(s, i, nested + 1) - 1);
 	}
 	return s.length;
@@ -1828,8 +1830,23 @@ function caseHead(s: string): number {
 	return 0;
 }
 
-/** The pattern of a `case` branch with its bracket: `a)`, `(a|b)`, `"x y")`. */
-const CASE_PATTERN_RE = /^\(?(?:[^()'"\\]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*\)\s*/;
+/**
+ * Where the pattern of a `case` branch ends in `s`, with its bracket and the blanks behind it: `a)`, `(a|b)`, `"x y")`, `$(echo a))`, `+([0-9]))`.
+ * `end` is 0 when its bracket is not in `s`. `depth`: how many brackets of the pattern are open (`@(a` of `@(a|b))`), before `s` and behind it.
+ */
+function casePatternEnd(s: string, begins: boolean, depth: number): { end: number; depth: number } {
+	for (let i = begins && s[0] === "(" ? 1 : 0; i < s.length; i++) {
+		const behind = s[i] === "$" && s[i + 1] === "(" ? skipGroup(s, i + 1) : skipData(s, i);
+		if (behind > i) i = behind - 1;
+		else if (s[i] === "(") depth++;
+		else if (s[i] === ")" && --depth < 0) {
+			let end = i + 1;
+			while (end < s.length && /\s/.test(s[end])) end++;
+			return { end, depth: 0 };
+		}
+	}
+	return { end: 0, depth };
+}
 /** What may stand in front of a `case` in its segment. */
 const CASE_LEAD_RE = /^(?:\(|(?:\{|if|while|until|then|else|elif|do|time\s+-p|time|!)(?=[\s(])|(?:function\s+)?[\w.:+-]+\s*\(\s*\))\s*/;
 
@@ -1837,14 +1854,21 @@ const CASE_LEAD_RE = /^(?:\(|(?:\{|if|while|until|then|else|elif|do|time\s+-p|ti
  * Splits the pattern of a `case` branch from the command behind it: in `case x in a) rm b;; c) ls` the commands are `rm b` and `ls`, not
  * `case` and `c`. The pattern stays a segment of its own, so the segments still cover the whole text.
  */
-function splitCasePatterns(command: string, raws: string[]): string[] {
-	if (!/(?:^|[\s;&|({])case\s/.test(command)) return raws;
+function splitCasePatterns(command: string, raws: string[]): { raws: string[]; patterns: ReadonlySet<number> } {
+	if (!/(?:^|[\s;&|({])case\s/.test(command)) return { raws, patterns: new Set() };
 	const out: string[] = [];
+	/** Which of them are patterns alone: no command runs there but the `$(...)` in it. */
+	const patterns = new Set<number>();
+	const pushPattern = (text: string): void => {
+		patterns.add(out.length);
+		out.push(text);
+	};
 	let cases = 0;
 	let pos = 0;
 	// The `|` of `a|b)` splits the pattern: its parts up to the bracket are no commands either.
 	let inPattern = false;
-	// `case x in` was the end of the segment before.
+	let depth = 0;
+	// `case x in` was the end of the segment before, or a comment behind it.
 	let expected = false;
 	for (const raw of raws) {
 		const at = command.indexOf(raw, pos);
@@ -1853,17 +1877,23 @@ function splitCasePatterns(command: string, raws: string[]): string[] {
 		let rest = raw;
 		let front = "";
 		let split = false;
-		const take = (m: RegExpExecArray): void => {
-			front += m[0];
-			rest = rest.slice(m[0].length);
+		const takePattern = (begins: boolean): void => {
+			const pattern = casePatternEnd(rest, begins, begins ? 0 : depth);
+			front += rest.slice(0, pattern.end);
+			rest = rest.slice(pattern.end);
+			inPattern = pattern.end === 0;
+			depth = pattern.depth;
 		};
-		if (/^esac(?![\w-])/.test(rest)) cases = Math.max(0, cases - 1);
-		else if (cases > 0 && (inPattern || expected || /^;(?:;|&)/.test(between))) {
-			const m = CASE_PATTERN_RE.exec(rest);
-			inPattern = m === null;
-			if (m !== null) take(m);
-		}
+		const begins = expected || /^;(?:;|&)/.test(between);
+		// (Only a `|` goes on with a pattern: whatever stands behind another separator is a command.)
+		const goesOn = inPattern && (between === "|" || at < 0);
+		inPattern = false;
 		expected = false;
+		if (/^esac(?![\w-])/.test(rest)) cases = Math.max(0, cases - 1);
+		else if (cases > 0 && (begins || goesOn)) {
+			if (rest.startsWith("#")) expected = true;
+			else takePattern(begins);
+		}
 		for (;;) {
 			let lead = 0;
 			for (let m = CASE_LEAD_RE.exec(rest); m !== null; m = CASE_LEAD_RE.exec(rest.slice(lead))) lead += m[0].length;
@@ -1871,21 +1901,23 @@ function splitCasePatterns(command: string, raws: string[]): string[] {
 			if (head === 0) break;
 			cases++;
 			// What the pattern of the branch before leaves in front is a segment too.
-			if (front.trim() !== "") out.push(front.trim());
+			if (front.trim() !== "") pushPattern(front.trim());
 			front = rest.slice(0, lead + head);
 			rest = rest.slice(lead + head);
-			const m = CASE_PATTERN_RE.exec(rest);
-			inPattern = m === null && rest !== "";
-			expected = rest === "";
-			if (m !== null) take(m);
+			// `case x in esac` has no branch.
+			if (/^esac(?![\w-])/.test(rest)) cases--;
+			else if (rest === "" || rest.startsWith("#")) expected = true;
+			else takePattern(true);
 			out.push(front.trim());
 			front = "";
 			split = true;
 		}
-		if (front.trim() !== "") out.push(front.trim());
-		if (rest.trim() !== "" || !(split || front.trim() !== "")) out.push(rest);
+		if (front.trim() !== "") pushPattern(front.trim());
+		// (`c` of `c|d)` is a pattern too. Only one plain word is taken for that: a command that is misread here would not be judged.)
+		if (inPattern && /^\(?[^\s;&<>()$`]+$/.test(rest)) pushPattern(rest);
+		else if (rest.trim() !== "" || !(split || front.trim() !== "")) out.push(rest);
 	}
-	return out;
+	return { raws: out, patterns };
 }
 
 /**
@@ -1906,13 +1938,15 @@ export function parseBashShared(command: string, opts: SplitOptions = {}): reado
 	if (known !== undefined) return known;
 	const bodies = findHeredocRanges(command).bodies;
 	const stripped = stripLineContinuationsForParseBash(command, bodies);
-	const rawSegs = splitCasePatterns(stripped, splitSegments(stripped, opts));
+	const { raws: rawSegs, patterns } = splitCasePatterns(stripped, splitSegments(stripped, opts));
 	const segCache = rawSegs.length > 1 ? new Map<string, BashSegment>() : undefined;
 	const segments: BashSegment[] = [];
 	for (let i = 0; i < rawSegs.length; i++) {
 		const raw = rawSegs[i];
 		const cached = segCache?.get(raw);
-		if (cached !== undefined) {
+		if (patterns.has(i)) {
+			segments.push({ ...parseSegment(raw), words: [], assignments: [], redirects: [] });
+		} else if (cached !== undefined) {
 			segments.push(cached);
 		} else {
 			const parsed = parseSegment(raw);
