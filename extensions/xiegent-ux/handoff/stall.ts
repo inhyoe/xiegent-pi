@@ -4,6 +4,7 @@
  * holds after a restart and after /tree. No pi imports.
  */
 import { nestedCallsOf } from "../../shared/nested-calls.ts";
+import { SHIELD_NOTE_START } from "../../shared/shield-note.ts";
 
 /** The message xiegent-ux/evict adds for each eviction. */
 export const EVICTED_TYPE = "xiegent-evict:index";
@@ -21,7 +22,7 @@ const COUNTER = /^(?:ok\s+|\{?"?(?:count|counter|elapsed|timestamp|pid|duration_
 const PID = /\bpid[=:]\d+\b/gi;
 
 type Block = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown };
-export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean; stopReason?: string } };
+export type BranchEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; toolName?: string; content?: unknown; toolCallId?: string; isError?: boolean; stopReason?: string } };
 
 const blocksOf = (content: unknown): Block[] => (Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : []);
 
@@ -51,8 +52,13 @@ function addsNew(branch: readonly BranchEntry[], at: number, seen: Set<string>):
 	for (const write of writes) seen.add(write);
 	// What an extension adds (the result of a child task) is read like an output.
 	const output = message?.role === "toolResult" ? message.content : type === "custom_message" ? content : undefined;
+	// The guard appends its note as a later text block on a bash result (and recall_output replays those blocks).
+	const mayHaveShieldNote = message?.role === "toolResult" && (message.toolName === undefined || message.toolName === "bash" || message.toolName === "recall_output");
 	const pieces = new Set<string>();
-	for (const block of blocksOf(output)) {
+	const blocks = blocksOf(output);
+	for (let i = 0; i < blocks.length; i++) {
+		const block = blocks[i];
+		if (mayHaveShieldNote && i > 0 && block.type === "text" && typeof block.text === "string" && block.text.startsWith(SHIELD_NOTE_START)) continue;
 		for (const piece of block.type === "text" ? (block.text ?? "").split(/[\n,]/) : [JSON.stringify(block)]) {
 			const text = piece.replace(CLOCK, "").trim();
 			if (text && !COUNTER.test(text)) pieces.add(text.replace(PID, "pid"));

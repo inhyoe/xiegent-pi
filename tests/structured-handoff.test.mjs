@@ -29,6 +29,7 @@ const { default: handoffFactory } = await import(pathToFileURL(INDEX_PATH).href)
 const { redactText } = await import(pathToFileURL(REDACT_PATH).href);
 const { EVICTED_TYPE, stalledRounds } = await import(new URL("../extensions/xiegent-ux/handoff/stall.ts", import.meta.url).href);
 const { compactionHeld } = await import(new URL("../extensions/shared/compaction-hold.ts", import.meta.url).href);
+const { shieldHint, shieldNote } = await import(new URL("../extensions/xiegent-guard/guardrails/live-shield.ts", import.meta.url).href);
 
 const {
 	HANDOFF_STATE_KEY,
@@ -1057,6 +1058,39 @@ test("S3-5i only the first prompt after a stop inherits the stall, even without 
 	const noted = [...resumed, entry(asstText("Noted.")), compactionEntry()];
 	assert.equal(stalledRounds(noted), 7);
 	assert.equal(stalledRounds([...noted, notice("second job done, with another result"), compactionEntry()]), 1);
+});
+
+test("S3-5k the guard's note on a write-protected command neither hides a short new output nor counts as one", () => {
+	const root = "/work/xiegent";
+	const notes = [
+		shieldHint({ gitDirs: true }),
+		shieldHint({ root }),
+		shieldHint({ root, gitDirs: true }),
+		shieldNote({ gitDirs: true }),
+		shieldNote({ root }),
+		shieldNote({ root, gitDirs: true }),
+	];
+	for (const note of notes) {
+		const output = (text) => entry({ role: "toolResult", toolCallId: "c", toolName: "bash", content: [{ type: "text", text }, { type: "text", text: note }] });
+		const short = [output("start")];
+		for (let n = 0; n < 9; n++) short.push(compactionEntry(), output("abcdefghi"[n].repeat(12)));
+		assert.equal(stalledRounds([...short, compactionEntry()]), 1, note);
+		// The first note on an old output is no news either.
+		assert.equal(stalledRounds([entry(toolOk("a", "bash", { text: "old" })), compactionEntry(), output("old"), compactionEntry()]), 2, note);
+	}
+	// Output itself that starts with the prefix (block 0 of bash, non-bash tool results even at index 1, custom_message) is never skipped.
+	const quoted = `${notes[1]}\nfresh output line`;
+	for (const [label, item] of [
+		["unshielded bash block 0", entry({ role: "toolResult", toolCallId: "b1", toolName: "bash", content: [{ type: "text", text: quoted }] })],
+		["shielded bash block 0", entry({ role: "toolResult", toolCallId: "b2", toolName: "bash", content: [{ type: "text", text: quoted }, { type: "text", text: notes[1] }] })],
+		["read result", entry({ role: "toolResult", toolCallId: "r1", toolName: "read", content: [{ type: "text", text: "old" }, { type: "text", text: quoted }] })],
+		["custom_message", { type: "custom_message", customType: "xiegent-task", content: quoted }],
+	]) {
+		assert.equal(stalledRounds([entry(toolOk("a", "bash", { text: "old" })), compactionEntry(), item]), 0, label);
+	}
+	// A recalled shielded bash result still skips the guard's note block so the note alone is no news.
+	const recall = entry({ role: "toolResult", toolCallId: "rec", toolName: "recall_output", content: [{ type: "text", text: "Output of bash:" }, { type: "text", text: "old" }, { type: "text", text: notes[1] }] });
+	assert.equal(stalledRounds([entry(toolOk("h", "bash", { text: "Output of bash:" })), entry(toolOk("a", "bash", { text: "old" })), compactionEntry(), recall, compactionEntry()]), 2, "recall_output skips shield note");
 });
 
 test("S3-5j below the line the stop caps the count before any output is scanned", () => {
