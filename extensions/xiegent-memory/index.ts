@@ -25,6 +25,7 @@ import { Type } from "typebox";
 import { type ColabOnlineBus, loadColabSession, subscribeColabOnline } from "../shared/colab-client.ts";
 import { classifyJev } from "../shared/jev-fallback.ts";
 import { isOff } from "../shared/flags.ts";
+import { compactionHeld } from "../shared/compaction-hold.ts";
 import { isOrcaWorker, resetOrcaWorker, syncOrcaWorkerFromPrompt } from "../shared/orca-worker.ts";
 import { isChild } from "../shared/task-env.ts";
 import { getUiLanguage } from "../shared/ui-language.ts";
@@ -1052,7 +1053,7 @@ export default function xiegentMemory(pi: ExtensionAPI, opts: XiegentMemoryOptio
 	});
 	registerWorklogHook(pi, { home, env });
 	pi.on("session_before_compact", (event, ctx) => {
-		if (isOrcaWorker(env)) return;
+		if (isOrcaWorker(env) || compactionHeld(ctx.sessionManager, event.reason)) return;
 		// Capture now; both consumers may wait for their existing writers. Reflection
 		// drains the saved snapshot before reporting idle to wiki ingest.
 		const messages = toConversation(event.branchEntries);

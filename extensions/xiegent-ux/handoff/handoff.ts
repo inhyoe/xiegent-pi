@@ -68,12 +68,16 @@ export const handoffMessages = {
 		compact: COMPACT_FALLBACK_WARN,
 		overflow: OVERFLOW_FALLBACK_WARN,
 		threshold: "handoff: pi 자동 압축 기준({threshold})의 90%({adjusted})가 최소 인계 기준({minimum})보다 작아 handoff를 쓸 수 없습니다. ~/.pi/agent/settings.json의 compaction.thresholdPercent를 올리거나 reserveTokens를 줄이세요.",
+		stopped: "작업을 멈췄습니다. 대화를 {rounds}번 줄이는 동안 새 출력이 없었습니다. 남기는 양을 늘려도 문맥이 {needed}토큰까지 찼고, 모델이 한 번에 볼 수 있는 양은 {window}토큰입니다. 필요한 부분만 나눠 읽고 중간 결과를 파일에 적게 하거나, 문맥이 더 큰 모델로 바꾼 뒤 이어 가세요.",
+		evicted: "오래된 도구 출력 {outputs}개를 문맥에서 뺐습니다(약 {before} → {after}토큰). 원문은 세션에 남아 있고, 모델이 필요하면 다시 꺼내 봅니다.",
 	},
 	en: {
 		incomplete: "handoff: Some instructions or decisions were shortened. Check the originals in the session file before continuing.",
 		compact: "handoff: Could not build a structured summary. Falling back to Pi compaction.",
 		overflow: "handoff: Instructions or decisions exceed the summary limit. Falling back to Pi compaction without starting a new session.",
 		threshold: "handoff: 90% of the Pi compaction threshold ({threshold}) is {adjusted}, below the handoff minimum ({minimum}). Raise compaction.thresholdPercent or reduce reserveTokens in ~/.pi/agent/settings.json.",
+		stopped: "Stopped the run. The conversation was shortened {rounds} times without any new output. Even with more of it kept, the context reached {needed} tokens, and the model can see {window} at once. Ask for smaller parts with notes in a file, or switch to a model with a larger context window, then continue.",
+		evicted: "Took {outputs} old tool outputs out of the context (about {before} → {after} tokens). They stay in the session, and the model gets one back when it needs it.",
 	},
 } as const;
 
@@ -103,6 +107,21 @@ export function formatThresholdWarn(adjusted: number, effectiveThreshold: number
 		.replace("{threshold}", String(effectiveThreshold))
 		.replace("{adjusted}", String(adjusted))
 		.replace("{minimum}", String(MIN_HANDOFF_AT));
+}
+
+/** What the user reads when a run is stopped because making room got it nowhere (stall.ts). */
+export function formatStopped(rounds: number, needed: number, contextWindow: number, language: UiLanguage = "ko"): string {
+	return handoffMessages[language].stopped
+		.replace("{rounds}", String(rounds))
+		.replace("{needed}", needed.toLocaleString("en-US"))
+		.replace("{window}", contextWindow.toLocaleString("en-US"));
+}
+
+export function formatEvicted(outputs: number, before: number, after: number, language: UiLanguage = "ko"): string {
+	return handoffMessages[language].evicted
+		.replace("{outputs}", String(outputs))
+		.replace("{before}", before.toLocaleString("en-US"))
+		.replace("{after}", after.toLocaleString("en-US"));
 }
 
 /**
@@ -1061,15 +1080,23 @@ export function computeCompactionThreshold(
 	}
 }
 
-/**
- * Where a running session has to be compacted for compaction.thresholdPercent to hold. Pi reads only reserveTokens, by exact
- * provider/model name; undefined when no percentage is set or Pi's own line comes first.
- */
+/** Where a running session is compacted, what is kept then, and whether Pi draws that line itself. Pi reads only reserveTokens, by exact provider/model name. */
+export function runLine(
+	settings: unknown,
+	model: ThresholdModel | undefined,
+): { above: number; keepRecentTokens: number; byPi: boolean } | undefined {
+	const lines = compactionLines(settings, model);
+	if (!lines) return undefined;
+	const { byPercent, byReserve, keepRecentTokens } = lines;
+	if (byPercent === undefined || byPercent >= byReserve) return { above: byReserve, keepRecentTokens, byPi: true };
+	return { above: byPercent, keepRecentTokens, byPi: false };
+}
+
+/** The line that holds compaction.thresholdPercent; undefined when no percentage is set or Pi's own line comes first. */
 export function percentCompaction(
 	settings: unknown,
 	model: ThresholdModel | undefined,
 ): { above: number; keepRecentTokens: number } | undefined {
-	const lines = compactionLines(settings, model);
-	if (lines?.byPercent === undefined || lines.byPercent >= lines.byReserve) return undefined;
-	return { above: lines.byPercent, keepRecentTokens: lines.keepRecentTokens };
+	const line = runLine(settings, model);
+	return line && !line.byPi ? { above: line.above, keepRecentTokens: line.keepRecentTokens } : undefined;
 }
