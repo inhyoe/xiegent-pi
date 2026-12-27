@@ -797,7 +797,7 @@ test("S3-4e a summary that fails warns once and leaves the run to Pi until its n
 
 test("S3-5 a run that needs more than is kept finishes, or is stopped when it cannot: it never compacts on and on", async () => {
 	// The script of arXiv 2612.29384: read the first file that is not in context, write once all of them are.
-	const script = async ({ files, size, contextWindow, compaction, noUsage, evict, noise, turns = 200 }) => {
+	const script = async ({ files, size, contextWindow, compaction, noUsage, evict, noise, goOn, turns = 200 }) => {
 		resetSlots();
 		if (evict) process.env.XIEGENT_EVICT = "on";
 		else delete process.env.XIEGENT_EVICT;
@@ -806,6 +806,8 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 		const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction })) });
 		let aborted = false;
 		let evictions = 0;
+		let prompt = false;
+		const stops = [];
 		const { ctx } = makeCtx({ model: { ...OPUS, contextWindow } });
 		ctx.hasUI = true;
 		ctx.abort = () => { aborted = true; };
@@ -814,6 +816,11 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 		// Pi has no count after a compaction until a response reports its usage, but goes by its estimate for its own line.
 		ctx.getContextUsage = () => ({ tokens: noUsage && manager.getBranch().some(({ type }) => type === "compaction") ? null : tokens(), contextWindow });
 		for (let turn = 0; turn < turns; turn++) {
+			if (prompt) {
+				manager.appendMessage({ role: "user", content: "계속해", timestamp: turn });
+				manager.appendCustomMessageEntry("xiegent-git-drift", `Drift detected: ${turn} commits behind, which nobody saw before`, false);
+				prompt = false;
+			}
 			const text = JSON.stringify(manager.buildSessionProjection().messages);
 			const missing = Array.from({ length: files }, (_, i) => i).find((i) => !text.includes(`<file ${i}>`));
 			if (missing === undefined) return { end: "written", turn };
@@ -829,7 +836,14 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 				else if (draft.type === "context_edit") manager.appendContextEdit(draft.targetId, draft.replacement);
 				else manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display);
 			}
-			if (aborted) return { end: "stopped", turn, evictions, last: manager.getBranch().at(-1), held: compactionHeld(ctx.sessionManager, "threshold") };
+			if (aborted) {
+				stops.push({ turn, content: manager.getBranch().at(-1).content });
+				if (stops.length > (goOn ?? 0)) return { end: "stopped", turn, evictions, stops, last: manager.getBranch().at(-1), held: compactionHeld(ctx.sessionManager, "threshold") };
+				// Pi records the aborted response, and the user asks to go on. What a prompt brings along is no progress either.
+				aborted = false;
+				manager.appendMessage({ role: "assistant", content: [], stopReason: "aborted", timestamp: turn });
+				prompt = true;
+			}
 			// Pi's own line, checked right after.
 			const settings = { enabled: true, reserveTokens: compaction.reserveTokens ?? 16_384, keepRecentTokens: compaction.keepRecentTokens ?? 20_000 };
 			if (tokens() <= contextWindow - settings.reserveTokens) continue;
@@ -838,9 +852,16 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 			const own = await fire(pi, "session_before_compact", { preparation, branchEntries: manager.getBranch(), reason: "threshold", signal: { aborted: false } }, ctx);
 			if (!own.cancel) manager.appendCompaction(own.compaction.summary, own.compaction.firstKeptEntryId, tokens(), own.compaction.details, true);
 		}
-		return { end: "loop" };
+		return { end: "loop", stops };
 	};
 	const percent = { thresholdPercent: 60 };
+	// "Go on" after a stop is one more try that fills the window once, not the whole loop again.
+	for (const args of [{}, { compaction: { reserveTokens: 40_000 } }, { noUsage: true }, { evict: true }]) {
+		const { end, stops } = await script({ files: 11, size: 12_000, contextWindow: 100_000, compaction: percent, goOn: 2, ...args });
+		assert.equal(end, "stopped");
+		const [first, second, third] = [stops[0].turn, stops[1].turn - stops[0].turn, stops[2].turn - stops[1].turn];
+		assert.ok(second <= 8 && third <= 8 && second < first / 2, `${JSON.stringify(args)}: ${first}, then ${second} and ${third} turns`);
+	}
 	for (const [name, end, args] of [
 		["needs 132k of a 200k window, over the 60% line", "written", { files: 11, size: 12_000, contextWindow: 200_000, compaction: percent }],
 		["over Pi's own line, as with per-model reserveTokens", "written", { files: 11, size: 12_000, contextWindow: 200_000, compaction: { reserveTokens: 80_000 } }],
@@ -994,6 +1015,56 @@ test("S3-5c stalledRounds counts the rounds since the branch last got anything n
 		["the report of a child task", [...seen, { type: "custom_message", customType: "xiegent-task", content: long("report") }], 0],
 		["an eviction", [...seen, { type: "custom_message", customType: EVICTED_TYPE, content: long("list") }], 3],
 	]) assert.equal(stalledRounds(branch), rounds, name);
+});
+
+test("S3-5h fresh work after a stop resets the count even when the cut hides the stop", async () => {
+	const source = runningSession(1);
+	for (let n = 0; n < 9; n++) {
+		source.appendCompaction("overflow", source.getBranch().at(-2).id, 500_000);
+		addToolTurns(source, 0, 1);
+	}
+	const stop = source.appendCustomMessageEntry("xiegent-handoff:stopped", "stopped", true);
+	for (const name of ["read", "edit"]) {
+		const manager = SessionManager.inMemory(ROOT, undefined, [source.getHeader(), ...source.getBranch()]);
+		if (name === "edit") manager.createBranchedSession(stop);
+		manager.appendCompaction("manual", stop, 500_000);
+		const prompt = manager.appendMessage(userMsg("Work on a different file"));
+		manager.appendCompaction("threshold", prompt, 500_000);
+		assert.equal(stalledRounds(manager.getBranch()), 8);
+		manager.appendMessage(asstCalls([{ id: "new", name, args: { path: "new.ts" } }]));
+		manager.appendMessage(toolOk("new", name, { text: name === "read" ? "fresh contents" : "" }));
+		const { end, ctx } = midRun({ reserveTokens: 400_000 }, manager);
+		ctx.hasUI = true;
+		ctx.abort = () => { ctx.aborted = true; };
+		assert.equal(stalledRounds(manager.getBranch()), 0, name);
+		assert.equal(await end(910_000), undefined, name);
+		assert.equal(ctx.aborted, undefined, name);
+	}
+});
+
+test("S3-5i only the first prompt after a stop inherits the stall, even without a tool call", () => {
+	const stopped = [...Array.from({ length: 9 }, () => compactionEntry()), { type: "custom_message", customType: "xiegent-handoff:stopped" }];
+	const reply = [...stopped, entry(userMsg("Explain")), entry(asstText("It did not fit.")), compactionEntry()];
+	assert.equal(stalledRounds(reply), 7);
+	assert.equal(stalledRounds([...reply, entry(userMsg("Next task")), compactionEntry()]), 1);
+});
+
+test("S3-5j below the line the stop caps the count before any output is scanned", () => {
+	let reads = 0;
+	const branch = [entry({ role: "toolResult", get content() { reads++; return "old"; } }), ...Array.from({ length: 9 }, () => compactionEntry())];
+	branch.push({ type: "custom_message", customType: "xiegent-handoff:stopped" }, entry(userMsg("Go on")));
+	for (let n = 0; n < 3; n++) {
+		assert.equal(stalledRounds(branch, 9), 0);
+		assert.equal(reads, 0);
+		branch.push(compactionEntry());
+	}
+	assert.equal(stalledRounds(branch, 9), 9);
+	// A stop recorded after progress must not recover the count that the prompt just reset.
+	branch.push(entry(toolOk("c", "read", { text: "old" })), entry(userMsg("Next task")), { type: "custom_message", customType: "xiegent-handoff:stopped" });
+	branch.push(compactionEntry(), compactionEntry(), compactionEntry());
+	const full = stalledRounds(branch, 0);
+	assert.equal(stalledRounds(branch, 9), full >= 9 ? full : 0);
+	assert.equal(full, 3);
 });
 
 test("S3-5f new short results after compaction still leave Pi's own line to Pi", async () => {

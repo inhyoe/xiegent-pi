@@ -104,6 +104,29 @@ export function shieldedCommand(command: string, { root, gitDirs }: Protection, 
 	return `exec ${[SANDBOX_EXEC, ...params].join(" ")} -p ${quoted(profile)} "\${BASH:-/bin/bash}" -c ${quoted(command)}`;
 }
 
+/**
+ * Added to the result of a protected command that shows no refused write. A pipe or a redirection can hide one, and the exit code with it: a test
+ * file that creates git repositories in temp folders failed in 21 places, and nothing in the output said why.
+ */
+export function shieldHint({ root, gitDirs }: Protection): string {
+	const folders = [...(root === undefined ? [] : [root]), ...(gitDirs === true ? ["every .git folder, also in temp folders,"] : [])].join(" and ");
+	const records = gitDirs === true ? ` and writes to ${VERIFY_RECORD_FILENAME} blocked` : "";
+	const ran = `[guardrails] This command ran with ${folders} write-protected${records}, because its text names such a path or a pattern that could be one. `;
+	const gitTarget = gitDirs === true ? `a .git folder or to ${VERIFY_RECORD_FILENAME}` : "a .git folder";
+	if (root === undefined) {
+		return (
+			`${ran}If a step failed without a reason (a test that runs \`git init\`), run it as a command of its own ` +
+			`only if it does not write directly into ${gitTarget}; to change a repository, use git itself.`
+		);
+	}
+	// Run alone, a step whose text does not name the checkout or .git has no protection: the advice must not send a write there.
+	return (
+		`${ran}Outside the temp and cache folders it could not remove or rename files${gitDirs === true ? "" : " or write into a .git folder"} either. ` +
+		`If a step failed without a reason, run it as a command of its own only if it does not write below ${root} or directly into ${gitTarget}; ` +
+		`to change files below ${root}, use \`git worktree add\` and work in that worktree, and to change a repository, use git itself.`
+	);
+}
+
 /** Added to the result of a protected command that a refused write made fail. */
 export function shieldNote({ root, gitDirs }: Protection): string {
 	const nested = "A program that sets up a sandbox of its own fails with that message too. ";
