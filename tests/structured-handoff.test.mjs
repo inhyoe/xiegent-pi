@@ -797,7 +797,7 @@ test("S3-4e a summary that fails warns once and leaves the run to Pi until its n
 
 test("S3-5 a run that needs more than is kept finishes, or is stopped when it cannot: it never compacts on and on", async () => {
 	// The script of arXiv 2612.29384: read the first file that is not in context, write once all of them are.
-	const script = async ({ files, size, contextWindow, compaction, noUsage, evict, noise }) => {
+	const script = async ({ files, size, contextWindow, compaction, noUsage, evict, noise, turns = 200 }) => {
 		resetSlots();
 		if (evict) process.env.XIEGENT_EVICT = "on";
 		else delete process.env.XIEGENT_EVICT;
@@ -813,7 +813,7 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 		const tokens = () => estimateProjectedContextTokens(manager.buildSessionProjection(), manager.getBranch()).tokens;
 		// Pi has no count after a compaction until a response reports its usage, but goes by its estimate for its own line.
 		ctx.getContextUsage = () => ({ tokens: noUsage && manager.getBranch().some(({ type }) => type === "compaction") ? null : tokens(), contextWindow });
-		for (let turn = 0; turn < 200; turn++) {
+		for (let turn = 0; turn < turns; turn++) {
 			const text = JSON.stringify(manager.buildSessionProjection().messages);
 			const missing = Array.from({ length: files }, (_, i) => i).find((i) => !text.includes(`<file ${i}>`));
 			if (missing === undefined) return { end: "written", turn };
@@ -854,6 +854,7 @@ test("S3-5 a run that needs more than is kept finishes, or is stopped when it ca
 		["eviction and Pi's own line, no usage", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { reserveTokens: 40_000 }, evict: true, noUsage: true }],
 		["zero keep budget still finds a cut every time", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { ...percent, keepRecentTokens: 0 } }],
 		["eviction with a zero keep budget, no usage", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { reserveTokens: 40_000, keepRecentTokens: 0 }, evict: true, noUsage: true }],
+		["needs 180k of a 1M window, over the size from which outputs leave early", "written", { files: 40, size: 4_500, contextWindow: 1_000_000, compaction: percent, evict: true, turns: 400 }],
 		["fits below the line", "written", { files: 3, size: 8_000, contextWindow: 200_000, compaction: percent }],
 	]) {
 		const result = await script(args);

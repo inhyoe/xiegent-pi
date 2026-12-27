@@ -10,6 +10,7 @@ import { tmpDir } from "./tmp.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { default: evictFactory } = await import("../extensions/xiegent-ux/evict/index.ts");
+const { earlyEvictionAt } = await import("../extensions/xiegent-ux/evict/evict.ts");
 const { default: handoffFactory } = await import("../extensions/xiegent-ux/handoff/index.ts");
 const { buildStructuredSummary, SUMMARY_MAX_BYTES, SUMMARY_MAX_CP } = await import("../extensions/xiegent-ux/handoff/handoff.ts");
 const { EVICTED_TYPE } = await import("../extensions/xiegent-ux/handoff/stall.ts");
@@ -23,6 +24,7 @@ beforeEach(() => {
 	process.env.XIEGENT_EVICT = "on";
 	delete process.env.XIEGENT_HANDOFF;
 	delete process.env.XIEGENT_HANDOFF_AT;
+	delete process.env.XIEGENT_EVICT_AT;
 });
 
 function wire(factory, ...args) {
@@ -60,13 +62,13 @@ function session() {
 }
 
 /** Fires turn_end the way Pi does and appends what comes back through Pi's own checks. */
-function run(manager, { compaction = { thresholdPercent: 60 } } = {}) {
+function run(manager, { compaction = { thresholdPercent: 60 }, hasUI = true } = {}) {
 	const settingsPath = path.join(tmpDir("xg-evict-"), "settings.json");
 	fs.writeFileSync(settingsPath, JSON.stringify({ compaction }));
 	const { handlers } = wire(handoffFactory, { settingsPath });
 	const notices = [];
 	const contextOf = (tokens) => ({
-			mode: "tui", hasUI: true, cwd: ROOT, isProjectTrusted: () => false,
+			mode: hasUI ? "tui" : "print", hasUI, cwd: ROOT, isProjectTrusted: () => false,
 			model: { provider: "anthropic", id: "m", contextWindow: WINDOW },
 			ui: { notify: (text, level) => void notices.push([text, level]) },
 			getContextUsage: () => ({ tokens, contextWindow: WINDOW }),
@@ -201,6 +203,7 @@ test("recall_output returns a removed output, and a later list names the origina
 });
 
 test("it runs at both lines and when the lead goes idle, and otherwise leaves the turn alone", async () => {
+	process.env.XIEGENT_EVICT_AT = "off";
 	const outcome = async (tokens, { over, ...options } = {}) => (await run(session().manager, options).end(tokens, over))?.at(-1).customType ?? "none";
 	const own = { compaction: { reserveTokens: 400_000 } };
 	const idle = { over: { toolResults: [] } };
@@ -213,6 +216,88 @@ test("it runs at both lines and when the lead goes idle, and otherwise leaves th
 	delete process.env.XIEGENT_EVICT;
 	assert.equal(await outcome(600_001, own), "none", "off by default");
 	assert.equal(await outcome(600_000, idle), "none");
+});
+
+test("outputs leave early, long before a compaction, once enough of them are old", async () => {
+	const early = async (tokens, over) => {
+		const { manager, big } = session();
+		const { end, notices } = run(manager);
+		await end(tokens, over);
+		return { lists: listOf(manager), text: JSON.stringify(manager.buildSessionProjection().messages), notices, big };
+	};
+	assert.deepEqual((await early(150_000)).lists, []);
+	const { lists, text, notices, big } = await early(150_001);
+	assert.equal(lists.length, 1);
+	for (const kept of ["고쳐줘. 커밋은 하지 마.", "User answered: 아니요", "new list", big("L5"), big("L4")]) assert.ok(text.includes(kept), kept.slice(0, 40));
+	for (const gone of [big("AAA"), big("BBB"), big("L0"), big("L3")]) assert.ok(!text.includes(gone), gone.slice(0, 40));
+	assert.match(notices[0][0], /150,001/);
+	assert.equal((await early(150_001, { toolResults: [] })).lists.length, 1, "the next prompt after a pause is cheaper too");
+	process.env.XIEGENT_EVICT_AT = "250000";
+	assert.deepEqual((await early(250_000)).lists, []);
+	assert.equal((await early(250_001)).lists.length, 1);
+	delete process.env.XIEGENT_EVICT;
+	assert.deepEqual((await early(500_000)).lists, [], "off by default");
+});
+
+test("an early eviction waits until it frees 45% of its line, and never compacts instead", async () => {
+	const { manager, turn, big } = session();
+	manager.appendMessage({ role: "user", content: "길게 ".repeat(80_000), timestamp: 99 }); // about 60,000 tokens of words beside 54,000 of outputs
+	const { end } = run(manager);
+	assert.equal(await end(150_001), undefined);
+	for (let i = 6; i < 14; i++) turn("read", { path: `late${i}.ts` }, big(`L${i}`));
+	assert.equal((await end(200_000)).at(-1).customType, EVICTED_TYPE);
+});
+
+test("an early eviction keeps the step before last, however large its output is", async () => {
+	const { manager, turn, big } = session();
+	turn("read", { path: "large.ts" }, "LARGE".repeat(12_000));
+	turn("bash", { command: "date" }, "today");
+	await run(manager).end(150_001);
+	assert.equal(listOf(manager).length, 1);
+	const text = JSON.stringify(manager.buildSessionProjection().messages);
+	assert.ok(text.includes("LARGE".repeat(12_000)));
+	assert.ok(!text.includes(big("L5")));
+});
+
+test("outputs of parallel calls leave or stay together, wherever the cut falls among them", async () => {
+	const { manager } = session();
+	const ids = ["p1", "p2", "p3"];
+	manager.appendMessage({ role: "assistant", content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } })), stopReason: "toolUse", timestamp: 90 });
+	for (const id of ids) manager.appendMessage({ role: "toolResult", toolCallId: id, toolName: "read", isError: false, content: [{ type: "text", text: id.repeat(12_000) }], timestamp: 90 }); // 6,000 tokens each
+	await run(manager).end(150_001);
+	assert.equal(listOf(manager).length, 1);
+	const { messages } = manager.buildSessionProjection();
+	assert.deepEqual(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId).slice(-3), ids);
+	assert.deepEqual(messages.findLast((m) => m.role === "assistant").content.map((b) => b.id), ids);
+});
+
+test("early evictions are 30 responses apart, so getting outputs back over and over cannot cost more than it saves", async () => {
+	const { manager, turn, big, ids } = session();
+	const { end } = run(manager);
+	await end(150_001);
+	for (let i = 1; i <= 30; i++) {
+		assert.equal(await end(390_000), undefined, `after ${i - 1} responses`);
+		if (i % 2) turn("recall_output", { id: ids.call1 }, `Output of ${i}:\n${big("AAA")}`, { details: { recalled: ids.call1 } });
+		else turn("read", { path: `new${i}.ts` }, big(`N${i}`));
+	}
+	assert.equal((await end(390_000)).at(-1).customType, EVICTED_TYPE);
+	assert.equal(listOf(manager).length, 2);
+	for (let i = 0; i < 12; i++) turn("read", { path: `after${i}.ts` }, big(`A${i}`));
+	assert.equal(await end(390_000), undefined);
+	assert.ok(await end(600_001), "the compaction line does not wait");
+});
+
+test("without a UI the reply stays the last message, since pi -p prints nothing else", async () => {
+	for (const tokens of [150_001, 600_001]) {
+		assert.equal(await run(session().manager, { hasUI: false }).end(tokens, { toolResults: [] }), undefined, `idle at ${tokens}`);
+		assert.equal((await run(session().manager, { hasUI: false }).end(tokens)).at(-1).customType, EVICTED_TYPE, `between turns at ${tokens}`);
+	}
+});
+
+test("XIEGENT_EVICT_AT sets where outputs leave early", () => {
+	const at = (value) => earlyEvictionAt({ XIEGENT_EVICT: "on", XIEGENT_EVICT_AT: value });
+	assert.deepEqual([undefined, "", "junk", "-5", "120000", "120_000", "1", "0", "off", " OFF "].map(at), [150_000, 150_000, 150_000, 150_000, 120_000, 120_000, 20_000, undefined, undefined, undefined]);
+	assert.equal(earlyEvictionAt({ XIEGENT_EVICT_AT: "120000" }), undefined, "nothing without XIEGENT_EVICT=on");
 });
 
 test("when the words alone fill half of the line, the structured compaction makes room", async () => {

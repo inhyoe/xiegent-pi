@@ -14,6 +14,7 @@
  *   the context grow to ROOM_SHARE of the window, and then stops the run.
  *   With XIEGENT_EVICT=on tool outputs leave the context first (../evict), also
  *   where the idle handoff starts; the summary is for what that cannot make room for.
+ *   From XIEGENT_EVICT_AT on (150,000) they leave long before any compaction, since every response reads them again.
  * - `session_start`: warns once when the model's pi auto-compaction
  *   threshold is at or below HANDOFF_AT. Settings are read-only.
  * - `input`: stores in the session where a typed or telegram prompt came
@@ -32,7 +33,7 @@ import { readSharedSnapshots } from "../../shared/handoff-state.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { getUiLanguage } from "../../shared/ui-language.ts";
 import { pendingWakeups } from "../../shared/wake-state.ts";
-import { evictionOn, planEviction, removedOutputs, type ProjectedEntry } from "../evict/evict.ts";
+import { EARLY_FREED_SHARE, earlyCut, earlyEvictionAt, earlyEvictionDue, evictionOn, planEviction, type ProjectedEntry, removedOutputs, TARGET_SHARE } from "../evict/evict.ts";
 import {
 	handoffMessages,
 	buildStructuredSummary,
@@ -228,9 +229,9 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		}
 	});
 
-	/** Takes old tool outputs out of the context. Undefined when that is off or frees too little. */
-	const evict = (event: TurnEnd, ctx: RunContext, cut: number, tokens: number, line: number) => {
-		const plan = evictionOn() ? planEviction(event.context.contextEntries, cut, tokens, line) : undefined;
+	/** Takes old tool outputs out of the context. Undefined when that is off, or would leave more than `most`. */
+	const evict = (event: TurnEnd, ctx: RunContext, cut: number, tokens: number, most: number) => {
+		const plan = evictionOn() ? planEviction(event.context.contextEntries, cut, tokens, most) : undefined;
 		if (!plan) return undefined;
 		ctx.ui.notify(formatEvicted(plan.outputs, tokens, plan.after, getUiLanguage()), "info");
 		return { entries: [...event.entries, ...plan.entries] };
@@ -256,6 +257,8 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 		// Without tool results the run is about to settle, which agent_settled handles.
 		const settling = event.toolResults.length === 0;
 		if (ctx.signal?.aborted || event.outcome !== "completed" || (settling && !evictionOn())) return undefined;
+		// `pi -p` prints the reply only while it is the last message.
+		if (settling && !ctx.hasUI) return undefined;
 		if (event.entries.some((entry) => entry.type === "compaction")) return undefined;
 		// Pi's own count (what the last response reported and the results behind it) and the window it counts against: a routed model has none of its own.
 		const usage = ctx.getContextUsage();
@@ -272,9 +275,13 @@ export default function xiegentHandoff(pi: ExtensionAPI, deps: HandoffDeps = {})
 			// Recovery can repeat below either line. Even a valid cut need not make progress.
 			const stalled = stalledRounds(branch, skip ? MAX_STALLED + 1 : 1);
 			if (!settling && stalled > MAX_STALLED) return stop(event, ctx, stalled, tokens, usage.contextWindow);
-			if (skip) return undefined;
+			if (skip) {
+				const early = earlyEvictionAt();
+				if (leftToPi || early === undefined || tokens <= early || !earlyEvictionDue(branch)) return undefined;
+				return evict(event, ctx, earlyCut(entries), tokens, tokens - early * EARLY_FREED_SHARE);
+			}
 			const { start, cut } = cutOf(entries, line.keepRecentTokens * 2 ** stalled);
-			const evicted = evict(event, ctx, cut, tokens, above);
+			const evicted = evict(event, ctx, cut, tokens, above * TARGET_SHARE);
 			if (evicted || settling) return evicted;
 			if (stalled === 0 && (line.byPi || usage.tokens === null)) return undefined;
 			// From the second time on Pi's own compaction would undo what is kept here.

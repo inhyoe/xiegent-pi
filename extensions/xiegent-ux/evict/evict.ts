@@ -6,12 +6,27 @@ import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { nestedCallsOf } from "../../shared/nested-calls.ts";
 import { sanitizeStateText } from "../handoff/handoff.ts";
-import { EVICTED_TYPE } from "../handoff/stall.ts";
+import { type BranchEntry, EVICTED_TYPE, stalledRounds } from "../handoff/stall.ts";
 
 export const RECALL_TOOL = "recall_output";
 const CALL_MAX_CP = 100;
-/** An eviction must bring the context down to this share of the line. Less, and the next one would come too soon to pay for the prompt cache it drops. */
-const TARGET_SHARE = 0.5;
+/** An eviction in place of a compaction must bring the context down to this share of the line. Less, and the next one would come too soon to pay for the prompt cache it drops. */
+export const TARGET_SHARE = 0.5;
+/**
+ * Every response reads the whole context again, so most of what a long session costs is old outputs read hundreds of times.
+ * From this size on they leave early, long before a compaction. The values come from replaying 126 recorded lead sessions.
+ */
+const EARLY_AT = 150_000;
+const EARLY_MIN = 20_000;
+/** An early eviction must free this share of its line, or it costs more in dropped prompt cache than it saves. */
+export const EARLY_FREED_SHARE = 0.45;
+/**
+ * Responses between two early evictions. The one after an eviction writes what is left to the prompt cache again, which
+ * takes about this many cheaper responses to pay back. It also bounds what a run costs that keeps getting outputs back.
+ */
+const EARLY_GAP = 30;
+/** Recent conversation an early eviction leaves alone, in Pi's estimate (about half of the real size). */
+const EARLY_KEEP_TOKENS = 10_000;
 
 const INDEX_HEAD =
 	`Older tool calls and their outputs were taken out of the context to make room. The user's messages and your replies are unchanged. When you need one of the outputs below, call ${RECALL_TOOL} with its id; do not guess what it said. A file may have changed since, so read it again before you edit it.\nid | call | tokens`;
@@ -27,12 +42,40 @@ export function evictionOn(env: NodeJS.ProcessEnv = process.env): boolean {
 	return (env.XIEGENT_EVICT ?? "").trim().toLowerCase() === "on" && !isOff("XIEGENT_HANDOFF", env);
 }
 
+/** Where outputs leave early: XIEGENT_EVICT_AT, else EARLY_AT. Undefined with `off` or 0: then only a compaction line evicts. */
+export function earlyEvictionAt(env: NodeJS.ProcessEnv = process.env): number | undefined {
+	if (!evictionOn(env) || isOff("XIEGENT_EVICT_AT", env)) return undefined;
+	const raw = (env.XIEGENT_EVICT_AT ?? "").trim().replace(/[_,]/g, "");
+	if (!/^\d+$/.test(raw)) return EARLY_AT;
+	return Number(raw) === 0 ? undefined : Math.max(Number(raw), EARLY_MIN);
+}
+
+/** False while the last eviction of the branch has not paid for itself, or the run only got back what left: it needs that all at once, and there is room up to the line. */
+export function earlyEvictionDue(branch: readonly BranchEntry[]): boolean {
+	let responses = 0;
+	for (let i = branch.length - 1; i >= 0 && responses < EARLY_GAP; i--) {
+		if (branch[i].customType === EVICTED_TYPE) return false;
+		if (branch[i].message?.role === "assistant") responses++;
+	}
+	return stalledRounds(branch) === 0;
+}
+
 export interface Eviction {
 	entries: Draft[];
 	/** How many outputs left the context. */
 	outputs: number;
 	/** Tokens left, scaled to `tokens`. */
 	after: number;
+}
+
+// One compaction entry can project both a system checkpoint and a summary.
+const sizeOf = ({ messages }: ProjectedEntry): number => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+
+/** Where the recent conversation of an early eviction starts. Pi's own cut keeps less than asked, and could take a file the model read one step ago. */
+export function earlyCut(entries: readonly ProjectedEntry[]): number {
+	let at = entries.length;
+	for (let kept = 0; at > 0 && kept < EARLY_KEEP_TOKENS; ) kept += sizeOf(entries[--at]);
+	return at;
 }
 
 /** A message of the lead that calls tools, and the outputs of those calls, by their place in the context. */
@@ -88,12 +131,11 @@ export function recalledId({ toolName, details }: { toolName?: string; details?:
 }
 
 /**
- * The eviction of everything before `cut` in what the model gets now, or undefined when it frees too little. `tokens` is
- * the size Pi counts: its per-message estimate only gives the shares, since it can be half of the real size.
+ * The eviction of everything before `cut` in what the model gets now, or undefined when more than `most` tokens would be
+ * left. `tokens` is the size Pi counts: its per-message estimate only gives the shares, since it can be half of the real size.
  */
-export function planEviction(entries: readonly ProjectedEntry[], cut: number, tokens: number, line: number): Eviction | undefined {
-	// One compaction entry can project both a system checkpoint and a summary.
-	const sizes = entries.map(({ messages }) => messages.reduce((sum, message) => sum + estimateTokens(message), 0));
+export function planEviction(entries: readonly ProjectedEntry[], cut: number, tokens: number, most: number): Eviction | undefined {
+	const sizes = entries.map(sizeOf);
 	const steps = stepsOf(entries);
 	// A codemode script's own calls are only on record in its result.
 	const uses = ({ calls, outputs }: Step, tool: string) => [...calls, ...outputs.flatMap(({ at }) => nestedCallsOf(entries[at].messages[0]))].some(({ name }) => name === tool);
@@ -107,7 +149,8 @@ export function planEviction(entries: readonly ProjectedEntry[], cut: number, to
 	const listed: string[] = [];
 	let freed = 0;
 	steps.forEach((step, i) => {
-		if (step.at >= cut || i === lastTodo || i === lastSaved || uses(step, "ask_user")) return;
+		// A step that reaches past the cut stays whole.
+		if ((step.outputs.at(-1)?.at ?? step.at) >= cut || i === lastTodo || i === lastSaved || uses(step, "ask_user")) return;
 		// Pi drops calls past its recording limit. An incomplete record cannot rule out an answer
 		// or a todo. Failed protected calls are still steps, but don't supersede the last saved list.
 		if (step.outputs.some(({ at }) => {
@@ -130,6 +173,6 @@ export function planEviction(entries: readonly ProjectedEntry[], cut: number, to
 	const content = [INDEX_HEAD, ...listed].join("\n");
 	const total = sizes.reduce((sum, size) => sum + size, 0);
 	const after = Math.round((tokens * (total - freed + content.length / 4)) / total);
-	if (after > line * TARGET_SHARE) return undefined;
+	if (after > most) return undefined;
 	return { entries: [...edits, { type: "custom_message", customType: EVICTED_TYPE, content, display: false }], outputs: listed.length, after };
 }
