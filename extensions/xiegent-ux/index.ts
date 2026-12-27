@@ -14,6 +14,7 @@ import questionHub from "./question-hub/index.ts";
 import notify from "./notify/index.ts";
 import bg from "./bg/index.ts";
 import handoff from "./handoff/index.ts";
+import evict from "./evict/index.ts";
 import gitLifecycle from "./git-lifecycle/index.ts";
 import thinkingPin from "./thinking-pin/index.ts";
 import colabStatus from "./colab-status/index.ts";
@@ -37,6 +38,7 @@ export default (pi: ExtensionAPI) =>
 		["notify", notify],
 		["bg", bg],
 		["handoff", handoff],
+		["evict", evict],
 		["git-lifecycle", gitLifecycle],
 		["thinking-pin", thinkingPin],
 		["colab-status", colabStatus],

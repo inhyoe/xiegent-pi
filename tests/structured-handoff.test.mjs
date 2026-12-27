@@ -27,6 +27,8 @@ const claimMod = await import(pathToFileURL(CLAIM_PATH).href);
 const logic = await import(pathToFileURL(LOGIC_PATH).href);
 const { default: handoffFactory } = await import(pathToFileURL(INDEX_PATH).href);
 const { redactText } = await import(pathToFileURL(REDACT_PATH).href);
+const { EVICTED_TYPE, stalledRounds } = await import(new URL("../extensions/xiegent-ux/handoff/stall.ts", import.meta.url).href);
+const { compactionHeld } = await import(new URL("../extensions/shared/compaction-hold.ts", import.meta.url).href);
 
 const {
 	HANDOFF_STATE_KEY,
@@ -39,7 +41,7 @@ const { FOLLOWUP_CLAIM_KEY, claimFollowup } = claimMod;
 const FAKE_KEY = ["sk", "1234567890abcdefghij12345"].join("-");
 
 const SAVED_ENV = {};
-for (const key of ["PI_TASK_DEPTH", "XIEGENT_HANDOFF", "XIEGENT_HANDOFF_AT", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK"]) {
+for (const key of ["PI_TASK_DEPTH", "XIEGENT_HANDOFF", "XIEGENT_HANDOFF_AT", "XIEGENT_EVICT", "XIEGENT_CONTINUE", "XIEGENT_REPLYCHECK"]) {
 	SAVED_ENV[key] = process.env[key];
 }
 after(() => {
@@ -60,6 +62,7 @@ beforeEach(() => {
 	process.env.PI_TASK_DEPTH = "0";
 	delete process.env.XIEGENT_HANDOFF;
 	delete process.env.XIEGENT_HANDOFF_AT;
+	delete process.env.XIEGENT_EVICT;
 	delete process.env.XIEGENT_CONTINUE;
 	delete process.env.XIEGENT_REPLYCHECK;
 });
@@ -615,14 +618,14 @@ test("S3-3 missing/broken settings, disabled compaction and unknown model warn n
 // Pi reads compaction.reserveTokens only: thresholdPercent, which the installer writes, did nothing while a run went on.
 
 // Pi's own cut, which its package does not export.
-const { prepareCompaction } = await import(new URL("./core/compaction/compaction.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
+const { prepareCompaction, estimateProjectedContextTokens } = await import(new URL("./core/compaction/compaction.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
 const usageOf = (tokens) => ({ input: 1, output: 9, cacheRead: tokens - 10, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
-/** Finished tool turns of about 6,000 tokens each, appended to a real Pi session. */
+/** Finished tool turns of about 6,000 tokens each, appended to a real Pi session. Each output is new: the same one again is a run that gets nowhere. */
 function addToolTurns(manager, from, to) {
 	for (let i = from; i < to; i++) {
 		manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id: `c${i}`, name: "read", arguments: { path: `f${i}.ts` } }], api: "anthropic-messages", provider: "anthropic", model: "m", usage: usageOf(1000), stopReason: "toolUse", timestamp: i });
-		manager.appendMessage({ role: "toolResult", toolCallId: `c${i}`, toolName: "read", isError: false, content: [{ type: "text", text: "x".repeat(24_000) }], timestamp: i });
+		manager.appendMessage({ role: "toolResult", toolCallId: `c${i}`, toolName: "read", isError: false, content: [{ type: "text", text: `${i} `.padEnd(24_000, "x") }], timestamp: i });
 	}
 }
 
@@ -654,7 +657,7 @@ function midRun(compaction, manager = runningSession(), deps = {}, over = {}) {
 		state.tokens = tokens;
 		return fire(pi, "turn_end", turnEnd(manager, tokens, over), ctx);
 	};
-	return { manager, state, end, compacted: () => fire(pi, "session_compact", {}, ctx) };
+	return { manager, ctx, state, end, compacted: () => fire(pi, "session_compact", {}, ctx) };
 }
 
 test("S3-4 a run past thresholdPercent compacts between its turns, whatever account name the overrides miss", async () => {
@@ -790,6 +793,243 @@ test("S3-4e a summary that fails warns once and leaves the run to Pi until its n
 		await compacted();
 		assert.ok(await end(650_000));
 	}
+});
+
+test("S3-5 a run that needs more than is kept finishes, or is stopped when it cannot: it never compacts on and on", async () => {
+	// The script of arXiv 2612.29384: read the first file that is not in context, write once all of them are.
+	const script = async ({ files, size, contextWindow, compaction, noUsage, evict, noise }) => {
+		resetSlots();
+		if (evict) process.env.XIEGENT_EVICT = "on";
+		else delete process.env.XIEGENT_EVICT;
+		const manager = SessionManager.inMemory(ROOT);
+		manager.appendMessage({ role: "user", content: "작업해줘", timestamp: 0 });
+		const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction })) });
+		let aborted = false;
+		let evictions = 0;
+		const { ctx } = makeCtx({ model: { ...OPUS, contextWindow } });
+		ctx.hasUI = true;
+		ctx.abort = () => { aborted = true; };
+		ctx.sessionManager.getBranch = () => manager.getBranch();
+		const tokens = () => estimateProjectedContextTokens(manager.buildSessionProjection(), manager.getBranch()).tokens;
+		// Pi has no count after a compaction until a response reports its usage, but goes by its estimate for its own line.
+		ctx.getContextUsage = () => ({ tokens: noUsage && manager.getBranch().some(({ type }) => type === "compaction") ? null : tokens(), contextWindow });
+		for (let turn = 0; turn < 200; turn++) {
+			const text = JSON.stringify(manager.buildSessionProjection().messages);
+			const missing = Array.from({ length: files }, (_, i) => i).find((i) => !text.includes(`<file ${i}>`));
+			if (missing === undefined) return { end: "written", turn };
+			manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id: `r${turn}`, name: "read", arguments: { path: `f${missing}` } }], stopReason: "toolUse", timestamp: turn });
+			const output = noise === "pid"
+				? `<file ${missing}>\n${"stable data row\n".repeat(size / 4)}pid: ${1000 + turn}`
+				: `<file ${missing}>`.padEnd(size * 4, String(missing)) + (noise ? `\nread ${turn} took 0.${turn}` : "");
+			manager.appendMessage({ role: "toolResult", toolCallId: `r${turn}`, toolName: "read", isError: false, content: [{ type: "text", text: output }], timestamp: turn });
+			const result = await fire(pi, "turn_end", turnEnd(manager, 0), ctx);
+			for (const draft of result?.entries ?? []) {
+				if (draft.customType === EVICTED_TYPE) evictions++;
+				if (draft.type === "compaction") manager.appendCompaction(draft.summary, draft.firstKeptEntryId, tokens(), draft.details, true);
+				else if (draft.type === "context_edit") manager.appendContextEdit(draft.targetId, draft.replacement);
+				else manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display);
+			}
+			if (aborted) return { end: "stopped", turn, evictions, last: manager.getBranch().at(-1), held: compactionHeld(ctx.sessionManager, "threshold") };
+			// Pi's own line, checked right after.
+			const settings = { enabled: true, reserveTokens: compaction.reserveTokens ?? 16_384, keepRecentTokens: compaction.keepRecentTokens ?? 20_000 };
+			if (tokens() <= contextWindow - settings.reserveTokens) continue;
+			const preparation = prepareCompaction(manager.getBranch(), settings);
+			if (!preparation) continue;
+			const own = await fire(pi, "session_before_compact", { preparation, branchEntries: manager.getBranch(), reason: "threshold", signal: { aborted: false } }, ctx);
+			if (!own.cancel) manager.appendCompaction(own.compaction.summary, own.compaction.firstKeptEntryId, tokens(), own.compaction.details, true);
+		}
+		return { end: "loop" };
+	};
+	const percent = { thresholdPercent: 60 };
+	for (const [name, end, args] of [
+		["needs 132k of a 200k window, over the 60% line", "written", { files: 11, size: 12_000, contextWindow: 200_000, compaction: percent }],
+		["over Pi's own line, as with per-model reserveTokens", "written", { files: 11, size: 12_000, contextWindow: 200_000, compaction: { reserveTokens: 80_000 } }],
+		["three files over the line of a 40k window", "written", { files: 3, size: 8_100, contextWindow: 40_000, compaction: { thresholdPercent: 59 } }],
+		["needs 132k of a 100k window", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: percent }],
+		["over Pi's own line with a provider that reports no usage", "written", { files: 11, size: 12_000, contextWindow: 200_000, compaction: { reserveTokens: 80_000 }, noUsage: true }],
+		["needs 132k of a 100k window with a provider that reports no usage", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: percent, noUsage: true }],
+		["a line that differs every time hides no loop", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: percent, noise: true }],
+		["a changing pid after thousands of identical rows hides no loop", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: percent, noise: "pid" }],
+		["eviction and the percentage line", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: percent, evict: true }],
+		["eviction and Pi's own line, no usage", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { reserveTokens: 40_000 }, evict: true, noUsage: true }],
+		["zero keep budget still finds a cut every time", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { ...percent, keepRecentTokens: 0 } }],
+		["eviction with a zero keep budget, no usage", "stopped", { files: 11, size: 12_000, contextWindow: 100_000, compaction: { reserveTokens: 40_000, keepRecentTokens: 0 }, evict: true, noUsage: true }],
+		["fits below the line", "written", { files: 3, size: 8_000, contextWindow: 200_000, compaction: percent }],
+	]) {
+		const result = await script(args);
+		assert.equal(result.end, end, `${name}: ${JSON.stringify(result).slice(0, 300)}`);
+		if (end === "stopped") {
+			if (args.evict) assert.ok(result.evictions > 0, name);
+			assert.equal(result.last.customType, "xiegent-handoff:stopped");
+			assert.equal(result.last.display, true, "the user sees why");
+			assert.match(result.last.content, /100,000/);
+			assert.equal(result.held, false, "the next prompt gets its compaction");
+		}
+	}
+});
+
+test("S3-5b while a stalled run may grow, only Pi's threshold compaction is cancelled, and what runs before one is told", async () => {
+	const manager = runningSession();
+	const again = (from, to) => {
+		for (let i = from; i < to; i++) {
+			manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id: `again${i}`, name: "read", arguments: { path: "f7.ts" } }], stopReason: "toolUse", timestamp: i });
+			manager.appendMessage({ role: "toolResult", toolCallId: `again${i}`, toolName: "read", isError: false, content: [{ type: "text", text: "7 ".padEnd(24_000, "x") }], timestamp: i });
+		}
+	};
+	registerIdleSources();
+	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction: { reserveTokens: 400_000 } })) });
+	const { ctx, state } = makeCtx({ model: OPUS });
+	ctx.sessionManager.getBranch = () => manager.getBranch();
+	const end = (tokens, over) => { state.tokens = tokens; return fire(pi, "turn_end", turnEnd(manager, tokens, over), ctx); };
+	const before = (reason) => fire(pi, "session_before_compact", { preparation: { firstKeptEntryId: "k", tokensBefore: 1 }, branchEntries: manager.getBranch(), reason, signal: { aborted: false } }, ctx);
+	assert.equal(await end(650_000), undefined, "the first time is left to Pi");
+	assert.ok((await before("threshold")).compaction);
+	manager.appendCompaction("s", manager.getBranch().at(-2).id, 650_000, undefined, true);
+	again(0, 2);
+	assert.equal(await end(650_000), undefined, "nothing worth freeing: the run may grow");
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), true);
+	assert.deepEqual(await before("threshold"), { cancel: true });
+	for (const reason of ["manual", "overflow"]) {
+		await end(650_000);
+		assert.equal(compactionHeld(ctx.sessionManager, "threshold"), true);
+		assert.equal(compactionHeld(ctx.sessionManager, reason), false);
+		assert.ok((await before(reason)).compaction, reason);
+	}
+	await end(650_000);
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), true);
+	await end(650_000, { outcome: "aborted" });
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), false, "it lasts one turn");
+	await end(650_000);
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), true);
+	await fire(pi, "session_start", { type: "session_start" }, ctx);
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), false, "nor does it reach another session");
+
+	// The real size can be over the window while the count is not: Pi then recovers from each overflow, on and on.
+	ctx.hasUI = true;
+	ctx.abort = () => { ctx.aborted = true; };
+	for (let i = 2; i < 10; i++) {
+		manager.appendCompaction("s", manager.getBranch().at(-2).id, 650_000, undefined, true);
+		again(i, i + 1);
+	}
+	assert.equal((await end(650_000)).entries.at(-1).customType, "xiegent-handoff:stopped");
+	assert.equal(ctx.aborted, true);
+});
+
+test("S3-5d repeated overflow recovery is bounded even below the threshold", async () => {
+	const manager = runningSession();
+	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction: { thresholdPercent: 60 } })) });
+	const { ctx } = makeCtx({ model: OPUS, tokens: 500_000 });
+	ctx.hasUI = true;
+	ctx.sessionManager.getBranch = () => manager.getBranch();
+	let stops = 0;
+	ctx.abort = () => { stops++; };
+	for (let n = 1; n <= 9; n++) {
+		manager.appendCompaction("overflow", manager.getBranch().at(-2).id, 500_000, undefined, true);
+		addToolTurns(manager, 7, 8);
+		const result = await fire(pi, "turn_end", turnEnd(manager, 500_000), ctx);
+		assert.equal(stops, n === 9 ? 1 : 0, `after ${n} recoveries`);
+		if (n === 9) assert.equal(result.entries.at(-1).customType, "xiegent-handoff:stopped");
+	}
+});
+
+test("S3-5e a held turn followed by a terminating tool batch, abort or another session leaves no stale cancellation", async () => {
+	const manager = runningSession();
+	manager.appendCompaction("s", manager.getBranch().at(-2).id, 650_000, undefined, true);
+	addToolTurns(manager, 7, 8);
+	const pi = wireFactory({ settingsPath: tmpSettings(JSON.stringify({ compaction: { reserveTokens: 400_000 } })) });
+	const { ctx } = makeCtx({ model: OPUS, tokens: 650_000 });
+	ctx.sessionManager.getBranch = () => manager.getBranch();
+	const end = () => fire(pi, "turn_end", turnEnd(manager, 650_000), ctx);
+	const before = (context) => fire(pi, "session_before_compact", { preparation: { firstKeptEntryId: "k", tokensBefore: 1 }, branchEntries: manager.getBranch(), reason: "threshold" }, context);
+	for (const event of ["turn_start", "agent_end", "agent_settled", "session_shutdown"]) {
+		await end();
+		await fire(pi, event, { type: event, aborted: true }, ctx);
+		assert.ok((await before(ctx)).compaction, event);
+	}
+	await end();
+	assert.ok((await before(makeCtx({ model: OPUS }).ctx)).compaction, "a different session in the same process");
+	assert.deepEqual(await before(ctx), { cancel: true });
+	assert.ok((await before(ctx)).compaction, "a hold covers only one threshold check");
+	ctx.signal = AbortSignal.abort();
+	await end();
+	assert.ok((await before(ctx)).compaction, "abort during tool execution with a completed assistant response");
+});
+
+test("S3-5c stalledRounds counts the rounds since the branch last got anything new", () => {
+	const room = () => compactionEntry();
+	const out = (text, extra) => entry({ ...toolOk("c", "bash", { text }), ...extra });
+	const long = (name) => Array.from({ length: 20 }, (_, i) => `${name} line ${i} of the output`).join("\n");
+	const write = (content) => entry(asstCalls([{ id: "w", name: "write", args: { path: "a", content } }]));
+	const nested = { nestedCalls: { calls: [{ name: "write", status: "ok", arguments: { path: "b", content: "1" } }] } };
+	const seen = [out(long("a")), write("1"), room(), out(long("a")), room()];
+	const denied = () => entry({ ...toolOk("w", "write", { text: "Access denied" }), isError: true });
+	for (const [total, rounds] of [[9, 0], [10, 0], [11, 1]]) {
+		const shared = Array.from({ length: total - 1 }, (_, i) => `shared row ${i}`).join("\n");
+		assert.equal(stalledRounds([out(shared), room(), out(`${shared}\nfresh item 0`)]), rounds, `one equal-length new piece out of ${total}`);
+	}
+	for (const [name, branch, rounds] of [
+		["nothing made room", [out(long("a")), out(long("a"))], 0],
+		["the first time, before anything came back", [out(long("a")), room()], 1],
+		["the same output again", seen, 2],
+		["another output", [...seen, out(long("b"))], 0],
+		["a new commit hash", [...seen, out("61d737d2ea00c5e789fc68ce92e00c8c3f44d94e")], 0],
+		["a new file with repeated rows", [...seen, out("fresh data row\n".repeat(2_000))], 0],
+		["a large new payload after a common prologue", [...seen, out(`${long("a")}\n${"b".repeat(48_000)}`)], 0],
+		["a changing pid on a stable status line", [out("server ready (pid=120)"), room(), out("server ready (pid=121)")], 1],
+		["a failed write is not a file change", [write("1"), denied(), room(), write("2"), denied(), room()], 2],
+		["a new file beside a common header", [out("Modified files:\na.ts"), room(), out("Modified files:\nb.ts")], 0],
+		["another output, then room again", [...seen, out(long("b")), room()], 1],
+		["the same output with another clock", [...seen, out(`${long("a")}\n12:00:01`)], 2],
+		["the same JSON on one line with another clock", [out(`{"at":"12:00:01",${"abcdefghij".split("").map((k) => `"${k}":"value of ${k}"`)}}`), room(), out(`{"at":"12:00:02",${"abcdefghij".split("").map((k) => `"${k}":"value of ${k}"`)}}`)], 1],
+		["a JSON timestamp with a date", [out('{"at":"2026-12-12T14:01:03.100Z","file":"a"}'), room(), out('{"at":"2026-12-12T14:01:04.101Z","file":"a"}')], 1],
+		["a JSON counter", [out('{"count":30,"file":"a"}'), room(), out('{"count":31,"file":"a"}')], 1],
+		["a new numeric data file", [out("1".repeat(1000)), room(), out("2".repeat(1000))], 0],
+		["the same test run with another duration", [...seen, out(`${long("a")}\nduration_ms 5021.3`)], 2],
+		["a short new line", [...seen, out("ok 2")], 2],
+		["the same file change", [...seen, write("1")], 2],
+		["another file change", [...seen, write("2")], 0],
+		["a file change from a script", [...seen, out("", nested)], 0],
+		["a message of the user", [...seen, entry(userMsg("계속해"))], 0],
+		["the report of a child task", [...seen, { type: "custom_message", customType: "xiegent-task", content: long("report") }], 0],
+		["an eviction", [...seen, { type: "custom_message", customType: EVICTED_TYPE, content: long("list") }], 3],
+	]) assert.equal(stalledRounds(branch), rounds, name);
+});
+
+test("S3-5f new short results after compaction still leave Pi's own line to Pi", async () => {
+	const manager = runningSession();
+	manager.appendCompaction("s", manager.getBranch().at(-2).id, 650_000, undefined, true);
+	const { end, ctx } = midRun({ reserveTokens: 400_000 }, manager);
+	ctx.hasUI = true;
+	let stopped = false;
+	ctx.abort = () => { stopped = true; };
+	for (const text of ["README.md", "package.json", "docs/features.md"]) {
+		manager.appendMessage(asstCalls([{ id: "ls", name: "bash", args: { command: "git diff --name-only" } }]));
+		manager.appendMessage(toolOk("ls", "bash", { text }));
+		assert.equal(await end(650_000), undefined);
+		assert.equal(compactionHeld(ctx.sessionManager, "threshold"), false);
+		assert.equal(await end(910_000), undefined);
+		assert.equal(stopped, false);
+	}
+});
+
+test("S3-5g a filename below 10% of the distinct text does not override the stall policy", async () => {
+	const manager = runningSession();
+	const list = (name) => {
+		manager.appendMessage(asstCalls([{ id: "ls", name: "bash", args: { command: "git status" } }]));
+		manager.appendMessage(toolOk("ls", "bash", { text: `The following source files matched the current search criteria:\n${name}` }));
+	};
+	list("a.ts");
+	manager.appendCompaction("s", manager.getBranch().at(-2).id, 650_000, undefined, true);
+	const { end, ctx } = midRun({ reserveTokens: 400_000 }, manager);
+	ctx.hasUI = true;
+	let stopped = false;
+	ctx.abort = () => { stopped = true; };
+	list("b.ts");
+	assert.equal(await end(650_000), undefined);
+	assert.equal(compactionHeld(ctx.sessionManager, "threshold"), true);
+	list("c.ts");
+	assert.equal((await end(910_000)).entries.at(-1).customType, "xiegent-handoff:stopped");
+	assert.equal(stopped, true);
 });
 
 test("S4-1 closing-tag forgery, fullwidth tags and foreign markers are neutralized", () => {

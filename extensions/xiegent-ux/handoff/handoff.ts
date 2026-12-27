@@ -49,6 +49,8 @@ export const SECTION_TODOS = "## Todo state";
 export const SECTION_TASKS = "## Running or unreported child tasks (task)";
 export const SECTION_BG = "## Background jobs (bg_run)";
 export const SECTION_FILES = "## Changed files (edit/write)";
+const SECTION_REMOVED = "## Removed tool outputs (recall_output)";
+const REMOVED_RULE = "Call recall_output with an id to read one of these again; do not guess what it said.\nid | call | tokens";
 export const EMPTY_MARKER = "(none)";
 export const UNAVAILABLE_MARKER = "(unavailable)";
 export const EMPTY_TEXT_PLACEHOLDER = "(empty)";
@@ -68,12 +70,16 @@ export const handoffMessages = {
 		compact: COMPACT_FALLBACK_WARN,
 		overflow: OVERFLOW_FALLBACK_WARN,
 		threshold: "handoff: pi 자동 압축 기준({threshold})의 90%({adjusted})가 최소 인계 기준({minimum})보다 작아 handoff를 쓸 수 없습니다. ~/.pi/agent/settings.json의 compaction.thresholdPercent를 올리거나 reserveTokens를 줄이세요.",
+		stopped: "작업을 멈췄습니다. 대화를 {rounds}번 줄이는 동안 새 출력이 없었습니다. 남기는 양을 늘려도 문맥이 {needed}토큰까지 찼고, 모델이 한 번에 볼 수 있는 양은 {window}토큰입니다. 필요한 부분만 나눠 읽고 중간 결과를 파일에 적게 하거나, 문맥이 더 큰 모델로 바꾼 뒤 이어 가세요.",
+		evicted: "오래된 도구 출력 {outputs}개를 문맥에서 뺐습니다(약 {before} → {after}토큰). 원문은 세션에 남아 있고, 모델이 필요하면 다시 꺼내 봅니다.",
 	},
 	en: {
 		incomplete: "handoff: Some instructions or decisions were shortened. Check the originals in the session file before continuing.",
 		compact: "handoff: Could not build a structured summary. Falling back to Pi compaction.",
 		overflow: "handoff: Instructions or decisions exceed the summary limit. Falling back to Pi compaction without starting a new session.",
 		threshold: "handoff: 90% of the Pi compaction threshold ({threshold}) is {adjusted}, below the handoff minimum ({minimum}). Raise compaction.thresholdPercent or reduce reserveTokens in ~/.pi/agent/settings.json.",
+		stopped: "Stopped the run. The conversation was shortened {rounds} times without any new output. Even with more of it kept, the context reached {needed} tokens, and the model can see {window} at once. Ask for smaller parts with notes in a file, or switch to a model with a larger context window, then continue.",
+		evicted: "Took {outputs} old tool outputs out of the context (about {before} → {after} tokens). They stay in the session, and the model gets one back when it needs it.",
 	},
 } as const;
 
@@ -103,6 +109,21 @@ export function formatThresholdWarn(adjusted: number, effectiveThreshold: number
 		.replace("{threshold}", String(effectiveThreshold))
 		.replace("{adjusted}", String(adjusted))
 		.replace("{minimum}", String(MIN_HANDOFF_AT));
+}
+
+/** What the user reads when a run is stopped because making room got it nowhere (stall.ts). */
+export function formatStopped(rounds: number, needed: number, contextWindow: number, language: UiLanguage = "ko"): string {
+	return handoffMessages[language].stopped
+		.replace("{rounds}", String(rounds))
+		.replace("{needed}", needed.toLocaleString("en-US"))
+		.replace("{window}", contextWindow.toLocaleString("en-US"));
+}
+
+export function formatEvicted(outputs: number, before: number, after: number, language: UiLanguage = "ko"): string {
+	return handoffMessages[language].evicted
+		.replace("{outputs}", String(outputs))
+		.replace("{before}", before.toLocaleString("en-US"))
+		.replace("{after}", after.toLocaleString("en-US"));
 }
 
 /**
@@ -647,6 +668,8 @@ export interface BuildInput {
 	cwd?: string;
 	tasks?: TaskSnapshotItem[] | undefined;
 	bg?: BgSnapshotItem[] | undefined;
+	/** Rows of the lists xiegent-ux/evict wrote, cleaned there. */
+	removedOutputs?: string[];
 }
 
 export interface BuildResult {
@@ -668,6 +691,7 @@ interface Collected {
 	tasks: TaskSnapshotItem[] | undefined;
 	bg: BgSnapshotItem[] | undefined;
 	files: string[];
+	removed: string[];
 	promptsCarryBad: boolean;
 	decisionsCarryBad: boolean;
 	baseIncomplete: boolean;
@@ -699,6 +723,7 @@ function collect(input: BuildInput): Collected {
 		tasks,
 		bg,
 		files: collectChangedFiles(entries, input.cwd),
+		removed: input.removedOutputs ?? [],
 		promptsCarryBad: carry.wholeUnavailable || carry.promptsDropped,
 		decisionsCarryBad: carry.wholeUnavailable || carry.decisionsDropped,
 		baseIncomplete:
@@ -707,6 +732,7 @@ function collect(input: BuildInput): Collected {
 }
 
 interface RenderKnobs {
+	removedShown: number;
 	rationaleShown: number;
 	filesShown: number;
 	reports: string[];
@@ -833,6 +859,8 @@ function render(c: Collected, k: RenderKnobs, rows: RenderRows): string {
 	}
 	if (c.files.length > filesShown) lines.push(`- ... and ${c.files.length - filesShown} more`);
 
+	if (k.removedShown > 0) lines.push(SECTION_REMOVED, REMOVED_RULE, ...c.removed.slice(-k.removedShown));
+
 	return STATE_OPEN + lines.join("\n") + STATE_CLOSE;
 }
 
@@ -864,6 +892,7 @@ export function buildStructuredSummary(input: BuildInput): BuildResult {
 		...(c.rationale.length > 0 ? { rationale: c.rationale } : {}),
 	};
 	const knobs: RenderKnobs = {
+		removedShown: c.removed.length,
 		rationaleShown: c.rationale.length,
 		filesShown: Math.min(CHANGED_FILES_MAX, c.files.length),
 		reports: [...c.reports],
@@ -878,7 +907,17 @@ export function buildStructuredSummary(input: BuildInput): BuildResult {
 		rationale: c.rationale.map(renderRationale),
 	};
 	let summary = render(c, knobs, rows);
-	// 0. decision evidence, oldest first: it never costs anything else its place
+	// 0. removed outputs, then decision evidence, oldest first: they never cost anything else its place
+	if (!fits(summary) && knobs.removedShown > 0) {
+		const size = measure(summary);
+		while (!fitsSize(size) && knobs.removedShown > 0) {
+			const row = measure(`\n${c.removed[c.removed.length - knobs.removedShown]}`);
+			size.bytes -= row.bytes;
+			size.codePoints -= row.codePoints;
+			knobs.removedShown--;
+		}
+		summary = render(c, knobs, rows);
+	}
 	while (!fits(summary) && knobs.rationaleShown > 0) {
 		knobs.rationaleShown--;
 		summary = render(c, knobs, rows);
@@ -1061,15 +1100,23 @@ export function computeCompactionThreshold(
 	}
 }
 
-/**
- * Where a running session has to be compacted for compaction.thresholdPercent to hold. Pi reads only reserveTokens, by exact
- * provider/model name; undefined when no percentage is set or Pi's own line comes first.
- */
+/** Where a running session is compacted, what is kept then, and whether Pi draws that line itself. Pi reads only reserveTokens, by exact provider/model name. */
+export function runLine(
+	settings: unknown,
+	model: ThresholdModel | undefined,
+): { above: number; keepRecentTokens: number; byPi: boolean } | undefined {
+	const lines = compactionLines(settings, model);
+	if (!lines) return undefined;
+	const { byPercent, byReserve, keepRecentTokens } = lines;
+	if (byPercent === undefined || byPercent >= byReserve) return { above: byReserve, keepRecentTokens, byPi: true };
+	return { above: byPercent, keepRecentTokens, byPi: false };
+}
+
+/** The line that holds compaction.thresholdPercent; undefined when no percentage is set or Pi's own line comes first. */
 export function percentCompaction(
 	settings: unknown,
 	model: ThresholdModel | undefined,
 ): { above: number; keepRecentTokens: number } | undefined {
-	const lines = compactionLines(settings, model);
-	if (lines?.byPercent === undefined || lines.byPercent >= lines.byReserve) return undefined;
-	return { above: lines.byPercent, keepRecentTokens: lines.keepRecentTokens };
+	const line = runLine(settings, model);
+	return line && !line.byPi ? { above: line.above, keepRecentTokens: line.keepRecentTokens } : undefined;
 }

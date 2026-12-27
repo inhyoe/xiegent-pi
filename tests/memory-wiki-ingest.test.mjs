@@ -21,6 +21,7 @@ import {
 } from "../extensions/xiegent-memory/store.ts";
 import { maskMemory } from "../extensions/xiegent-memory/screen.ts";
 import { tmpDir } from "./tmp.mjs";
+import { holdCompaction } from "../extensions/shared/compaction-hold.ts";
 
 const ENV_KEYS = ["PI_TASK_DEPTH", "PI_CODING_AGENT_DIR", "XIEGENT_MEMORY_HOME", "XIEGENT_WIKI", "XIEGENT_MEMORY_CONSENT"];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -982,6 +983,22 @@ test("Probe 3 (Finding 3): project A raw failures do not finish project B raw; c
 	const resB = await sB.fire("before_agent_start", { prompt: "hi", systemPromptOptions: { sections: {} } });
 	assert.ok(resB.some((r) => r?.message?.content?.includes("dup-raw")), "project B must still see its own raw-failed notice");
 	await sB.fire("session_shutdown");
+});
+
+test("a compaction the handoff cancels starts no reflection and no wiki run", async (t) => {
+	const h = createHarness({ wikiRunner: async () => { throw new Error("boom"); } });
+	t.after(() => holdCompaction(h.ctx.sessionManager, false));
+	await h.fire("session_start", { reason: "startup" });
+	const msgs = bigConversation("HELD-COMPACT");
+	h.setBranch(msgs);
+	holdCompaction(h.ctx.sessionManager, true);
+	await h.fire("session_before_compact", { branchEntries: msgs, reason: "threshold" });
+	await new Promise((r) => setTimeout(r, 80));
+	assert.equal(h.wikiPrompts.length, 0);
+	assert.equal(h.reflPrompts.length, 0);
+	await h.fire("session_before_compact", { branchEntries: msgs, reason: "manual" });
+	await waitFor(() => h.wikiPrompts.length === 1);
+	await h.fire("session_shutdown");
 });
 
 // ---------------------------------------------------------------- Probe 5 (Finding 5)
