@@ -33,6 +33,7 @@ import {
 	runSafeReaper,
 	writeSessionLease,
 } from "../../shared/git-lifecycle.ts";
+import { POWERSHELL_TOOL } from "../../shared/shell-call.ts";
 import { taskDepth } from "../../shared/task-env.ts";
 import { isEligiblePrompt } from "../clarify/index.ts";
 import { registerWorktrees } from "./worktrees.ts";
@@ -49,7 +50,7 @@ export interface GitLifecycleUxOptions {
 	state?: GitLifecycleSharedState;
 }
 
-const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", "task"]);
+const HELD_TOOLS = new Set(["edit", "write", "bash", "bg_run", POWERSHELL_TOOL, "task"]);
 
 /** How long a lock owner's start time (also an unreadable one) is reused: reading it starts PowerShell on Windows (seconds). */
 const OWNER_START_REUSE_MS = 60_000;
@@ -91,6 +92,27 @@ interface PendingLease {
 	wtRoot: string;
 	branch?: string;
 	commonGitDir: string;
+}
+
+/** A block that is only stored (`$later = {`, `function Merge($n) {`), or any brace. */
+const PS_STORED_OR_BRACE_RE = /(?:\$[\w:]+\s*=|\b(?:function|filter)\s+[\w:-]+(?:\s*\([^(){}]*\))?)\s*\{|[{}]/gi;
+
+/** A PowerShell script for the bash reader of merges: `$r = gh pr merge 5` and `if ($?) { gh pr merge 5 }` run it, a stored block does not. */
+function whatPowerShellRuns(script: string): string {
+	let out = "";
+	let from = 0;
+	let depth = 0;
+	for (const { 0: mark, index } of script.matchAll(PS_STORED_OR_BRACE_RE)) {
+		if (depth > 0) {
+			depth += mark === "}" ? -1 : 1;
+			if (depth === 0) from = index + 1;
+		} else if (mark.length > 1) {
+			out += `${script.slice(from, index)};`;
+			depth = 1;
+		}
+	}
+	if (depth === 0) out += script.slice(from);
+	return out.replace(/\$[\w:]+\s*\+?=(?!=)|[{}]/g, ";");
 }
 
 /** Factory maker (the clarify pattern): the lead/off guard lives in the default export, tests wire this directly. */
@@ -419,14 +441,15 @@ export function gitLifecycleExtension(opts: GitLifecycleUxOptions = {}) {
 
 		pi.on("tool_result", (event, ctx) => {
 			try {
-				if ((event as { toolName?: unknown } | null)?.toolName !== "bash") return undefined;
+				const toolName = (event as { toolName?: unknown } | null)?.toolName;
+				if (toolName !== "bash" && toolName !== POWERSHELL_TOOL) return undefined;
 				if (!bashToolResultSucceeded(event)) return undefined;
 				const input = (event as { input?: unknown }).input;
 				const command =
 					input != null && typeof input === "object" && typeof (input as { command?: unknown }).command === "string"
 						? (input as { command: string }).command
 						: "";
-				onMergeSucceeded(ctx, command);
+				onMergeSucceeded(ctx, toolName === POWERSHELL_TOOL ? whatPowerShellRuns(command) : command);
 				return undefined;
 			} catch {
 				return undefined;

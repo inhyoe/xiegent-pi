@@ -18,5 +18,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Install actionlint
-        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.10/scripts/download-actionlint.bash) 1.7.10
+        # A failed curl gives bash an empty script, which succeeds: stop here, not at the next step.
+        run: |
+          bash <(curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/rhysd/actionlint/v1.7.10/scripts/download-actionlint.bash) 1.7.10
+          test -x ./actionlint
       - run: ./actionlint -color -shellcheck=""

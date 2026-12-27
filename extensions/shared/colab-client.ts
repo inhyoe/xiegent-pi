@@ -25,7 +25,6 @@ const COLAB_MAX_SESSION_ENTRIES = 128;
 /** What may reach the status line from a session file: an allow-list, never the raw value (`gpu`, `session_name`). */
 const COLAB_GPU_RE = /^[A-Za-z0-9-]{1,16}$/;
 const COLAB_SESSION_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
-export const COLAB_DEFAULT_PORT = 8091;
 export const COLAB_DEFAULT_IDLE_STOP_MIN = 45;
 export const COLAB_MAX_SESSION_BYTES = 64 * 1024;
 export const COLAB_HEALTH_TIMEOUT_MS = 1500;

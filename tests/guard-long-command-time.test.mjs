@@ -2,7 +2,8 @@
 // (xiegent-agy issue #39: 10,000 characters took 3.6 s, 40,000 took about 53 s).
 // The cases below come from xiegent-agy tests/agy-guard-long-command-time.test.mjs;
 // the timing diagnostics and the entry-point test are specific to pi.
-import { findGitDirBashTarget, findLiveBashTarget } from "../extensions/xiegent-guard/guardrails/gate.ts";
+import { findGitDirBashTarget, findLiveBashTarget, windowsShellCommands } from "../extensions/xiegent-guard/guardrails/gate.ts";
+import { normalizeRealPath } from "../extensions/xiegent-guard/guardrails/repo.ts";
 import { isReadOnlyBash } from "../extensions/xiegent-guard/gate/gate.ts";
 import { bashWriteViolation } from "../extensions/xiegent-guard/reads/bash-guard.ts";
 import { isPipeBefore } from "../extensions/shared/bash-analyze.ts";
@@ -122,6 +123,64 @@ test("long command: time grows with the length, not with its square (4x the leng
 		}
 	}
 	timing.assertComplete(Object.keys(growthShapes).length * Object.keys(growth).length * TIMED_PAIR_ROUNDS * 2);
+});
+
+test("long command: a PowerShell script with writes to unknown paths takes time that grows with its length", (t) => {
+	const timing = timingSamples(t);
+	const shapes = {
+		// Every write listed all file names of the script again.
+		unresolvedWrites: (i) => `Set-Content "$dir/file${i}.ts" x\n`,
+		// Every new value made a new text of the whole script, and each judge read it again.
+		reassigned: (i) => `$i = ${i}; Set-Content "$dir/file$i.ts" x\n`,
+		setLocation: (i) => `Set-Location d${i}; Set-Content "$dir/file${i}.ts" x\n`,
+		assigned: (i) => `$r${i} = git status ${i}\n`,
+		// Every method call read the whole script twice.
+		methodCalls: (i) => `$list.Add("item ${i}", 1)\n`,
+		replacedTexts: (i) => `$t${i} = "x"; $t${i} = $t${i}.Replace("a", "b")\n`,
+	};
+	// Each line goes one folder deeper: 100,000 characters took minutes against a folder that exists.
+	let deep = "";
+	for (let i = 0; deep.length < 100000; i++) deep += shapes.setLocation(i);
+	const { ms } = timing.measure("findLiveBashTarget", "setLocation from a real folder", (c) => findLiveBashTarget(c, process.cwd(), LIVE, (raw, dir) => normalizeRealPath(path.resolve(dir, raw))), `pwsh -Command '${deep}'`);
+	assert.ok(ms < PURE_CEILING_MS, `100,000 characters took ${Math.round(ms)} ms`);
+	const make = (line, n) => {
+		let script = "foreach ($f in $files) { Set-Content $f x }\n";
+		for (let i = 0; script.length < n; i++) script += line(i);
+		return `pwsh -Command '${script}'`;
+	};
+	// The answer of the call before is kept, so each run asks about a folder of its own.
+	let run = 0;
+	const judges = {
+		findLiveBashTarget: JUDGES.findLiveBashTarget,
+		findGitDirBashTarget: JUDGES.findGitDirBashTarget,
+		windowsShellCommands: (c) => windowsShellCommands(c, `${CWD}/${run++}`),
+	};
+	for (const [shape, line] of Object.entries(shapes)) {
+		const [small, large] = [make(line, 10000), make(line, 10000 * GROWTH_FACTOR)];
+		for (const [name, judge] of Object.entries(judges)) {
+			const { tSmall, tLarge } = timedPair((command) => timing.measure(name, shape, judge, command), small, large);
+			t.diagnostic(`${name} on ${shape}: ${Math.round(tSmall)} and ${Math.round(tLarge)} ms`);
+			assert.ok(tLarge < PURE_CEILING_MS, `${name} on ${shape} took ${Math.round(tLarge)} ms`);
+			assertLinear(`${name} on ${shape} (${small.length} and ${large.length} chars)`, tSmall, tLarge);
+		}
+	}
+	// A value that holds itself twice doubled with every line: 30 lines ran out of memory.
+	for (const line of ['foreach ($f in $x) { Set-Content "$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)$(a)" + $f x }\n', '$a = "$a $(f $a)"; Set-Content $a x\n', "$a = Join-Path $a 'b'; Set-Content $a x\n", "$a += $a + $a; Set-Content $a x\n", '$b = "x$b$b"; $a = f $b; Set-Content $a x\n']) {
+		for (const [name, judge] of Object.entries(judges)) {
+			const { ms } = timing.measure(name, line, judge, `pwsh -Command '${line.replaceAll("'", "'\\''").repeat(300)}'`);
+			assert.ok(ms < PURE_CEILING_MS, `${name} on ${line.trim()} took ${Math.round(ms)} ms`);
+		}
+	}
+	// Each step back leaves two folders possible, so the list doubled: 22 lines took more than a minute, in bash too.
+	for (const script of ["cd p# && npm test; cd -\n", "pwsh -Command 'Set-Location p#; npm test; Set-Location -'\n", "cd /d p# && npm test\n"].map((line) => Array.from({ length: 40 }, (_, i) => line.replace("#", i)).join(""))) {
+		const joined = script.startsWith("pwsh") ? `pwsh -Command '${script.replaceAll("pwsh -Command '", "").replaceAll("'\n", "\n")}'` : script;
+		for (const [name, judge] of Object.entries(judges)) {
+			const { ms } = timing.measure(name, script.slice(0, 40), judge, joined);
+			assert.ok(ms < PURE_CEILING_MS, `${name} on ${script.slice(0, 40)} took ${Math.round(ms)} ms`);
+		}
+	}
+	const listed = windowsShellCommands(make(shapes.unresolvedWrites, 40000), CWD).length;
+	assert.ok(listed > 50 && listed < 2000, `${listed} commands listed`);
 });
 
 test("long command: 40,000 and 100,000 characters are judged by every judgement without a hang (generous ceiling)", (t) => {

@@ -57,9 +57,8 @@ function assertOwnWordsOnly(text, label) {
 	for (const w of other) assert.ok(!text.includes(w), `${label} must not name ${JSON.stringify(w)}: ${text}`);
 }
 
-test("platform.ts names the platform and exports the three constants every shared guard reads", () => {
-	assert.equal(platformMod.PLATFORM, isAgy ? "agy" : "pi");
-	assert.deepEqual(Object.keys(platformMod).sort(), ["DESIGN_GATE_DIRS", "GUARD_TEXT", "LIVE_PACKAGE_NAMES", "PLATFORM"]);
+test("platform.ts exports the three constants every shared guard reads", () => {
+	assert.deepEqual(Object.keys(platformMod).sort(), ["DESIGN_GATE_DIRS", "GUARD_TEXT", "LIVE_PACKAGE_NAMES"]);
 	assert.deepEqual(Object.keys(platformMod.GUARD_TEXT).sort(), ["editTool", "liveCheckout", "readOnlyAnalysis"]);
 	for (const text of Object.values(platformMod.GUARD_TEXT)) assert.ok(typeof text === "string" && text.length > 20 && !text.includes("\n"), "one-line text");
 	assert.ok(platformMod.LIVE_PACKAGE_NAMES.includes("xiegent"));

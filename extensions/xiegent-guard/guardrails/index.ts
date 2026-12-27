@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isOff } from "../../shared/flags.ts";
 import { publishReadOnly } from "../../shared/readonly-state.ts";
-import { asShellToolCall } from "../../shared/shell-call.ts";
+import { asShellToolCall, plainPowerShell, POWERSHELL_TOOL, readsSameInPowerShell } from "../../shared/shell-call.ts";
 import { isChild } from "../../shared/task-env.ts";
 import {
 	applyPromptToReadOnly,
@@ -53,6 +53,7 @@ import {
 	isInsideOrEqual,
 	matchVerifyExecution,
 	parseVerifyExecution,
+	windowsShellCommands,
 	READONLY_OFF_NOTICE,
 	READONLY_ON_NOTICE,
 	resolveCandidatePath,
@@ -264,21 +265,32 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 		};
 		try {
 			const ctxCwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
-			// bg_run runs its command with bash in its own cwd, so every guard
-			// below judges it as that bash call (design: 2026-11-08 bg parity).
+			// bg_run runs its command with bash in its own cwd, and powershell its script with
+			// pwsh, so every guard below judges it as that bash call (design: 2026-11-08 bg parity).
 			const call = asShellToolCall(event.toolName, (event as { input?: unknown }).input ?? {}, ctxCwd);
 			const toolName = call.toolName;
 			const input: unknown = call.input;
 			const cwd = call.cwd ?? ctxCwd;
 			const aliasValueIn = aliasLookupForOneCall();
+			// The text for the two exceptions below (the documented merge line, a push that ends its checks), which are read as bash.
+			const given = stringField(input, "command") ?? "";
+			const script = plainPowerShell(given) ?? given;
+			const merge = liveScanMergeCommand(script, bucketHelperOpts.helperPath);
 
 			if (toolName === "bash") {
 				const command = stringField(input, "command");
 				if (command !== undefined && command !== "") {
-					const block = findGhPrMergeAutoBlock(command);
-					if (block !== undefined) return { block: true, reason: block.reason };
-					const bucketBlock = findGhPrMergeBucketBlock(command, bucketHelperOpts);
-					if (bucketBlock !== undefined) return { block: true, reason: bucketBlock.reason };
+					// A script that bash reads alike is judged as written: its merge alone, read out of `pwsh -Command`, would look unchecked.
+					let inScript: string[] = [];
+					try {
+						inScript = windowsShellCommands(script, cwd);
+					} catch {
+						// The guards below still judge the command.
+					}
+					for (const one of [script, ...inScript]) {
+						const block = findGhPrMergeAutoBlock(one) ?? findGhPrMergeBucketBlock(one, bucketHelperOpts);
+						if (block !== undefined) return { block: true, reason: block.reason };
+					}
 				}
 			}
 
@@ -304,7 +316,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 				if (command !== undefined && command !== "") {
 					let linkedBlock: GuardBlock | undefined;
 					try {
-						linkedBlock = findLinkedDepsBlock(command, cwd, opts.linkedDeps);
+						linkedBlock = findLinkedDepsBlock(command, cwd, opts.linkedDeps, windowsShellCommands(command, cwd));
 					} catch {
 						linkedBlock = { reason: buildLinkedDepsErrorReason() };
 					}
@@ -358,9 +370,10 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 					const command = stringField(input, "command");
 					if (command !== undefined && command !== "") {
 						const { root, spellings } = liveInfo;
+						const judged = merge === script ? command : (asShellToolCall(script === given ? event.toolName : POWERSHELL_TOOL, { command: merge }, cwd).input as { command: string }).command;
 						const judge = (ignoreMentions: boolean): string | undefined =>
 							findLiveBashTarget(
-								liveScanMergeCommand(command, bucketHelperOpts.helperPath),
+								judged,
 								cwd,
 								root,
 								(raw, dir) => {
@@ -388,7 +401,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			if (toolName === "bash") {
 				const command = stringField(input, "command");
 				if (command !== undefined && command !== "") {
-					const pushes = collectGitPushes(command, cwd).filter(
+					const pushes = [command, ...windowsShellCommands(command, cwd)].flatMap((one) => collectGitPushes(one, cwd)).filter(
 						(push) =>
 							push.alias === undefined ||
 							gitAliasResolvesToPush(push.dir, push.alias, { gitDir: push.gitDir, workTree: push.workTree }, undefined, aliasValueIn),
@@ -408,7 +421,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 							const required = loadRequiredCommands(repo.root);
 							if (required.length === 0) continue;
 							const missing = missingVerifyCommands(repo, required);
-							if (missing.length > 0 && !pushEndsVerifyRun(command, cwd, repo, required, missing)) {
+							if (missing.length > 0 && !pushEndsVerifyRun(script, cwd, repo, required, missing)) {
 								return { block: true, reason: buildPrePushReason(repo.head, missing, repo.root) };
 							}
 						}
@@ -423,7 +436,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 
 	pi.on("tool_result", (event, ctx) => {
 		try {
-			if (event?.toolName !== "bash") return undefined;
+			if (event?.toolName !== "bash" && event?.toolName !== POWERSHELL_TOOL) return undefined;
 			const protectedRoot = shielded.get(event.toolCallId);
 			if (protectedRoot !== undefined) {
 				shielded.delete(event.toolCallId);
@@ -434,6 +447,7 @@ export function wireGuardrails(pi: ExtensionAPI, state: GuardrailsState, opts: G
 			const input: unknown = (event as { input?: unknown }).input ?? {};
 			const command = stringField(input, "command");
 			if (command === undefined || command === "") return undefined;
+			if (event.toolName === POWERSHELL_TOOL && !readsSameInPowerShell(command)) return undefined;
 			const cwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
 			// Only a real verify run records: the whole command is exactly a
 			// required command (or an &&-chain of them, after a leading cd),

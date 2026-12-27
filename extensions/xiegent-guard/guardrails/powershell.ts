@@ -28,7 +28,7 @@ import * as path from "node:path";
 /** What one PowerShell scan reports; a callback returns true to stop the scan (a hit). */
 export interface PsScanHooks {
 	/** A written path (`/` separators, absolute or relative to each of `dirs`; [] = unknown location). */
-	target(text: string, dirs: string[], deleting?: boolean): boolean;
+	target(text: string, dirs: string[], deleting?: boolean, written?: string): boolean;
 	/** A program run with these bash-quoted words in each of `dirs`; `envTouched` when an env change came before it. */
 	native(bashText: string, dirs: string[], envTouched: boolean): boolean;
 	/**
@@ -40,8 +40,10 @@ export interface PsScanHooks {
 	 * `foldersFollowed` when this reader parsed the text and followed its folder changes into `dirs` (a write whose target it
 	 * cannot name, a write-ish call): a `Set-Location` spelled in it is already in `dirs`, unlike in a script it never reads.
 	 * `gaveUp` when the reader stopped at a limit or failed, so nothing else looks at the rest of the text.
+	 * `written`, here and for a target: a bash command that writes the same file, when it is not a plain path and the judge asks for it
+	 * (PsScanOptions.workedOutOnly): `for f in 'src/*.ts'; do : > 'logs/'"$(basename "$f")"; done`.
 	 */
-	opaque(raw: string, expanded: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean, gaveUp?: boolean): boolean;
+	opaque(raw: string, expanded: string, dirs: string[], writeish: boolean, strict: boolean, viaStdin?: boolean, foldersFollowed?: boolean, gaveUp?: boolean, written?: string): boolean;
 }
 
 /** Test seams: the environment and home directory PowerShell would expand `$env:` and `~` with. */
@@ -51,6 +53,12 @@ export interface PsScanOptions {
 	platform?: NodeJS.Platform;
 	/** An environment change came earlier in the same command line (a bash `export`, an assignment or `env` in front of the shell that runs this). */
 	envTouched?: boolean;
+	/** The text is a script PowerShell runs. Without it the text is a bash line that may start a PowerShell, and only that one's script is read as closely as a script. */
+	script?: boolean;
+	/** The text is a bash line, and the script of a PowerShell it starts is read no closer than that: its quotes are not what PowerShell gets. */
+	lineOnly?: boolean;
+	/** Only what the reading with worked-out values finds, when there is one: for a judge that asks what is run and written, and where. */
+	workedOutOnly?: boolean;
 	/** Environment values bash set in front of this text (`GIT_DIR=x pwsh -c ...`, an earlier `export`): programs started here inherit them. */
 	initialEnv?: Map<string, string>;
 }
@@ -103,12 +111,18 @@ const PS_USER_COMMAND_HINT = /(?:function|alias):|\bImport-(?:Alias|Module)\b|\b
 
 /** Most characters of element text one scan may read in all (nested scans included); far above any real command. */
 const MAX_PS_WORK = 4_000_000;
+/** Characters expandRaw fills variables into, in one scan. */
+const MAX_PS_EXPANDED = 500_000;
+/** Longest value of a variable that is kept, and longest source text kept for one without: `$a = "$a$a"` doubles it on every line. */
+const MAX_PS_VALUE = 32_768;
+const MAX_PS_SOURCE = 4_000;
 
 // ---------------------------------------------------------------------------
 // Words
 // ---------------------------------------------------------------------------
 
-type PsPart = { t: "lit"; s: string } | { t: "var"; name: string } | { t: "dyn" };
+/** `src`: the text of a `(...)`, `$(...)` or `@(...)` group, `member` what is glued to it (`.Path`). */
+type PsPart = { t: "lit"; s: string } | { t: "var"; name: string } | { t: "dyn"; src?: string; member?: string };
 
 interface PsWord {
 	parts: PsPart[];
@@ -229,7 +243,7 @@ function readVar(src: string, i: number, nested: string[]): { end: number; part:
 	if (n === "(") {
 		const close = findClose(src, i + 1);
 		nested.push(src.slice(i + 2, close));
-		return { end: Math.min(close + 1, src.length), part: { t: "dyn" } };
+		return { end: Math.min(close + 1, src.length), part: { t: "dyn", src: src.slice(i + 2, close), member: "" } };
 	}
 	if (n === "{") {
 		let name = "";
@@ -381,8 +395,10 @@ function readWord(src: string, i: number, nested: string[]): { end: number; word
 			const close = findClose(src, open);
 			nested.push(src.slice(open + 1, close));
 			flush();
-			parts.push({ t: "dyn" });
+			const group: PsPart = { t: "dyn" };
+			parts.push(group);
 			j = Math.min(close + 1, src.length);
+			const after = j;
 			while (j < src.length && (src[j] === "." || src[j] === "[" || src[j] === "(" || VAR_CHAR_RE.test(src[j]))) {
 				if (src[j] === "[" || src[j] === "(") {
 					const inner = findClose(src, j);
@@ -390,6 +406,9 @@ function readWord(src: string, i: number, nested: string[]): { end: number; word
 					j = Math.min(inner + 1, src.length);
 				} else j++;
 			}
+			// (`member` only for a plain group: `@(...)` is a list.)
+			if (c === "(") Object.assign(group, { src: src.slice(open + 1, close), member: src.slice(after, j) });
+			else if (src[open] === "(") Object.assign(group, { src: src.slice(open + 1, close) });
 			continue;
 		}
 		if (j > start && isWordEnd(c)) break;
@@ -471,7 +490,7 @@ function redirectAt(src: string, i: number): { len: number; file: boolean } | un
  * Reads one pipeline element starting at `i`: its tokens up to `|`, `;`, a line break, `&&`, `||`,
  * a lone `&`, a closing bracket or the end. Returns where it stopped and the stop character(s).
  */
-function readElement(src: string, i: number): { el: PsElement; end: number; stop: string } {
+function readElement(src: string, i: number, script: boolean): { el: PsElement; end: number; stop: string } {
 	const toks: PsTok[] = [];
 	const nested: string[] = [];
 	const start = i;
@@ -498,7 +517,8 @@ function readElement(src: string, i: number): { el: PsElement; end: number; stop
 				stop = "&&";
 				break;
 			}
-			if (toks.length === 0) {
+			// At the start, or in a script right of `=` (`$r = & 'C:/git/git.exe' push`), it calls a program; elsewhere it ends the statement.
+			if (toks.length === 0 || (script && /^\s*[$[]/.test(src.slice(start, start + 80)) && /=[ \t]*$/.test(src.slice(Math.max(start, j - 80), j)))) {
 				toks.push({ k: "call" });
 				j++;
 				continue;
@@ -706,6 +726,8 @@ interface PsCtx {
 	/** Directories the current location may be; [] = unknown. */
 	dirs: string[];
 	prevDirs: string[];
+	/** Where each `Push-Location` was called, for the `Pop-Location` that goes back. */
+	pushed: string[][];
 	/** Variables assigned in this command: static value, or null when not known. */
 	vars: Map<string, string | null>;
 	/** Flow-insensitive static values of bash variables that have a single unambiguous static assignment and no mutation/bare-word uses anywhere in the command. */
@@ -718,7 +740,7 @@ interface PsCtx {
 	/** The whole text under scan: judged by its spelled paths when a write target cannot be resolved. */
 	root: string;
 	/** Work done so far, shared by every nested scan; past the limit the scan gives up and the caller fails closed. */
-	budget: { work: number };
+	budget: { work: number; expanded: number; spelled: number };
 	/** A command name may have been defined in this command (`Set-Alias`, `function`), so later unknown names are opaque. */
 	userCommands: boolean;
 	varsUnreliable: boolean;
@@ -732,6 +754,25 @@ interface PsCtx {
 	stopped: boolean;
 	hooks: PsScanHooks;
 	env0: Record<string, string | undefined>;
+	/** What HOME and USERPROFILE stand for when they have no value here; null: unknown. */
+	unsetHome: string | null;
+	/**
+	 * The text is a script PowerShell runs, not a bash line read as PowerShell: `rm -rf "$HOME"/x` is one word for bash and two for
+	 * PowerShell, and `then rm x` is no statement there. The rules that read more of a statement hold only in a script.
+	 */
+	script: boolean;
+	/** Groups and paths are worked out (staticText). A reading of its own: what it finds adds to the reading that takes them as unknown. */
+	workOut: boolean;
+	/** For a judge that asks what is written (PsScanOptions.workedOutOnly): every write is told, with a bash command that does the same. */
+	tellsWrites: boolean;
+	/** The option lineOnly. */
+	lineOnly: boolean;
+	/** What the part in front of the pipe gives the program that is read: its text (null when that is not known), and a bash command that gives the same. */
+	piped: { text: string | null; bash: string } | undefined;
+	/** The loops `foreach ($f in ...)` around the statement that is read: the list of each variable, as bash words. */
+	loops: ReadonlyMap<string, string>;
+	/** This is a later reading: the scripts it comes to are read with `workOut`. */
+	later: boolean;
 	home: string;
 	win: boolean;
 	pathApi: typeof path.posix;
@@ -742,6 +783,7 @@ function cloneCtx(ctx: PsCtx, dirs: string[]): PsCtx {
 		...ctx,
 		dirs: [...dirs],
 		prevDirs: [...ctx.prevDirs],
+		pushed: [...ctx.pushed],
 		vars: new Map(ctx.vars),
 		varRaw: new Map(ctx.varRaw),
 		env: new Map(ctx.env),
@@ -752,6 +794,9 @@ function cloneCtx(ctx: PsCtx, dirs: string[]): PsCtx {
 	};
 }
 
+/** The names of the home folder. Most systems set only one of them. */
+const HOME_ENV_RE = /^(?:home|userprofile)$/i;
+
 function lookupEnv(ctx: PsCtx, name: string): string | null {
 	const set = ctx.env.get(name.toLowerCase());
 	if (set !== undefined) return set.value;
@@ -760,7 +805,7 @@ function lookupEnv(ctx: PsCtx, name: string): string | null {
 		const lower = name.toLowerCase();
 		for (const [k, v] of Object.entries(ctx.env0)) if (k.toLowerCase() === lower && v !== undefined) return v;
 	}
-	return null;
+	return HOME_ENV_RE.test(name) ? ctx.unsetHome : null;
 }
 
 /** The static value of a variable reference, or null. */
@@ -783,20 +828,96 @@ function varValue(ctx: PsCtx, rawName: string): string | null {
 function wordText(ctx: PsCtx, w: PsWord): string | null {
 	if (w.splat || w.block) return null;
 	let s = "";
-	for (const p of w.parts) {
-		if (p.t === "lit") s += p.s;
-		else if (p.t === "var") {
-			const v = varValue(ctx, p.name);
+	for (const [i, p] of w.parts.entries()) {
+		// `$file.FullName` of a file named by a path is that path.
+		if (p.t === "lit") {
+			const member = ctx.workOut && !w.quotedStart && i === 1 && w.parts[0].t !== "lit" && /^\.[a-z]/i.test(p.s);
+			if (!member) s += p.s;
+			// `$d.Parent`: another value than that of `$d`.
+			else if (!PATH_MEMBER_RE.test(p.s)) return null;
+		}
+		else {
+			const v = p.t === "var" ? varValue(ctx, p.name) : !ctx.workOut || p.src === undefined || !(p.member === "" || PATH_MEMBER_RE.test(p.member ?? "")) ? null : staticText(ctx, p.src);
 			if (v === null) return null;
 			s += v;
-		} else return null;
+		}
 	}
 	return s;
+}
+
+/** A script with something to work out. */
+const WORKED_OUT_RE = /\$\(|\s-f\s|\b(?:join-path|(?:resolve|convert)-path|rvpa|cvpa|get-item|gi|get-location|gl|pwd|pop-location|popd)\b/i;
+const PATH_MEMBER_RE = /^\.(?:fullname|path|providerpath)$/i;
+/** Longest text of a group that is worked out. */
+const MAX_GROUP_TEXT = 1000;
+
+/** Cmdlets and aliases that give the path they are given. */
+const SAME_PATH_CMDLETS = new Set(["resolve-path", "rvpa", "convert-path", "cvpa", "get-item", "gi"]);
+
+/** The paths `Join-Path`, `Split-Path`, `Get-Item` and the like are given, in the order they are joined; undefined with a parameter that is not known. */
+function pathPieces(words: PsWord[]): PsWord[] | undefined {
+	const named = new Map<string, PsWord>();
+	const rest: PsWord[] = [];
+	for (let i = 1; i < words.length; i++) {
+		const param = paramOf(words[i])?.name.toLowerCase();
+		if (param === undefined) rest.push(words[i]);
+		else if (param === "path" || param === "literalpath" || param === "childpath") {
+			if (++i >= words.length) return undefined;
+			named.set(param === "childpath" ? "child" : "path", words[i]);
+		} else if (param !== "force" && param !== "parent" && param !== "leaf") return undefined;
+	}
+	const path = named.get("path") ?? rest.shift();
+	const child = named.get("child");
+	return [...(path === undefined ? [] : [path]), ...(child === undefined ? [] : [child]), ...rest];
+}
+
+/** `'{0}/{1}' -f 'a', 'b'` is `a/b`; null when a part is not known, has a format of its own (`{0:d2}`) or the text gets long. */
+function formattedText(ctx: PsCtx, format: PsWord, values: PsWord[]): string | null {
+	const given = values.map((w) => wordText(ctx, w));
+	const text = wordText(ctx, format)?.replace(/\{(\d+)\}/g, (whole, n: string) => given[Number(n)] ?? whole);
+	return text === undefined || /[{}]/.test(text) || text.length > MAX_GROUP_TEXT ? null : text;
+}
+
+/** What a statement gives when its text says so: a variable or a text, `'{0}/b' -f 'a'`, `Join-Path a b`, `Resolve-Path a`, `Get-Item a`, `Get-Location`. */
+function staticText(ctx: PsCtx, src: string): string | null {
+	if (src.length > MAX_GROUP_TEXT) return null;
+	const { el, end } = readElement(src, 0, true);
+	if (end < src.length) return null;
+	const [first, operator, values] = el.toks;
+	if (el.toks.length === 3 && first.k === "arg" && first.arg.words.length === 1 && operator.k === "arg" && operator.arg.raw === "-f" && values.k === "arg") return formattedText(ctx, first.arg.words[0], values.arg.words);
+	const words: PsWord[] = [];
+	for (const t of el.toks) {
+		if (t.k !== "arg" || t.arg.words.length !== 1) return null;
+		words.push(t.arg.words[0]);
+	}
+	if (words.length === 0) return null;
+	if (words[0].quotedStart || words[0].parts[0]?.t !== "lit") return words.length === 1 ? wordText(ctx, words[0]) : null;
+	const name = wordText(ctx, words[0])?.toLowerCase();
+	if (name === "get-location" || name === "gl" || name === "pwd") return words.length === 1 && ctx.dirs.length === 1 ? ctx.dirs[0] : null;
+	const joins = name === "join-path";
+	if (!joins && !SAME_PATH_CMDLETS.has(name ?? "")) return null;
+	const all = pathPieces(words)?.map((w) => wordText(ctx, w));
+	if (all === undefined || all.length < (joins ? 2 : 1) || (!joins && all.length > 1) || all.some((p) => p === null)) return null;
+	// The file is found from where the script is now, and keeps its place when the script moves on.
+	if (!joins) return ctx.dirs.length === 1 && !/^~|^[A-Za-z]:/.test(all[0] ?? "") ? ctx.pathApi.resolve(ctx.dirs[0], all[0] ?? "") : all[0];
+	return all.map((p, i) => (i === 0 ? (p ?? "").replace(/(?<=.)[\\/]+$/, "") : (p ?? "").replace(/^[\\/]+/, ""))).join("/");
 }
 
 /** True when the word refers to the pipeline object (`$_`, `$PSItem`, `$_.FullName`). */
 function isPipelineObject(w: PsWord): boolean {
 	return w.parts.some((p) => p.t === "var" && (p.name === "_" || p.name.toLowerCase() === "psitem"));
+}
+
+/**
+ * What a word with `$_` in it stands for: each path that came down the pipeline, and in a script `"out/$_"` with the text around it too.
+ * The path alone stays in the list: `Get-ChildItem ~ -Name | % { Remove-Item "$HOME/$_" }` empties the folder that was listed.
+ */
+function pipedTexts(ctx: PsCtx, w: PsWord): Array<string | null> {
+	const [first, second] = w.parts;
+	const whole = first.t === "var" && !w.quotedStart && (second === undefined || (second.t === "lit" && /^\.[a-z]/i.test(second.s)));
+	const around = whole || !ctx.script ? [null] : w.parts.map((p) => (isPipelineObject({ ...w, parts: [p] }) ? undefined : wordText(ctx, { ...w, parts: [p] })));
+	const joined = around.includes(null) ? [] : ctx.upstream.map((u) => around.map((s) => s ?? u.text).join(""));
+	return [...new Set([...ctx.upstream.map((u) => u.text), ...joined, ...(ctx.upstream.length === 0 || ctx.upstreamUnknown ? [null] : [])])];
 }
 
 /** A parameter token: an unquoted word starting with a dash and a letter, `_` or `?`. */
@@ -849,15 +970,28 @@ function locationsOf(ctx: PsCtx, text: string | null): string[] {
 	return ctx.dirs.map((d) => ctx.pathApi.resolve(d, fs));
 }
 
-function bashQuote(s: string): string {
+export function bashQuote(s: string): string {
 	return s.includes("'") ? `'${s.replace(/'/g, "'\\''")}'` : `'${s}'`;
 }
 
-const UNRESOLVED_BASH = '"$XIEGENT_PS_UNRESOLVED"';
+export const UNRESOLVED_BASH = '"$XIEGENT_PS_UNRESOLVED"';
 
+/** `[IO.File]::Copy(`, up to the bracket: the second argument is the file it writes. */
+const FILE_COPY_RE = /\[(?:system\.)?io\.file\]::(?:copy|move)\(/gi;
 /** Method calls that may write or run code (`[IO.File]::WriteAllText`, `.Delete()`, `::new(`, `.Invoke()`, ...). */
 const WRITEISH_METHOD_RE =
 	/(?:::|\.)\s*(?:Write|Append|Delete|Move|Copy|Create|Replace|Encrypt|Decrypt|Set|Open|Save|Extract|new|Invoke|Start|Run|Execute|Remove|Clear|Rename|Add|Flush|Truncate)[A-Za-z]*\s*\(/i;
+/**
+ * Environment names that git, or a program git starts, reads and that a shell usually exports already: a bare `NAME=value`
+ * statement then changes the value a later git inherits. Case-insensitive, since Windows reads environment names without case.
+ */
+export const GIT_REACHED_ENV_RE = /^(?:GIT_\w*|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|XDG_\w+|PATH|PATHEXT|PAGER|LESS|EDITOR|VISUAL|SSH_\w+|GNUPGHOME|LD_\w+|DYLD_\w+|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|CURL_CA_BUNDLE|SSL_CERT_FILE|SSL_CERT_DIR|TMPDIR|TEMP|TMP|BASH_ENV|ENV)$/i;
+
+/** `$_.LastWriteTime = ...`, `(Get-Item x).IsReadOnly = $false`: changes the file. */
+const FILE_PROPERTY_RE = /\.(?:LastWriteTime|LastAccessTime|CreationTime|Attributes|IsReadOnly)(?:Utc)?\s*=(?!=)/i;
+/** `[IO.File]::WriteAllText(`, up to the file it writes, and `[IO.Directory]::Delete(`, up to the path it removes or moves. */
+const FILE_WRITE_RE = /\[(?:system\.)?io\.file\]::(?:write|append)\w*\(\s*/gi;
+const FILE_REMOVAL_RE = /\[(?:system\.)?io\.(?:directory|file)\]::(?:delete|move)\(\s*/i;
 /** Any .NET static call or method invocation outside quotes. */
 const METHOD_CALL_RE = /::|[\w)\]]\s*\.\s*[A-Za-z_]\w*\s*\(/;
 /** A block that acts on the pipeline object (`$_`, `$PSItem`). */
@@ -866,12 +1000,12 @@ const PIPE_OBJECT_RE = /\$(?:_|psitem)(?![A-Za-z0-9_])/i;
 const MEMBER_WRITES_RE =
 	/^(?:Write|Append|Delete|Move|Copy|Create|Replace|Encrypt|Decrypt|Set|Open|Save|Extract|Invoke|Start|Run|Execute|Remove|Clear|Rename|Add|Flush|Truncate)[A-Za-z]*$/i;
 /** Code that reads its source from stdin or a prompt. */
-const STDIN_CODE_RE =
+export const STDIN_CODE_RE =
 	/\$\{?input\}?(?![A-Za-z0-9_])|\$host(?![A-Za-z0-9_])|\bget-host\b|\[\s*(?:system\.)?console\s*\]|\bread-host\b|\/dev\/(?:stdin|fd\/0)|\bopenstandardinput\b/i;
 /** Commands that list paths from what they are given; every other first element of a pipeline is a source the reader cannot name. */
 const PATH_SOURCE_CMDLETS = new Set(["get-childitem", "get-item", "resolve-path", "get-location", "convert-path", "split-path", "join-path", "test-path"]);
 /** Code that runs a string as code: it may be a script that came in on stdin. */
-const EXEC_CODE_RE = /\b(?:iex|invoke-expression|icm|invoke-command|start-job)\b|\[\s*scriptblock\s*\]|\.\s*invoke\s*\(|(?:^|[;|&({\s])[&.]\s*[$("']/i;
+export const EXEC_CODE_RE = /\b(?:iex|invoke-expression|icm|invoke-command|start-job)\b|\[\s*scriptblock\s*\]|\.\s*invoke\s*\(|(?:^|[;|&({\s])[&.]\s*[$("']/i;
 /** A word of a `cmd` line that starts a PowerShell (cmd passes its stdin on to it). */
 const CMD_STARTS_PWSH_RE = /(?:^|[^A-Za-z0-9_])(?:pwsh|powershell)(?:\.exe)?(?![A-Za-z0-9_])/i;
 /** A `-File` value that is stdin. */
@@ -901,15 +1035,41 @@ function codeOnly(raw: string): string {
  * variable (or `@splat`) holding a computed value replaced by the source text it was assigned.
  */
 function expandRaw(ctx: PsCtx, rawText: string): string {
+	const last = lastExpansion;
+	if (last !== undefined && last.rawText === rawText && last.home === ctx.home) {
+		let same = true;
+		for (const [whole, text] of last.names) if (expandName(ctx, whole) !== text) { same = false; break; }
+		if (same) return last.expanded;
+	}
+	// A script that changes a variable before every write is a new text each time: past the limit it is judged as written.
+	let room = MAX_PS_EXPANDED - ctx.budget.expanded - rawText.length;
+	if (room < 0) return rawText;
 	// A home-relative path (`~/x`, `'~\x'`) is read from the home directory, like `$HOME`.
 	const raw = ctx.home === "" ? rawText : rawText.replace(/(^|[\s'",;(])~(?=[\\/])/g, (_m, pre: string) => pre + ctx.home);
-	return raw.replace(/\$\{([^}]+)\}|[$@]((?:[A-Za-z]+:)?[A-Za-z_][A-Za-z0-9_]*)/g, (whole, braced: string | undefined, bare: string | undefined) => {
-		const name = braced ?? bare ?? "";
-		const v = whole.startsWith("@") ? null : varValue(ctx, name);
-		if (v !== null) return v;
-		const src = ctx.varRaw.get(name.toLowerCase().replace(/^(?:global|script|local|private):/, ""));
-		return src === undefined ? whole : `(${src})`;
+	const names = new Map<string, string>();
+	const expanded = raw.replace(VAR_NAME_RE, (whole) => {
+		let text = names.get(whole);
+		if (text === undefined) names.set(whole, (text = expandName(ctx, whole)));
+		return (room -= text.length) < 0 ? whole : text;
 	});
+	ctx.budget.expanded += expanded.length;
+	lastExpansion = { rawText, home: ctx.home, names, expanded };
+	return expanded;
+}
+
+/** `$x`, `${x}`, `$env:x`, `@x`. */
+const VAR_NAME_RE = /\$\{[^}]+\}|[$@](?:[A-Za-z]+:)?[A-Za-z_][A-Za-z0-9_]*/g;
+
+/** The last text expandRaw read. Every write to an unknown path asks for the whole script again, mostly with the same variable values. */
+let lastExpansion: { rawText: string; home: string; names: Map<string, string>; expanded: string } | undefined;
+
+/** What `$name`, `${name}` or `@name` stands for: its value, else the source it was assigned from, else itself. */
+function expandName(ctx: PsCtx, whole: string): string {
+	const name = whole[1] === "{" ? whole.slice(2, -1) : whole.slice(1);
+	const v = whole.startsWith("@") ? null : varValue(ctx, name);
+	if (v !== null) return v;
+	const src = ctx.varRaw.get(name.toLowerCase().replace(/^(?:global|script|local|private):/, ""));
+	return src === undefined ? whole : `(${src})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -927,16 +1087,17 @@ export function scanPowerShell(command: string, cwd: string, hooks: PsScanHooks,
 		const platform = opts.platform ?? process.platform;
 		const pathApi = platform === "win32" ? path.win32 : path.posix;
 		startDirs = cwd === "" ? [] : [pathApi.resolve(cwd)];
-		const ctx: PsCtx = {
+		const start = (unsetHome: string | null, later: boolean): PsCtx => ({
 			dirs: [...startDirs],
 			prevDirs: [],
+			pushed: [],
 			vars: new Map(),
 			bashStaticVars: collectBashStaticVars(command),
 			varRaw: new Map(),
 			env: new Map([...(opts.initialEnv ?? [])].map(([name, value]) => [name.toLowerCase(), { name, value }])),
 			envTouched: opts.envTouched === true,
 			root: command,
-			budget: { work: 0 },
+			budget: { work: 0, expanded: 0, spelled: 0 },
 			userCommands: PS_USER_COMMAND_HINT.test(command),
 			varsUnreliable: false,
 			drives: new Map(),
@@ -946,11 +1107,26 @@ export function scanPowerShell(command: string, cwd: string, hooks: PsScanHooks,
 			stopped: false,
 			hooks,
 			env0: opts.env ?? process.env,
+			unsetHome,
+			script: opts.script === true,
+			tellsWrites: opts.workedOutOnly === true,
+			lineOnly: opts.lineOnly === true,
+			piped: undefined,
+			loops: new Map(),
+			workOut: later && opts.script === true,
+			later,
 			home: opts.home ?? homedir(),
 			win: platform === "win32",
 			pathApi,
-		};
-		scanList(command, ctx);
+		});
+		let ctx = start(null, false);
+		// More readings of the same script, each on top of the one before. HOME or USERPROFILE without a value here is empty in the script, or
+		// has one where the script runs. A group or a path a cmdlet gives may be worked out.
+		const runsScript = opts.script === true || (opts.lineOnly !== true && /pwsh|powershell/i.test(command));
+		const homeUnset = runsScript && (command.match(/\benv:(?:home|userprofile)\b/gi) ?? []).some((name) => lookupEnv(ctx, name.slice(4)) === null);
+		const readings = homeUnset ? [ctx.home, ""] : runsScript && WORKED_OUT_RE.test(command) ? [null] : [];
+		if (opts.workedOutOnly !== true || readings.length === 0) scanList(command, ctx);
+		for (const unsetHome of readings) if (!ctx.stopped) scanList(command, (ctx = start(unsetHome, true)));
 	} catch {
 		// A reader failure (a stack overflow, the work limit) must not break the caller's own bash scan, and must not
 		// read as "nothing found": the text is judged by its spelled paths, like code the reader cannot follow.
@@ -972,7 +1148,7 @@ function scanList(src: string, ctx: PsCtx): void {
 		const elements: PsElement[] = [];
 		let stop = "|";
 		while (stop === "|" && !ctx.stopped) {
-			const r = readElement(src, i);
+			const r = readElement(src, i, ctx.script);
 			elements.push(r.el);
 			stop = r.stop;
 			i = r.end + (r.stop === "" ? 0 : r.stop.length);
@@ -1012,31 +1188,241 @@ function scanPipeline(elements: PsElement[], ctx: PsCtx): void {
 		if (ctx.stopped) return;
 		const saved = ctx.upstream;
 		const savedUnknown = ctx.upstreamUnknown;
-		ctx.upstream = idx > 0 ? upstream.words : [];
-		ctx.upstreamUnknown = idx > 0 && upstream.unknown;
+		// The block of an `if` in a ForEach-Object block still sees the `$_` around it. A judge of what is written follows that. For the others
+		// the object of such a block is not known: a listing with a filter (`Get-ChildItem ~ -Filter *.dmp`) reads as its folder.
+		if (idx > 0 || !ctx.tellsWrites) {
+			ctx.upstream = upstream.words;
+			ctx.upstreamUnknown = upstream.unknown;
+		}
+		const savedLoops = ctx.loops;
+		const loop = ctx.script && ctx.tellsWrites ? loopOf(ctx, el) : undefined;
+		if (loop !== undefined) {
+			ctx.loops = new Map(savedLoops).set(loop.name, loop.list);
+			// `$f = 'x.txt'; foreach ($f in 'a.ts') { ... }`: the loop gives the variable another value.
+			ctx.vars.set(loop.name, null);
+			ctx.varRaw.delete(loop.name);
+		}
 		try {
 			scanNested(el.nested, ctx);
 		} finally {
+			ctx.loops = savedLoops;
 			ctx.upstream = saved;
 			ctx.upstreamUnknown = savedUnknown;
 		}
 		if (ctx.stopped) return;
+		ctx.piped = ctx.script && idx > 0 ? pipedBy(ctx, elements[idx - 1]) : undefined;
 		scanElement(el, idx, upstream, ctx, idx + 1 < elements.length);
 	}
 }
 
-function report(ctx: PsCtx, text: string | null, dirs: string[] = ctx.dirs, deleting = false): void {
+/** `'git push' | bash`, `Get-Content x.sh | bash`: what the shell reads. */
+function pipedBy(ctx: PsCtx, el: PsElement): { text: string | null; bash: string } {
+	const [head, first] = el.toks;
+	const word = head?.k === "arg" ? head.arg.words[0] : undefined;
+	const text = word === undefined ? null : wordText(ctx, word);
+	const expression = word !== undefined && (word.quotedStart || word.parts[0]?.t !== "lit");
+	if (expression && text !== null && el.toks.length === 1) return { text, bash: `echo ${bashQuote(text)}` };
+	const given = !expression && first?.k === "arg" && el.toks.length === 2 && first.arg.words.length === 1 ? wordText(ctx, first.arg.words[0]) : null;
+	const name = cmdletName(text?.toLowerCase() ?? "");
+	if (given !== null && /^(?:echo|write|write-output)$/.test(name)) return { text: given, bash: `echo ${bashQuote(given)}` };
+	const file = name === "get-content" ? given : null;
+	return { text: null, bash: `cat ${file === null ? LIST_IN_BASH : quoteInBash(file)}` };
+}
+/** Shells that run what they are given on stdin. */
+const STDIN_SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+/** Programs that run the source they are given on stdin. */
+const STDIN_PROGRAMS = new Set(["python", "python3", "node", "ruby", "perl", "deno", "bun", "php"]);
+
+/** The pipeline object (`$_`) and a list that is not known, as bash variables. */
+const ITEM_IN_BASH = "ps_item";
+const LIST_IN_BASH = '"$ps_list"';
+/** Inside double quotes: what a statement gives that is not worked out (`$(Get-Date)`, `[Guid]::NewGuid()`), read as `$(date +%s)` is, and a value that is not known. */
+const RUN_IN_BASH = "$(ps_value)";
+const UNKNOWN_IN_BASH = "$XIEGENT_PS_UNRESOLVED";
+/** Most words that are spelled out for one path: `$a += $a + $a` names itself again in each of them. */
+const MAX_SPELLED = 200;
+/** Most words of a list that are handed over. */
+const MAX_LIST_WORDS = 50;
+
+/** A text as it stands inside double quotes. */
+const inQuotes = (text: string): string => text.replace(/[\\"$`]/g, (c) => (c === "\\" ? "/" : `\\${c}`));
+const quoteInBash = (text: string): string => `"${inQuotes(text)}"`;
+/** Two texts inside double quotes, one behind the other: `$n` and `x` are `${n}x`. */
+const glue = (a: string, b: string): string => (/^\w/.test(b) ? a.replace(/(?<!\\)\$(\w+)$/, "${$1}") : a) + b;
+
+/**
+ * The bash command that writes the file a word names: `: > "out/$n.txt"`, in the loops its variables come from. The bash judges give
+ * a loop, a temp folder and a path that is only partly known the answer they give a bash script.
+ */
+function writeInBash(ctx: PsCtx, word: PsWord, making = ": >"): string {
+	const used = new Set<string>();
+	ctx.budget.spelled = 0;
+	return inLoops(ctx, `${making} "${wordInBash(ctx, word, used, 0)}"`, used);
+}
+
+/** A bash line in the loops that the variables in it come from. */
+function inLoops(ctx: PsCtx, bash: string, used: ReadonlySet<string>): string {
+	let line = bash;
+	for (const name of used) {
+		if (!new RegExp(`\\$\\{?${name}\\b`).test(line)) continue;
+		const items = ctx.upstreamUnknown || ctx.upstream.length === 0 ? LIST_IN_BASH : [...new Set(ctx.upstream.map((u) => quoteInBash(u.text)))].slice(0, MAX_LIST_WORDS).join(" ");
+		line = `for ${name} in ${name === ITEM_IN_BASH ? items : ctx.loops.get(name)}; do ${line}; done`;
+	}
+	return line;
+}
+
+/** The extension that `-replace '\\.ts$', '.log'`, `.Replace('.ts', '.log')` and ChangeExtension give a path. */
+function newExtension(text: string): string | undefined {
+	const given = /replace\b|changeextension/i.test(text) ? /,\s*["'](\.[\w.-]+)["']\s*\)*$/.exec(text)?.[1] : undefined;
+	return given?.slice(given.lastIndexOf("."));
+}
+
+/** A word as the text of a bash word in double quotes. `used` collects the loop variables in it. */
+function wordInBash(ctx: PsCtx, w: PsWord, used: Set<string>, depth: number): string {
+	if (w.block || w.splat || depth > 8 || ++ctx.budget.spelled > MAX_SPELLED) return UNKNOWN_IN_BASH;
+	let out = "";
+	for (let i = 0; i < w.parts.length; i++) {
+		const p = w.parts[i];
+		if (p.t === "lit") {
+			out = glue(out, inQuotes(i === 0 && ctx.home !== "" ? p.s.replace(/^~(?=[\\/]|$)/, () => ctx.home) : p.s));
+			continue;
+		}
+		let value = p.t === "var" ? variableInBash(ctx, p.name, used, depth) : p.src === undefined ? UNKNOWN_IN_BASH : groupInBash(ctx, p.src, used, depth + 1);
+		let member = p.t === "dyn" ? (p.member ?? "") : "";
+		const next = w.parts[i + 1];
+		// `$f.FullName`: in an unquoted word the text behind the variable is a member.
+		if (p.t === "var" && i === 0 && !w.quotedStart && next?.t === "lit" && /^\.[a-z]/i.test(next.s)) {
+			member = next.s;
+			i++;
+		}
+		const extension = newExtension(member);
+		if (extension !== undefined) value = RUN_IN_BASH + extension;
+		// An unquoted `$f.FullName.Replace('a', 'b')` ends in front of its brackets here: what it gives is not known.
+		else if (/\.replace$/i.test(member)) value = UNKNOWN_IN_BASH;
+		else if (/^\.basename$/i.test(member)) value = `$(basename "${value}" .x)`;
+		else if (/^\.name$/i.test(member)) value = `$(basename "${value}")`;
+		// (`(...).FullName.Replace('a', 'b')` still says where the file is from.)
+		else if (member !== "" && !/^\.(?:fullname|path|providerpath|pspath)(?:$|\.replace)/i.test(member)) value = RUN_IN_BASH;
+		out = glue(out, value);
+	}
+	return out;
+}
+
+function variableInBash(ctx: PsCtx, rawName: string, used: Set<string>, depth: number): string {
+	const name = rawName.toLowerCase().replace(/^(?:global|script|local|private|using):/, "");
+	if (name === "_" || name === "psitem") {
+		used.add(ITEM_IN_BASH);
+		return `$${ITEM_IN_BASH}`;
+	}
+	if (ctx.loops.has(name)) {
+		used.add(name);
+		return `$${name}`;
+	}
+	const value = varValue(ctx, rawName);
+	if (value !== null) return inQuotes(value);
+	const env = /^env:(\w+)$/i.exec(rawName);
+	if (env !== null) return `$${env[1]}`;
+	const source = ctx.varRaw.get(name);
+	const given = source === undefined ? RUN_IN_BASH : groupInBash(ctx, source, used, depth + 1);
+	// `$id = [Guid]::NewGuid()`: a variable that is not known, as `id=$(uuidgen)` is.
+	if (given !== RUN_IN_BASH) return given;
+	return /^\w+$/.test(name) ? `$${name}` : UNKNOWN_IN_BASH;
+}
+
+/** The arguments of a .NET call: `[IO.Path]::GetTempPath(), 'x.mjs'`. */
+function commaParts(text: string): string[] {
+	const parts: string[] = [];
+	let from = 0;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (isSq(c)) i = Math.max(i, skipSingle(text, i).end - 1);
+		else if (isDq(c)) i = Math.max(i, skipDouble(text, i).end - 1);
+		else if (c === "(" || c === "[" || c === "{") i = Math.max(i, findClose(text, i));
+		else if (c === ",") {
+			parts.push(text.slice(from, i));
+			from = i + 1;
+		}
+	}
+	return [...parts, text.slice(from)];
+}
+
+/** What a statement gives, as the text of a bash word in double quotes: `Join-Path a $n`, `$f.BaseName + '.txt'`, `[IO.Path]::GetTempPath()`. */
+function groupInBash(ctx: PsCtx, src: string, used: Set<string>, depth: number): string {
+	const text = src.trim();
+	if (depth > 8 || text.length > MAX_GROUP_TEXT) return RUN_IN_BASH;
+	const inPath = /^\[(?:system\.)?io\.path\]::(gettemppath|gettempfilename|changeextension)\(/i.exec(text)?.[1].toLowerCase();
+	if (inPath === "gettemppath") return "$TMPDIR/";
+	if (inPath === "gettempfilename" || /^new-temporaryfile\b/i.test(text)) return "$TMPDIR/ps_temp";
+	const combined = /^\[(?:system\.)?io\.path\]::(?:combine|join)\(([\s\S]*)\)$/i.exec(text)?.[1];
+	if (combined !== undefined) return commaParts(combined).map((part) => groupInBash(ctx, part, used, depth + 1)).join("/");
+	// A new extension says what the file is. Another replacement leaves the file where it was, for all that is known.
+	const extension = newExtension(text);
+	// (Of `$f.FullName` it is a file next to a source.)
+	if (extension !== undefined) return (/\$\w+\.fullname\b/i.test(text) ? UNKNOWN_IN_BASH : RUN_IN_BASH) + extension;
+	const replaces = inPath === "changeextension" || /replace\b/i.test(text);
+	const { el, end } = readElement(text, 0, true);
+	const args = el.toks.map((t) => (t.k === "arg" ? t.arg.words : []));
+	if (end < text.length || args.length === 0 || args.some((words) => words.length === 0)) return RUN_IN_BASH;
+	const word = (w: PsWord): string => wordInBash(ctx, w, used, depth + 1);
+	const first = args[0][0];
+	if (first.quotedStart || first.parts[0]?.t !== "lit") {
+		// Another replacement (`$f.FullName.Replace('a', 'b')`) leaves the file where it was, for all that is known.
+		const source = replaces ? { ...first, parts: first.parts.map((p) => (p.t === "lit" ? { ...p, s: p.s.replace(/\.replace$/i, "") } : p)).filter((p) => p.t !== "lit" || p.s !== "") } : first;
+		if (args.length === 1 || replaces) return args[0].length === 1 ? word(source) : RUN_IN_BASH;
+		// `$a + '.txt'`
+		return args.every((words, i) => words.length === 1 && (i % 2 === 0 || words[0].raw === "+")) ? args.filter((_words, i) => i % 2 === 0).map(([w]) => word(w)).reduce(glue) : RUN_IN_BASH;
+	}
+	const name = wordText(ctx, first)?.toLowerCase() ?? "";
+	const pieces = args.every((words) => words.length === 1) ? pathPieces(args.map(([w]) => w)) : undefined;
+	if (name === "get-location" || name === "gl" || name === "pwd") return "$PWD";
+	if (pieces === undefined || pieces.length === 0) return RUN_IN_BASH;
+	if (name === "join-path") return pieces.map(word).join("/");
+	if (SAME_PATH_CMDLETS.has(name)) return word(pieces[0]);
+	if (name === "split-path") return `$(${/\s-leaf\b/i.test(text) ? "basename" : "dirname"} "${word(pieces[0])}")`;
+	return RUN_IN_BASH;
+}
+
+/** The variable and the list of a `foreach ($f in Get-ChildItem src/*.ts) { ... }`. */
+function loopOf(ctx: PsCtx, el: PsElement): { name: string; list: string } | undefined {
+	const [head, list] = el.toks;
+	if (head?.k !== "arg" || list?.k !== "arg" || head.arg.raw.toLowerCase() !== "foreach") return undefined;
+	const group = list.arg.words[0].parts[0];
+	const m = group?.t === "dyn" && group.src !== undefined ? /^\s*\$(\w+)\s+in\s+/i.exec(group.src) : null;
+	return m === null || group?.t !== "dyn" ? undefined : { name: m[1].toLowerCase(), list: listInBash(ctx, group.src?.slice(m[0].length) ?? "", 0) };
+}
+
+/** The items of a list as bash words: the texts of `'a', 'b'`, the paths and patterns `Get-ChildItem` is given. What a program or another cmdlet gives is not known. */
+function listInBash(ctx: PsCtx, src: string, depth: number): string {
+	const first = readElement(src, 0, true).el.toks;
+	if (depth > 4 || first[0]?.k !== "arg") return LIST_IN_BASH;
+	const [head] = first[0].arg.words;
+	const command = head.quotedStart || head.parts[0]?.t !== "lit" || /^\d/.test(head.raw) ? undefined : cmdletName(wordText(ctx, head)?.toLowerCase() ?? "");
+	let words = first[0].arg.words;
+	if (command !== undefined) {
+		if (!PATH_SOURCE_CMDLETS.has(command)) return LIST_IN_BASH;
+		words = first.slice(1).flatMap((t) => (t.k === "arg" ? t.arg.words.filter((w) => paramOf(w) === undefined) : []));
+	} else if (words.length === 1 && head.parts.length === 1) {
+		const [p] = head.parts;
+		const source = p.t === "dyn" ? p.src : p.t === "var" && varValue(ctx, p.name) === null ? ctx.varRaw.get(p.name.toLowerCase()) : undefined;
+		if (source !== undefined) return listInBash(ctx, source, depth + 1);
+	}
+	return words.length === 0 ? LIST_IN_BASH : words.slice(0, MAX_LIST_WORDS).map((w) => `"${wordInBash(ctx, w, new Set(), depth + 1)}"`).join(" ");
+}
+
+function report(ctx: PsCtx, text: string | null, dirs: string[] = ctx.dirs, deleting = false, word?: PsWord, making?: string): void {
 	if (ctx.stopped) return;
+	const inBash = (w: PsWord | undefined): string | undefined => (w === undefined || !ctx.script || !ctx.tellsWrites ? undefined : writeInBash(ctx, w, making));
 	if (text === null) {
 		// A write target the reader cannot resolve (`(Join-Path ...)`, `$(...)`, `@(...)`, a computed variable):
 		// a live path spelled anywhere in the text still counts; a target with no path in sight stays the documented fail-open.
-		if (ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, true, true, true, true)) ctx.stopped = true;
+		if (ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, true, true, true, true, false, inBash(word))) ctx.stopped = true;
 		return;
 	}
 	const fs = fsPathText(ctx, text);
 	if (fs === null) return;
 	if (/^nul$/i.test(fs)) return;
-	if (ctx.hooks.target(fs, dirs, deleting)) ctx.stopped = true;
+	// A plain path says it all. A pipeline object (`"logs/$_.txt"`) is each path that came down the pipeline.
+	if (ctx.hooks.target(fs, dirs, deleting, making !== undefined || (word !== undefined && wordText(ctx, word) !== text) ? inBash(word) : undefined)) ctx.stopped = true;
 }
 
 /** `NAME=` at the start of an unquoted word: a bash assignment (PowerShell has no such statement). */
@@ -1762,6 +2148,30 @@ function isBashAssignmentStatement(toks: PsTok[]): boolean {
 
 const VAR_MUTATE_CMDLETS = new Set(["set-variable", "new-variable", "sv", "nv", "set-item", "remove-variable", "rv", "clear-variable", "clv"]);
 
+/** Reports the files `[IO.File]::WriteAllText(<file>, ...)` writes. The blocks of the element are read on their own. */
+function reportFileWrites(el: PsElement, ctx: PsCtx): void {
+	let own = el.raw;
+	for (const t of el.toks) if (t.k === "arg") for (const w of t.arg.words) if (w.block) own = own.replace(w.raw, () => "{}");
+	for (const call of own.matchAll(FILE_WRITE_RE)) {
+		const { word } = readWord(own, call.index + call[0].length, []);
+		const text = wordText(ctx, word);
+		if (text !== null || ctx.tellsWrites) report(ctx, text, ctx.dirs, false, word);
+	}
+	if (ctx.tellsWrites) for (const call of own.matchAll(FILE_COPY_RE)) {
+		const from = call.index + call[0].length;
+		const to = commaParts(own.slice(from, findClose(own, from - 1)))[1]?.trim() ?? "";
+		if (to === "") continue;
+		const { word } = readWord(to, 0, []);
+		report(ctx, wordText(ctx, word), ctx.dirs, false, word);
+	}
+}
+
+/** Scans the statement that starts at `at` in the text of an element (-1: none). Its groups and blocks were scanned with the element. */
+function scanRest(el: PsElement, at: number, idx: number, upstream: PipeInfo, ctx: PsCtx, hasDownstream: boolean): void {
+	if (at < 0 || el.raw.slice(at).trim() === "") return;
+	scanElement({ ...readElement(el.raw.slice(at), 0, true).el, nested: [] }, idx, upstream, ctx, hasDownstream);
+}
+
 function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx, hasDownstream = true): void {
 	ctx.budget.work += el.raw.length + 1;
 	if (ctx.budget.work > MAX_PS_WORK) throw new Error("PowerShell reader work limit");
@@ -1771,7 +2181,7 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 		if (t.k === "redir") {
 			hasRedir = true;
 			if (t.target !== undefined) {
-				for (const w of t.target.words) report(ctx, wordText(ctx, w));
+				for (const w of t.target.words) report(ctx, wordText(ctx, w), ctx.dirs, false, w);
 			}
 		}
 	}
@@ -1802,7 +2212,15 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 				// `[Environment]::SetEnvironmentVariable(...)` sets what later programs inherit, under a name this reader does not follow.
 				ctx.env.set("?unknown", { name: "GIT_DIR", value: null });
 			}
-			const writeish = WRITEISH_METHOD_RE.test(code);
+			const removed = ctx.script ? FILE_REMOVAL_RE.exec(el.raw) : null;
+			if (removed !== null) {
+				const text = wordText(ctx, readWord(el.raw, removed.index + removed[0].length, []).word);
+				if (text !== null) report(ctx, text, ctx.dirs, true);
+				if (ctx.stopped) return;
+			}
+			const writeish = WRITEISH_METHOD_RE.test(code) || (ctx.script && FILE_PROPERTY_RE.test(code));
+			if (ctx.script && writeish) reportFileWrites(el, ctx);
+			if (ctx.stopped) return;
 			const judged = onPipeObjects && writeish ? ctx.root : el.raw;
 			if (ctx.hooks.opaque(judged, expandRaw(ctx, judged), ctx.dirs, writeish, false, writeish, true)) {
 				ctx.stopped = true;
@@ -1813,6 +2231,9 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 	if (head.k !== "arg") return;
 	const first = head.arg.words[0];
 	const rest = toks.slice(k + 1);
+	// `$out = git push 2>&1`, `$null = Remove-Item x`: the right side runs like any other statement.
+	if (k === 0 && ctx.script) scanRest(el, innerStatementAt(el.raw), idx, upstream, ctx, hasDownstream);
+	if (ctx.stopped) return;
 	// A bash assignment whose raw text holds a backtick: fail closed so a swallowed quote/semicolon cannot hide later writes.
 	if (k === 0 && idx === 0 && handleBacktickBashAssignment(toks, ctx, el.raw)) return;
 	// A bash assignment statement (`E=<dir>`, `TXT=$(printf ...)`): PowerShell looks for a command of that name and stops with an
@@ -1826,10 +2247,20 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 		return;
 	}
 	const nameText = first.block ? null : wordText(ctx, first);
+	// `& "./tool" <path>`: the reader does not know the program, so a guarded path in its own words counts.
+	if (ctx.script && toks[0].k === "call" && first.quotedStart && nameText !== null && ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) {
+		ctx.stopped = true;
+		return;
+	}
 	if (nameText === null) {
 		// `& $cmd`, `& { ... }` (its block was scanned) or a computed command name.
 		upstream.unknown = true;
 		if (!first.block && ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) ctx.stopped = true;
+		return;
+	}
+	// A key of a hashtable (`@{ cmd = '...'; copy = 'a' }`) is no command; its value is a statement. (In bash `rm = x` runs rm.)
+	if (ctx.script && k === 0 && idx === 0 && rest[0]?.k === "arg" && rest[0].arg.raw === "=") {
+		scanRest(el, el.raw.indexOf("=", el.raw.indexOf(first.raw) + first.raw.length) + 1, idx, upstream, ctx, hasDownstream);
 		return;
 	}
 	const lowerName = nameText.toLowerCase();
@@ -1839,7 +2270,12 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 		ctx.stopped = true;
 		return;
 	}
-	if (k === 0 && PS_KEYWORDS.has(lowerName) && !(lowerName === "foreach" && idx > 0)) return;
+	if (k === 0 && PS_KEYWORDS.has(lowerName) && !(lowerName === "foreach" && idx > 0)) {
+		// `if ($a) { ... } git push`, `param($a) git push`: the next statement may follow the block or group on the same line.
+		const block = lowerName === "param" ? toks[k + 1] : [...toks].reverse().find((t) => t.k === "arg" && t.arg.words.some((w) => w.block));
+		if (ctx.script && block?.k === "arg") scanRest(el, el.raw.lastIndexOf(block.arg.raw) + block.arg.raw.length, idx, upstream, ctx, hasDownstream);
+		return;
+	}
 	if (k === 0 && (lowerName === "return" || lowerName === "throw")) {
 		// Leading `return`/`throw` words are dropped in a loop, so a long run of them stays linear.
 		let from = 0;
@@ -1858,12 +2294,15 @@ function scanElement(el: PsElement, idx: number, upstream: PipeInfo, ctx: PsCtx,
 	if (lowerName === "set-alias" || lowerName === "new-alias" || lowerName === "sal" || lowerName === "nal" || cmdName === "set-alias" || cmdName === "new-alias") ctx.userCommands = true;
 	const cmd = CMDLETS.get(cmdName);
 	if (cmd !== undefined) {
-		scanCmdlet(cmd, rest, idx, upstream, el, ctx);
+		// Only PowerShell on Windows has these aliases: elsewhere `rm -rf x` runs the program. (A judge that refuses reads it both ways.)
+		const program = ctx.script && !ctx.win && /^(?:rm|rmdir|mv|cp|tee)$/.test(lowerName);
+		if (!program || !ctx.tellsWrites) scanCmdlet(cmd, rest, idx, upstream, el, ctx);
+		if (program && !ctx.stopped) scanNative(nameText, rest, el, upstream, ctx, hasDownstream);
 		return;
 	}
 	if (cmdName === "pop-location") {
 		ctx.prevDirs = ctx.dirs;
-		ctx.dirs = [];
+		ctx.dirs = (ctx.workOut && rest.length === 0 ? ctx.pushed.pop() : undefined) ?? [];
 		return;
 	}
 	// A name this command may have defined itself (`Set-Alias z Remove-Item; z <path>`): only the spelled paths can judge it.
@@ -1919,6 +2358,35 @@ function collectUpstream(rest: PsTok[], upstream: PipeInfo, ctx: PsCtx): void {
 	if (!any) for (const d of ctx.dirs) upstream.words.push({ text: d, dirs: ctx.dirs });
 }
 
+/** Longest folder a script is followed into. */
+const MAX_PS_LOCATION = 1024;
+/** Most folders a script may be in: `Set-Location -` and `cd /d x` keep the folder of now possible too, twice as many each time. */
+const MAX_PS_DIRS = 64;
+
+/**
+ * Where the statement starts that this one runs inside itself, or -1: what stands right of `=` in `$x = git push`, `[string[]]$x = ...`,
+ * `$h['a-b'] = ...`, `$a, $b = ...` and a hashtable entry (`Push = git push`), and right of `in` in the head of a `foreach`.
+ */
+function innerStatementAt(raw: string): number {
+	const loop = /^\s*\$[\w:{}]+\s+in\s+/i.exec(raw);
+	if (loop !== null) return loop[0].length;
+	const entry = /^\s*[\w-]+(?:\s+=|=(?=\s*[A-Za-z][\w.-]*\s))(?!=)/.exec(raw);
+	if (entry !== null) return entry[0].length;
+	if (!/^\s*[$['"\u2018-\u201e]/.test(raw)) return -1;
+	let depth = 0;
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw[i];
+		if (c === "`") i++;
+		else if (isSq(c) || isDq(c)) {
+			const same = isSq(c) ? isSq : isDq;
+			for (i++; i < raw.length && !same(raw[i]); i++) if (raw[i] === "`" && isDq(c)) i++;
+		} else if (c === "(" || c === "[" || c === "{") depth++;
+		else if (c === ")" || c === "]" || c === "}") depth--;
+		else if (c === "=" && depth === 0) return raw[i + 1] === "=" ? -1 : i + 1;
+	}
+	return -1;
+}
+
 function scanExpression(el: PsElement, first: PsArg, rest: PsTok[], upstream: PipeInfo, ctx: PsCtx): void {
 	const head = first.words[0];
 	const lead = head.parts[0];
@@ -1943,16 +2411,24 @@ function scanExpression(el: PsElement, first: PsArg, rest: PsTok[], upstream: Pi
 		}
 		if (op !== undefined) {
 			if (op !== "=") value = null;
+			else if (ctx.workOut) value ??= staticText(ctx, valueRaw.trim());
+			if (value !== null && value.length > MAX_PS_VALUE) value = null;
 			const name = lead.name;
 			const env = /^env:(.+)$/i.exec(name);
 			if (env !== null) {
-				ctx.envTouched = true;
+				if (!ctx.script || GIT_REACHED_ENV_RE.test(env[1])) ctx.envTouched = true;
 				ctx.env.set(env[1].toLowerCase(), { name: env[1], value });
 			} else {
 				const key = name.toLowerCase().replace(/^(?:global|script|local|private):/, "");
+				const before = ctx.vars.get(key) ?? null;
 				ctx.vars.set(key, value);
-				if (value === null) ctx.varRaw.set(key, expandRaw(ctx, valueRaw.trim()));
-				else ctx.varRaw.delete(key);
+				if (value === null) {
+					// `$t = $env:TEMP; $t += '/x.txt'`
+					const held = op !== "+=" || !ctx.script ? undefined : before === null ? ctx.varRaw.get(key) : `'${before.replaceAll("'", "''")}'`;
+					const added = expandRaw(ctx, valueRaw.trim());
+					const source = held === undefined ? added : `${/^["'$(]/.test(held) ? held : `(${held})`} + ${added}`;
+					ctx.varRaw.set(key, source.length > MAX_PS_SOURCE ? valueRaw.trim() : source);
+				} else ctx.varRaw.delete(key);
 			}
 			return;
 		}
@@ -2056,14 +2532,12 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 	}
 	const role = (r: string): PsWord[] => [...bound.entries()].filter(([p]) => p.role === r).flatMap(([, w]) => w);
 	// `$_` with no known upstream (the pipeline source was a group, a variable or a block) is an unresolved target, not nothing.
-	const texts = (ws: PsWord[]): Array<string | null> =>
-		ws.flatMap((w) =>
-			isPipelineObject(w) ? [...ctx.upstream.map((u) => u.text), ...(ctx.upstream.length === 0 || ctx.upstreamUnknown ? [null] : [])] : [wordText(ctx, w)],
-		);
+	const texts = (ws: PsWord[]): Array<string | null> => ws.flatMap((w) => (isPipelineObject(w) ? pipedTexts(ctx, w) : [wordText(ctx, w)]));
 
 	if (cmd.name === "set-location" || cmd.name === "push-location") {
 		const target = role("L");
 		const before = ctx.dirs;
+		if (cmd.name === "push-location") ctx.pushed.push(before);
 		// No path: PowerShell 7 goes home, Windows PowerShell 5.1 stays, so both stay possible.
 		if (target.length === 0) ctx.dirs = ctx.dirs.length === 0 || ctx.home === "" ? [] : uniq([...ctx.dirs, ctx.pathApi.resolve(ctx.home)]);
 		else {
@@ -2072,9 +2546,13 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 			// the folder. Both stay possible, so a later relative write is judged in either place.
 			const words = positional.flat();
 			const first = words.length >= 2 ? wordText(ctx, words[0]) : null;
-			if (first !== null && first.toLowerCase() === "/d") ctx.dirs = uniq([...ctx.dirs, ...locationsOf(ctx, wordText(ctx, words[1]))]);
+			if (first !== null && first.toLowerCase() === "/d") ctx.dirs = uniq([...locationsOf(ctx, wordText(ctx, words[1])), ...ctx.dirs]);
+			// PowerShell 7 goes back, Windows PowerShell 5.1 looks for a folder of that name and stays.
 			else if (text === "-") ctx.dirs = uniq([...ctx.prevDirs, ...ctx.dirs]);
 			else ctx.dirs = locationsOf(ctx, text);
+			if (ctx.dirs.some((d) => d.length > MAX_PS_LOCATION)) ctx.dirs = [];
+			// The folder the move most likely leads to stands in front.
+			if (ctx.dirs.length > MAX_PS_DIRS) ctx.dirs.length = MAX_PS_DIRS;
 		}
 		ctx.prevDirs = before;
 		return;
@@ -2099,6 +2577,9 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 			codeWords.length > 0 ? codeWords.map((w) => wordText(ctx, w)) : idx > 0 ? upstream.words.map((u) => u.text) : [];
 		if (all.length === 0 || all.some((p) => p === null) || uncertain) {
 			if (ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) ctx.stopped = true;
+			// `$cmd = "git push origin $branch --force"; iex $cmd`: the part of the text that is known.
+			const known = ctx.script && codeWords.length === 1 && !ctx.stopped ? /^\(*"([^"`]*)"\)*$/.exec(expandRaw(ctx, codeWords[0].raw)) : null;
+			if (known !== null) scanNested([known[1]], ctx);
 			return;
 		}
 		ctx.depth++;
@@ -2126,7 +2607,6 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 			for (const w of ws) {
 				const text = wordText(ctx, w);
 				if (text !== null && /^env:/i.test(text)) {
-					ctx.envTouched = true;
 					// Set-Item/New-Item/Set-Content/Add-Content on `env:NAME` set the variable the programs started later inherit.
 					// The name follows a slash too (`Env:/GIT_DIR`), or comes as `-Name` after a bare `env:` drive.
 					let envName = text.slice(4).replace(/^[\\/]+/, "");
@@ -2136,6 +2616,7 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 					}
 					const valueWord = [...bound.entries()].find(([q]) => q.names[0] === "value")?.[1][0];
 					const value = valueWord === undefined ? null : wordText(ctx, valueWord);
+					if (!ctx.script || envName === "" || GIT_REACHED_ENV_RE.test(envName)) ctx.envTouched = true;
 					// A name the reader cannot read may be any git variable: a later git run is judged as if one were set to an unknown value.
 					if (envName === "") ctx.env.set("?unknown", { name: "GIT_DIR", value: null });
 					else ctx.env.set(envName.toLowerCase(), { name: envName, value });
@@ -2143,27 +2624,32 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 			}
 		}
 	}
-	const written: Array<string | null> = [...texts(role("T")), ...texts(targetsFromNames)];
-	if (uncertain) for (const ws of positional) written.push(...texts(ws));
+	const written: Array<{ text: string | null; word?: PsWord }> = [];
+	const writes = (ws: PsWord[]): void => {
+		for (const word of ws) for (const text of texts([word])) written.push({ text, word });
+	};
+	writes(role("T"));
+	writes(targetsFromNames);
+	if (uncertain) for (const ws of positional) writes(ws);
 	// New-Item -Name joins the path (or the location); Rename-Item -NewName stays next to the item.
 	const names = texts(role("N"));
 	if (names.length > 0) {
 		const bases = texts(role("T"));
 		for (const n of names) {
 			if (n === null) continue;
-			if (bases.length === 0) written.push(n);
-			for (const b of bases) if (b !== null) written.push(`${b.replace(/[\\/]+$/, "")}/${n}`);
+			if (bases.length === 0) written.push({ text: n });
+			for (const b of bases) if (b !== null) written.push({ text: `${b.replace(/[\\/]+$/, "")}/${n}` });
 		}
 	}
 	for (const nn of texts(role("R"))) {
 		if (nn === null) continue;
-		for (const b of texts(role("T"))) if (b !== null) written.push(`${b.replace(/[\\/]+$/, "").replace(/[^\\/]*$/, "")}${nn}`);
+		for (const b of texts(role("T"))) if (b !== null) written.push({ text: `${b.replace(/[\\/]+$/, "").replace(/[^\\/]*$/, "")}${nn}` });
 	}
 	const hasD = cmd.params.some((p) => p.role === "D");
 	if (hasD) {
 		const dest = role("D");
-		if (dest.length === 0) for (const d of ctx.dirs) written.push(d);
-		else written.push(...texts(dest));
+		if (dest.length === 0) for (const d of ctx.dirs) written.push({ text: d });
+		else writes(dest);
 	}
 	// Remove-Item and Move-Item delete or move their sources (not the Move-Item destination): a folder above a guarded root takes the root with it.
 	// (Not when a parameter is unknown to the reader, such as a GNU `mv -t DIR`: its words are positional here and may be the destination.)
@@ -2176,7 +2662,15 @@ function scanCmdlet(cmd: PsCmdlet, rest: PsTok[], idx: number, upstream: PipeInf
 		if (upstream.words.length === 0 || upstream.unknown) report(ctx, null);
 		for (const u of upstream.words) report(ctx, u.text, u.dirs, deletes);
 	}
-	for (const text of written) report(ctx, text, ctx.dirs, deletingSources.has(text));
+	// What is only removed is no file written, and a folder or a link that is made is none either.
+	const itemType = cmd.name !== "new-item" ? "" : /^\s*(?:mkdir|md)\b/i.test(el.raw) ? "d" : ([...bound].find(([p]) => p.names[0] === "itemtype")?.[1][0]?.raw ?? "").replace(/^["']/, "").slice(0, 1).toLowerCase();
+	const making = itemType === "d" ? "mkdir -p" : /^[sjh]/.test(itemType) ? "ln -s ps_target" : undefined;
+	if (ctx.tellsWrites && cmd.name === "remove-item") {
+		if (ctx.hooks.target(".", ctx.dirs, true)) ctx.stopped = true;
+		return;
+	}
+	// (A source that is moved away is a changed source for that judge, as with `mv`.)
+	for (const { text, word } of written) report(ctx, text, ctx.dirs, !ctx.tellsWrites && deletingSources.has(text), word, making);
 }
 
 function uniq(list: string[]): string[] {
@@ -2217,13 +2711,21 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 			? (nameText.replace(/\\/g, "/").split("/").pop()?.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, "") ?? "")
 			: nameText.toLowerCase();
 	const words: Array<string | null> = [];
+	/** What a word that is not known is for bash, when a part of it is: `cmd /c "type $f"` runs `type`. */
+	const partly = new Map<number, string>();
+	const given: PsWord[] = [];
 	for (const t of rest) {
 		if (t.k === "stop") {
 			for (const piece of t.text.match(/"[^"]*"|\S+/g) ?? []) words.push(piece.replace(/^"(.*)"$/, "$1"));
 			continue;
 		}
 		if (t.k !== "arg") continue;
-		for (const w of t.arg.words) words.push(w.block ? null : wordText(ctx, w));
+		for (const w of t.arg.words) {
+			const text = w.block ? null : wordText(ctx, w);
+			if (text === null && (ctx.script || base === "cmd") && w.parts.length > 1 && !w.block && !w.splat) partly.set(words.length, w.parts.map((p) => wordText(ctx, { ...w, parts: [p] })).map((s) => (s === null ? UNRESOLVED_BASH : bashQuote(s))).join(""));
+			given[words.length] = w;
+			words.push(text);
+		}
 	}
 	if (base === "powershell" || base === "pwsh") {
 		scanPowerShellCli(base, words, el, ctx);
@@ -2235,11 +2737,14 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 			ctx.stopped = true;
 			return;
 		}
-		if (ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) ctx.stopped = true;
-		return;
-	}
-	if (hasDownstream) collectUpstream(rest, upstream, ctx);
-	const envPrefix = ctx.env.size === 0 ? "" : [...ctx.env.values()].map((e) => `${e.name}=${e.value === null ? UNRESOLVED_BASH : bashQuote(e.value)} `).join("");
+		if (!ctx.tellsWrites && ctx.hooks.opaque(el.raw, expandRaw(ctx, el.raw), ctx.dirs, false, true)) {
+			ctx.stopped = true;
+			return;
+		}
+		if (!ctx.script) return;
+	} else if (hasDownstream) collectUpstream(rest, upstream, ctx);
+	// (A variable git does not read says nothing about what git does.)
+	const envPrefix = ctx.env.size === 0 ? "" : [...ctx.env.values()].filter((e) => !ctx.script || base !== "git" || GIT_REACHED_ENV_RE.test(e.name)).map((e) => `${e.name}=${e.value === null ? UNRESOLVED_BASH : bashQuote(e.value)} `).join("");
 	// PowerShell finds a program whatever the case, directory or extension (`Git`, `GIT.EXE`, `C:/tools/node.exe`), and the bash
 	// judges compare the command word exactly, so a plain program is handed over as its lower-case bare name (`git`, `node`).
 	const head = /^[a-z0-9_.-]+$/.test(base) ? base : bashQuote(nameText);
@@ -2248,17 +2753,24 @@ function scanNative(nameText: string, rest: PsTok[], el: PsElement, upstream: Pi
 		base === "git" &&
 		ctx.env.size > 0 &&
 		[...ctx.env.values()].some((e) => e.value === null && /^git_(?:dir|work_tree|index_file|object_directory|common_dir)$/i.test(e.name));
-	if (base === "git" && (gitEnvUnknown || gitWordMayBeOption(words)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
+	if (base === "git" && !ctx.tellsWrites && (gitEnvUnknown || gitWordMayBeOption(words)) && ctx.hooks.opaque(ctx.root, expandRaw(ctx, ctx.root), ctx.dirs, gitEnvUnknown, true)) {
 		ctx.stopped = true;
 		return;
 	}
+	// For a judge of what is written each word is spelled out (`cp a.ts "$env:TEMP/a.ts"`), in the loop its variables come from:
+	// `foreach ($f in Get-ChildItem src/*.ts) { sed -i s/a/b/ $f }`.
+	const used = new Set<string>();
+	ctx.budget.spelled = 0;
 	const quotedWords: string[] = [head];
 	for (let wi = 0; wi < words.length; wi++) {
 		const w = words[wi];
-		quotedWords.push(w === null ? UNRESOLVED_BASH : bashQuote(w));
+		const spelled = w === null && ctx.script && ctx.tellsWrites && given[wi] !== undefined ? `"${wordInBash(ctx, given[wi], used, 0)}"` : undefined;
+		quotedWords.push(w === null ? (spelled ?? partly.get(wi) ?? UNRESOLVED_BASH) : bashQuote(w));
 	}
-	const bash = envPrefix + quotedWords.join(" ");
-	if (ctx.hooks.native(bash, ctx.dirs, ctx.envTouched)) ctx.stopped = true;
+	// `@'...'@ | python -` runs the text as `python - <<'EOF'` does.
+	const program = STDIN_PROGRAMS.has(base) && used.size === 0 && ctx.piped?.text ? ` <<'XIEGENT_PS_TEXT'\n${ctx.piped.text}\nXIEGENT_PS_TEXT` : "";
+	const bash = `${ctx.piped !== undefined && STDIN_SHELLS.has(base) ? `${ctx.piped.bash} | ` : ""}${envPrefix}${quotedWords.join(" ")}${program}`;
+	if (ctx.hooks.native(inLoops(ctx, bash, used), ctx.dirs, ctx.envTouched)) ctx.stopped = true;
 }
 
 /**
@@ -2365,6 +2877,7 @@ function scanPowerShellCli(base: string, words: Array<string | null>, el: PsElem
 	}
 	// Code that reads its own source from stdin or a prompt (`$input | iex`, `[Console]::In.ReadToEnd() | iex`, `iex (Read-Host)`).
 	if (codes.some((c) => STDIN_CODE_RE.test(c) || EXEC_CODE_RE.test(c))) stdinScript = true;
+	if (stdinScript && codes.length === 0 && ctx.piped !== undefined && ctx.piped.text !== null) codes.push(ctx.piped.text);
 	if (stdinScript) {
 		// The script is the text in front of the pipe: the whole line is judged, with its relative spellings of a guarded folder,
 		// from where PowerShell starts (a -WorkingDirectory moves it).
@@ -2382,6 +2895,8 @@ function scanPowerShellCli(base: string, words: Array<string | null>, el: PsElem
 		// A child process: it starts in the location and with the environment set so far, and its
 		// own changes do not come back.
 		const child = cloneCtx(ctx, dirs);
+		child.script = !ctx.lineOnly;
+		child.workOut = ctx.later;
 		// The text of a decoded command (-EncodedCommand) is not in the line: it is part of what the child is judged on.
 		child.root = `${ctx.root}\n${code}`;
 		scanList(code, child);

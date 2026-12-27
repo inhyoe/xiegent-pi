@@ -26,7 +26,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { DEFAULT_CSEARCH_SCRIPT as SHARED_DEFAULT_CSEARCH_SCRIPT, resolveCsearchScriptPath } from "../shared/csearch-script.ts";
+import { resolveCsearchScriptPath } from "../shared/csearch-script.ts";
 import { redactText } from "../shared/redact.ts";
 import { rank, tokenize } from "./bm25.ts";
 
@@ -489,7 +489,6 @@ export async function searchSessions(opts: SearchOptions): Promise<string> {
 export const DEFAULT_SEMANTIC_TIMEOUT_MS = 8_000;
 const DEFAULT_SESSION_INDEX_TIMEOUT_MS = 180_000;
 export const MAX_CSEARCH_STDOUT_BYTES = 1_048_576;
-export const DEFAULT_CSEARCH_SCRIPT = SHARED_DEFAULT_CSEARCH_SCRIPT;
 const MAX_CSEARCH_STDERR_BYTES = 4096;
 
 type FallbackReason = "timeout" | "no-index" | "cli-error" | "bad-json" | "disabled";

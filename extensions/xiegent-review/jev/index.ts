@@ -28,8 +28,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultShadowLogFile } from "../../shared/jev-fallback.ts";
 import { parseAnswers, wireRequest } from "../../shared/jev-wire.ts";
 
-export { classifyDifficulty } from "./difficulty.ts";
-export type { RouteDecision } from "./difficulty.ts";
 
 const PROVIDER = "commandcode";
 const BASE_URL = "https://api.commandcode.ai/provider/v1";

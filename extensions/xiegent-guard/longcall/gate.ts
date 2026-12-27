@@ -66,6 +66,59 @@ function ghPolls(args: BashWord[]): boolean {
 	return false;
 }
 
+/** PowerShell 블록의 시작(`if ($?) {`, `else {`, `try {`): 본문을 이어진 명령으로 한 번 읽는다. */
+const PS_BLOCK_RE = /(\)|\b(?:else|try|finally|catch))\s*\{/gi;
+/** 백그라운드 작업의 이름, 그리고 문장과 블록의 경계. */
+const PS_JOB_RE = /\bstart-(?:thread)?job\b|[;{}\n]/gi;
+
+/** PowerShell 글의 데이터: 주석, here-string, 따옴표 문자열, 백틱 이스케이프. 닫히지 않은 것은 글 끝까지다. */
+const PS_DATA_RE = /<#[\s\S]*?(?:#>|$)|(?<![^\s;(){}|&,])#[^\n]*|@(['"])[ \t]*\r?\n[\s\S]*?(?:\r?\n\1@|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"`]|`[\s\S]|"")*(?:"|$)|`\r?\n|`[\s\S]?/g;
+
+/** 백그라운드에서 도는 블록(`Start-Job { ... }`)을 뺀 글. 앞에서 뒤로 한 번만 읽는다. 문자열의 중괄호는 미리 지워져 있다. */
+function withoutJobs(text: string): string {
+	let out = "";
+	let from = 0;
+	let job = -1;
+	let depth = 0;
+	for (const { 0: mark, index } of text.matchAll(PS_JOB_RE)) {
+		if (depth > 0) {
+			depth += mark === "{" ? 1 : mark === "}" ? -1 : 0;
+			if (depth === 0) from = index + 1;
+		} else if (mark.length > 1) {
+			if (job < 0) job = index;
+		} else {
+			if (mark === "{" && job >= 0) {
+				out += text.slice(from, job);
+				depth = 1;
+			}
+			job = -1;
+		}
+	}
+	return depth > 0 ? out : out + text.slice(from);
+}
+
+/**
+ * PowerShell 글을 이 판정에 필요한 만큼만 bash처럼 읽는다. 주석·here-string, 문장 첫머리의 문자열(`'watch' = 1`: 값이지 명령이 아니다),
+ * 해시테이블 키, 백그라운드 작업의 본문은 명령이 아니다. 놓친 대기는 기다리게 할 뿐이므로 애매하면 세지 않는다.
+ */
+function powershellAsBash(code: string): string {
+	const text = code
+		.replace(PS_DATA_RE, (data, _quote, at: number) => {
+			if (data.startsWith("<#") || data.startsWith("#")) return " ";
+			if (data.startsWith("`")) return /\n/.test(data) ? " " : "";
+			if (data.startsWith("@")) return "''";
+			let before = at - 1;
+			while (before >= 0 && (code[before] === " " || code[before] === "\t")) before--;
+			if (before < 0 || /[;{(\n]/.test(code[before])) return "_";
+			// 문자열에 적힌 `Start-Job {`은 작업이 아니다. `"$(if ($a) { ... })"`의 중괄호는 코드지만 작업의 끝을 셀 때는 빠져야 하므로 그동안 다른 글자로 둔다.
+			const runs = data.startsWith('"') && data.includes("$(");
+			return (data.startsWith("'") ? data.replace(/(?<=[^])''(?=[^])/g, "") : data.replace(/`[\s\S]?|(?<=[^])""(?=[^])/g, ""))
+				.replace(/[{}]|-(?=(?:thread)?job\b)/gi, (c) => (!runs || c === "-" ? "_" : c === "{" ? "\uE000" : "\uE001"));
+		})
+		.replace(/(^|[;{(\n\uE000])([ \t]*)(?:watch(?![ \t]+[-\w"'$])|sleep(?=[ \t]*[={]))/gi, "$1$2_");
+	return withoutJobs(text).replace(/\uE000/g, "{").replace(/\uE001/g, "}").replace(PS_BLOCK_RE, "$1; ");
+}
+
 /** sleep 명령어의 기간 합계(GNU처럼 인자를 합산). 무한대 표기는 Infinity. */
 function sleepArgsSeconds(args: BashWord[]): number {
 	let total = 0;
@@ -75,7 +128,8 @@ function sleepArgsSeconds(args: BashWord[]): number {
 		const secs = parseDuration(a.text.replace(QUOTE_CHARS_RE, ""));
 		if (secs !== undefined) total += secs;
 	}
-	return total;
+	// PowerShell의 `sleep -Milliseconds 500`(`-m`, `-ms`)
+	return args.some((a) => /^-m(?:s|i[a-z]*)?$/i.test(a.text)) ? total / 1000 : total;
 }
 
 /**
@@ -136,6 +190,11 @@ function classifyWords(words: BashWord[], depth: number): PollScan {
 		}
 		return { ...EMPTY_POLL_SCAN };
 	}
+	// `pwsh -Command '...'` waits like the powershell tool with the same text.
+	if (/^(?:pwsh|powershell)$/i.test(cmd)) {
+		const at = args.findIndex((a) => /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i.test(a.text));
+		return at === -1 ? { ...EMPTY_POLL_SCAN } : scanPolling(powershellAsBash(args.slice(at + 1).map((a) => a.text).join(" ")), depth + 1);
+	}
 	if (cmd === "sleep") {
 		return { ...EMPTY_POLL_SCAN, sleepSeconds: sleepArgsSeconds(args), hasSleep: true };
 	}
@@ -180,7 +239,7 @@ function scanPolling(command: string, depth: number): PollScan {
 	} catch {
 		return EMPTY_POLL_SCAN;
 	}
-	if (stripped.replace(/\s+$/g, "") === "") return EMPTY_POLL_SCAN;
+	if (stripped.trim() === "") return EMPTY_POLL_SCAN;
 	let analysis: ReturnType<typeof analyzeBackground>;
 	try {
 		analysis = analyzeBackground(stripped);
@@ -260,7 +319,7 @@ function scanPolling(command: string, depth: number): PollScan {
  * 절대 던지지 않는다.
  */
 export function detectLeadPolling(command: unknown): string | undefined {
-	if (typeof command !== "string" || command.replace(/\s+$/g, "") === "") return undefined;
+	if (typeof command !== "string" || command.trim() === "") return undefined;
 	try {
 		const scan = scanPolling(command, 0);
 		const causes: string[] = [];
@@ -436,52 +495,35 @@ function stripShellComments(command: string): string {
 	return out;
 }
 
-/** `{`의 짝 `}`: 따옴표 인식, 없으면 -1. matchCloseParen의 중괄호版이다. */
-function matchCloseBrace(s: string, openIdx: number): number {
-	let depth = 0;
-	let quote: string | null = null;
-	let escaped = false;
-	for (let i = openIdx; i < s.length; i++) {
+/**
+ * `at`의 `(`나 `{`를 닫는 자리(따옴표를 읽는다). 닫히지 않으면 -1. 한 번 훑으며 그 안의 짝을 모두 `known`에 적어 두므로,
+ * 여는 괄호가 이어져도 글을 여러 번 훑지 않는다.
+ */
+function matchClose(s: string, at: number, known: Map<number, number>): number {
+	const seen = known.get(at);
+	if (seen !== undefined) return seen;
+	const open = s[at];
+	const close = open === "(" ? ")" : "}";
+	const pending: number[] = [];
+	let quote = "";
+	for (let i = at; i < s.length; i++) {
 		const c = s[i];
-		if (escaped) {
-			escaped = false;
-			continue;
-		}
 		if (quote === "'") {
-			if (c === "'") quote = null;
-			continue;
-		}
-		if (quote === '"' || quote === "$'") {
-			if (c === "\\") {
-				escaped = true;
-				continue;
-			}
-			if (c === (quote === '"' ? '"' : "'")) quote = null;
-			continue;
-		}
-		if (c === "\\") {
-			escaped = true;
-			continue;
-		}
-		if (c === "'") {
-			quote = "'";
-			continue;
-		}
-		if (c === '"') {
-			quote = '"';
-			continue;
-		}
-		if (c === "$" && s[i + 1] === "'") {
+			if (c === "'") quote = "";
+		} else if (c === "\\") i++;
+		else if (quote !== "") {
+			if (c === quote.at(-1)) quote = "";
+		} else if (c === "'" || c === '"') quote = c;
+		else if (c === "$" && s[i + 1] === "'") {
 			quote = "$'";
 			i++;
-			continue;
-		}
-		if (c === "{") depth++;
-		else if (c === "}") {
-			depth--;
-			if (depth === 0) return i;
+		} else if (c === open) pending.push(i);
+		else if (c === close) {
+			known.set(pending.pop() ?? at, i);
+			if (pending.length === 0) return i;
 		}
 	}
+	for (const left of pending) known.set(left, -1);
 	return -1;
 }
 
@@ -586,6 +628,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 		if (j === -1) return false;
 		return stripped[j] === "&" && stripped[j + 1] !== "&" && stripped[j + 1] !== ">";
 	};
+	const closes = new Map<number, number>();
 	let quote: string | null = null;
 	let escaped = false;
 	let i = 0;
@@ -621,7 +664,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 			continue;
 		}
 		if (c === "(") {
-			const close = matchCloseParen(stripped, i);
+			const close = matchClose(stripped, i, closes);
 			if (close !== -1 && followedByAmp(close)) spans.push([i, close]);
 			i++;
 			continue;
@@ -631,7 +674,7 @@ function backgroundGroups(stripped: string): Array<[number, number]> {
 			isWordStarter(i === 0 ? undefined : stripped[i - 1]) &&
 			(stripped[i + 1] === " " || stripped[i + 1] === "\t" || stripped[i + 1] === "\n")
 		) {
-			const close = matchCloseBrace(stripped, i);
+			const close = matchClose(stripped, i, closes);
 			if (close !== -1 && followedByAmp(close)) spans.push([i, close]);
 			i++;
 			continue;

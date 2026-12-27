@@ -26,7 +26,6 @@ import { remapText, type WorktreeInfo } from "./worktree.ts";
 
 export const AUTO_REVIEW_STATE_KEY = Symbol.for("xiegent.auto-review.v1");
 export type AutoReviewTarget = "agent:backend" | "agent:frontend" | "agent:planner";
-export const AUTO_REVIEW_TARGETS = new Set(["agent:backend", "agent:frontend", "agent:planner"]);
 /**
  * One review round (2026-12-07 owner decision): the reviewer fixes what it finds itself, any file in the repository,
  * and a FAIL (a defect the reviewer could not fix) goes to the lead instead of back to the implementer. When the reviewer
@@ -164,7 +163,6 @@ export interface RelayDeps {
 
 export interface AutoReviewController {
 	intervene?: (implId: string, text: string) => boolean;
-	cancel?: (implId: string) => void;
 	phaseLabel?: (implId: string) => string | undefined;
 	isAwaitingLead?: (implId: string) => boolean;
 }
@@ -243,10 +241,6 @@ export function applyIntervention(loop: AutoReviewLoopRecord, text: string, at: 
 export function recordLeadAnswer(loop: AutoReviewLoopRecord, from: "implementer" | "reviewer", question: string, answer: string): void {
 	const n = (loop.leadAnswerCount = (loop.leadAnswerCount ?? 0) + 1);
 	loop.effectiveContract += `\n\n[lead answer ${n} to a question from the ${from}]\n${sanitizeRelay(question, "ask-lead").wrapped}\nlead answer:\n${answer}`;
-}
-
-export function cancelAutoReviewLoop(implId: string): void {
-	getAutoReviewState().controller.cancel?.(implId);
 }
 
 export function autoReviewPhaseLabel(implId: string): string | undefined {
@@ -2315,7 +2309,6 @@ export function createLoopDriver(deps: LoopDriverDeps): LoopDriver {
 		lifecycle.claimOwnership();
 		createAutoReviewController({
 			intervene: handleLoopIntervention,
-			cancel: lifecycle.cancel,
 			phaseLabel: (id) => {
 				const loop = arState.loops.get(id);
 				if (!loop || loop.phase === "done") return undefined;

@@ -27,7 +27,6 @@ export const CONSENT_MAX_BODY = 400;
 export const CONSENT_ENTRY_CHARS = 8192;
 export const CONSENT_MAX_ENTRIES = 100;
 export const CONSENT_MAX_CHECKED = 10;
-export const TELEGRAM_PREFIX = "[telegram] ";
 
 export const REFLECT_MARKER_LINE =
 	"- mark a rules line 사용자 지시 or 사용자 결정 only when the line without the marker is exactly one whole [user] message of this session that has no question mark; otherwise mark it 에이전트 제안, because a marker without that evidence is rewritten to 에이전트 제안 when saved";

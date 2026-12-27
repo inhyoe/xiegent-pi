@@ -20,7 +20,7 @@ import {
 } from "../../shared/bash-analyze.ts";
 import { decodeAnsiC, parseBash } from "../../shared/bash-parse.ts";
 import type { BashSegment, BashWord } from "../../shared/bash-parse.ts";
-import { GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
+import { cmdStringCodes, GUARDRAILS_TAG, resolveCandidatePath, walkSegments, type GuardBlock, type SegmentVisit } from "./gate.ts";
 import { networkRootToProbe } from "../../shared/network.ts";
 
 export interface LinkedDepsFs {
@@ -1841,21 +1841,6 @@ function computeCdTarget(args: RawWord[], curDir: string, prevDir: string | unde
 }
 
 // ---------------------------------------------------------------------------
-// cmd.exe /c code extraction (for depth-4 continuation)
-// ---------------------------------------------------------------------------
-
-function extractCmdStringCodes(base: string, commandWords: BashWord[]): string[] {
-	if (base.toLowerCase() !== "cmd") return [];
-	for (let i = 1; i < commandWords.length; i++) {
-		const word = commandWords[i].text;
-		if (!/^\/[ckr]/i.test(word)) continue;
-		const rest = [word.slice(2), ...commandWords.slice(i + 1).map((w) => w.text)].join(" ").trim();
-		return rest === "" ? [] : [rest];
-	}
-	return [];
-}
-
-// ---------------------------------------------------------------------------
 // Scope state & command walk
 // ---------------------------------------------------------------------------
 
@@ -1889,11 +1874,14 @@ function initialEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfigState 
  * Checks whether a bash command may invoke an npm install/mutation targeting a
  * linked `node_modules` directory (or an ambiguous/unverifiable npm install).
  * Returns `{ reason }` to block, or `undefined` to allow. Never fails open on error.
+ * `inScript`: the commands of the PowerShell and `cmd /c` text in it (windowsShellCommands), in their order. Each is a line of its own,
+ * and a program in front of an install counts as it does in bash.
  */
 export function findLinkedDepsBlock(
 	command: string,
 	cwd: string,
 	opts: LinkedDepsOptions = {},
+	inScript: string[] = [],
 ): GuardBlock | undefined {
 	try {
 		if (typeof command !== "string" || command.trim() === "") return undefined;
@@ -1911,6 +1899,13 @@ export function findLinkedDepsBlock(
 		let npmShadowed = false;
 		let sawAnyNpmCall = false;
 		let nestedTargetUncertain = false;
+		let beforeScript: string | undefined;
+		let startsShell = false;
+		/** The first program of the command itself that may change node_modules. Its Windows shells do not count: what they run is in `inScript`. */
+		let ranBefore: string | undefined;
+		/** The last such program while the commands in its own text are read: `bash -c "pwsh ..."` starts the shell, it did not run before it. */
+		let running: { level: number; risk: string } | undefined;
+		let outerCommand = true;
 
 		const runWalk = (
 			cmdText: string,
@@ -1918,9 +1913,10 @@ export function findLinkedDepsBlock(
 			outerLevel: number,
 			unknownStart: boolean,
 			inheritedEnv: EnvConfigState,
+			before?: string,
 		): string | undefined => {
 			if (blocked !== undefined) return;
-			let precedingRisk: string | undefined;
+			let precedingRisk = before;
 			const decoded = decodeAnsiCQuoting(cmdText);
 			const topSegments = parseBash(decoded, { bodiesToOpener: true });
 			let visitedTopCount = 0;
@@ -1947,7 +1943,7 @@ export function findLinkedDepsBlock(
 						subshellStack: [],
 						envConfig: cloneEnvConfig(inheritedEnv),
 						shellVars: new Map<string, string>(),
-						precedingRisk: undefined,
+						precedingRisk: before,
 						lastSeg: undefined,
 						sourceText,
 						cursor: 0,
@@ -1965,6 +1961,9 @@ export function findLinkedDepsBlock(
 					try {
 					if (v.depth === 0 && v.via === undefined) visitedTopCount++;
 					const st = getScope(v);
+					let risk: string | undefined;
+					const level = outerLevel * (WALK_MAX_DEPTH + 1) + v.depth;
+					if (running !== undefined && level <= running.level) ranBefore ??= running.risk;
 
 					// Determine separator before this segment in its shell body (top-level or nested)
 					let sepBefore = "";
@@ -2023,6 +2022,9 @@ export function findLinkedDepsBlock(
 						unwrapped.envConfig.hasWorkspacesFlag !== inheritedEnv.hasWorkspacesFlag) nestedTargetUncertain = true;
 					const cmdWords = unwrapped.words;
 					const firstBase = cmdWords.length > 0 ? normalizeCommandBase(cmdWords[0].text) : "";
+					const isShell = cmdWords.length > 0 && /^(?:pwsh|powershell|cmd)(?:\.exe)?$/.test(extractFileNameLower(cmdWords[0].text));
+					if (isShell && v.depth === 0) startsShell = true;
+					if (isShell && outerCommand) beforeScript ??= ranBefore;
 
 					// Track `alias npm=...` and `hash -p ... npm` shadowing
 					if (firstBase === "alias") {
@@ -2084,8 +2086,8 @@ export function findLinkedDepsBlock(
 								workspaces: cls.workspaces.map(value => ({ value, dynamic: false })),
 								hasWorkspacesFlag: cls.hasWorkspacesFlag,
 							};
-							const risk = runWalk(cls.code, execDir || startCwd, outerLevel + 1, execDir === "", execEnv);
-							if (risk) st.precedingRisk = risk;
+							const inner = runWalk(cls.code, execDir || startCwd, outerLevel + 1, execDir === "", execEnv);
+							if (inner) st.precedingRisk = inner;
 							if (blocked !== undefined) return;
 						}
 
@@ -2128,13 +2130,13 @@ export function findLinkedDepsBlock(
 						// Bodies with no segments produce no callback and cannot own a scope.
 						childrenByDepth[v.depth] = {
 							code: codes.length > 1 ? codes.filter(code => parseBash(code, { bodiesToOpener: true }).length > 0).reverse() : codes,
-							cmd: extractCmdStringCodes(v.base, v.commandWords).map(decodeAnsiCQuoting),
+							cmd: cmdStringCodes(v.segment, v.commandWords).map(decodeAnsiCQuoting).reverse(),
 						};
 					} else if (v.depth === WALK_MAX_DEPTH) {
 						const nextCodes: string[] = [...v.segment.substitutions];
 						const reinterp = reinterpCodes(v.segment, st.lastSeg, v.pipeBefore, st.sourceText || decoded);
 						nextCodes.push(...reinterp);
-						nextCodes.push(...extractCmdStringCodes(v.base, v.commandWords));
+						nextCodes.push(...cmdStringCodes(v.segment, v.commandWords));
 						if (nextCodes.length > 0) {
 							if (outerLevel >= MAX_OUTER_CONTINUATIONS) return block();
 							for (const code of nextCodes) {
@@ -2158,13 +2160,17 @@ export function findLinkedDepsBlock(
 						st.curDir = "";
 						st.altDirs = [];
 					} else if (parsed.hasNonlinearKeyword) {
-						st.precedingRisk = "conditional or loop control flow";
+						risk = "conditional or loop control flow";
 					} else if (cmdWords.length > 0) {
 						if (firstBase === "ln" || firstBase === "mklink" || firstBase === "junction" || isCurrentNpmLink) {
-							st.precedingRisk = `preceding link command '${firstBase}'`;
+							risk = `preceding link command '${firstBase}'`;
 						} else if (!isCurrentMutatingNpm && !npmCheck.isNpm && !BENIGN_PRECEDING_BASES.has(firstBase)) {
-							st.precedingRisk = `preceding command '${firstBase}'`;
+							risk = `preceding command '${firstBase}'`;
 						}
+					}
+					if (risk !== undefined) {
+						st.precedingRisk = risk;
+						if (outerCommand && !isShell) running = { level, risk };
 					}
 
 					// Pop subshell scope(s) at segment end, restoring outer directory!
@@ -2201,6 +2207,14 @@ export function findLinkedDepsBlock(
 				: process.cwd();
 
 		runWalk(command, initialCwd, 0, false, baseEnv);
+		outerCommand = false;
+		for (const one of inScript) {
+			nestedTargetUncertain = false;
+			startsShell = false;
+			const risk = runWalk(one, initialCwd, 0, false, baseEnv, beforeScript);
+			// What a `cmd /c` runs is told in the entries behind it.
+			if (!startsShell) beforeScript = risk;
+		}
 
 		return blocked;
 	} catch {
