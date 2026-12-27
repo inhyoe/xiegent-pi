@@ -271,7 +271,7 @@ test("outputs of parallel calls leave or stay together, wherever the cut falls a
 	assert.deepEqual(messages.findLast((m) => m.role === "assistant").content.map((b) => b.id), ids);
 });
 
-test("early evictions are 30 responses apart, so getting outputs back over and over cannot cost more than it saves", async () => {
+test("early evictions are 30 responses apart, which bounds what getting outputs back over and over can cost", async () => {
 	const { manager, turn, big, ids } = session();
 	const { end } = run(manager);
 	await end(150_001);
