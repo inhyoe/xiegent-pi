@@ -296,7 +296,7 @@ test("without a UI the reply stays the last message, since pi -p prints nothing 
 
 test("XIEGENT_EVICT_AT sets where outputs leave early", () => {
 	const at = (value) => earlyEvictionAt({ XIEGENT_EVICT: "on", XIEGENT_EVICT_AT: value });
-	assert.deepEqual([undefined, "", "junk", "-5", "120000", "120_000", "1", "0", "off", " OFF "].map(at), [150_000, 150_000, 150_000, 150_000, 120_000, 120_000, 20_000, undefined, undefined, undefined]);
+	assert.deepEqual([undefined, "", "junk", "-5", "120000", "120_000", "1", "0", "off", " OFF ", "9".repeat(20), "9".repeat(400)].map(at), [150_000, 150_000, 150_000, 150_000, 120_000, 120_000, 20_000, undefined, undefined, undefined, 150_000, 150_000]);
 	assert.equal(earlyEvictionAt({ XIEGENT_EVICT_AT: "120000" }), undefined, "nothing without XIEGENT_EVICT=on");
 });
 

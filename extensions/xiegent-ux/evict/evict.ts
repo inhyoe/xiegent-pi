@@ -46,8 +46,9 @@ export function evictionOn(env: NodeJS.ProcessEnv = process.env): boolean {
 export function earlyEvictionAt(env: NodeJS.ProcessEnv = process.env): number | undefined {
 	if (!evictionOn(env) || isOff("XIEGENT_EVICT_AT", env)) return undefined;
 	const raw = (env.XIEGENT_EVICT_AT ?? "").trim().replace(/[_,]/g, "");
-	if (!/^\d+$/.test(raw)) return EARLY_AT;
-	return Number(raw) === 0 ? undefined : Math.max(Number(raw), EARLY_MIN);
+	const at = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+	if (!Number.isSafeInteger(at)) return EARLY_AT;
+	return at === 0 ? undefined : Math.max(at, EARLY_MIN);
 }
 
 /** False while the last eviction of the branch has not paid for itself, or the run only got back what left: it needs that all at once, and there is room up to the line. */
