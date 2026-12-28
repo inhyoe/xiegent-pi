@@ -14,6 +14,7 @@ import { runControlledGit } from "../extensions/xiegent-task/agy-acceptance.ts";
 import { computeAgyWriteKey } from "../extensions/xiegent-task/agy-write-policy.ts";
 import { resolveAgyBin } from "../extensions/xiegent-task/agy-child.ts";
 import { runAgyWriteTask } from "../extensions/xiegent-task/agy-write-task.ts";
+import { registerChildGuards } from "../extensions/xiegent-task/child-guards.ts";
 import { createChildState } from "../extensions/xiegent-task/child-run.ts";
 import { blockingPending, endReviewStore, pendingFor, resetEndReviewStore, resolveRepo, taskInfoFor } from "../extensions/shared/end-review-state.ts";
 import { makeFakeAgyWrite } from "./fake-agy-write.mjs";
@@ -141,6 +142,7 @@ function createFakeSpawn(onPrompt) {
 		stdin.destroyed = false;
 		const rec = {
 			systemText,
+			bashAllow: spawnOpts.env.PI_TASK_BASH_ALLOW,
 			scopeLine: /^Reviewed change snapshot: [0-9a-f]{64}$/m.exec(systemText)?.[0],
 			tools: args[args.indexOf("--tools") + 1]?.split(",") ?? [],
 			emitLine: (obj) => { if (proc.exitCode === null) stdout.push(`${JSON.stringify(obj)}\n`); },
@@ -228,14 +230,19 @@ async function createInstance(clock, spawnFn, opts = {}) {
 	};
 }
 
-function makeRepo(name = "repo") {
-	const dir = path.join(tmpRoot, `${name}-${++repoSeq}`);
+function makeUnbornRepo(objectFormat = "sha1") {
+	const dir = path.join(tmpRoot, `repo-${++repoSeq}`);
 	fs.mkdirSync(dir, { recursive: true });
-	git(dir, "init", "-q", "-b", "main");
+	git(dir, "init", "-q", "-b", "main", `--object-format=${objectFormat}`);
+	return fs.realpathSync(dir);
+}
+
+function makeRepo() {
+	const dir = makeUnbornRepo();
 	fs.writeFileSync(path.join(dir, "README.md"), "hello\n");
 	git(dir, "add", "-A");
 	git(dir, "commit", "-q", "-m", "init");
-	return fs.realpathSync(dir);
+	return dir;
 }
 
 /** The fake child writes a unique line into README.md of its cwd when the prompt holds WRITE; HOLD keeps it running; the reviewer text follows VERDICT:. */
@@ -685,6 +692,100 @@ test("final review is explicit, read-only, and needs an attested unchanged scope
 	await finish(inst, clock, fresh);
 	assert.equal(pendingAt(repo), undefined);
 	await inst.shutdown();
+});
+
+for (const format of ["sha1", "sha256"]) {
+	test(`a final review covers all first-commit files and allows the commit (${format})`, async (t) => {
+		resetGlobals();
+		const clock = createFakeClock();
+		const held = [];
+		const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+		t.after(() => inst.shutdown());
+		const cwd = makeUnbornRepo(format);
+		fs.writeFileSync(path.join(cwd, "first.txt"), "staged\n");
+		git(cwd, "add", "first.txt");
+		await finish(inst, clock, await startTask(inst, "backend", "look without editing", cwd));
+		assert.equal(pendingAt(cwd), undefined, "an unchanged unborn worktree does not mark");
+		const impl = await startTask(inst, "backend", "WRITE a new README", cwd);
+		const note = await finish(inst, clock, impl);
+		assert.equal(note.match(/end-review: pending/g)?.length, 1);
+		assert.deepEqual(pendingAt(cwd)?.paths, ["README.md"]);
+		assert.deepEqual(blockingPending(repoOf(cwd), true)?.taskIds, [impl]);
+
+		await clock.advance(1000);
+		const review = await startTask(inst, "reviewer", "review HOLD", cwd, { final_review: true });
+		await until(() => held.length === 1, "the final review starts");
+		const rec = held[0];
+		const ranges = rec.systemText.match(/^git diff --no-ext-diff --no-textconv .+$/gm) ?? [];
+		assert.equal(ranges.length, 2, "working and staged changes are both pinned");
+		const emptyTree = git(cwd, "hash-object", "-t", "tree", "--stdin");
+		assert.ok(rec.bashAllow?.split(",").includes("git diff"));
+		const handlers = [];
+		registerChildGuards({ on: (event, fn) => { if (event === "tool_call") handlers.push(fn); } }, { PI_TASK_BASH_ALLOW: rec.bashAllow });
+		const files = [];
+		for (const command of ranges) {
+			for (const handler of handlers) {
+				assert.equal((await handler({ toolName: "bash", toolCallId: "diff", input: { command } }, { cwd }))?.block, undefined, command);
+			}
+			const args = command.split(" ").slice(1);
+			assert.equal(args[3], emptyTree);
+			files.push(git(cwd, ...args, "--name-only").split("\n"));
+		}
+		assert.deepEqual(files, [["README.md", "first.txt"], ["first.txt"]]);
+		rec.emitTextAndSettle(reviewPass(rec));
+		assert.doesNotMatch(await finish(inst, clock, review), /still pending/);
+		assert.equal(blockingPending(repoOf(cwd), true), undefined, "the first commit is no longer gated");
+		git(cwd, "add", "README.md");
+		git(cwd, "commit", "-qm", "first");
+	});
+}
+
+for (const change of ["file edit", "first commit"]) {
+	test(`a ${change} after an unborn snapshot leaves the mark pending`, async (t) => {
+		resetGlobals();
+		const clock = createFakeClock();
+		const held = [];
+		const inst = await createInstance(clock, childBehaviour(held).spawnFn);
+		t.after(() => inst.shutdown());
+		const cwd = makeUnbornRepo();
+		const impl = await startTask(inst, "backend", "WRITE a new README", cwd);
+		await finish(inst, clock, impl);
+		git(cwd, "add", "README.md");
+		await clock.advance(1000);
+		const review = await startTask(inst, "reviewer", "review HOLD", cwd, { final_review: true });
+		await until(() => held.length === 1, "the final review starts");
+		// The first commit leaves both the staged and working trees exactly as reviewed.
+		if (change === "first commit") git(cwd, "commit", "-qm", "first");
+		else fs.appendFileSync(path.join(cwd, "README.md"), "unreviewed edit\n");
+		held[0].emitTextAndSettle(reviewPass(held[0]));
+		assert.match(await finish(inst, clock, review), /end-review: still pending/);
+		assert.deepEqual(blockingPending(repoOf(cwd), true)?.taskIds, [impl]);
+	});
+}
+
+test("broken branch refs and invalid HEAD targets still prevent final review", async (t) => {
+	resetGlobals();
+	const clock = createFakeClock();
+	const inst = await createInstance(clock, childBehaviour().spawnFn);
+	t.after(() => inst.shutdown());
+	const cwd = makeUnbornRepo();
+	const impl = await startTask(inst, "backend", "WRITE a new README", cwd);
+	await finish(inst, clock, impl);
+	await clock.advance(1000);
+	const review = () => startTask(inst, "reviewer", "review VERDICT:PASS", cwd, { final_review: true });
+	const expected = /final_review snapshot could not be read: worktree HEAD could not be resolved/;
+	const ref = path.join(cwd, ".git", "refs", "heads", "main");
+	const head = path.join(cwd, ".git", "HEAD");
+	git(cwd, "add", "README.md");
+	const nonCommit = git(cwd, "write-tree");
+	for (const [name, value] of [["missing object", "1".repeat(40)], ["non-commit object", nonCommit], ["malformed ref", "broken"], ["dangling symref", "ref: refs/heads/other"]]) {
+		fs.writeFileSync(ref, `${value}\n`);
+		await assert.rejects(review(), expected, name);
+	}
+	fs.unlinkSync(ref);
+	fs.writeFileSync(head, "ref: refs/heads/invalid..branch\n");
+	await assert.rejects(review(), expected, "invalid branch name");
+	assert.deepEqual(blockingPending(repoOf(cwd), true)?.taskIds, [impl]);
 });
 
 test("a backend task started before /reload and finished after it marks the repository", async () => {

@@ -13,6 +13,7 @@ const AGY_REF_PREFIX = "refs/xiegent/agy/";
 const REPORT_LABEL = "Reviewed change snapshot:";
 
 interface ReviewSnapshot {
+	/** `head` is the diff base: the HEAD commit, or the empty tree for an unborn branch. */
 	worktrees: { root: string; head: string; stage: string; tree: string }[];
 	refs: { ref: string; parent: string; commit: string }[];
 }
@@ -34,6 +35,31 @@ async function oid(cwd: string, revision: string): Promise<string> {
 	}
 }
 
+async function reviewBase(cwd: string): Promise<string> {
+	try {
+		// An exact lookup avoids treating a tag or branch named HEAD as the actual HEAD ref.
+		const hasHead = await runControlledGit(cwd, ["show-ref", "--verify", "--quiet", "HEAD"]).then(() => true, (error: unknown) => {
+			if (error instanceof Error && "code" in error && error.code === 1) return false;
+			throw error;
+		});
+		if (hasHead) {
+			const head = (await runControlledGit(cwd, ["show-ref", "--verify", "--hash", "HEAD"])).trim();
+			return OID.test(head) && await oid(cwd, head + "^{commit}") === head ? head : "";
+		}
+		const ref = (await runControlledGit(cwd, ["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])).replace(/\r?\n$/, "");
+		if (!ref.startsWith("refs/heads/")) return "";
+		await runControlledGit(cwd, ["check-ref-format", ref]);
+		const missing = await runControlledGit(cwd, ["show-ref", "--exists", ref]).then(() => false, (error: unknown) =>
+			error instanceof Error && "code" in error && error.code === 2);
+		if (!missing) return "";
+		const format = (await runControlledGit(cwd, ["rev-parse", "--show-object-format"])).trim();
+		// Git recognizes its empty tree even when that object has not been written.
+		return format === "sha1" || format === "sha256" ? createHash(format).update("tree 0\0").digest("hex") : "";
+	} catch {
+		return "";
+	}
+}
+
 /**
  * The worktrees one mark's review is bound to: its own when the review runs there, else also the reviewer's, which may hold
  * the same changes and is where they get committed. A repository-wide mark names each worktree it recorded.
@@ -48,7 +74,7 @@ async function snapshot(repo: RepoId, marks: EndReviewPending[]): Promise<Review
 		if (!current) throw new Error("worktree root no longer resolves");
 		if (current.key !== repo.key) throw new Error("worktree no longer belongs to the pending repository");
 		const [head, stage, tree] = await Promise.all([
-			oid(root, "HEAD^{commit}"),
+			reviewBase(root),
 			computeTreeFingerprint(root, 15_000, { quiet: true, stagedOnly: true }),
 			computeTreeFingerprint(root, 15_000, { quiet: true }),
 		]);
@@ -120,7 +146,7 @@ export function reportsWholeChange(scope: EndReviewScope, report: string): boole
 	return report.split(/\r?\n/).some((line) => line.trim() === REPORT_LABEL + " " + scope.id);
 }
 
-/** Path → blob id ("" for a deleted file) of everything one snapshotted worktree changed from its HEAD. */
+/** Path → blob id ("" for a deleted file) of everything one snapshotted worktree changed from its diff base. */
 async function changedBlobs({ root, head, tree }: ReviewSnapshot["worktrees"][number]): Promise<Map<string, string>> {
 	const raw = (await runControlledGit(root, ["diff", "--no-ext-diff", "--raw", "-z", "--no-abbrev", "--no-renames", head, tree])).split("\0");
 	const files = new Map<string, string>();
