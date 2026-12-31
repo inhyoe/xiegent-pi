@@ -32,7 +32,7 @@ const INDEX_HEAD =
 	`Older tool calls and their outputs were taken out of the context to make room. The user's messages and your replies are unchanged. When you need one of the outputs below, call ${RECALL_TOOL} with its id; do not guess what it said. A file may have changed since, so read it again before you edit it.\nid | call | tokens`;
 
 type Block = { type: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
-type Message = { role: string; content: string | Block[]; toolCallId?: string; toolName?: string; details?: unknown; isError?: boolean; nestedCalls?: { complete: boolean; calls: { name: string; status: string }[] } };
+type Message = { role: string; content: string | Block[]; toolCallId?: string; toolName?: string; details?: unknown; isError?: boolean; stopReason?: string; nestedCalls?: { complete: boolean; calls: { name: string; status: string }[] } };
 export type ProjectedEntry = { sourceEntry: { type: string; id: string }; messages: Message[] };
 export type Draft =
 	| { type: "context_edit"; targetId: string; replacement: { content: Block[] } | null }
@@ -100,6 +100,12 @@ function stepsOf(entries: readonly ProjectedEntry[]): Step[] {
 	return steps.filter(({ calls }) => calls.length > 0);
 }
 
+/** Whether Pi is sure to send this reply: it leaves out failed and aborted ones, and may leave out one with only reasoning. */
+function isSentReply({ role, content, stopReason }: Message): boolean {
+	if (role !== "assistant" || stopReason === "error" || stopReason === "aborted" || !Array.isArray(content)) return false;
+	return content.some((block) => block.type === "toolCall" || (block.type === "text" && !!block.text?.trim()));
+}
+
 /** One line for a call: its path or command, else its arguments. */
 function callText({ name, arguments: args = {} }: Block): string {
 	const main = [args.path, args.command].find((value) => typeof value === "string") ?? JSON.stringify(args);
@@ -158,6 +164,11 @@ export function planEviction(entries: readonly ProjectedEntry[], cut: number, to
 			const nested = entries[at].messages[0].nestedCalls;
 			return nested && (!nested.complete || nested.calls.some(({ name, status }) => status !== "ok" && (name === "ask_user" || name === "todo")));
 		})) return;
+		// Tools a step loaded come in a system message behind its outputs, which can't be edited. Anthropic rejects
+		// every later request of the session once that message follows a reply instead of an output. What else is
+		// between them doesn't count: Pi leaves out empty messages and failed replies when it sends the request.
+		const next = entries.findIndex(({ messages: [later] }, at) => at > step.at && later !== undefined && isSentReply(later));
+		if (entries.slice(step.at + 1, next < 0 ? undefined : next).some(({ messages }) => messages.some(({ role }) => role === "system"))) return;
 		const { sourceEntry, messages: [message] } = entries[step.at];
 		// Only the text itself: a signature on it refers to the reasoning that goes.
 		const content = (message.content as Block[]).filter((block) => block.type === "text" && block.text?.trim()).map(({ text }) => ({ type: "text", text }));
