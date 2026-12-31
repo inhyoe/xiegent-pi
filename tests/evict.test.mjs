@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { tmpDir } from "./tmp.mjs";
 
@@ -269,6 +270,59 @@ test("outputs of parallel calls leave or stay together, wherever the cut falls a
 	const { messages } = manager.buildSessionProjection();
 	assert.deepEqual(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId).slice(-3), ids);
 	assert.deepEqual(messages.findLast((m) => m.role === "assistant").content.map((b) => b.id), ids);
+});
+
+const toolNamed = (name) => ({ name, description: name, parameters: { type: "object", properties: {} } });
+
+/** The roles of the messages Pi would send to Anthropic, without its own effort markers. Nothing leaves this machine. */
+async function sentRoles(manager) {
+	const model = {
+		id: "claude-opus-5-6", provider: "anthropic", api: "anthropic-messages", baseUrl: "http://127.0.0.1:9", reasoning: true, input: ["text"], contextWindow: WINDOW, maxTokens: 1_000,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		compat: { forceAdaptiveThinking: true, supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+	};
+	// Pi sends later tools as system messages only when the session starts with a tool list.
+	const messages = [{ role: "system", content: "", toolsAdded: [toolNamed("read")], timestamp: 0 }, ...convertToLlm(manager.buildSessionProjection().messages)];
+	const placeholder = "none"; // A quoted apiKey literal is a shape public-check flags.
+	let sent;
+	const onPayload = (payload) => {
+		sent = payload.messages.filter(({ role, content }) => role !== "system" || content.length > 0).map(({ role }) => role);
+		throw new Error("not sent");
+	};
+	for await (const _ of stream(model, { messages }, { apiKey: placeholder, onPayload }));
+	return sent;
+}
+
+test("a step that loaded tools stays, since Anthropic rejects the system message behind it right after a reply", async () => {
+	const reply = (stopReason, content) => ({ role: "assistant", content, stopReason, timestamp: 90 });
+	// What can be between the outputs and the system message. Pi sends only the last one.
+	const between = {
+		nothing: () => {},
+		"an entry without a message": (manager) => manager.appendCustomEntry("state", {}),
+		"an empty message": (manager) => manager.appendCustomMessageEntry("note", "", false),
+		"a blank message": (manager) => manager.appendCustomMessageEntry("note", " \n", false),
+		"a command kept from the model": (manager) => manager.appendMessage({ role: "bashExecution", command: "ls", output: "x", exitCode: 0, cancelled: false, truncated: false, excludeFromContext: true, timestamp: 90 }),
+		"a failed reply": (manager) => manager.appendMessage(reply("error", [])),
+		"an aborted reply": (manager) => manager.appendMessage(reply("aborted", [{ type: "text", text: "half" }])),
+		"another model's reasoning": (manager) => manager.appendMessage({ ...reply("stop", [{ type: "thinking", thinking: "hm", thinkingSignature: "sig" }]), model: "other" }),
+		"a note": (manager) => manager.appendCustomMessageEntry("note", "a note", false),
+	};
+	for (const tokens of [150_001, 600_001]) {
+		for (const [name, add] of Object.entries(between)) {
+			const { manager, turn, big } = session();
+			turn("tool_search", { query: "x" }, "loaded x", { text: "도구를 찾습니다." });
+			add(manager);
+			manager.appendMessage({ role: "system", content: "", toolsAdded: [toolNamed("x")], timestamp: 90 });
+			for (let i = 6; i < 14; i++) turn("read", { path: `late${i}.ts` }, big(`L${i}`));
+			await run(manager).end(tokens);
+			assert.equal(listOf(manager).length, 1);
+			const text = JSON.stringify(manager.buildSessionProjection().messages);
+			for (const gone of [big("AAA"), big("L0"), big("L6")]) assert.ok(!text.includes(gone), gone.slice(0, 40));
+			const roles = await sentRoles(manager);
+			assert.ok(roles.includes("system"), "the loaded tool is still declared");
+			assert.deepEqual(roles.filter((role, i) => role === "system" && roles[i - 1] === "assistant"), [], `${name}, at ${tokens}: ${roles.join(" ")}`);
+		}
+	}
 });
 
 test("early evictions are 30 responses apart, which bounds what getting outputs back over and over can cost", async () => {
